@@ -5,12 +5,7 @@
       "id": "verify-backend-build",
       "name": "backend-release-build",
       "executable": "cargo",
-      "argv": [
-        "build",
-        "--release",
-        "--manifest-path",
-        "backend/Cargo.toml"
-      ],
+      "argv": ["build", "--release", "--manifest-path", "backend/Cargo.toml"],
       "cwdRef": ".",
       "timeoutMs": 300000,
       "repeatable": true
@@ -19,12 +14,7 @@
       "id": "verify-frontend-build",
       "name": "frontend-build",
       "executable": "npm",
-      "argv": [
-        "--prefix",
-        "frontend",
-        "run",
-        "build"
-      ],
+      "argv": ["--prefix", "frontend", "run", "build"],
       "cwdRef": ".",
       "timeoutMs": 300000,
       "repeatable": true
@@ -33,9 +23,7 @@
       "id": "verify-e2e-suites",
       "name": "e2e-verification-suites",
       "executable": "bash",
-      "argv": [
-        "run-verification.sh"
-      ],
+      "argv": ["run-verification.sh"],
       "cwdRef": ".",
       "timeoutMs": 600000,
       "repeatable": true
