@@ -3,8 +3,8 @@
 # Used by the Comet Runtime check plan.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-ROOT="$(pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$SCRIPT_DIR"
 
 # Start the backend on a fixed test port.
 HEIMDALL_PORT=2652 "$ROOT/backend/target/release/heimdall" > /tmp/heimdall-verify.log 2>&1 &
@@ -25,5 +25,6 @@ HEIMDALL_PORT=2652 node tests/e2e-smoke.mjs
 HEIMDALL_PORT=2652 node tests/e2e-extended.mjs
 HEIMDALL_PORT=2652 node tests/clone-test.mjs
 HEIMDALL_PORT=2652 node tests/abort-test.mjs
+HEIMDALL_PORT=2652 node tests/blocked-harness.mjs
 
 echo "All verification suites passed."
