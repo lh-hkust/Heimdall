@@ -1,0 +1,102 @@
+<template>
+  <div class="project-list">
+    <el-container>
+      <el-header class="header">
+        <h1>🛡️ Heimdall</h1>
+        <div class="header-actions">
+          <el-button type="primary" @click="pickerVisible = true">打开项目</el-button>
+          <el-button @click="cloneVisible = true">克隆仓库</el-button>
+          <el-button @click="$router.push('/settings')">设置</el-button>
+        </div>
+      </el-header>
+      <el-main>
+        <el-card v-if="projects.length" class="recent">
+          <template #header><span>最近项目</span></template>
+          <el-table :data="projects" @row-click="openRecent" style="cursor: pointer">
+            <el-table-column prop="name" label="名称" />
+            <el-table-column prop="path" label="路径" show-overflow-tooltip />
+            <el-table-column prop="branch" label="分支" width="120">
+              <template #default="{ row }">
+                <el-tag v-if="row.branch" size="small">{{ row.branch }}</el-tag>
+                <el-tag v-else size="small" type="info">无分支</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+        <el-empty v-else description="还没有打开过项目，点击「打开项目」开始" />
+      </el-main>
+    </el-container>
+
+    <FolderPickerModal v-model="pickerVisible" @select="handleOpen" />
+    <CloneDialog v-model="cloneVisible" @done="handleCloneDone" />
+  </div>
+</template>
+
+<script setup>
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useProjectStore } from '../stores/project'
+import { initRepo } from '../api'
+import FolderPickerModal from '../components/FolderPickerModal.vue'
+import CloneDialog from '../components/CloneDialog.vue'
+
+const router = useRouter()
+const projectStore = useProjectStore()
+const pickerVisible = ref(false)
+const cloneVisible = ref(false)
+
+onMounted(async () => {
+  try {
+    await projectStore.loadProjects()
+  } catch (e) {
+    // backend not reachable yet
+  }
+})
+
+async function handleOpen(path) {
+  try {
+    const project = await projectStore.open(path)
+    ElMessage.success(`已打开 ${project.name}`)
+    router.push(`/repo/${project.id}`)
+  } catch (e) {
+    const msg = e?.response?.data?.error?.message || '打开失败'
+    if (String(msg).includes('Git')) {
+      // Non-git directory: offer to init.
+      try {
+        await ElMessageBox.confirm(
+          `「${path}」不是 Git 仓库，是否初始化 Git 仓库？`,
+          '初始化提示',
+          { confirmButtonText: '初始化 Git 仓库', cancelButtonText: '重新选择', type: 'warning' }
+        )
+        await initRepo(path)
+        ElMessage.success('Git 仓库初始化完成')
+        const project = await projectStore.open(path)
+        router.push(`/repo/${project.id}`)
+      } catch (confirmErr) {
+        if (confirmErr === 'cancel' || confirmErr === 'close') {
+          pickerVisible.value = true // re-open picker
+        } else {
+          ElMessage.error(confirmErr?.response?.data?.error?.message || '初始化失败')
+        }
+      }
+    } else {
+      ElMessage.error(msg)
+    }
+  }
+}
+
+function openRecent(row) {
+  router.push(`/repo/${row.id}`)
+}
+
+function handleCloneDone(project) {
+  router.push(`/repo/${project.id}`)
+}
+</script>
+
+<style scoped>
+.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e4e7ed; }
+.header h1 { font-size: 22px; }
+.recent { max-width: 900px; margin: 24px auto; }
+</style>

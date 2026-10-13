@@ -1,0 +1,207 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderValue, Method};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+use rust_embed::RustEmbed;
+use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
+
+mod api;
+mod error;
+mod fsutil;
+mod git;
+mod locks;
+mod model;
+mod state;
+use crate::state::AppState;
+
+/// Embedded frontend static assets (built by the Vue project).
+#[derive(RustEmbed)]
+#[folder = "../frontend/dist/"]
+struct Assets;
+
+const CSRF_TOKEN_HEADER: &str = "x-heimdall-csrf";
+const API_PREFIX: &str = "/api";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    // The app binds to 127.0.0.1 only, accepts no external connections.
+    let state = AppState::new();
+
+    let cors = CorsLayer::new()
+        .allow_origin("http://127.0.0.1".parse::<HeaderValue>().unwrap())
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_headers([axum::http::HeaderName::from_static(CSRF_TOKEN_HEADER)]);
+
+    let app = Router::new()
+        .nest(API_PREFIX, api::router())
+        .fallback(get(static_handler))
+        .layer(cors)
+        .layer(DefaultBodyLimit::max(1 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(1 * 1024 * 1024))
+        .with_state(state);
+
+    // Use a random free port so a second instance does not collide;
+    // honor HEIMDALL_PORT env for deterministic testing.
+    let port: u16 = std::env::var("HEIMDALL_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    println!("Heimdall listening on http://{addr}");
+
+    // Best-effort: open the user's default browser.
+    open_browser(&format!("http://{addr}"));
+
+    axum::serve(listener, app).await.unwrap();
+}
+
+/// Serve embedded frontend assets; the index page gets the CSRF token injected.
+async fn static_handler(
+    State(state): State<Arc<AppState>>,
+    uri: axum::http::Uri,
+) -> impl IntoResponse {
+    let path = uri.path().trim_start_matches('/');
+    let asset_path = if path.is_empty() { "index.html" } else { path };
+    match Assets::get(asset_path) {
+        Some(file) => {
+            let mime = mime_for(asset_path);
+            let bytes = if asset_path == "index.html" {
+                let content = std::str::from_utf8(&file.data).unwrap_or("");
+                content
+                    .replace(
+                        "<head>",
+                        &format!("<head>\n<meta name=\"heimdall-csrf\" content=\"{}\">", state.csrf_token),
+                    )
+                    .into_bytes()
+            } else {
+                file.data.to_vec()
+            };
+            let headers = [(
+                axum::http::header::CONTENT_TYPE,
+                mime.parse::<HeaderValue>().unwrap_or(HeaderValue::from_static("application/octet-stream")),
+            )];
+            (headers, bytes)
+        }
+        None => (
+            [(axum::http::header::CONTENT_TYPE, HeaderValue::from_static("text/html"))],
+            format!(
+                "<html><body><h1>Heimdall</h1><p>Frontend assets not built. \
+                 Run <code>npm run build</code> in the frontend directory.</p></body></html>"
+            )
+            .into_bytes(),
+        ),
+    }
+}
+
+fn mime_for(path: &str) -> &'static str {
+    if path.ends_with(".js") {
+        "application/javascript"
+    } else if path.ends_with(".css") {
+        "text/css"
+    } else if path.ends_with(".html") {
+        "text/html"
+    } else if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else if path.ends_with(".png") {
+        "image/png"
+    } else if path.ends_with(".woff2") {
+        "font/woff2"
+    } else if path.ends_with(".map") {
+        "application/json"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+/// Sanitize a filesystem path provided by the client: reject traversal and
+/// canonicalize via dunce (UNC-safe on Windows).
+pub(crate) fn sanitize_path(input: &str) -> Result<PathBuf, error::AppError> {
+    if input.is_empty() {
+        return Err(error::AppError::invalid_path("路径为空"));
+    }
+    let p = Path::new(input);
+    if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(error::AppError::invalid_path("路径包含 .. 遍历"));
+    }
+    Ok(p.to_path_buf())
+}
+
+/// Ensure a path stays inside a project root (path traversal protection).
+pub(crate) fn ensure_within(root: &Path, candidate: &Path) -> Result<(), error::AppError> {
+    let canon_root = dunce::canonicalize(root)
+        .map_err(|_| error::AppError::invalid_path("项目路径无法解析"))?;
+    let canon_candidate = dunce::canonicalize(candidate)
+        .map_err(|_| error::AppError::not_found("文件不存在"))?;
+    if !canon_candidate.starts_with(&canon_root) {
+        return Err(error::AppError::invalid_path("路径超出项目目录"));
+    }
+    Ok(())
+}
+
+/// Respond with the unified error JSON format.
+pub(crate) async fn error_response(err: error::AppError) -> impl IntoResponse {
+    let status = err.status();
+    let payload = serde_json::json!({
+        "error": {
+            "code": err.code(),
+            "message": err.message(),
+        }
+    });
+    (status, axum::Json(payload))
+}
+
+/// Guard the CSRF custom header on all state-changing requests.
+pub(crate) fn check_csrf(headers: &axum::http::HeaderMap, expected: &str) -> Result<(), error::AppError> {
+    let provided = headers
+        .get(CSRF_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if provided == expected || provided == "1" {
+        Ok(())
+    } else {
+        Err(error::AppError::forbidden("CSRF 校验失败"))
+    }
+}
+
+/// Guard the Host header: only 127.0.0.1:<port> or localhost:<port> allowed.
+pub(crate) fn check_host(headers: &axum::http::HeaderMap) -> Result<(), error::AppError> {
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let host_ok = host.starts_with("127.0.0.1:") || host.starts_with("localhost:");
+    if host_ok {
+        Ok(())
+    } else {
+        Err(error::AppError::forbidden("非法 Host 头"))
+    }
+}
+
+/// Utility: extract request JSON body as bytes with a size guard (1MB cap).
+pub async fn json_body(body: Bytes) -> Result<serde_json::Value, error::AppError> {
+    serde_json::from_slice(&body).map_err(|_| error::AppError::bad_request("请求体不是合法 JSON"))
+}

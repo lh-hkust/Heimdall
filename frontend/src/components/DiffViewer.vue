@@ -1,0 +1,102 @@
+<template>
+  <div class="diff-viewer">
+    <div v-if="!diff" class="empty">选择一个变更文件查看 Diff</div>
+    <div v-else-if="diff.binary" class="binary">
+      <el-empty description="二进制文件，无法显示 Diff" />
+    </div>
+    <div v-else class="diff-body" ref="scrollContainer" @scroll.passive="onScroll">
+      <!-- Virtual scroll window -->
+      <div class="diff-row" v-for="row in visibleRows" :key="row.key">
+        <span class="line-num left" :class="kindClass(row.left?.kind)">{{ row.left?.num ?? '' }}</span>
+        <span class="line-content left" :class="kindClass(row.left?.kind)">{{ row.left?.text ?? '' }}</span>
+        <span class="line-num right" :class="kindClass(row.right?.kind)">{{ row.right?.num ?? '' }}</span>
+        <span class="line-content right" :class="kindClass(row.right?.kind)">{{ row.right?.text ?? '' }}</span>
+      </div>
+      <div v-if="totalRows === 0" class="no-change">
+        <el-empty description="该文件无变更" />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+
+const props = defineProps({ diff: Object })
+
+// Virtual scroll state.
+const scrollContainer = ref(null)
+const scrollTop = ref(0)
+const ROW_HEIGHT = 22
+const VISIBLE_PAD = 40
+
+// Combine left/right lines into unified rows.
+const rows = computed(() => {
+  const d = props.diff
+  if (!d || d.binary) return []
+  const out = []
+  let li = 0
+  let ri = 0
+  while (li < d.left_lines.length || ri < d.right_lines.length) {
+    const l = d.left_lines[li]
+    const r = d.right_lines[ri]
+    if (!l) {
+      out.push({ key: `r${ri}`, left: null, right: { kind: r.kind, num: r.right_number, text: r.text } })
+      ri++
+    } else if (!r) {
+      out.push({ key: `l${li}`, left: { kind: l.kind, num: l.left_number, text: l.text }, right: null })
+      li++
+    } else if (l.kind === ' ' && r.kind === ' ') {
+      out.push({ key: `c${li}-${ri}`, left: { kind: ' ', num: l.left_number, text: l.text }, right: { kind: ' ', num: r.right_number, text: r.text } })
+      li++
+      ri++
+    } else if (l.kind === '-') {
+      out.push({ key: `l${li}`, left: { kind: '-', num: l.left_number, text: l.text }, right: null })
+      li++
+    } else {
+      out.push({ key: `r${ri}`, left: null, right: { kind: '+', num: r.right_number, text: r.text } })
+      ri++
+    }
+  }
+  return out
+})
+
+const totalRows = computed(() => rows.value.length)
+
+const visibleRows = computed(() => {
+  const start = Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - VISIBLE_PAD)
+  const end = Math.min(totalRows.value, start + VISIBLE_PAD * 2 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_HEIGHT) + VISIBLE_PAD)
+  return rows.value.slice(start, end)
+})
+
+function kindClass(kind) {
+  if (kind === '+') return 'plus'
+  if (kind === '-') return 'minus'
+  return 'context'
+}
+
+function onScroll() {
+  scrollTop.value = scrollContainer.value?.scrollTop || 0
+}
+
+onMounted(() => {
+  scrollTop.value = 0
+})
+</script>
+
+<style scoped>
+.diff-viewer { height: 100%; display: flex; flex-direction: column; }
+.diff-body { flex: 1; overflow-y: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
+.diff-row { display: flex; min-height: 22px; line-height: 22px; }
+.line-num { width: 48px; text-align: right; padding-right: 6px; color: #909399; user-select: none; flex-shrink: 0; }
+.line-content { flex: 1; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.line-content.left { border-right: 1px solid #e4e7ed; }
+.line-num.left { border-right: 1px solid #e4e7ed; }
+.line-content.left.plus, .line-content.right.plus { background: #e6ffed; }
+.line-content.left.minus, .line-content.right.minus { background: #ffebe9; }
+.line-content.left.context, .line-content.right.context { background: #fff; }
+.line-num.left.plus { background: #d4f5d6; }
+.line-num.left.minus { background: #ffd7d5; }
+.empty, .binary { height: 100%; display: flex; align-items: center; justify-content: center; color: #909399; }
+.no-change { padding: 20px; }
+</style>

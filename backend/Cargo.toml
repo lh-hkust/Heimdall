@@ -1,0 +1,30 @@
+[package]
+name = "heimdall-backend"
+version = "0.1.0"
+edition = "2021"
+description = "Heimdall - low-memory Web Git management tool backend"
+license = "MIT"
+
+[[bin]]
+name = "heimdall"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["rt", "macros", "process", "sync", "time", "io-util", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+dunce = "1"
+rust-embed = "8"
+tower-http = { version = "0.5", features = ["cors", "limit"] }
+rand = "0.8"
+dirs = "5"

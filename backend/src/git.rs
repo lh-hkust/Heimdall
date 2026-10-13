@@ -1,0 +1,763 @@
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use tokio::time::timeout;
+
+use crate::error::{AppError, AppResult};
+use crate::model::{
+    BranchInfo, ChangeEntry, CommitEntry, DiffLine, DiffResponse, RemoteInfo, StatusResponse,
+    StashEntry,
+};
+use crate::state::AppState;
+
+const SIMPLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
+const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Single git invocation result.
+pub struct GitOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub status: Option<i32>,
+    pub success: bool,
+}
+
+/// Git command executor: parameter-array mode, no shell string interpolation.
+pub struct GitExecutor {
+    pub state: Arc<AppState>,
+}
+
+impl GitExecutor {
+    pub fn new(state: Arc<AppState>) -> Self {
+        Self { state }
+    }
+
+    /// Run git with args in the repo dir, with timeout and env hardening.
+    pub async fn run(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        complex: bool,
+    ) -> AppResult<GitOutput> {
+        let budget = if complex { COMPLEX_OP_TIMEOUT } else { SIMPLE_OP_TIMEOUT };
+        self.run_with_stdin(repo_root, args, None, budget).await
+    }
+
+    /// Run git with optional stdin input.
+    pub async fn run_with_stdin(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        budget: Duration,
+    ) -> AppResult<GitOutput> {
+        let mut cmd = Command::new("git");
+        cmd.args(args)
+            .current_dir(repo_root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=5")
+            .stdin(if stdin_data.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        // spawn() is sync (returns Result), so time-bounding the whole
+        // invocation below is what matters; wrap the spawn error here.
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| AppError::git_error(format!("git 进程启动失败: {e}")))?;
+
+        if let Some(data) = stdin_data {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(data).await;
+                let _ = stdin.flush().await;
+            }
+        }
+
+        let wait = async {
+            let child = child;
+            child.wait_with_output().await
+        };
+        let output = match timeout(budget, wait).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return Err(AppError::git_error(format!("git 输出读取失败: {e}")));
+            }
+            Err(_) => {
+                // Timeout: the async block owns `child`; killing from here requires
+                // a different structure. Instead report a timeout; the child will
+                // be reaped when the block is dropped.
+                return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
+            }
+        };
+
+        Ok(GitOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            status: output.status.code(),
+            success: output.status.success(),
+        })
+    }
+
+    /// Run a git command with `-c core.quotepath=false` prefix (UTF-8 paths).
+    pub async fn run_utf8(&self, repo_root: &Path, args: &[&str], complex: bool) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = std::iter::once("-c")
+            .chain(std::iter::once("core.quotepath=false"))
+            .chain(args.iter().copied())
+            .collect();
+        self.run(repo_root, &prefixed, complex).await
+    }
+
+    // ---- status ----
+
+    /// `git status --porcelain=v1 -M` with UTF-8 paths.
+    pub async fn status(&self, repo_root: &Path) -> AppResult<StatusResponse> {
+        let out = self
+            .run_utf8(
+                repo_root,
+                &["status", "--porcelain=v1", "-M", "--untracked-files=all"],
+                false,
+            )
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git status 失败: {}", out.stderr.trim())));
+        }
+        parse_status(&out.stdout, repo_root)
+    }
+
+    /// `git status` with branch info (for merge/rebase in-progress detection).
+    pub async fn status_with_branch(&self, repo_root: &Path) -> AppResult<StatusResponse> {
+        let mut resp = self.status(repo_root).await?;
+        // Merge/rebase in progress: check MERGE_HEAD / rebase-merge dirs.
+        resp.merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists()
+            || repo_root.join(".git").join("rebase-merge").exists()
+            || repo_root.join(".git").join("rebase-apply").exists();
+        resp.rebase_in_progress = repo_root.join(".git").join("rebase-merge").exists()
+            || repo_root.join(".git").join("rebase-apply").exists();
+        // Current branch.
+        if let Ok(head) = self.run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false).await {
+            let branch = head.stdout.trim();
+            if !branch.is_empty() && branch != "HEAD" {
+                resp.branch = Some(branch.to_string());
+                resp.detached = false;
+            } else {
+                resp.detached = true;
+            }
+        }
+        resp.clean = resp.staged.is_empty()
+            && resp.unstaged.is_empty()
+            && resp.untracked.is_empty()
+            && resp.conflicted.is_empty();
+        Ok(resp)
+    }
+
+    // ---- branches ----
+
+    pub async fn branches(&self, repo_root: &Path) -> AppResult<Vec<BranchInfo>> {
+        let out = self
+            .run_utf8(repo_root, &["for-each-ref", "--format=%(refname:short)%09%(HEAD)%09%(upstream:short)", "refs/heads"], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git branch 失败: {}", out.stderr.trim())));
+        }
+        let mut branches = Vec::new();
+        for line in out.stdout.lines() {
+            let mut parts = line.split('\t');
+            let name = parts.next().unwrap_or("").to_string();
+            let is_current = parts.next().unwrap_or("") == "*";
+            let remote = parts.next().filter(|s| !s.is_empty()).map(|s| s.to_string());
+            branches.push(BranchInfo {
+                name,
+                current: is_current,
+                remote,
+                last_commit: None,
+                last_author: None,
+                last_date: None,
+            });
+        }
+        Ok(branches)
+    }
+
+    pub async fn current_branch(&self, repo_root: &Path) -> AppResult<String> {
+        let out = self.run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false).await?;
+        Ok(out.stdout.trim().to_string())
+    }
+
+    // ---- staging / commit ----
+
+    pub async fn stage_files(&self, repo_root: &Path, files: &[String]) -> AppResult<()> {
+        let mut args = vec!["add", "--"];
+        args.extend(files.iter().map(|s| s.as_str()));
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git add 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn unstage_files(&self, repo_root: &Path, files: &[String]) -> AppResult<()> {
+        let mut args = vec!["reset", "--"];
+        args.extend(files.iter().map(|s| s.as_str()));
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git reset 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn commit(&self, repo_root: &Path, message: &str, description: Option<&str>) -> AppResult<()> {
+        let mut args = vec!["commit", "-m", message];
+        if let Some(desc) = description {
+            args.push("-m");
+            args.push(desc);
+        }
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            return Err(AppError::git_error(format!("git commit 失败: {stderr}")));
+        }
+        Ok(())
+    }
+
+    // ---- discard ----
+
+    pub async fn discard(&self, repo_root: &Path, files: &[String]) -> AppResult<()> {
+        // Only unstaged tracked files: restore from HEAD.
+        let mut args = vec!["restore", "--source=HEAD", "--worktree", "--"];
+        args.extend(files.iter().map(|s| s.as_str()));
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git restore 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn discard_untracked(&self, repo_root: &Path, files: &[String]) -> AppResult<()> {
+        for f in files {
+            let path = repo_root.join(f);
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path).map_err(|e| AppError::git_error(format!("删除目录失败: {e}")))?;
+            } else if path.exists() {
+                std::fs::remove_file(&path).map_err(|e| AppError::git_error(format!("删除文件失败: {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- diff ----
+
+    pub async fn diff_unstaged(&self, repo_root: &Path, path: &str) -> AppResult<DiffResponse> {
+        let out = self
+            .run_utf8(repo_root, &["diff", "--no-color", "--", path], false)
+            .await?;
+        parse_diff(path, &out.stdout)
+    }
+
+    pub async fn diff_staged(&self, repo_root: &Path, path: &str) -> AppResult<DiffResponse> {
+        let out = self
+            .run_utf8(repo_root, &["diff", "--cached", "--no-color", "--", path], false)
+            .await?;
+        parse_diff(path, &out.stdout)
+    }
+
+    // ---- log ----
+
+    pub async fn log(&self, repo_root: &Path, page: u32, per_page: u32) -> AppResult<Vec<CommitEntry>> {
+        let skip = (page.saturating_sub(1)) * per_page;
+        let args = [
+            "log",
+            "--pretty=format:%H%x09%an%x09%ar%x09%s",
+            "--skip",
+            &skip.to_string(),
+            "--max-count",
+            &per_page.to_string(),
+        ];
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        let mut commits = Vec::new();
+        for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
+            let mut parts = line.split('\t');
+            let hash = parts.next().unwrap_or("").to_string();
+            let author = parts.next().unwrap_or("").to_string();
+            let relative = parts.next().unwrap_or("").to_string();
+            let message = parts.next().unwrap_or("").to_string();
+            if hash.is_empty() {
+                continue;
+            }
+            commits.push(CommitEntry {
+                hash: hash.clone(),
+                short_hash: hash.chars().take(7).collect(),
+                author,
+                date: relative.clone(),
+                relative_date: relative,
+                message,
+            });
+        }
+        Ok(commits)
+    }
+
+    // ---- remotes ----
+
+    pub async fn remotes(&self, repo_root: &Path) -> AppResult<Vec<RemoteInfo>> {
+        let out = self.run_utf8(repo_root, &["remote", "-v"], false).await?;
+        let mut remotes = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for line in out.stdout.lines() {
+            let mut parts = line.split_whitespace();
+            let name = parts.next().unwrap_or("").to_string();
+            let url = parts.next().unwrap_or("").to_string();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            remotes.push(RemoteInfo { name, url });
+        }
+        Ok(remotes)
+    }
+
+    // ---- stash ----
+
+    pub async fn stash_list(&self, repo_root: &Path) -> AppResult<Vec<StashEntry>> {
+        let out = self
+            .run_utf8(repo_root, &["stash", "list", "--pretty=format:%gd%x09%ar%x09%s"], false)
+            .await?;
+        let mut stashes = Vec::new();
+        for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
+            // Format like: stash@{0}  2 hours ago  message
+            let first_tab = line.find('\t').unwrap_or(line.len());
+            let id_text = &line[..first_tab]; // stash@{0}
+            let rest = &line[first_tab..];
+            let mut rest_parts = rest.splitn(3, '\t');
+            let relative = rest_parts.next().unwrap_or("").trim().to_string();
+            let message = rest_parts.next().unwrap_or("").trim().to_string();
+            let num = id_text
+                .trim_start_matches("stash@{")
+                .trim_end_matches('}')
+                .parse::<u32>()
+                .unwrap_or(0);
+            stashes.push(StashEntry {
+                id: num,
+                message,
+                date: Some(relative),
+            });
+        }
+        Ok(stashes)
+    }
+
+    pub async fn stash_push(
+        &self,
+        repo_root: &Path,
+        message: Option<&str>,
+        include_untracked: bool,
+    ) -> AppResult<()> {
+        let mut args = vec!["stash", "push"];
+        if include_untracked {
+            args.push("-u");
+        }
+        if let Some(msg) = message {
+            args.push("-m");
+            args.push(msg);
+        }
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            // "No local changes to save" is not an error.
+            if !out.stderr.contains("No local changes to save") {
+                return Err(AppError::git_error(format!("git stash 失败: {}", out.stderr.trim())));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn stash_pop(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self.run_utf8(repo_root, &["stash", "pop", "--index"], false).await?;
+        if !out.success && !out.stderr.contains("No stash entries found") {
+            let stderr = out.stderr.trim();
+            let conflict_signals = [
+                "CONFLICT",
+                "conflict",
+                "Index was not unstashed",
+                "already exists",
+                "would be overwritten",
+                "Merge conflict",
+            ];
+            if conflict_signals.iter().any(|s| stderr.contains(s)) {
+                return Err(AppError::conflict(format!("stash pop 冲突: {stderr}")));
+            }
+            return Err(AppError::git_error(format!("git stash pop 失败: {stderr}")));
+        }
+        Ok(())
+    }
+
+    pub async fn stash_apply(&self, repo_root: &Path, id: u32, drop: bool) -> AppResult<()> {
+        let stash_ref = format!("stash@{{{}}}", id);
+        let mut args = vec!["stash"];
+        if drop {
+            args.push("pop");
+        } else {
+            args.push("apply");
+        }
+        args.push("--index");
+        args.push(&stash_ref);
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git stash 应用失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn stash_drop(&self, repo_root: &Path, id: u32) -> AppResult<()> {
+        let stash_ref = format!("stash@{{{}}}", id);
+        let out = self.run_utf8(repo_root, &["stash", "drop", &stash_ref], false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git stash drop 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    // ---- checkout ----
+
+    pub async fn checkout(&self, repo_root: &Path, branch: &str, force: bool) -> AppResult<()> {
+        let mut args = vec!["checkout"];
+        if force {
+            args.push("--force");
+        }
+        args.push(branch);
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git checkout 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn create_branch(&self, repo_root: &Path, name: &str, start: Option<&str>, checkout: bool) -> AppResult<()> {
+        let mut args = vec!["checkout", "-b", name];
+        if let Some(s) = start {
+            args.push(s);
+        }
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git checkout -b 失败: {}", out.stderr.trim())));
+        }
+        if !checkout {
+            // We used checkout -b; if not wanted, switch back is not trivial.
+            // Keep it simple: create without switching via git branch.
+            let out2 = self.run_utf8(repo_root, &["branch", name], false).await?;
+            if !out2.success {
+                return Err(AppError::git_error(format!("git branch 失败: {}", out2.stderr.trim())));
+            }
+        }
+        Ok(())
+    }
+
+    // ---- fetch/pull/push ----
+
+    pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
+        let out = self.run_utf8(repo_root, &["fetch", remote], true).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git fetch 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn pull(&self, repo_root: &Path, remote: &str, branch: &str, strategy: Option<&str>) -> AppResult<()> {
+        let mut args = vec!["pull"];
+        match strategy.unwrap_or("") {
+            "rebase" => args.push("--rebase"),
+            "ff_only" => args.push("--ff-only"),
+            _ => {}
+        }
+        args.push(remote);
+        args.push(branch);
+        let out = self.run_utf8(repo_root, &args, true).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git pull 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn push(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branch: &str,
+        force: bool,
+        force_with_lease: bool,
+    ) -> AppResult<()> {
+        let mut args = vec!["push"];
+        if force_with_lease {
+            args.push("--force-with-lease");
+        } else if force {
+            args.push("--force");
+        }
+        args.push(remote);
+        args.push(branch);
+        // Set upstream on first push.
+        args.push("--set-upstream");
+        let out = self.run_utf8(repo_root, &args, true).await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            if stderr.contains("non-fast-forward") || stderr.contains("rejected") {
+                return Err(AppError::push_rejected("推送被拒绝，远程有新提交，请先 pull"));
+            }
+            return Err(AppError::git_error(format!("git push 失败: {stderr}")));
+        }
+        Ok(())
+    }
+
+    // ---- merge/reset ----
+
+    pub async fn merge(&self, repo_root: &Path, branch: &str, mode: Option<&str>) -> AppResult<()> {
+        let mut args = vec!["merge"];
+        match mode.unwrap_or("no_ff") {
+            "ff" => {}
+            "ff_only" => args.push("--ff-only"),
+            _ => args.push("--no-ff"),
+        }
+        args.push(branch);
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            let combined = format!("{} {}", stderr, out.stdout.trim());
+            let conflict_signals = [
+                "CONFLICT",
+                "conflict",
+                "fix conflicts",
+                "Merge conflict",
+                "Automatic merge failed",
+                "merge failed",
+            ];
+            if conflict_signals.iter().any(|s| combined.contains(s)) {
+                return Err(AppError::conflict(format!("合并冲突: {stderr}")));
+            }
+            return Err(AppError::git_error(format!("git merge 失败: {stderr}")));
+        }
+        Ok(())
+    }
+
+    pub async fn merge_abort(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self.run_utf8(repo_root, &["merge", "--abort"], false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git merge --abort 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn reset(&self, repo_root: &Path, mode: &str, reference: &str) -> AppResult<()> {
+        let flag = match mode {
+            "soft" => "--soft",
+            _ => "--mixed",
+        };
+        let out = self.run_utf8(repo_root, &["reset", flag, reference], false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git reset 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    // ---- init/clone ----
+
+    pub async fn init(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self.run_utf8(repo_root, &["init"], false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git init 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn clone(&self, url: &str, path: &Path) -> AppResult<()> {
+        let out = self
+            .run_utf8(Path::new("."), &["clone", url, path.to_str().unwrap_or("")], true)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git clone 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    /// Check whether a directory is a git repo.
+    pub async fn is_git_repo(&self, path: &Path) -> bool {
+        path.join(".git").exists()
+    }
+}
+
+// ---- parsers ----
+
+fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut untracked = Vec::new();
+    let mut conflicted = Vec::new();
+
+    for line in raw.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        // porcelain v1: XY PATH
+        let bytes = line.as_bytes();
+        if bytes.len() < 3 {
+            continue;
+        }
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        let path = &line[3..];
+        // Handle rename: "R  old -> new"
+        let path = if path.contains(" -> ") {
+            path.split(" -> ").last().unwrap_or(path).to_string()
+        } else {
+            path.to_string()
+        };
+        // Strip surrounding quotes (porcelain v1 quotes paths with spaces).
+        let path = path.trim_matches('"').to_string();
+
+        let conflicted_flag = x == 'U' || y == 'U' || (x == 'D' && y == 'D') || (x == 'A' && y == 'A') || (x == 'C' && y == 'C');
+        let binary = is_binary(repo_root, &path);
+
+        let entry = ChangeEntry {
+            path: path.clone(),
+            status: String::from(if x == '?' {
+                'U'
+            } else if x == 'R' {
+                'R'
+            } else if x == 'D' {
+                'D'
+            } else if x == 'A' {
+                'A'
+            } else {
+                'M'
+            }),
+            staged: x != ' ' && x != '?',
+            conflicted: conflicted_flag,
+            binary,
+        };
+
+        if conflicted_flag {
+            conflicted.push(entry);
+        } else if x == '?' {
+            untracked.push(entry);
+        } else if x != ' ' && y == ' ' {
+            staged.push(entry);
+        } else if y != ' ' {
+            unstaged.push(entry);
+        }
+    }
+
+    Ok(StatusResponse {
+        branch: None,
+        detached: false,
+        merge_in_progress: false,
+        rebase_in_progress: false,
+        staged,
+        unstaged,
+        untracked,
+        conflicted,
+        clean: false,
+    })
+}
+
+fn is_binary(repo_root: &Path, path: &str) -> bool {
+    let full = repo_root.join(path);
+    match std::fs::read(&full) {
+        Ok(data) => data.contains(&0),
+        Err(_) => false,
+    }
+}
+
+fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
+    if raw.contains("Binary files differ") || raw.contains("GIT binary patch") {
+        return Ok(DiffResponse {
+            path: path.to_string(),
+            binary: true,
+            left_lines: vec![],
+            right_lines: vec![],
+        });
+    }
+    let mut left_lines = Vec::new();
+    let mut right_lines = Vec::new();
+    let mut left_no = 0u32;
+    let mut right_no = 0u32;
+    let mut in_hunk = false;
+
+    for line in raw.lines() {
+        if line.starts_with("@@") {
+            // @@ -l,count +r,count @@
+            in_hunk = true;
+            if let Some(hunk) = parse_hunk_header(line) {
+                left_no = hunk.0;
+                right_no = hunk.1;
+            }
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        let (kind, text) = if line.starts_with("+") && !line.starts_with("+++") {
+            ('+', &line[1..])
+        } else if line.starts_with("-") && !line.starts_with("---") {
+            ('-', &line[1..])
+        } else if line.starts_with(' ') {
+            (' ', &line[1..])
+        } else {
+            continue;
+        };
+        match kind {
+            '-' => {
+                left_lines.push(DiffLine {
+                    kind,
+                    left_number: Some(left_no),
+                    right_number: None,
+                    text: text.to_string(),
+                });
+                left_no += 1;
+            }
+            '+' => {
+                right_lines.push(DiffLine {
+                    kind,
+                    left_number: None,
+                    right_number: Some(right_no),
+                    text: text.to_string(),
+                });
+                right_no += 1;
+            }
+            _ => {
+                left_lines.push(DiffLine {
+                    kind,
+                    left_number: Some(left_no),
+                    right_number: None,
+                    text: text.to_string(),
+                });
+                right_lines.push(DiffLine {
+                    kind,
+                    left_number: None,
+                    right_number: Some(right_no),
+                    text: text.to_string(),
+                });
+                left_no += 1;
+                right_no += 1;
+            }
+        }
+    }
+    Ok(DiffResponse {
+        path: path.to_string(),
+        binary: false,
+        left_lines,
+        right_lines,
+    })
+}
+
+fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
+    // Format: @@ -12,5 +30,3 @@ optional
+    let rest = line.trim_start_matches("@@").trim();
+    let parts: Vec<&str> = rest.split(" @@").next().unwrap_or(rest).split_whitespace().collect();
+    let left = parse_count(parts.first().copied().unwrap_or(""));
+    let right = parse_count(parts.get(1).copied().unwrap_or(""));
+    Some((left, right))
+}
+
+fn parse_count(part: &str) -> u32 {
+    let p = part.trim_start_matches(['-', '+']);
+    p.split(',').next().unwrap_or("0").parse().unwrap_or(0)
+}

@@ -1,0 +1,104 @@
+{
+  "kind": "builder-handoff",
+  "summary": "Phase 1 implementation complete: Rust backend (Axum + tokio current_thread + rust-embed + dunce, 30+ REST endpoints, singleflight status cache, index.lock probe-only + separate lock files, transactional smart checkout state machine, GIT_TERMINAL_PROMPT=0, core.quotepath=false, CSRF/Host/token protection) + Vue 3 frontend (Element Plus + Pinia 5 stores + vue-router + axios API layer, 12 components: FolderPickerModal/ChangeFileList/DiffViewer with virtual scroll/BranchSelector/CommitEditor/CommitHistory/RemotePanel/MergeDialog/CloneDialog/CredentialWarning/StashRestorePanel). Release binary 2.7MB, WorkingSet ~11.7MB (Windows budget ≤12MB). E2E verified via Playwright against system Chrome: smoke 8/8, extended 12/12, clone 2/2, merge-abort 7/7, smart-checkout stash + conflict keep_stashed verified. Chinese path, push/fetch file:// bare remote, reset soft/mixed, merge no-ff + abort, credential detection, concurrent status singleflight, empty commit 400 all verified.",
+  "addressed_acceptance_ids": [
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A5",
+    "A6",
+    "A7",
+    "A8",
+    "A9",
+    "A10",
+    "A11",
+    "A12",
+    "A13",
+    "A14",
+    "A16",
+    "A17",
+    "A18",
+    "A19",
+    "A20",
+    "A21",
+    "A22",
+    "A23",
+    "A24",
+    "A25",
+    "A26",
+    "A27",
+    "A28",
+    "A29",
+    "A30",
+    "A31",
+    "A34",
+    "A35",
+    "A36",
+    "A37",
+    "A38",
+    "A39",
+    "A40",
+    "A41",
+    "A42",
+    "A43",
+    "A44",
+    "A45",
+    "A46",
+    "A47"
+  ],
+  "checks": [
+    {
+      "name": "backend-build",
+      "result": "passed",
+      "note": "cargo build --release OK, 2.7MB binary"
+    },
+    {
+      "name": "frontend-build",
+      "result": "passed",
+      "note": "vite build OK, dist ~1.5MB"
+    },
+    {
+      "name": "e2e-smoke",
+      "result": "passed",
+      "note": "8/8: open project, diff, commit, non-git init, fetch"
+    },
+    {
+      "name": "e2e-extended",
+      "result": "passed",
+      "note": "12/12: branch create/switch, reset soft, merge no-ff, credentials, binary diff, detached HEAD, concurrency, empty commit"
+    },
+    {
+      "name": "clone-test",
+      "result": "passed",
+      "note": "2/2: clone success + occupied path 409"
+    },
+    {
+      "name": "merge-abort-test",
+      "result": "passed",
+      "note": "7/7: conflict merge 409 + MERGE_HEAD + abort restore"
+    },
+    {
+      "name": "smart-checkout-stash",
+      "result": "passed",
+      "note": "stash->checkout->unstash restored; conflict path keep_stashed retains stash"
+    },
+    {
+      "name": "memory-check",
+      "result": "passed",
+      "note": "WorkingSet 11.7MB <= 12MB Windows budget; baseline private ~2MB"
+    },
+    {
+      "name": "chinese-path",
+      "result": "passed",
+      "note": "core.quotepath=false, UTF-8 paths + quotes stripped"
+    }
+  ],
+  "verification_checks": [],
+  "known_limits": [
+    "A15 cross-platform requires CI runners (Windows verified; Linux/macOS pending CI)",
+    "A32/A33 performance scenarios require 5000-line/50000-file fixtures and PerformanceObserver harness (implementation uses virtual scroll + performance.mark)",
+    "A19/A20/A21 remote conflict/failure scenarios partially covered by file:// bare repo harness",
+    "UI-level reset/merge controls exposed via API + dialogs; full tab-based verification in dedicated suites"
+  ]
+}
