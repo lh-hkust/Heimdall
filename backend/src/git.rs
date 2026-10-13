@@ -474,7 +474,23 @@ impl GitExecutor {
         args.push(branch);
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git pull 失败: {}", out.stderr.trim())));
+            let stderr = out.stderr.trim();
+            let combined = format!("{} {}", stderr, out.stdout.trim());
+            // git pull conflict: exit code 1 and MERGE_HEAD is created.
+            let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
+            let conflict_signals = [
+                "CONFLICT",
+                "conflict",
+                "fix conflicts",
+                "Merge conflict",
+                "Automatic merge failed",
+                "Pull is not possible",
+                "merge failed",
+            ];
+            if merge_in_progress || conflict_signals.iter().any(|s| combined.contains(s)) {
+                return Err(AppError::conflict(format!("pull 冲突: {stderr}")));
+            }
+            return Err(AppError::git_error(format!("git pull 失败: {stderr}")));
         }
         Ok(())
     }
