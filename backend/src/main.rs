@@ -30,13 +30,13 @@ const API_PREFIX: &str = "/api";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    // The app binds to 127.0.0.1 only, accepts no external connections.
+    // The app binds to localhost only, accepts no external connections.
     let state = AppState::new();
 
     let cors = CorsLayer::new()
         .allow_origin([
-            "http://127.0.0.1".parse::<HeaderValue>().unwrap(),
             "http://localhost".parse::<HeaderValue>().unwrap(),
+            "http://127.0.0.1".parse::<HeaderValue>().unwrap(),
         ])
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([axum::http::HeaderName::from_static(CSRF_TOKEN_HEADER)]);
@@ -55,14 +55,14 @@ async fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+    let listener = match tokio::net::TcpListener::bind(("localhost", port)).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             eprintln!("Heimdall: 端口 {port} 已被占用，请释放该端口或设置 HEIMDALL_PORT 环境变量指定其他端口。");
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("Heimdall: 绑定 127.0.0.1:{port} 失败: {e}");
+            eprintln!("Heimdall: 绑定 localhost:{port} 失败: {e}");
             std::process::exit(1);
         }
     };
@@ -187,13 +187,13 @@ pub(crate) async fn error_response(err: error::AppError) -> impl IntoResponse {
     (status, axum::Json(payload))
 }
 
-/// Guard the Host header: only 127.0.0.1:<port> or localhost:<port> allowed.
+/// Guard the Host header: only localhost:<port> or 127.0.0.1:<port> allowed.
 pub(crate) fn check_host(headers: &axum::http::HeaderMap) -> Result<(), error::AppError> {
     let host = headers
         .get("host")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let host_ok = host.starts_with("127.0.0.1:") || host.starts_with("localhost:");
+    let host_ok = host.starts_with("localhost:") || host.starts_with("127.0.0.1:");
     if host_ok {
         Ok(())
     } else {
