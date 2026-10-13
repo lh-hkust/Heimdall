@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -54,6 +54,17 @@ impl GitExecutor {
         stdin_data: Option<&[u8]>,
         budget: Duration,
     ) -> AppResult<GitOutput> {
+        // Acquire a concurrency permit so we never spawn more than the
+        // configured number of git processes at once.
+        let _permit = self
+            .state
+            .locks
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| AppError::internal("信号量已关闭"))?;
+
         let mut cmd = Command::new("git");
         cmd.args(args)
             .current_dir(repo_root)
@@ -65,7 +76,8 @@ impl GitExecutor {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
         // spawn() is sync (returns Result), so time-bounding the whole
         // invocation below is what matters; wrap the spawn error here.
@@ -80,28 +92,42 @@ impl GitExecutor {
             }
         }
 
-        let wait = async {
-            let child = child;
-            child.wait_with_output().await
-        };
-        let output = match timeout(budget, wait).await {
-            Ok(Ok(out)) => out,
+        // Take stdout/stderr handles so we can drain them after waiting. We use
+        // `child.wait()` (borrows mutably) instead of `wait_with_output()`
+        // (consumes) so the timeout branch can still kill the child.
+        let mut stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
+
+        let wait = child.wait();
+        let status = match timeout(budget, wait).await {
+            Ok(Ok(s)) => s,
             Ok(Err(e)) => {
                 return Err(AppError::git_error(format!("git 输出读取失败: {e}")));
             }
             Err(_) => {
-                // Timeout: the async block owns `child`; killing from here requires
-                // a different structure. Instead report a timeout; the child will
-                // be reaped when the block is dropped.
+                // Timeout: explicitly kill the child and reap it so we do not
+                // leak a runaway git process.
+                let _ = child.start_kill();
+                let _ = child.wait().await;
                 return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
             }
         };
 
+        // Drain stdout/stderr into buffers.
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = out.read_to_end(&mut stdout_buf).await;
+        }
+        if let Some(err) = stderr.as_mut() {
+            let _ = err.read_to_end(&mut stderr_buf).await;
+        }
+
         Ok(GitOutput {
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-            status: output.status.code(),
-            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
+            stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
+            status: status.code(),
+            success: status.success(),
         })
     }
 
@@ -242,9 +268,13 @@ impl GitExecutor {
         for f in files {
             let path = repo_root.join(f);
             if path.is_dir() {
-                std::fs::remove_dir_all(&path).map_err(|e| AppError::git_error(format!("删除目录失败: {e}")))?;
+                tokio::fs::remove_dir_all(&path)
+                    .await
+                    .map_err(|e| AppError::git_error(format!("删除目录失败: {e}")))?;
             } else if path.exists() {
-                std::fs::remove_file(&path).map_err(|e| AppError::git_error(format!("删除文件失败: {e}")))?;
+                tokio::fs::remove_file(&path)
+                    .await
+                    .map_err(|e| AppError::git_error(format!("删除文件失败: {e}")))?;
             }
         }
         Ok(())
@@ -434,20 +464,25 @@ impl GitExecutor {
     }
 
     pub async fn create_branch(&self, repo_root: &Path, name: &str, start: Option<&str>, checkout: bool) -> AppResult<()> {
-        let mut args = vec!["checkout", "-b", name];
-        if let Some(s) = start {
-            args.push(s);
-        }
-        let out = self.run_utf8(repo_root, &args, false).await?;
-        if !out.success {
-            return Err(AppError::git_error(format!("git checkout -b 失败: {}", out.stderr.trim())));
-        }
-        if !checkout {
-            // We used checkout -b; if not wanted, switch back is not trivial.
-            // Keep it simple: create without switching via git branch.
-            let out2 = self.run_utf8(repo_root, &["branch", name], false).await?;
-            if !out2.success {
-                return Err(AppError::git_error(format!("git branch 失败: {}", out2.stderr.trim())));
+        if checkout {
+            // `git checkout -b <name> [start]` creates and switches in one step.
+            let mut args = vec!["checkout", "-b", name];
+            if let Some(s) = start {
+                args.push(s);
+            }
+            let out = self.run_utf8(repo_root, &args, false).await?;
+            if !out.success {
+                return Err(AppError::git_error(format!("git checkout -b 失败: {}", out.stderr.trim())));
+            }
+        } else {
+            // `git branch <name> [start]` creates without switching.
+            let mut args = vec!["branch", name];
+            if let Some(s) = start {
+                args.push(s);
+            }
+            let out = self.run_utf8(repo_root, &args, false).await?;
+            if !out.success {
+                return Err(AppError::git_error(format!("git branch 失败: {}", out.stderr.trim())));
             }
         }
         Ok(())
@@ -511,8 +546,21 @@ impl GitExecutor {
         }
         args.push(remote);
         args.push(branch);
-        // Set upstream on first push.
-        args.push("--set-upstream");
+        // Only set upstream on first push: if the branch already has an
+        // upstream configured, `--set-upstream` is redundant and can fail in
+        // some server configurations. Probe `@{u}` first.
+        let has_upstream = self
+            .run_utf8(
+                repo_root,
+                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+                false,
+            )
+            .await
+            .map(|o| o.success && !o.stdout.trim().is_empty())
+            .unwrap_or(false);
+        if !has_upstream {
+            args.push("--set-upstream");
+        }
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
             let stderr = out.stderr.trim();
@@ -585,6 +633,14 @@ impl GitExecutor {
     }
 
     pub async fn clone(&self, url: &str, path: &Path) -> AppResult<()> {
+        // Defense-in-depth: the API layer also validates, but enforce here too
+        // so any internal caller is protected. Reject dangerous transports
+        // (e.g. `ext::` which executes arbitrary commands) before spawning git.
+        if !is_allowed_clone_url(url) {
+            return Err(AppError::bad_request(
+                "仅允许 http://、https://、git@、file://、ssh:// 协议的克隆地址",
+            ));
+        }
         let out = self
             .run_utf8(Path::new("."), &["clone", url, path.to_str().unwrap_or("")], true)
             .await?;
@@ -675,11 +731,58 @@ fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
 }
 
 fn is_binary(repo_root: &Path, path: &str) -> bool {
+    // P1-4: only read the first 8KB to detect a NUL byte, instead of slurping
+    // the entire (potentially huge) file into memory.
     let full = repo_root.join(path);
-    match std::fs::read(&full) {
-        Ok(data) => data.contains(&0),
+    use std::io::Read;
+    match std::fs::File::open(&full) {
+        Ok(mut file) => {
+            let mut buf = [0u8; 8192];
+            match file.read(&mut buf) {
+                Ok(0) => false,
+                Ok(n) => buf[..n].contains(&0),
+                Err(_) => false,
+            }
+        }
         Err(_) => false,
     }
+}
+
+/// Whitelist clone URL protocols: http(s)://, git@, file://, ssh://.
+/// Rejects dangerous transports like `ext::` that execute arbitrary commands.
+fn is_allowed_clone_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("//") || trimmed.starts_with('\\') {
+        return false;
+    }
+    // Reject ext:: protocol (command execution risk).
+    if trimmed.to_ascii_lowercase().starts_with("ext::") {
+        return false;
+    }
+    if trimmed.starts_with("git@") || trimmed.starts_with("ssh://") {
+        return true;
+    }
+    if let Some((scheme, rest)) = trimmed.split_once(':') {
+        let scheme = scheme.to_ascii_lowercase();
+        match scheme.as_str() {
+            "http" | "https" | "file" | "ssh" => return true,
+            _ => {
+                // Windows drive letter (e.g. "D:" or "C:") — allow as local path
+                if scheme.len() == 1
+                    && scheme.chars().next().unwrap().is_ascii_alphabetic()
+                    && rest.starts_with('/')
+                {
+                    return true;
+                }
+                return false;
+            }
+        }
+    }
+    // No colon — Unix absolute path or relative path; allow as local path
+    trimmed.starts_with('/')
 }
 
 fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {

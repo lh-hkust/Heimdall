@@ -34,7 +34,10 @@ async fn main() {
     let state = AppState::new();
 
     let cors = CorsLayer::new()
-        .allow_origin("http://127.0.0.1".parse::<HeaderValue>().unwrap())
+        .allow_origin([
+            "http://127.0.0.1".parse::<HeaderValue>().unwrap(),
+            "http://localhost".parse::<HeaderValue>().unwrap(),
+        ])
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([axum::http::HeaderName::from_static(CSRF_TOKEN_HEADER)]);
 
@@ -52,7 +55,17 @@ async fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            eprintln!("Heimdall: 端口 {port} 已被占用，请释放该端口或设置 HEIMDALL_PORT 环境变量指定其他端口。");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("Heimdall: 绑定 127.0.0.1:{port} 失败: {e}");
+            std::process::exit(1);
+        }
+    };
     let addr = listener.local_addr().unwrap();
     println!("Heimdall listening on http://{addr}");
 
@@ -172,19 +185,6 @@ pub(crate) async fn error_response(err: error::AppError) -> impl IntoResponse {
         }
     });
     (status, axum::Json(payload))
-}
-
-/// Guard the CSRF custom header on all state-changing requests.
-pub(crate) fn check_csrf(headers: &axum::http::HeaderMap, expected: &str) -> Result<(), error::AppError> {
-    let provided = headers
-        .get(CSRF_TOKEN_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if provided == expected || provided == "1" {
-        Ok(())
-    } else {
-        Err(error::AppError::forbidden("CSRF 校验失败"))
-    }
 }
 
 /// Guard the Host header: only 127.0.0.1:<port> or localhost:<port> allowed.

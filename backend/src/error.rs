@@ -22,10 +22,10 @@ impl AppError {
         Self::new("INVALID_PATH", msg, StatusCode::BAD_REQUEST)
     }
     pub fn bad_request(msg: impl Into<String>) -> Self {
-        Self::new("INVALID_PATH", msg, StatusCode::BAD_REQUEST)
+        Self::new("BAD_REQUEST", msg, StatusCode::BAD_REQUEST)
     }
     pub fn not_found(msg: impl Into<String>) -> Self {
-        Self::new("NOT_A_GIT_REPO", msg, StatusCode::NOT_FOUND)
+        Self::new("NOT_FOUND", msg, StatusCode::NOT_FOUND)
     }
     pub fn not_a_git_repo(msg: impl Into<String>) -> Self {
         Self::new("NOT_A_GIT_REPO", msg, StatusCode::UNPROCESSABLE_ENTITY)
@@ -73,10 +73,10 @@ impl AppError {
         Self::new("INTERNAL_ERROR", msg, StatusCode::INTERNAL_SERVER_ERROR)
     }
     pub fn forbidden(msg: impl Into<String>) -> Self {
-        Self::new("INTERNAL_ERROR", msg, StatusCode::FORBIDDEN)
+        Self::new("FORBIDDEN", msg, StatusCode::FORBIDDEN)
     }
     pub fn payload_too_large(msg: impl Into<String>) -> Self {
-        Self::new("INTERNAL_ERROR", msg, StatusCode::PAYLOAD_TOO_LARGE)
+        Self::new("PAYLOAD_TOO_LARGE", msg, StatusCode::PAYLOAD_TOO_LARGE)
     }
 
     pub fn code(&self) -> &'static str {

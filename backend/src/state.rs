@@ -35,31 +35,32 @@ impl AppState {
         })
     }
 
-    pub fn read_projects(&self) -> Vec<ProjectInfo> {
-        std::fs::read_to_string(&self.projects_path)
+    pub async fn read_projects(&self) -> Vec<ProjectInfo> {
+        tokio::fs::read_to_string(&self.projects_path)
+            .await
             .ok()
             .and_then(|s| serde_json::from_str::<ProjectsFile>(&s).ok())
             .map(|f| f.projects)
             .unwrap_or_default()
     }
 
-    pub fn save_projects(&self, projects: Vec<ProjectInfo>) {
+    pub async fn save_projects(&self, projects: Vec<ProjectInfo>) {
         let file = ProjectsFile { projects };
         let data = serde_json::to_string_pretty(&file).unwrap_or_default();
         // Atomic write: temp file + rename.
         let tmp = self.projects_path.with_extension("json.tmp");
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.projects_path);
+        if tokio::fs::write(&tmp, data).await.is_ok() {
+            let _ = tokio::fs::rename(&tmp, &self.projects_path).await;
         }
     }
 
     /// Upsert a project into the recent list (most-recent first, capped).
-    pub fn upsert_recent_project(&self, project: ProjectInfo) {
-        let mut list = self.read_projects();
+    pub async fn upsert_recent_project(&self, project: ProjectInfo) {
+        let mut list = self.read_projects().await;
         list.retain(|p| p.id != project.id);
         list.insert(0, project);
         list.truncate(MAX_RECENT_PROJECTS);
-        self.save_projects(list);
+        self.save_projects(list).await;
     }
 }
 

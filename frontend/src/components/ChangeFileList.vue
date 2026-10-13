@@ -6,13 +6,20 @@
         <el-button v-if="staged.length" size="small" text @click="$emit('unstage-all')">全部取消暂存</el-button>
       </div>
       <el-checkbox-group v-model="selectedStaged" @change="emit('selection', { staged: selectedStaged, unstaged: selectedUnstaged })">
-        <div v-for="f in staged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'staged')">
+        <div v-for="f in pagedStaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'staged')">
           <el-checkbox :value="f.path" @click.stop>
             <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
           </el-checkbox>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!staged.length" description="暂存区为空" :image-size="40" />
+      <PaginationBar
+        v-if="staged.length > pageSize"
+        :page="stagedPage"
+        :page-size="pageSize"
+        :total="staged.length"
+        @update:page="stagedPage = $event"
+      />
     </div>
 
     <div class="group">
@@ -21,25 +28,39 @@
         <el-button v-if="unstaged.length" size="small" text @click="$emit('stage-all')">全部暂存</el-button>
       </div>
       <el-checkbox-group v-model="selectedUnstaged" @change="emit('selection', { staged: selectedStaged, unstaged: selectedUnstaged })">
-        <div v-for="f in unstaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'unstaged')">
+        <div v-for="f in pagedUnstaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'unstaged')">
           <el-checkbox :value="f.path" @click.stop>
             <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
           </el-checkbox>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!unstaged.length" description="无已修改文件" :image-size="40" />
+      <PaginationBar
+        v-if="unstaged.length > pageSize"
+        :page="unstagedPage"
+        :page-size="pageSize"
+        :total="unstaged.length"
+        @update:page="unstagedPage = $event"
+      />
     </div>
 
     <div class="group">
       <div class="group-title"><span>未跟踪 ({{ untracked.length }})</span></div>
       <el-checkbox-group v-model="selectedUntracked" @change="emit('selection', { staged: selectedStaged, unstaged: selectedUnstaged, untracked: selectedUntracked })">
-        <div v-for="f in untracked" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'untracked')">
+        <div v-for="f in pagedUntracked" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'untracked')">
           <el-checkbox :value="f.path" @click.stop>
             <span class="untracked">{{ statusIcon(f) }} {{ f.path }}</span>
           </el-checkbox>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!untracked.length" description="无未跟踪文件" :image-size="40" />
+      <PaginationBar
+        v-if="untracked.length > pageSize"
+        :page="untrackedPage"
+        :page-size="pageSize"
+        :total="untracked.length"
+        @update:page="untrackedPage = $event"
+      />
     </div>
 
     <div v-if="conflicted.length" class="group">
@@ -52,7 +73,8 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import PaginationBar from './PaginationBar.vue'
 
 const props = defineProps({
   staged: { type: Array, default: () => [] },
@@ -62,12 +84,38 @@ const props = defineProps({
 })
 const emit = defineEmits(['open-file', 'selection', 'stage-all', 'unstage-all'])
 
+const pageSize = 100
+
 const selectedStaged = ref([])
 const selectedUnstaged = ref([])
 const selectedUntracked = ref([])
 
-watch(() => props.unstaged, () => { selectedUnstaged.value = selectedUnstaged.value.filter((p) => props.unstaged.some((f) => f.path === p)) })
-watch(() => props.staged, () => { selectedStaged.value = selectedStaged.value.filter((p) => props.staged.some((f) => f.path === p)) })
+const stagedPage = ref(1)
+const unstagedPage = ref(1)
+const untrackedPage = ref(1)
+
+// 当列表变化时，重置页码到 1（避免越界），并清理已失效的选择项
+watch(() => props.staged, () => {
+  selectedStaged.value = selectedStaged.value.filter((p) => props.staged.some((f) => f.path === p))
+  if ((stagedPage.value - 1) * pageSize > props.staged.length) stagedPage.value = 1
+})
+watch(() => props.unstaged, () => {
+  selectedUnstaged.value = selectedUnstaged.value.filter((p) => props.unstaged.some((f) => f.path === p))
+  if ((unstagedPage.value - 1) * pageSize > props.unstaged.length) unstagedPage.value = 1
+})
+watch(() => props.untracked, () => {
+  selectedUntracked.value = selectedUntracked.value.filter((p) => props.untracked.some((f) => f.path === p))
+  if ((untrackedPage.value - 1) * pageSize > props.untracked.length) untrackedPage.value = 1
+})
+
+function paginate(list, page) {
+  const start = (page - 1) * pageSize
+  return list.slice(start, start + pageSize)
+}
+
+const pagedStaged = computed(() => paginate(props.staged, stagedPage.value))
+const pagedUnstaged = computed(() => paginate(props.unstaged, unstagedPage.value))
+const pagedUntracked = computed(() => paginate(props.untracked, untrackedPage.value))
 
 function statusIcon(f) {
   const map = { M: '✎', A: '＋', D: '✕', R: '⇄', U: '？' }

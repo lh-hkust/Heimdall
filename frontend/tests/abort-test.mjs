@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const PORT = Number(process.env.HEIMDALL_PORT || 2652);
-const BASE = `http://127.0.0.1:${PORT}`;
+const BASE = `http://localhost:${PORT}`;
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dbg-abort-'));
 const repoPath = path.join(tmpRoot, 'repo');
@@ -35,6 +35,8 @@ const browser = await chromium.launch({
 });
 const page = await browser.newPage();
 await page.goto(BASE);
+const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute('content') || 'test-token';
+await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForTimeout(1500);
 await page.click('text=打开项目');
 await page.waitForSelector('.el-dialog');
@@ -53,7 +55,7 @@ async function api(method, ep, body) {
   return page.evaluate(async ({ m, e, b }) => {
     const res = await fetch('/api/' + e, {
       method: m,
-      headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+      headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
       body: b ? JSON.stringify(b) : undefined,
     });
     return { status: res.status, body: await res.json() };

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const BACKEND_PORT = Number(process.env.HEIMDALL_PORT || 2652);
-const BASE = `http://127.0.0.1:${BACKEND_PORT}`;
+const BASE = `http://localhost:${BACKEND_PORT}`;
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-e2e2-'));
 const repoPath = path.join(tmpRoot, 'repo');
@@ -43,6 +43,8 @@ const page = await browser.newPage();
 page.setDefaultTimeout(15000);
 
 await page.goto(BASE);
+const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute('content') || 'test-token';
+await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForSelector('text=打开项目', { timeout: 10000 });
 await page.click('text=打开项目');
 await page.waitForSelector('.el-dialog');
@@ -63,7 +65,7 @@ const repoId = locationHashId(page);
 const created = await page.evaluate(async (id) => {
   const res = await fetch(`/api/repos/${id}/branches`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ name: 'feature', checkout: true }),
   });
   return { status: res.status, body: await res.json() };
@@ -95,7 +97,7 @@ await page.waitForTimeout(1500);
 const resetResult = await page.evaluate(async (id) => {
   const res = await fetch(`/api/repos/${id}/reset`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ mode: 'soft', ref: 'HEAD~1' }),
   });
   return { status: res.status, body: await res.json() };
@@ -105,7 +107,7 @@ check('reset --soft 返回 200', resetResult.status === 200);
 await page.evaluate(async (id) => {
   const res = await fetch(`/api/repos/${id}/commit`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ message: 'feature work after reset', description: '' }),
   });
   return res.status;
@@ -118,7 +120,7 @@ console.log('\n[Scenario A19] Merge --no-ff');
 await page.evaluate(async (id) => {
   await fetch(`/api/repos/${id}/branches/checkout`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ branch: 'main', strategy: 'none' }),
   });
 }, repoId);
@@ -126,7 +128,7 @@ await page.waitForTimeout(1000);
 const mergeResult = await page.evaluate(async (id) => {
   const res = await fetch(`/api/repos/${id}/merge`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ branch: 'feature', mode: 'no_ff' }),
   });
   return { status: res.status, body: await res.json() };
@@ -162,7 +164,7 @@ console.log('\n[Scenario A25] detached HEAD');
 await page.evaluate(async (id) => {
   await fetch(`/api/repos/${id}/branches/checkout`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ branch: 'main', strategy: 'none' }),
   });
 }, repoId);
@@ -189,14 +191,14 @@ console.log('\n[Scenario A30] 提交消息为空');
 await page.evaluate(async (id) => {
   await fetch(`/api/repos/${id}/stage`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ files: ['binary.bin'] }),
   });
 }, repoId);
 const emptyCommit = await page.evaluate(async (id) => {
   const res = await fetch(`/api/repos/${id}/commit`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
     body: JSON.stringify({ message: '', description: '' }),
   });
   return { status: res.status, body: await res.json() };

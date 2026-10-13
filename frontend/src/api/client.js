@@ -22,12 +22,18 @@ client.interceptors.request.use((config) => {
 client.interceptors.response.use(
   (response) => response.data,
   (error) => {
-    if (error.config && error.config.method === 'get' && !error.config._retried) {
-      // GET requests retry once after 500ms.
+    const status = error.response?.status
+    // 仅对 5xx 服务器错误或网络错误（无 response）重试一次；4xx 不重试。
+    const isRetryable = !error.response || (status >= 500 && status < 600)
+    if (
+      error.config &&
+      error.config.method === 'get' &&
+      !error.config._retried &&
+      isRetryable
+    ) {
       error.config._retried = true
       return new Promise((resolve) => setTimeout(resolve, 500)).then(() => client.request(error.config))
     }
-    const status = error.response?.status
     const payload = error.response?.data?.error
     if (!error.response) {
       ElMessage.error('无法连接到服务器')

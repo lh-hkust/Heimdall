@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const BACKEND_PORT = Number(process.env.HEIMDALL_PORT || 2652);
-const BASE = `http://127.0.0.1:${BACKEND_PORT}`;
+const BASE = `http://localhost:${BACKEND_PORT}`;
 
 // --- fixture repo setup ---
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-e2e-'));

@@ -114,7 +114,7 @@ impl InterProcessLock {
                     let stale = self.is_stale();
                     if stale {
                         // Remove stale lock and retry (bounded).
-                        let _ = std::fs::remove_file(&self.path);
+                        let _ = tokio::fs::remove_file(&self.path).await;
                         attempt += 1;
                         if attempt >= LOCK_RETRY_LIMIT {
                             return Err(AppError::index_locked("锁文件清理竞态，请重试"));
@@ -130,6 +130,7 @@ impl InterProcessLock {
     }
 
     fn is_stale(&self) -> bool {
+        // mtime probe is lightweight; keep std::fs::metadata here.
         match std::fs::metadata(&self.path) {
             Ok(m) => match m.modified() {
                 Ok(modified) => SystemTime::now()
@@ -142,14 +143,15 @@ impl InterProcessLock {
         }
     }
 
-    pub fn release(&self) {
-        let _ = std::fs::remove_file(&self.path);
+    pub async fn release(&self) {
+        let _ = tokio::fs::remove_file(&self.path).await;
     }
 }
 
 /// Probe `.git/index.lock`: if present and fresh (<120s), external git is active.
 pub fn probe_index_lock(repo_root: &Path) -> AppResult<()> {
     let lock_path = repo_root.join(".git").join("index.lock");
+    // mtime probe is lightweight; keep std::fs::metadata here.
     match std::fs::metadata(&lock_path) {
         Ok(m) => {
             let fresh = m

@@ -69,6 +69,8 @@
             <el-divider />
             <el-button size="small" @click="mergeVisible = true">合并分支...</el-button>
             <el-button size="small" type="danger" v-if="repo.status?.merge_in_progress" @click="handleMergeAbort">中止合并</el-button>
+            <el-divider />
+            <el-button size="small" type="danger" @click="resetVisible = true">Reset...</el-button>
           </el-tab-pane>
         </el-tabs>
       </el-aside>
@@ -79,6 +81,7 @@
     </el-container>
 
     <MergeDialog v-model="mergeVisible" :branches="repo.branches" @merge="handleMerge" />
+    <ResetDialog v-model="resetVisible" @reset="handleReset" />
   </div>
 </template>
 
@@ -96,6 +99,7 @@ import DiffViewer from '../components/DiffViewer.vue'
 import BranchSelector from '../components/BranchSelector.vue'
 import RemotePanel from '../components/RemotePanel.vue'
 import MergeDialog from '../components/MergeDialog.vue'
+import ResetDialog from '../components/ResetDialog.vue'
 import StashRestorePanel from '../components/StashRestorePanel.vue'
 
 const route = useRoute()
@@ -105,6 +109,7 @@ const remote = useRemoteStore()
 
 const leftTab = ref('changes')
 const mergeVisible = ref(false)
+const resetVisible = ref(false)
 const selectedFiles = ref([])
 const logPage = ref(1)
 const hasMoreLog = ref(true)
@@ -306,6 +311,21 @@ async function handleMergeAbort() {
     ElMessage.success('已中止合并')
   } catch (e) {
     ElMessage.error(e?.response?.data?.error?.message || '中止合并失败')
+  }
+}
+
+async function handleReset({ mode, ref }) {
+  try {
+    await ElMessageBox.confirm(
+      `确认执行 git reset --${mode} ${ref}？\n这是破坏性操作，会移动当前分支指针。`,
+      'Reset 确认',
+      { type: 'warning', confirmButtonText: '确认 Reset', cancelButtonText: '取消' }
+    )
+    await repo.reset(mode, ref)
+    ElMessage.success(`Reset --${mode} 成功`)
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e?.response?.data?.error?.message || 'Reset 失败')
   }
 }
 
