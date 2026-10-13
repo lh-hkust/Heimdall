@@ -37,7 +37,16 @@
             <div class="ops">
               <el-button size="small" :disabled="!selectedFiles.length" @click="stageSelected">暂存选中</el-button>
               <el-button size="small" :disabled="!selectedFiles.length" @click="unstageSelected">取消暂存</el-button>
-              <el-button size="small" type="danger" :disabled="!selectedFiles.length" @click="discardSelected">回滚选中</el-button>
+              <el-tooltip :disabled="!hasSelectedStaged" content="已暂存文件需先取消暂存" placement="top">
+                <span style="display: inline-block;">
+                  <el-button
+                    size="small"
+                    type="danger"
+                    :disabled="!selectedFiles.length || hasSelectedStaged"
+                    @click="discardSelected"
+                  >回滚选中</el-button>
+                </span>
+              </el-tooltip>
             </div>
           </el-tab-pane>
           <el-tab-pane label="提交" name="commits">
@@ -111,6 +120,9 @@ const leftTab = ref('changes')
 const mergeVisible = ref(false)
 const resetVisible = ref(false)
 const selectedFiles = ref([])
+const selectedStaged = ref([])
+const selectedUnstaged = ref([])
+const selectedUntracked = ref([])
 const logPage = ref(1)
 const hasMoreLog = ref(true)
 
@@ -162,8 +174,15 @@ async function openFile(path, mode) {
 }
 
 function onSelection(sel) {
-  selectedFiles.value = [...(sel.staged || []), ...(sel.unstaged || []), ...(sel.untracked || [])]
+  console.log('[RV] onSelection', JSON.stringify(sel))
+  selectedStaged.value = sel.staged || []
+  selectedUnstaged.value = sel.unstaged || []
+  selectedUntracked.value = sel.untracked || []
+  selectedFiles.value = [...selectedStaged.value, ...selectedUnstaged.value, ...selectedUntracked.value]
 }
+
+// A40: 只要选中了已暂存文件，回滚操作即被禁用（提示"请先取消暂存"）。
+const hasSelectedStaged = computed(() => selectedStaged.value.length > 0)
 
 async function stageSelected() {
   try {
@@ -204,13 +223,35 @@ async function unstageAll() {
 }
 
 async function discardSelected() {
+  // A40: 已暂存文件必须"请先取消暂存"，不参与回滚。
+  if (selectedStaged.value.length > 0) {
+    ElMessage.warning('已暂存文件需先取消暂存')
+    return
+  }
+  const targets = [...selectedUnstaged.value, ...selectedUntracked.value]
+  if (targets.length === 0) {
+    ElMessage.warning('没有可回滚的文件（未暂存/未跟踪）')
+    return
+  }
   try {
-    await ElMessageBox.confirm(
-      `确定要回滚以下文件？\n${selectedFiles.value.join('\n')}`,
-      '回滚变更',
-      { type: 'warning', confirmButtonText: '回滚', cancelButtonText: '取消' }
-    )
-    await repo.discard(selectedFiles.value)
+    const hasUntracked = selectedUntracked.value.length > 0
+    if (hasUntracked) {
+      // A41: 未跟踪文件回滚属于删除操作，需要强确认。
+      await ElMessageBox.confirm(
+        `将删除未跟踪文件 ${selectedUntracked.value.join(', ')}，此操作不可恢复！`,
+        '警告',
+        { type: 'warning', confirmButtonText: '删除文件', cancelButtonText: '取消' }
+      )
+    }
+    const confirm = hasUntracked // 已通过强确认对话框（删除文件）
+    if (selectedUnstaged.value.length > 0 && !hasUntracked) {
+      await ElMessageBox.confirm(
+        `确定要回滚以下文件？\n${selectedUnstaged.value.join('\n')}`,
+        '回滚变更',
+        { type: 'warning', confirmButtonText: '回滚', cancelButtonText: '取消' }
+      )
+    }
+    await repo.discard(targets, confirm)
     ElMessage.success('回滚成功')
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') {

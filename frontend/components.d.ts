@@ -49,6 +49,7 @@ declare module 'vue' {
     ElTabPane: typeof import('element-plus/es')['ElTabPane']
     ElTabs: typeof import('element-plus/es')['ElTabs']
     ElTag: typeof import('element-plus/es')['ElTag']
+    ElTooltip: typeof import('element-plus/es')['ElTooltip']
     FolderPickerModal: typeof import('./src/components/FolderPickerModal.vue')['default']
     MergeDialog: typeof import('./src/components/MergeDialog.vue')['default']
     PaginationBar: typeof import('./src/components/PaginationBar.vue')['default']

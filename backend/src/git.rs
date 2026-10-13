@@ -92,36 +92,49 @@ impl GitExecutor {
             }
         }
 
-        // Take stdout/stderr handles so we can drain them after waiting. We use
-        // `child.wait()` (borrows mutably) instead of `wait_with_output()`
-        // (consumes) so the timeout branch can still kill the child.
+        // Take stdout/stderr handles and drain them CONCURRENTLY with waiting
+        // for the child to exit. This is mandatory: if output exceeds the pipe
+        // buffer (64KB on Windows), git blocks writing to the full pipe and
+        // never exits — a classic pipe deadlock that previously surfaced as a
+        // spurious 120s GIT_TIMEOUT on large diffs/logs. `tokio::join!` polls
+        // wait + both reads together so all make progress; once the child exits
+        // the write ends close and the reads hit EOF. This mirrors tokio's own
+        // Child::wait_with_output() semantics but keeps `child` borrowable so
+        // the timeout branch can still kill and reap the process.
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
 
-        let wait = child.wait();
-        let status = match timeout(budget, wait).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                return Err(AppError::git_error(format!("git 输出读取失败: {e}")));
-            }
+        let drain_and_wait = async {
+            let read_stdout = async {
+                if let Some(out) = stdout.as_mut() {
+                    let _ = out.read_to_end(&mut stdout_buf).await;
+                }
+            };
+            let read_stderr = async {
+                if let Some(err) = stderr.as_mut() {
+                    let _ = err.read_to_end(&mut stderr_buf).await;
+                }
+            };
+            let wait = child.wait();
+            tokio::join!(read_stdout, read_stderr, wait)
+        };
+
+        let (_, _, status_res) = match timeout(budget, drain_and_wait).await {
+            Ok(res) => res,
             Err(_) => {
                 // Timeout: explicitly kill the child and reap it so we do not
-                // leak a runaway git process.
+                // leak a runaway git process. The drain futures are dropped
+                // (cancelled) together with the timed-out future, so no further
+                // output is read; kill_on_drop(true) is set on spawn as a
+                // backstop.
                 let _ = child.start_kill();
                 let _ = child.wait().await;
                 return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
             }
         };
-
-        // Drain stdout/stderr into buffers.
-        let mut stdout_buf = Vec::new();
-        let mut stderr_buf = Vec::new();
-        if let Some(out) = stdout.as_mut() {
-            let _ = out.read_to_end(&mut stdout_buf).await;
-        }
-        if let Some(err) = stderr.as_mut() {
-            let _ = err.read_to_end(&mut stderr_buf).await;
-        }
+        let status = status_res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?;
 
         Ok(GitOutput {
             stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
@@ -131,10 +144,14 @@ impl GitExecutor {
         })
     }
 
-    /// Run a git command with `-c core.quotepath=false` prefix (UTF-8 paths).
+    /// Run a git command with `-c` prefix (UTF-8 paths + LF-safe byte-exact
+    /// semantics). Pinning `core.autocrlf=false` keeps write commands such as
+    /// `git restore` byte-exact: on machines with system/global
+    /// `core.autocrlf=true`, a checkout/restore would otherwise rewrite LF
+    /// blobs to CRLF, leaving the working tree "modified" after a discard.
     pub async fn run_utf8(&self, repo_root: &Path, args: &[&str], complex: bool) -> AppResult<GitOutput> {
-        let prefixed: Vec<&str> = std::iter::once("-c")
-            .chain(std::iter::once("core.quotepath=false"))
+        let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
+            .into_iter()
             .chain(args.iter().copied())
             .collect();
         self.run(repo_root, &prefixed, complex).await

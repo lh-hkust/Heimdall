@@ -79,8 +79,8 @@ export const useRepoStore = defineStore('repo', {
       await this.loadAll(this.id)
       return result
     },
-    async discard(files) {
-      const result = await discardFiles(this.id, files)
+    async discard(files, confirm = false) {
+      const result = await discardFiles(this.id, files, confirm)
       await this.refreshStatus()
       return result
     },

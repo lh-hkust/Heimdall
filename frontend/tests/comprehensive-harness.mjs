@@ -488,9 +488,9 @@ console.log('\n[A39] 取消暂存');
 }
 
 // ============================================================
-// A40: 回滚已暂存文件 —— 仅恢复工作区、索引保留
+// A40: 回滚已暂存文件 —— 操作被禁用并提示"请先取消暂存"
 // ============================================================
-console.log('\n[A40] 回滚已暂存文件（仅恢复工作区）');
+console.log('\n[A40] 回滚已暂存文件（禁用语义）');
 {
   const repo = makeRepo('a40-revert-staged');
   fs.writeFileSync(path.join(repo, 's.txt'), 'base\n');
@@ -499,13 +499,15 @@ console.log('\n[A40] 回滚已暂存文件（仅恢复工作区）');
   fs.writeFileSync(path.join(repo, 's.txt'), 'staged change\n');
   const id = await openRepo(repo);
   await api('POST', `repos/${id}/stage`, { files: ['s.txt'] });
-  // Discard on a staged file: the /discard endpoint only restores the
-  // worktree (git restore --source=HEAD --worktree), keeping the index intact.
+  // The /discard endpoint must reject staged files with a 4xx error and a
+  // "请先取消暂存" hint (A40 禁用语义 —— 已暂存文件不允许回滚)。
   const rev = await api('POST', `repos/${id}/discard`, { files: ['s.txt'] });
-  check('A40 回滚已暂存文件返回 200（仅恢复工作区）', rev.status === 200);
+  check('A40 回滚已暂存文件返回 4xx（操作被禁用）', rev.status >= 400 && rev.status < 500);
+  const errMsg = rev.body?.error?.message || rev.body?.message || '';
+  check('A40 错误提示"请先取消暂存"', errMsg.includes('请先取消暂存') || errMsg.includes('取消暂存'));
   const stAfter = await api('GET', `repos/${id}/status`);
-  check('A40 已暂存文件仍在暂存列表（索引保留）', (stAfter.body.staged || []).some((e) => e.path === 's.txt'));
-  check('A40 工作区文件内容恢复（索引内容保留）', fs.readFileSync(path.join(repo, 's.txt'), 'utf8') === 'base\n');
+  check('A40 已暂存文件仍在暂存列表', (stAfter.body.staged || []).some((e) => e.path === 's.txt'));
+  check('A40 文件内容保持不变', fs.readFileSync(path.join(repo, 's.txt'), 'utf8') === 'staged change\n');
 }
 
 // ============================================================
@@ -519,11 +521,18 @@ console.log('\n[A41] 回滚未跟踪文件（强确认）');
   gitIn(repo, 'commit', '-m', 'base');
   fs.writeFileSync(path.join(repo, 'untracked.txt'), 'will be removed\n');
   const id = await openRepo(repo);
-  // The /discard endpoint deletes untracked files unconditionally (no API-level
-  // confirm gate — 强确认属于前端 UI 语义)，返回 200。
+  // 未带 confirm 的请求必须被拒绝（未跟踪文件删除需要强确认），文件应保留。
   const revNoConfirm = await api('POST', `repos/${id}/discard`, { files: ['untracked.txt'] });
-  check('A41 回滚未跟踪文件返回 200', revNoConfirm.status === 200);
-  check('A41 未跟踪文件已被删除', !fs.existsSync(path.join(repo, 'untracked.txt')));
+  check('A41 未确认时回滚未跟踪文件返回 4xx', revNoConfirm.status >= 400 && revNoConfirm.status < 500);
+  const noConfirmMsg = revNoConfirm.body?.error?.message || revNoConfirm.body?.message || '';
+  check('A41 错误提示需要确认', noConfirmMsg.includes('确认') || noConfirmMsg.includes('confirm'));
+  check('A41 未确认时文件未被删除', fs.existsSync(path.join(repo, 'untracked.txt')));
+  // 携带 confirm=true 后执行删除。
+  const revConfirm = await api('POST', `repos/${id}/discard`, { files: ['untracked.txt'], confirm: true });
+  check('A41 确认后回滚未跟踪文件返回 200', revConfirm.status === 200);
+  check('A41 确认后文件已被删除', !fs.existsSync(path.join(repo, 'untracked.txt')));
+  const stAfter = await api('GET', `repos/${id}/status`);
+  check('A41 变更列表中该文件消失', !(stAfter.body.untracked || []).some((e) => e.path === 'untracked.txt'));
 }
 
 // ============================================================

@@ -647,7 +647,7 @@ async fn discard(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    Json(req): Json<StageReq>,
+    Json(req): Json<DiscardReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     if req.files.is_empty() {
         return Err(AppError::bad_request("文件列表为空"));
@@ -674,6 +674,31 @@ async fn discard(
         .filter(|f| !untracked.contains(f))
         .cloned()
         .collect();
+
+    // A40: 已暂存文件不允许回滚 —— 必须"请先取消暂存"。
+    // 处于 conflicted 状态的文件也不允许直接回滚（属于未解决冲突）。
+    let mut staged_or_conflicted: Vec<String> = Vec::new();
+    for entry in status.staged.iter().chain(status.conflicted.iter()) {
+        if tracked.contains(&entry.path) && !staged_or_conflicted.contains(&entry.path) {
+            staged_or_conflicted.push(entry.path.clone());
+        }
+    }
+    if !staged_or_conflicted.is_empty() {
+        ip_lock.release().await;
+        return Err(AppError::bad_request(format!(
+            "以下文件已暂存，需先取消暂存：{}",
+            staged_or_conflicted.join(", ")
+        )));
+    }
+
+    // A41: 未跟踪文件的删除需要强确认（前端已展示"将删除文件"对话框）。
+    if !untracked.is_empty() && req.confirm != Some(true) {
+        ip_lock.release().await;
+        return Err(AppError::bad_request(format!(
+            "以下未跟踪文件将被删除，此操作不可恢复，请确认后重试（confirm=true）：{}",
+            untracked.join(", ")
+        )));
+    }
 
     let mut result = Ok(());
     if !tracked.is_empty() {

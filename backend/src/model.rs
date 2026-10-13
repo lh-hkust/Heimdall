@@ -104,6 +104,13 @@ pub struct StageReq {
     pub files: Vec<String>,
 }
 
+/// 回滚请求：未跟踪文件的删除需要显式 confirm（前端强确认后传 true）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DiscardReq {
+    pub files: Vec<String>,
+    pub confirm: Option<bool>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct CommitReq {
     pub message: String,

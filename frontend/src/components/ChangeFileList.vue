@@ -5,7 +5,7 @@
         <span>已暂存 ({{ staged.length }})</span>
         <el-button v-if="staged.length" size="small" text @click="$emit('unstage-all')">全部取消暂存</el-button>
       </div>
-      <el-checkbox-group v-model="selectedStaged" @change="emit('selection', { staged: selectedStaged, unstaged: selectedUnstaged })">
+      <el-checkbox-group v-model="selectedStaged" @change="emitSelection">
         <div v-for="f in pagedStaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'staged')">
           <el-checkbox :value="f.path" @click.stop>
             <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
@@ -27,7 +27,7 @@
         <span>已修改 ({{ unstaged.length }})</span>
         <el-button v-if="unstaged.length" size="small" text @click="$emit('stage-all')">全部暂存</el-button>
       </div>
-      <el-checkbox-group v-model="selectedUnstaged" @change="emit('selection', { staged: selectedStaged, unstaged: selectedUnstaged })">
+      <el-checkbox-group v-model="selectedUnstaged" @change="emitSelection">
         <div v-for="f in pagedUnstaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'unstaged')">
           <el-checkbox :value="f.path" @click.stop>
             <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
@@ -46,7 +46,7 @@
 
     <div class="group">
       <div class="group-title"><span>未跟踪 ({{ untracked.length }})</span></div>
-      <el-checkbox-group v-model="selectedUntracked" @change="emit('selection', { staged: selectedStaged, unstaged: selectedUnstaged, untracked: selectedUntracked })">
+      <el-checkbox-group v-model="selectedUntracked" @change="emitSelection">
         <div v-for="f in pagedUntracked" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'untracked')">
           <el-checkbox :value="f.path" @click.stop>
             <span class="untracked">{{ statusIcon(f) }} {{ f.path }}</span>
@@ -98,15 +98,23 @@ const untrackedPage = ref(1)
 watch(() => props.staged, () => {
   selectedStaged.value = selectedStaged.value.filter((p) => props.staged.some((f) => f.path === p))
   if ((stagedPage.value - 1) * pageSize > props.staged.length) stagedPage.value = 1
+  emitSelection()
 })
 watch(() => props.unstaged, () => {
   selectedUnstaged.value = selectedUnstaged.value.filter((p) => props.unstaged.some((f) => f.path === p))
   if ((unstagedPage.value - 1) * pageSize > props.unstaged.length) unstagedPage.value = 1
+  emitSelection()
 })
 watch(() => props.untracked, () => {
   selectedUntracked.value = selectedUntracked.value.filter((p) => props.untracked.some((f) => f.path === p))
   if ((untrackedPage.value - 1) * pageSize > props.untracked.length) untrackedPage.value = 1
+  emitSelection()
 })
+
+function emitSelection() {
+  console.log('[CL] emitSelection', JSON.stringify({ s: selectedStaged.value, u: selectedUnstaged.value, t: selectedUntracked.value }))
+  emit('selection', { staged: selectedStaged.value, unstaged: selectedUnstaged.value, untracked: selectedUntracked.value })
+}
 
 function paginate(list, page) {
   const start = (page - 1) * pageSize

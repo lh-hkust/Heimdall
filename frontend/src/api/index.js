@@ -26,7 +26,7 @@ export const unstageFiles = (id, files) => client.post(`/repos/${id}/unstage`, {
 export const commit = (id, message, description = '') => client.post(`/repos/${id}/commit`, { message, description })
 export const diffUnstaged = (id, path) => client.get(`/repos/${id}/diff`, { params: { path } })
 export const diffStaged = (id, path) => client.get(`/repos/${id}/diff/staged`, { params: { path } })
-export const discardFiles = (id, files) => client.post(`/repos/${id}/discard`, { files })
+export const discardFiles = (id, files, confirm = false) => client.post(`/repos/${id}/discard`, { files, confirm })
 export const repoLog = (id, page = 1, per_page = 50) => client.get(`/repos/${id}/log`, { params: { page, per_page } })
 export const repoHead = (id) => client.get(`/repos/${id}/head`)
 export const fileContent = (id, path, ref = 'HEAD') => client.get(`/repos/${id}/file`, { params: { path, ref } })
