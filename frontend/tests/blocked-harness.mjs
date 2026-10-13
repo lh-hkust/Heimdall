@@ -100,8 +100,10 @@ async function openRepo(p) {
   await page.goto(`${BASE}/#/`);
   await page.waitForSelector('text=打开项目');
   await page.click('text=打开项目');
-  await page.waitForSelector('.el-dialog');
+  await page.waitForSelector('.el-dialog', { state: 'visible' });
+  await page.waitForTimeout(800);
   await page.locator('input[placeholder="当前路径"]').fill(p);
+  await page.waitForTimeout(300);
   await page.click('.el-dialog .toolbar .el-button--primary');
   await page.waitForTimeout(2500);
   const id = page.url().split('#/repo/')[1]?.split('/')[0];
@@ -199,11 +201,12 @@ const backendPid = await page.evaluate(async () => {
 });
 function measureRss(pid) {
   if (pid < 0) return -1;
-  // Windows: tasklist //FI "PID eq <pid>" //FO LIST → parse "Memory Usage".
-  const r = spawnSync('tasklist', ['//FI', `PID eq ${pid}`, '//FO', 'LIST'], {
+  // Windows: tasklist /FI "PID eq <pid>" /FO LIST → parse "Mem Usage".
+  const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'LIST'], {
     encoding: 'utf8',
   });
-  const m = r.stdout.match(/Memory Usage:\s*([\d,]+)\s*K/i);
+  if (r.status !== 0) return -1;
+  const m = r.stdout.match(/Mem(?:ory)? Usage:\s*([\d,.]+)\s*K/i);
   if (!m) return -1;
   return parseInt(m[1].replace(/,/g, ''), 10); // KB
 }

@@ -322,6 +322,7 @@ async function handleReset({ mode, ref }) {
       { type: 'warning', confirmButtonText: '确认 Reset', cancelButtonText: '取消' }
     )
     await repo.reset(mode, ref)
+    resetVisible.value = false
     ElMessage.success(`Reset --${mode} 成功`)
   } catch (e) {
     if (e === 'cancel' || e === 'close') return

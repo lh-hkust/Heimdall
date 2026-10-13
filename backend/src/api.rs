@@ -46,7 +46,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/stash", get(list_stash).post(create_stash))
         .route("/repos/:id/stash/:stash_id", post(apply_stash).delete(drop_stash))
         .route("/repos/clone", post(clone_repo))
+        .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
+        .route("/system", get(system_info))
 }
 
 // ---- helpers ----
@@ -128,8 +130,12 @@ fn is_allowed_clone_url(url: &str) -> bool {
         match scheme.as_str() {
             "http" | "https" | "file" | "ssh" => return true,
             _ => {
-                // Windows drive letter (e.g. "D:" or "C:") — allow as local path
-                if scheme.len() == 1 && scheme.chars().next().unwrap().is_ascii_alphabetic() && rest.starts_with('/') {
+                // Windows drive letter (e.g. "D:\repos\foo" or "D:/repos/foo")
+                // — allow as local path
+                if scheme.len() == 1
+                    && scheme.chars().next().unwrap().is_ascii_alphabetic()
+                    && (rest.starts_with('/') || rest.starts_with('\\'))
+                {
                     return true;
                 }
                 return false;
@@ -1000,9 +1006,42 @@ async fn init_repo(
     Ok(Json(serde_json::json!({ "initialized": true })))
 }
 
-/// Standalone init endpoint removed (P1-15): use `/repos/:id/init` instead.
-/// The duplicate `/git/init` route was deleted to avoid two init endpoints
-/// with different response shapes.
+/// Standalone init endpoint: initialize a git repo at an arbitrary path,
+/// independent of an open project id. Guarded like other write endpoints
+/// (Host check + CSRF) but skips the index.lock probe since no repo is open.
+async fn init_standalone(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let root = crate::sanitize_path(&path)?;
+    let git = GitExecutor::new(state.clone());
+    let result = git.init(&root).await;
+    result?;
+    let id = fsutil::project_id(&root);
+    let name = root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| root.to_string_lossy().to_string());
+    let project = ProjectInfo {
+        id: id.clone(),
+        path: root.to_string_lossy().to_string(),
+        name,
+        branch: None,
+        clean: true,
+        is_git_repo: true,
+        last_opened: now_unix(),
+    };
+    state.upsert_recent_project(project).await;
+    Ok(Json(serde_json::json!({ "initialized": true, "id": id })))
+}
+
+/// Process info endpoint (used by test harnesses to measure RSS by PID).
+async fn system_info() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "pid": std::process::id() }))
+}
 
 async fn list_stash(
     State(state): State<Arc<AppState>>,

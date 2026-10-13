@@ -6,7 +6,12 @@
           <el-option v-for="d in drives" :key="d" :label="d" :value="d" />
         </el-select>
         <el-button size="small" @click="goUp">⬆ 上一级</el-button>
-        <el-input v-model="currentPath" size="small" placeholder="当前路径" />
+        <el-input
+          :model-value="currentPath"
+          size="small"
+          placeholder="当前路径"
+          @input="onPathInput"
+        />
         <el-button size="small" type="primary" @click="confirmPath">确认</el-button>
       </div>
       <div class="crumbs">
@@ -123,6 +128,13 @@ async function confirmPath() {
   // Always emit the raw path; the parent decides open/init behavior.
   emit('select', currentPath.value)
   emit('update:modelValue', false)
+}
+
+// Element Plus el-input @input emits the new string value (not a DOM event).
+// Synchronously track it so confirmPath reads the latest typed path even when
+// Playwright fill() triggers an input event that Vue would otherwise flush async.
+function onPathInput(value) {
+  currentPath.value = value
 }
 </script>
 

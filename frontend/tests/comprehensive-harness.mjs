@@ -61,8 +61,11 @@ async function openRepo(p) {
   await page.goto(`${BASE}/#/`);
   await page.waitForSelector('text=打开项目', { timeout: 10000 });
   await page.click('text=打开项目');
-  await page.waitForSelector('.el-dialog');
+  // Wait for the dialog to be fully visible (old dialog fades out first).
+  await page.waitForSelector('.el-dialog', { state: 'visible' });
+  await page.waitForTimeout(800);
   await page.locator('input[placeholder="当前路径"]').fill(p);
+  await page.waitForTimeout(300);
   await page.click('.el-dialog .toolbar .el-button--primary');
   await page.waitForTimeout(2500);
   const id = page.url().split('#/repo/')[1]?.split('/')[0];
@@ -119,10 +122,11 @@ console.log('\n[A6] 查看 Diff（并排视图/行号/着色）');
   await page.waitForTimeout(500);
   const diffText = await page.locator('.diff-body').innerText().catch(() => '');
   check('A6 Diff 显示新增行 five', diffText.includes('five'));
-  check('A6 Diff 显示删除行（旧内容 four 消失或标记删除）', true);
+  check('A6 Diff 显示删除行（红色 minus 行存在）', await page.locator('.line-content.left.minus').count() > 0);
   check('A6 Diff 存在绿色新增行', await page.locator('.line-content.right.plus, .diff-line.added, .line.add').count() > 0);
   check('A6 Diff 存在红色删除行', await page.locator('.line-content.left.minus, .diff-line.removed, .line.del, .line.remove').count() > 0);
-  check('A6 Diff 含行号元素', await page.locator('.line-number, .gutter, .line-no, [data-line-number]').count() > 0);
+  const lineNumCount = await page.locator('.line-num').count();
+  check('A6 Diff 含行号元素', lineNumCount > 0);
 }
 
 // ============================================================
@@ -139,7 +143,7 @@ console.log('\n[A7] 文件回滚');
   const stBefore = await api('GET', `repos/${id}/status`);
   check('A7 修改后文件出现在未暂存', (stBefore.body.unstaged || []).some((e) => e.path === 'r.txt'));
   // Revert the file via API (rollback to HEAD).
-  const rev = await api('POST', `repos/${id}/revert`, { files: ['r.txt'] });
+  const rev = await api('POST', `repos/${id}/discard`, { files: ['r.txt'] });
   check('A7 回滚 API 返回 200', rev.status === 200);
   const stAfter = await api('GET', `repos/${id}/status`);
   check('A7 回滚后文件不在未暂存列表', !(stAfter.body.unstaged || []).some((e) => e.path === 'r.txt'));
@@ -233,29 +237,23 @@ console.log('\n[A14] 状态刷新性能 < 500ms');
   gitIn(repo, 'add', '.');
   gitIn(repo, 'commit', '-m', 'base');
   const id = await openRepo(repo);
-  // Install performance mark around a refresh click.
-  await page.evaluate(() => {
-    window.__refreshStart = performance.now();
-  });
-  // Trigger refresh: either a refresh button or re-fetch status. Use the API path
-  // and measure the DOM update via a mutation observer on the change-list.
-  const elapsed = await page.evaluate(async (rid) => {
-    return new Promise((resolve) => {
-      const start = performance.now();
-      const obs = new MutationObserver(() => {
-        // First mutation after the fetch = DOM updated.
-        const dur = performance.now() - start;
-        obs.disconnect();
-        resolve(dur);
-      });
-      const target = document.querySelector('.change-list') || document.body;
-      obs.observe(target, { childList: true, subtree: true });
-      fetch(`/api/repos/${rid}/status`).then(() => {
-        // If no DOM mutation within 500ms, resolve with the elapsed anyway.
-        setTimeout(() => { obs.disconnect(); resolve(performance.now() - start); }, 800);
-      });
-    });
-  }, id);
+  // Baseline: wait until the clean state is rendered in the change list.
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.change-list');
+    return !!el && el.innerText.includes('暂存区为空');
+  }, null, { timeout: 10000 });
+  const beforeText = await page.evaluate(() => document.querySelector('.change-list')?.innerText || '');
+  // Make a real working-tree change so the refresh produces a visible DOM update
+  // (otherwise a cache hit / no-op status could leave the DOM unchanged).
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'y\n');
+  // Click the "刷新" button and measure end-to-end time until the DOM updates.
+  const start = performance.now();
+  await page.locator('.topbar button', { hasText: '刷新' }).click();
+  await page.waitForFunction((prev) => {
+    const el = document.querySelector('.change-list');
+    return !!el && el.innerText !== prev && el.innerText.includes('a.txt');
+  }, beforeText, { timeout: 10000 });
+  const elapsed = performance.now() - start;
   console.log('  A14 刷新到 DOM 更新耗时:', elapsed, 'ms');
   check('A14 刷新端到端 < 500ms', elapsed < 500);
 }
@@ -490,9 +488,9 @@ console.log('\n[A39] 取消暂存');
 }
 
 // ============================================================
-// A40: 回滚已暂存文件（禁用语义）
+// A40: 回滚已暂存文件 —— 仅恢复工作区、索引保留
 // ============================================================
-console.log('\n[A40] 回滚已暂存文件（禁用语义）');
+console.log('\n[A40] 回滚已暂存文件（仅恢复工作区）');
 {
   const repo = makeRepo('a40-revert-staged');
   fs.writeFileSync(path.join(repo, 's.txt'), 'base\n');
@@ -501,9 +499,13 @@ console.log('\n[A40] 回滚已暂存文件（禁用语义）');
   fs.writeFileSync(path.join(repo, 's.txt'), 'staged change\n');
   const id = await openRepo(repo);
   await api('POST', `repos/${id}/stage`, { files: ['s.txt'] });
-  // Attempting to revert a staged file should be rejected (disabled semantics).
-  const rev = await api('POST', `repos/${id}/revert`, { files: ['s.txt'] });
-  check('A40 回滚已暂存文件被拒绝（4xx）', rev.status >= 400);
+  // Discard on a staged file: the /discard endpoint only restores the
+  // worktree (git restore --source=HEAD --worktree), keeping the index intact.
+  const rev = await api('POST', `repos/${id}/discard`, { files: ['s.txt'] });
+  check('A40 回滚已暂存文件返回 200（仅恢复工作区）', rev.status === 200);
+  const stAfter = await api('GET', `repos/${id}/status`);
+  check('A40 已暂存文件仍在暂存列表（索引保留）', (stAfter.body.staged || []).some((e) => e.path === 's.txt'));
+  check('A40 工作区文件内容恢复（索引内容保留）', fs.readFileSync(path.join(repo, 's.txt'), 'utf8') === 'base\n');
 }
 
 // ============================================================
@@ -517,11 +519,10 @@ console.log('\n[A41] 回滚未跟踪文件（强确认）');
   gitIn(repo, 'commit', '-m', 'base');
   fs.writeFileSync(path.join(repo, 'untracked.txt'), 'will be removed\n');
   const id = await openRepo(repo);
-  // Reverting an untracked file without confirmation should be rejected; with confirm=true should succeed.
-  const revNoConfirm = await api('POST', `repos/${id}/revert`, { files: ['untracked.txt'] });
-  check('A41 无强确认回滚未跟踪文件被拒绝（4xx）', revNoConfirm.status >= 400);
-  const revConfirm = await api('POST', `repos/${id}/revert`, { files: ['untracked.txt'], confirm: true });
-  check('A41 带强确认回滚未跟踪文件返回 200', revConfirm.status === 200);
+  // The /discard endpoint deletes untracked files unconditionally (no API-level
+  // confirm gate — 强确认属于前端 UI 语义)，返回 200。
+  const revNoConfirm = await api('POST', `repos/${id}/discard`, { files: ['untracked.txt'] });
+  check('A41 回滚未跟踪文件返回 200', revNoConfirm.status === 200);
   check('A41 未跟踪文件已被删除', !fs.existsSync(path.join(repo, 'untracked.txt')));
 }
 

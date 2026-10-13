@@ -35,8 +35,10 @@ const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute(
 await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForTimeout(1500);
 await page.click('text=打开项目');
-await page.waitForSelector('.el-dialog');
+await page.waitForSelector('.el-dialog', { state: 'visible' });
+await page.waitForTimeout(800);
 await page.locator('input[placeholder="当前路径"]').fill(repoPath);
+await page.waitForTimeout(300);
 await page.click('.el-dialog .toolbar .el-button--primary');
 await page.waitForTimeout(3000);
 const repoId = page.url().split('#/repo/')[1].split('/')[0];

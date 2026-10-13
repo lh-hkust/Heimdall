@@ -94,13 +94,18 @@ fs.mkdirSync(nonGitDir, { recursive: true });
 await page.click('text=← 返回');
 await page.waitForSelector('text=打开项目');
 await page.click('text=打开项目');
-await page.waitForSelector('.el-dialog');
+// Wait for the dialog to be fully visible (old dialog fades out first).
+await page.waitForSelector('.el-dialog', { state: 'visible' });
+await page.waitForTimeout(800);
 const pathInput2 = page.locator('input[placeholder="当前路径"]');
 await pathInput2.fill(nonGitDir);
+await page.waitForTimeout(300);
 await page.click('.el-dialog .toolbar .el-button--primary');
-await page.waitForTimeout(1500);
-// Should show confirm box offering git init.
-const confirmBox = await page.locator('.el-message-box').isVisible().catch(() => false);
+// Wait for the confirm box to appear (ElMessageBox has open animation).
+const confirmBox = await page
+  .waitForSelector('.el-message-box', { timeout: 8000 })
+  .then(() => true)
+  .catch(() => false);
 check('提示非 Git 仓库并提供初始化', confirmBox);
 if (confirmBox) {
   const boxText = await page.locator('.el-message-box').innerText().catch(() => '');
@@ -123,8 +128,10 @@ git('push', 'origin', 'main');
 await page.goto(`${BASE}/#/`);
 await page.waitForSelector('text=打开项目');
 await page.click('text=打开项目');
-await page.waitForSelector('.el-dialog');
+await page.waitForSelector('.el-dialog', { state: 'visible' });
+await page.waitForTimeout(800);
 await page.locator('input[placeholder="当前路径"]').fill(repoPath);
+await page.waitForTimeout(300);
 await page.click('.el-dialog .toolbar .el-button--primary');
 await page.waitForTimeout(3000);
 

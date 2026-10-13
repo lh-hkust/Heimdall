@@ -44,15 +44,15 @@ watch(() => props.modelValue, (v) => {
   }
 })
 
-async function doReset() {
+function doReset() {
   if (!resetRef.value) {
     ElMessage.warning('请填写目标 ref')
     return
   }
   resetting.value = true
   try {
-    await emit('reset', { mode: mode.value, ref: resetRef.value })
-    emit('update:modelValue', false)
+    // emit 是同步的，不会返回 Promise；关闭对话框由父组件 handleReset 成功回调控制
+    emit('reset', { mode: mode.value, ref: resetRef.value })
   } finally {
     resetting.value = false
   }

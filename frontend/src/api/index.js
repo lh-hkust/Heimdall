@@ -39,7 +39,7 @@ export const pushRemote = (id, remote = 'origin', branch = '', force = false, fo
 export const mergeBranch = (id, branch, mode = 'no_ff') => client.post(`/repos/${id}/merge`, { branch, mode })
 export const mergeAbort = (id) => client.post(`/repos/${id}/merge/abort`)
 export const resetRepo = (id, mode, ref = 'HEAD~1') => client.post(`/repos/${id}/reset`, { mode, ref })
-export const initRepo = (path) => client.post('/repos/init/init', { path })
+export const initRepo = (path) => client.post('/git/init', { path })
 export const listStash = (id) => client.get(`/repos/${id}/stash`)
 export const createStash = (id, message = '', include_untracked = true) =>
   client.post(`/repos/${id}/stash`, { message, include_untracked })

@@ -154,7 +154,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!("git status 失败: {}", out.stderr.trim())));
         }
-        parse_status(&out.stdout, repo_root)
+        parse_status(&out.stdout, repo_root).await
     }
 
     /// `git status` with branch info (for merge/rebase in-progress detection).
@@ -283,15 +283,18 @@ impl GitExecutor {
     // ---- diff ----
 
     pub async fn diff_unstaged(&self, repo_root: &Path, path: &str) -> AppResult<DiffResponse> {
+        // complex=true (120s): large-file diffs (e.g. 5000-line files) can
+        // exceed the 15s simple budget and return a spurious GIT_TIMEOUT.
         let out = self
-            .run_utf8(repo_root, &["diff", "--no-color", "--", path], false)
+            .run_utf8(repo_root, &["diff", "--no-color", "--", path], true)
             .await?;
         parse_diff(path, &out.stdout)
     }
 
     pub async fn diff_staged(&self, repo_root: &Path, path: &str) -> AppResult<DiffResponse> {
+        // complex=true (120s): see diff_unstaged.
         let out = self
-            .run_utf8(repo_root, &["diff", "--cached", "--no-color", "--", path], false)
+            .run_utf8(repo_root, &["diff", "--cached", "--no-color", "--", path], true)
             .await?;
         parse_diff(path, &out.stdout)
     }
@@ -658,7 +661,7 @@ impl GitExecutor {
 
 // ---- parsers ----
 
-fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
+async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
     let mut untracked = Vec::new();
@@ -686,7 +689,7 @@ fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
         let path = path.trim_matches('"').to_string();
 
         let conflicted_flag = x == 'U' || y == 'U' || (x == 'D' && y == 'D') || (x == 'A' && y == 'A') || (x == 'C' && y == 'C');
-        let binary = is_binary(repo_root, &path);
+        let binary = is_binary(repo_root, &path).await;
 
         let entry = ChangeEntry {
             path: path.clone(),
@@ -730,20 +733,19 @@ fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
     })
 }
 
-fn is_binary(repo_root: &Path, path: &str) -> bool {
+async fn is_binary(repo_root: &Path, path: &str) -> bool {
     // P1-4: only read the first 8KB to detect a NUL byte, instead of slurping
-    // the entire (potentially huge) file into memory.
+    // the entire (potentially huge) file into memory. Uses tokio::fs so the
+    // read is async and never blocks the current_thread Tokio event loop.
     let full = repo_root.join(path);
-    use std::io::Read;
-    match std::fs::File::open(&full) {
-        Ok(mut file) => {
-            let mut buf = [0u8; 8192];
-            match file.read(&mut buf) {
-                Ok(0) => false,
-                Ok(n) => buf[..n].contains(&0),
-                Err(_) => false,
-            }
-        }
+    let mut file = match tokio::fs::File::open(&full).await {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut buf = [0u8; 8192];
+    match file.read(&mut buf).await {
+        Ok(0) => false,
+        Ok(n) => buf[..n].contains(&0),
         Err(_) => false,
     }
 }
@@ -770,10 +772,11 @@ fn is_allowed_clone_url(url: &str) -> bool {
         match scheme.as_str() {
             "http" | "https" | "file" | "ssh" => return true,
             _ => {
-                // Windows drive letter (e.g. "D:" or "C:") — allow as local path
+                // Windows drive letter (e.g. "D:\repos\foo" or "D:/repos/foo")
+                // — allow as local path
                 if scheme.len() == 1
                     && scheme.chars().next().unwrap().is_ascii_alphabetic()
-                    && rest.starts_with('/')
+                    && (rest.starts_with('/') || rest.starts_with('\\'))
                 {
                     return true;
                 }
