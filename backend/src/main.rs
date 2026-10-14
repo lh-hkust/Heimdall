@@ -75,10 +75,18 @@ async fn main() {
     let addr = listener
         .local_addr()
         .expect("bound listener must have a local address");
-    println!("Heimdall listening on http://{addr}");
+    // Always use "localhost" (not the 127.0.0.1 that local_addr() returns)
+    // when opening the browser: corporate HTTP proxies intercept 127.0.0.1
+    // requests but bypass localhost. See experience_proxy_loopback.md.
+    let browser_url = format!("http://localhost:{}", addr.port());
+    println!("Heimdall listening on http://{addr} (browser: {browser_url})");
 
     // Best-effort: open the user's default browser.
-    open_browser(&format!("http://{addr}"));
+    // Skip when HEIMDALL_PORT is set (test/CI mode) to avoid spawning
+    // browsers repeatedly during automated test runs.
+    if std::env::var("HEIMDALL_PORT").is_err() {
+        open_browser(&browser_url);
+    }
 
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("Heimdall: 服务器运行失败: {e}");
