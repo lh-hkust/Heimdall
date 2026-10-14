@@ -15,7 +15,7 @@ export const listDrives = () => client.get('/fs/drives')
 export const canonicalPath = (path) => client.get('/fs/canonical', { params: { path } })
 
 // ---- repos ----
-export const repoStatus = (id) => client.get(`/repos/${id}/status`)
+export const repoStatus = (id, force = false) => client.get(`/repos/${id}/status`, { params: force ? { force: 'true' } : {} })
 export const listBranches = (id) => client.get(`/repos/${id}/branches`)
 export const currentBranch = (id) => client.get(`/repos/${id}/branches/current`)
 export const checkoutBranch = (id, branch, strategy = 'smart', on_conflict = 'keep_stashed') =>

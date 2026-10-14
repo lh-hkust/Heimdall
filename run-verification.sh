@@ -46,5 +46,6 @@ HEIMDALL_PORT=2652 node tests/a40a41-final.mjs
 HEIMDALL_PORT=2652 node tests/pipe-buffer-deadlock-test.mjs
 HEIMDALL_PORT=2652 node tests/audit3-discard-test.mjs
 HEIMDALL_PORT=2652 node tests/audit3-reset-test.mjs
+HEIMDALL_PORT=2652 node tests/coverage-gap-test.mjs
 
 echo "All verification suites passed."

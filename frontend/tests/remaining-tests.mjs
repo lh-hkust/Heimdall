@@ -37,8 +37,8 @@ async function api(method, ep, body) {
   return pageApi(page, method, ep, body);
 }
 
-// A22: reset --mixed
-console.log('\n[A22] reset --mixed');
+// A23: reset --mixed
+console.log('\n[A23] reset --mixed');
 fs.appendFileSync(path.join(repoPath, 'a.txt'), 'change\n');
 await api('POST', `repos/${repoId}/stage`, { files: ['a.txt'] });
 const rmix = await api('POST', `repos/${repoId}/reset`, { mode: 'mixed', ref: 'HEAD' });
@@ -47,12 +47,12 @@ const stMix = await api('GET', `repos/${repoId}/status`);
 check('reset --mixed 后文件回到未暂存', stMix.body.unstaged.some((e) => e.path === 'a.txt'));
 check('reset --mixed 后暂存区空', stMix.body.staged.length === 0);
 
-// A25/A26: merge fast-forward + abort
-console.log('\n[A25] Merge fast-forward');
+// A26: merge fast-forward
+console.log('\n[A26] Merge fast-forward');
 const ff = await api('POST', `repos/${repoId}/merge`, { branch: 'feature', mode: 'ff_only' });
 check('ff_only merge 200', ff.status === 200);
 
-console.log('\n[A26] Merge --no-ff 再次验证（已分叉）');
+console.log('\n[A23] reset --mixed（已分叉仓库补充验证）');
 // Reset to base, redo feature commits, then no-ff merge on main
 await api('POST', `repos/${repoId}/reset`, { mode: 'hard', ref: 'main' });
 // Note: hard reset is Phase 2; skip if unsupported — verify via mixed + commits instead.

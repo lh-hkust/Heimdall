@@ -54,8 +54,8 @@ await page.waitForTimeout(3000);
 // Should navigate to repo view.
 check('导航到仓库视图', page.url().includes('/repo/'));
 
-// --- Scenario A5: 查看 Diff ---
-console.log('\n[Scenario A5] 查看 Diff');
+// --- Scenario A6: 查看 Diff ---
+console.log('\n[Scenario A6] 查看 Diff');
 await page.waitForSelector('text=file1.txt', { timeout: 10000 });
 await page.locator('.change-list .file-row', { hasText: 'file1.txt' }).click();
 await page.waitForTimeout(800);
@@ -63,8 +63,8 @@ const diffText = await page.locator('.diff-body').innerText().catch(() => '');
 check('Diff 显示新增行 line4', diffText.includes('line4'));
 check('Diff 显示绿色新增行', await page.locator('.line-content.right.plus').count() > 0);
 
-// --- Scenario A4: 提交变更（全文件）---
-console.log('\n[Scenario A4] 提交变更（全文件）');
+// --- Scenario A5: 提交变更（全文件）---
+console.log('\n[Scenario A5] 提交变更（全文件）');
 // Select both files via checkboxes, then stage.
 await page.locator('.change-list .file-row', { hasText: 'file1.txt' }).locator('.el-checkbox').click();
 await page.locator('.change-list .file-row', { hasText: 'untracked.txt' }).locator('.el-checkbox').click();

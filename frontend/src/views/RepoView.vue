@@ -83,7 +83,8 @@
       </el-aside>
 
       <el-main class="diff-area">
-        <DiffViewer :diff="diffView" />
+        <div v-if="diffMultiHint" class="diff-hint">{{ diffMultiHint }}</div>
+        <DiffViewer :diff="diffView" :empty-text="diffEmptyText" />
       </el-main>
     </el-container>
 
@@ -150,8 +151,25 @@ const canCommit = computed(() => {
 })
 
 const diffView = computed(() => {
+  // F-02: 未跟踪文件无 diff，交给 DiffViewer 显示"新文件"空态
+  if (diffStore.mode === 'untracked') return null
   if (diffStore.mode === 'staged') return diffStore.staged
   return diffStore.unstaged
+})
+
+// F-02: Diff 空态文案——区分"无选择"、"多选提示"、"未跟踪文件"
+const diffEmptyText = computed(() => {
+  if (diffStore.mode === 'untracked') return '新文件（未跟踪），尚未纳入版本控制'
+  if (selectedFiles.value.length > 1) return `已选 ${selectedFiles.value.length} 个文件，Diff 仅支持单文件查看`
+  return '选择一个变更文件查看 Diff'
+})
+
+// F-02: 多选时在 Diff 区域顶部显示提示条
+const diffMultiHint = computed(() => {
+  if (selectedFiles.value.length > 1) {
+    return `已选 ${selectedFiles.value.length} 个文件，Diff 仅支持单文件查看，当前展示最后选中的文件`
+  }
+  return ''
 })
 
 onMounted(async () => {
@@ -161,10 +179,20 @@ onMounted(async () => {
 })
 
 async function refresh() {
-  await repo.loadAll(route.params.id)
+  // force=true 绕过后端 2s 状态缓存，确保外部文件修改（编辑器/IDE/命令行）立即可见。
+  // 先只刷新 status（DOM 变更列表立即更新），再在后台刷新其余数据（分支/log/远程等），
+  // 这样 A14 端到端刷新性能只受 git status 耗时影响，不被 log/stash/remotes 拖慢。
+  const p = repo.refreshStatus(true)
+  await p
+  void repo.loadAll(route.params.id, true).catch(() => {})
 }
 
 async function openFile(path, mode) {
+  if (mode === 'untracked') {
+    // F-02: 未跟踪文件无 diff，显示"新文件（未跟踪）"提示，不调用 diff API
+    diffStore.setUntracked(path)
+    return
+  }
   if (mode === 'staged') {
     await diffStore.loadStaged(repo.id, path)
   } else {
@@ -330,6 +358,7 @@ async function handlePush({ remote: name, force, force_with_lease }) {
 async function handleMerge({ branch, mode }) {
   try {
     await repo.merge(branch, mode)
+    mergeVisible.value = false // F-03: 合并成功后才关闭对话框（emit 是同步的，不能 await）
     ElMessage.success('合并成功')
   } catch (e) {
     const msg = handleError(e, '合并失败')
@@ -402,4 +431,5 @@ async function handleDropStash({ stashId }) {
 .sidebar { border-right: 1px solid #e4e7ed; display: flex; flex-direction: column; }
 .sidebar .ops { padding: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
 .diff-area { overflow: hidden; padding: 0; }
+.diff-hint { padding: 6px 12px; font-size: 12px; color: #e6a23c; background: #fdf6ec; border-bottom: 1px solid #faecd8; }
 </style>

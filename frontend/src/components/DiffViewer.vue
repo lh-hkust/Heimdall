@@ -1,6 +1,6 @@
 <template>
   <div class="diff-viewer">
-    <div v-if="!diff" class="empty">选择一个变更文件查看 Diff</div>
+    <div v-if="!diff" class="empty">{{ emptyText }}</div>
     <div v-else-if="diff.binary" class="binary">
       <el-empty description="二进制文件，无法显示 Diff" />
     </div>
@@ -22,7 +22,10 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 
-const props = defineProps({ diff: Object })
+const props = defineProps({
+  diff: Object,
+  emptyText: { type: String, default: '选择一个变更文件查看 Diff' },
+})
 
 // Virtual scroll state.
 const scrollContainer = ref(null)

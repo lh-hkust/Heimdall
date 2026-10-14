@@ -53,8 +53,8 @@ async function openTab(name) {
   await page.waitForTimeout(600);
 }
 
-// --- Scenario A3: 创建分支并切换 ---
-console.log('\n[Scenario A3] 创建分支并切换');
+// --- Scenario A44: 创建分支并切换 ---
+console.log('\n[Scenario A44] 创建分支并切换');
 // The repo id comes from the current URL.
 const repoId = locationHashId(page);
 // Use the API to verify branch creation + checkout works end to end.
@@ -79,8 +79,8 @@ function locationHashId(page) {
   return hash ? hash.split('/')[0] : '';
 }
 
-// --- Scenario A17: reset --soft ---
-console.log('\n[Scenario A17] reset --soft');
+// --- Scenario A22: reset --soft ---
+console.log('\n[Scenario A22] reset --soft');
 // First commit the change on feature.
 await page.locator('.change-list .file-row', { hasText: 'f1.txt' }).locator('.el-checkbox').click();
 await page.click('text=暂存选中');
@@ -110,8 +110,8 @@ await page.evaluate(async (id) => {
 }, repoId);
 await page.waitForTimeout(1000);
 
-// --- Scenario A19: Merge --no-ff via API ---
-console.log('\n[Scenario A19] Merge --no-ff');
+// --- Scenario A25: Merge --no-ff via API ---
+console.log('\n[Scenario A25] Merge --no-ff');
 // Ensure we're on main first, then merge feature.
 await page.evaluate(async (id) => {
   await fetch(`/api/repos/${id}/branches/checkout`, {
@@ -136,8 +136,8 @@ const logAfterMerge = await page.evaluate(async (id) => {
 }, repoId);
 check('merge 产生 merge commit', logAfterMerge.some((c) => c.message.includes('Merge branch')));
 
-// --- Scenario A21: 凭证检测 ---
-console.log('\n[Scenario A21] 凭证检测');
+// --- Scenario A30: 凭证检测 ---
+console.log('\n[Scenario A30] 凭证检测');
 const creds = await page.evaluate(async () => {
   const res = await fetch('/api/git/credentials');
   return res.json();
@@ -155,8 +155,8 @@ const binaryStatus = await page.evaluate(async (id) => {
 const binaryEntry = binaryStatus.untracked.find((e) => e.path === 'binary.bin');
 check('二进制文件标记 binary', binaryEntry && binaryEntry.binary);
 
-// --- Scenario A25: detached HEAD 状态 ---
-console.log('\n[Scenario A25] detached HEAD');
+// --- Scenario A34: detached HEAD 状态 ---
+console.log('\n[Scenario A34] detached HEAD');
 await page.evaluate(async (id) => {
   await fetch(`/api/repos/${id}/branches/checkout`, {
     method: 'POST',
@@ -171,8 +171,8 @@ const headState = await page.evaluate(async (id) => {
 }, repoId);
 check('detached 状态检测', typeof headState.detached === 'boolean');
 
-// --- Scenario A26: 并发请求处理 (singleflight) ---
-console.log('\n[Scenario A26] 并发请求处理');
+// --- Scenario A36: 并发请求处理 (singleflight) ---
+console.log('\n[Scenario A36] 并发请求处理');
 const statusResponses = await page.evaluate(async (id) => {
   const results = await Promise.all(
     Array.from({ length: 5 }, () => fetch(`/api/repos/${id}/status`).then((r) => r.status))
@@ -181,8 +181,8 @@ const statusResponses = await page.evaluate(async (id) => {
 }, repoId);
 check('5 个并发状态请求全部 200', statusResponses.every((s) => s === 200));
 
-// --- Scenario A30: 提交消息为空 ---
-console.log('\n[Scenario A30] 提交消息为空');
+// --- Scenario A38: 提交消息为空 ---
+console.log('\n[Scenario A38] 提交消息为空');
 // Stage the binary file then attempt empty commit.
 await page.evaluate(async (id) => {
   await fetch(`/api/repos/${id}/stage`, {

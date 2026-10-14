@@ -19,12 +19,12 @@ export const useRepoStore = defineStore('repo', {
     loading: false,
   }),
   actions: {
-    async loadAll(id) {
+    async loadAll(id, force = false) {
       this.id = id
       this.loading = true
       try {
         const results = await Promise.allSettled([
-          repoStatus(id),
+          repoStatus(id, force),
           listBranches(id),
           currentBranch(id),
           repoHead(id),
@@ -44,9 +44,9 @@ export const useRepoStore = defineStore('repo', {
         this.loading = false
       }
     },
-    async refreshStatus() {
+    async refreshStatus(force = false) {
       if (!this.id) return null
-      this.status = await repoStatus(this.id)
+      this.status = await repoStatus(this.id, force)
       return this.status
     },
     async loadLog(page = 1, perPage = 50, append = false) {

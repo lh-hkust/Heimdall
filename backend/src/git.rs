@@ -391,7 +391,10 @@ impl GitExecutor {
             // Format like: stash@{0}  2 hours ago  message
             let first_tab = line.find('\t').unwrap_or(line.len());
             let id_text = &line[..first_tab]; // stash@{0}
-            let rest = &line[first_tab..];
+            // Strip the leading tab so splitn's first element is the relative
+            // time (previously the leading '\t' produced an empty first part,
+            // leaving `message` empty and `date` holding the relative time).
+            let rest = line[first_tab..].trim_start_matches('\t');
             let mut rest_parts = rest.splitn(3, '\t');
             let relative = rest_parts.next().unwrap_or("").trim().to_string();
             let message = rest_parts.next().unwrap_or("").trim().to_string();
@@ -731,6 +734,12 @@ async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> 
             untracked.push(entry);
         } else if x != ' ' && y == ' ' {
             staged.push(entry);
+        } else if x != ' ' && y != ' ' {
+            // Porcelain "XY" with both bits set (e.g. "MM"): the file is staged
+            // AND has further worktree modifications. Per spec (A12), it must
+            // appear in BOTH the staged and unstaged lists.
+            staged.push(entry.clone());
+            unstaged.push(entry);
         } else if y != ' ' {
             unstaged.push(entry);
         }

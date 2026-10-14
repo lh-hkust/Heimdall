@@ -4,7 +4,7 @@ import { diffUnstaged, diffStaged } from '../api'
 export const useDiffStore = defineStore('diff', {
   state: () => ({
     currentPath: null,
-    mode: 'unstaged', // unstaged | staged
+    mode: 'unstaged', // unstaged | staged | untracked
     unstaged: null,
     staged: null,
     loading: false,
@@ -32,8 +32,15 @@ export const useDiffStore = defineStore('diff', {
         this.loading = false
       }
     },
+    setUntracked(path) {
+      this.currentPath = path
+      this.mode = 'untracked'
+      this.unstaged = null
+      this.staged = null
+    },
     clear() {
       this.currentPath = null
+      this.mode = 'unstaged'
       this.unstaged = null
       this.staged = null
     },

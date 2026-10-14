@@ -239,11 +239,15 @@ fn default_root() -> String {
 async fn repo_status(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<StatusResponse>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let guard = state.locks.guard(&id).await;
+    // `?force=true` bypasses the TTL cache so external file changes are
+    // visible immediately; request merging (singleflight) is still applied.
+    let force = params.get("force").map(|v| v == "true").unwrap_or(false);
     // singleflight status cache (fresh + not dirty => return cached).
-    {
+    if !force {
         let cache = guard.cache.read().await;
         if let Some(entry) = cache.as_ref() {
             let fresh = entry.at.elapsed() < STATUS_CACHE_TTL;
@@ -508,12 +512,13 @@ async fn unstash_or_recover(
             if e.code() == "CONFLICT" || (e.code() == "GIT_ERROR" && e.message().contains("CONFLICT")) {
                 // Conflict on pop: on_conflict handling.
                 if on_conflict == "abort" {
-                    // Roll back: NON-force checkout to original branch to
-                    // preserve any changes on the target branch. If no
-                    // original branch (detached HEAD), keep the stash so the
-                    // user can recover with `git stash apply`.
+                    // Roll back: FORCE checkout to the original branch. The
+                    // stash pop left conflict markers in the working tree (on
+                    // the target branch), so a plain checkout cannot move off
+                    // it — `git checkout -f` discards those markers and restores
+                    // the original branch, then the stashed change is reapplied.
                     if let Some(orig) = original_branch {
-                        let _ = git.checkout(root, orig, false).await;
+                        let _ = git.checkout(root, orig, true).await;
                         // Second pop may also conflict; surface the stash_id
                         // instead of silently swallowing the error.
                         if let Err(pop_err) = git.stash_apply(root, 0, false).await {
@@ -772,10 +777,19 @@ async fn head(
     let git = GitExecutor::new(state.clone());
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    let branch = git.current_branch(&root).await.unwrap_or_else(|_| "HEAD".to_string());
+    // `git symbolic-ref --short HEAD` fails (non-zero) when HEAD is detached.
+    // `current_branch` returns Ok("") in that case, so detect detached directly
+    // from the command outcome instead of comparing against the string "HEAD".
+    let sym_ref = git
+        .run_utf8(&root, &["symbolic-ref", "--short", "HEAD"], false)
+        .await;
+    let branch = sym_ref.as_ref().map(|o| o.stdout.trim().to_string()).unwrap_or_default();
+    let detached = match &sym_ref {
+        Ok(o) => !o.success || o.stdout.trim().is_empty() || o.stdout.trim() == "HEAD",
+        Err(_) => true,
+    };
     let hash_out = git.run_utf8(&root, &["rev-parse", "--short", "HEAD"], false).await;
     let hash = hash_out.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
-    let detached = branch == "HEAD";
     Ok(Json(serde_json::json!({
         "branch": if detached { None } else { Some(branch) },
         "hash": hash,
@@ -1097,8 +1111,7 @@ async fn create_stash(
 async fn apply_stash(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-    AxumPath(stash_id): AxumPath<u32>,
+    AxumPath((id, stash_id)): AxumPath<(String, u32)>,
     Json(req): Json<StashApplyReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
@@ -1118,8 +1131,7 @@ async fn apply_stash(
 async fn drop_stash(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-    AxumPath(stash_id): AxumPath<u32>,
+    AxumPath((id, stash_id)): AxumPath<(String, u32)>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;

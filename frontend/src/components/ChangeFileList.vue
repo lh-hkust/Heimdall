@@ -7,7 +7,7 @@
       </div>
       <el-checkbox-group v-model="selectedStaged" @change="emitSelection">
         <div v-for="f in pagedStaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'staged')">
-          <el-checkbox :value="f.path" @click.stop>
+          <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'staged')">
             <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
           </el-checkbox>
         </div>
@@ -29,7 +29,7 @@
       </div>
       <el-checkbox-group v-model="selectedUnstaged" @change="emitSelection">
         <div v-for="f in pagedUnstaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'unstaged')">
-          <el-checkbox :value="f.path" @click.stop>
+          <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'unstaged')">
             <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
           </el-checkbox>
         </div>
@@ -48,7 +48,7 @@
       <div class="group-title"><span>未跟踪 ({{ untracked.length }})</span></div>
       <el-checkbox-group v-model="selectedUntracked" @change="emitSelection">
         <div v-for="f in pagedUntracked" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'untracked')">
-          <el-checkbox :value="f.path" @click.stop>
+          <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'untracked')">
             <span class="untracked">{{ statusIcon(f) }} {{ f.path }}</span>
           </el-checkbox>
         </div>
@@ -113,6 +113,13 @@ watch(() => props.untracked, () => {
 
 function emitSelection() {
   emit('selection', { staged: selectedStaged.value, unstaged: selectedUnstaged.value, untracked: selectedUntracked.value })
+}
+
+// F-02: 通过 checkbox 选中文件时（新选中），同步触发 open-file 展示 Diff。
+function onFileChecked(row, checked, mode) {
+  if (checked) {
+    emit('open-file', row.path, mode)
+  }
 }
 
 function paginate(list, page) {

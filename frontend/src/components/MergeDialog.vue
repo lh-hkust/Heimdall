@@ -35,15 +35,15 @@ const sourceBranch = ref('')
 const mode = ref('no_ff')
 const merging = ref(false)
 
-async function doMerge() {
+function doMerge() {
   if (!sourceBranch.value) {
     ElMessage.warning('请选择要合并的分支')
     return
   }
   merging.value = true
   try {
-    await emit('merge', { branch: sourceBranch.value, mode: mode.value })
-    emit('update:modelValue', false)
+    // emit 是同步的，不会返回 Promise；关闭对话框由父组件 handleMerge 成功回调控制
+    emit('merge', { branch: sourceBranch.value, mode: mode.value })
   } finally {
     merging.value = false
   }
