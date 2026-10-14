@@ -1,9 +1,9 @@
 schema: comet.native.v4
 name: rebased-web-git-tool
 language: zh-CN
-phase: verify
-status: await-user
-state_version: 15
+phase: archive
+status: done
+state_version: 17
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: 4975d13fbc1722881bf5356c295fc49188680e385a2685e8f41c95e51c0d9f43
@@ -17,7 +17,7 @@ workspace:
   target_branch: main
   finish: null
 loop:
-  stage: await-user
+  stage: done
   goal_cycle: 2
   iteration: 3
   attempt: 1
@@ -26,7 +26,7 @@ loop:
   no_progress_count: 0
   execution_failure_count: 0
   previous_unresolved_ids: []
-  next_action: confirm-skill-coordinated-pass
+  next_action: null
 acceptance:
   - id: A1
     source: specs/heimdall/spec.md
@@ -677,14 +677,7 @@ builder_handoff:
   known_limits_truncated: false
   review: null
   submitted_at: 2026-10-13T06:41:56.886Z
-blockers:
-  - owner: user
-    reason:
-      text: The generic Skill bridge cannot prove an independent Verifier execution;
-        user confirmation is required before Archive.
-      truncated: false
-    acceptance_ids: []
-    resolution_action: await-user
+blockers: []
 verification:
   candidate_id: 5f375f53-04c6-4967-be1c-2e35070933ff
   identity_provider: skill-coordinated
@@ -843,5 +836,5 @@ history_overflow:
     recovery: 0
 verification_result: pass
 verification_report: verification.md
-archived: false
+archived: true
 created_at: 2026-10-12T09:03:30.791Z
