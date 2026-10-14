@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn } from './helpers.mjs';
 
 const BACKEND_PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${BACKEND_PORT}`;
@@ -15,9 +16,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-e2e2-'));
 const repoPath = path.join(tmpRoot, 'repo');
 fs.mkdirSync(repoPath, { recursive: true });
 function git(...args) {
-  const r = spawnSync('git', args, { cwd: repoPath, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
-  return r.stdout.trim();
+  return gitIn(repoPath, ...args);
 }
 function raw(...args) {
   return spawnSync('git', args, { cwd: repoPath, encoding: 'utf8' });
@@ -29,12 +28,7 @@ git('add', '.');
 git('commit', '-m', 'base commit');
 fs.appendFileSync(path.join(repoPath, 'f1.txt'), 'change\n');
 
-let passed = 0;
-let failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  ✅ ${name}`); }
-  else { failed++; console.log(`  ❌ ${name}`); }
-}
+const { check, summary } = makeReporter();
 
 const browser = await chromium.launch({
   channel: 'chrome', headless: true, args: ['--no-proxy-server'],
@@ -208,5 +202,5 @@ const emptyCommit = await page.evaluate(async (id) => {
 check('空提交消息返回 400', emptyCommit.status === 400);
 
 await browser.close();
-console.log(`\n===== 扩展测试结果: ${passed} 通过, ${failed} 失败 =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('扩展测试结果'));
+

@@ -1,12 +1,13 @@
-import client from './client'
+import client, { handleError } from './client'
 
 // ---- projects ----
 export const listProjects = () => client.get('/projects')
 export const openProject = (path) => client.post('/projects', { path })
 export const getProject = (id) => client.get(`/projects/${id}`)
 export const closeProject = (id) => client.delete(`/projects/${id}`)
-export const getViewState = (id) => client.get(`/projects/${id}/view-state`)
-export const saveViewState = (id, state) => client.put(`/projects/${id}/view-state`, state)
+
+// ---- error helpers ----
+export { handleError }
 
 // ---- fs ----
 export const browseDir = (path, files = false) => client.get('/fs/browse', { params: { path, files: files ? '1' : '0' } })

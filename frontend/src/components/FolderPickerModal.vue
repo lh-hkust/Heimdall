@@ -44,7 +44,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { browseDir, listDrives, openProject } from '../api'
+import { browseDir, listDrives } from '../api'
 
 const props = defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue', 'select'])

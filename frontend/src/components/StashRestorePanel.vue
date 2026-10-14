@@ -20,6 +20,7 @@
 
 <script setup>
 import { ElMessage } from 'element-plus'
+import { handleError } from '../api'
 
 defineProps({
   stash: { type: Array, default: () => [] },
@@ -34,7 +35,7 @@ async function doApply(id, drop) {
   try {
     await emit('apply', { stashId: id, drop })
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '应用 stash 失败')
+    ElMessage.error(handleError(e, '应用 stash 失败'))
   }
 }
 
@@ -42,7 +43,7 @@ async function doDrop(id) {
   try {
     await emit('drop', { stashId: id })
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '删除 stash 失败')
+    ElMessage.error(handleError(e, '删除 stash 失败'))
   }
 }
 </script>

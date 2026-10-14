@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { listProjects, openProject, closeProject, getViewState, saveViewState } from '../api'
+import { listProjects, openProject, closeProject } from '../api'
 
 export const useProjectStore = defineStore('project', {
   state: () => ({
@@ -26,12 +26,6 @@ export const useProjectStore = defineStore('project', {
       await closeProject(id)
       this.current = null
       await this.loadProjects()
-    },
-    async getViewState(id) {
-      return await getViewState(id)
-    },
-    async saveViewState(id, state) {
-      return await saveViewState(id, state)
     },
   },
 })

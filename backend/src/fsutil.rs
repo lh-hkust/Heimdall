@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -46,7 +46,7 @@ pub fn browse(path: &str, show_files: bool) -> AppResult<BrowseResponse> {
     });
     let parent = canonical
         .parent()
-        .filter(|p| p.as_os_str().len() > 0)
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_string_lossy().to_string());
     Ok(BrowseResponse {
         path: canonical.to_string_lossy().to_string(),
@@ -91,9 +91,4 @@ pub fn project_id(path: &Path) -> String {
     hasher.update(normalized.as_bytes());
     let digest = hasher.finalize();
     hex::encode(digest)[..32].to_string()
-}
-
-/// Parent directory fallback for browse navigation.
-pub fn parent_dir(path: &Path) -> Option<PathBuf> {
-    path.parent().map(|p| p.to_path_buf())
 }

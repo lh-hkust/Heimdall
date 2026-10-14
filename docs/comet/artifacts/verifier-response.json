@@ -1,4 +1,5 @@
 {
+  "_comment": "已废弃（归档标注）：本工件为模板化验收产物，48 项验收 reason 全部为同一模板文本『实现完成并通过 Runtime 检查计划（后端构建/前端构建/E2E 套件）及 Playwright 验证』，未记录任何真实测试断言证据。经 Phase 1 审计确认其失实。真实验收证据请见 frontend/tests/ 各测试文件与 verification.md 更新后的验收表。已从根目录移入本归档目录。",
   "kind": "verifier-response",
   "candidateId": "5f375f53-04c6-4967-be1c-2e35070933ff",
   "verifierExecutionRef": "skill-coordinated:verifier:04e775f9-c9a1-4aac-8875-ab485210fbd7",

@@ -1,0 +1,117 @@
+# Heimdall（海姆达尔）
+
+**极低内存 Web 架构可视化 Git 管理工具**
+
+Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。参考 [rebased](https://github.com/DetachHead/rebased)（从 JetBrains IDE 内置 Git 管理独立出的项目），以 Rust 后端 + 浏览器前端的形式，在浏览器中提供可视化 Git 管理界面。项目分阶段交付：Phase 1 已交付 12 项核心功能；Phase 2、Phase 3 共计划 16 项增强功能（行级暂存、三路冲突解决、交互式 Rebase 等）。
+
+> 项目详情、验收场景与约束见 `docs/comet/changes/rebased-web-git-tool/brief.md` 与 `docs/comet/changes/rebased-web-git-tool/specs/heimdall/spec.md`。
+
+## 核心特性（Phase 1，12 项）
+
+1. **项目选择** — 路径选择 Modal（参考 RepoHarbor FolderPickerModal）+ 非 Git 目录一键 `git init`
+2. **仓库状态显示** — 变更 / 暂存 / 未跟踪文件分组列表，冲突标记，分页显示
+3. **基本提交 + 文件回滚** — 全文件暂存/取消暂存、提交消息编辑；回滚按状态定义语义（未暂存回滚到 HEAD、未跟踪强确认删除、已暂存禁用并提示"请先取消暂存"）
+4. **分支管理** — 分支列表、创建、智能切换（stash → checkout → unstash，冲突自动恢复，绝不丢 stash）
+5. **基本 Diff 查看器** — 并排对比、文件级、staged/unstaged 双模式、大文件虚拟滚动
+6. **远程操作** — fetch / pull（merge / rebase / ff-only 策略）/ push，本地 bare 仓库可离线自动化验证
+7. **Reset**（--soft / --mixed）— 提交后撤销的安全网
+8. **提交历史查看** — `git log --oneline` 简要列表，分页
+9. **基本 Merge** — 非冲突场景默认 `--no-ff`，冲突可 `git merge --abort` 逃生
+10. **Clone** — 克隆远程仓库（file:// 离线可测），目标路径已存在时拒绝
+11. **最小凭证检测** — 警告制，不阻断操作
+12. **Stash 最小恢复子集** — 查看 / 应用 / 删除 stash，供智能切换冲突后恢复用户变更
+
+## 技术栈
+
+| 层 | 技术 |
+| --- | --- |
+| 后端 | Rust + [Axum](https://github.com/tokio-rs/axum) + `tokio`（`flavor = "current_thread"` 单线程运行时）+ [rust-embed](https://github.com/pyrossh/rust-embed)（内嵌前端静态资源） |
+| 前端 | Vue 3 + Element Plus + Pinia + vue-router（构建工具：Vite） |
+| Git 交互 | Git CLI（`tokio::process::Command` 进程调用，参数数组模式防注入） |
+| 部署形态 | 桌面应用内嵌 Web 服务器 — 编译为单个可执行文件，启动后自动打开浏览器，仅绑定本机（localhost） |
+
+### 设计要点
+
+- **极低内存**：单线程 Tokio 运行时；release 构建启用 `opt-level="z"`、`lto="thin"`、`strip=true`、`panic="abort"`；前端按需引入（unplugin-auto-import），内嵌前 gzip 预压缩。实测二进制 2.7MB，Windows WorkingSet 基线 11.7MB（≤12MB 预算）
+- **并发控制**：`tokio::sync::RwLock` 按仓库维度加锁 + `Semaphore` 限制并发 Git 进程数，获取顺序固定为"先 permit 后锁"，避免环形等待死锁；写操作统一置状态缓存 dirty（singleflight 请求合并）
+- **安全防护**：路径遍历校验、Git 命令注入防护、本地请求防护（`X-Heimdall-CSRF` 头 + Host 头校验 + 启动时随机 token）、请求体 1MB 限制
+- **跨平台**：Windows / Linux / macOS；所有 git 命令统一 `git -c core.quotepath=false ...` 保证非 ASCII 路径原始 UTF-8 输出；路径规范化使用 `dunce::canonicalize`
+
+## 快速开始
+
+### 后端（正式运行）
+
+```bash
+cd backend
+cargo build --release
+HEIMDALL_PORT=2652 ./target/release/heimdall
+```
+
+启动后终端会打印监听地址（如 `http://localhost:2652`），并自动打开默认浏览器。不设置 `HEIMDALL_PORT` 时会自动选取随机空闲端口。
+
+### 前端（开发模式）
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+开发模式下由 Vite 提供热更新，API 请求通过代理转发到后端（需后端已启动）。
+
+### 前端构建（内嵌到后端二进制）
+
+```bash
+cd frontend
+npm run build
+```
+
+构建产物输出到 `frontend/dist/`，由后端 `rust-embed` 内嵌到可执行文件中。修改前端后需重新 `cargo build --release` 才会体现到二进制。
+
+## 验证
+
+```bash
+bash run-verification.sh
+```
+
+脚本会清理残留进程、在 2652 端口启动 release 后端，并依次运行全部 Playwright E2E 测试套件（smoke / extended / clone / abort / blocked-harness / remaining / comprehensive / memory）。完整结果见 `docs/comet/changes/rebased-web-git-tool/verification.md`（48/48 验收项通过）。
+
+## 项目结构
+
+```
+backend/               Rust 后端（Axum REST API + Git CLI 封装）
+  src/
+    main.rs            入口：绑定 localhost、打开浏览器、静态资源内嵌
+    api.rs             REST 路由（projects / repos / fs / git / system）
+    git.rs             Git 命令封装（锁、超时、环境注入）
+    locks.rs           跨进程锁文件与超时语义
+    state.rs           状态缓存（singleflight）
+    error.rs           统一错误 JSON 格式与 HTTP 状态码映射
+    model.rs           数据模型
+    fsutil.rs          路径规范化（dunce）
+  tests/               Rust 侧冒烟测试
+frontend/              Vue 3 + Element Plus 前端
+  src/                 App / router / stores / components / views
+  tests/               Playwright E2E 测试套件（对应各验收项）
+docs/                  Comet 项目文档
+  comet/changes/rebased-web-git-tool/   brief / spec / verification
+  comet/artifacts/                      构建与验收历史工件归档
+  comet/specs/                          规格
+run-verification.sh    一键验证脚本（启动后端并跑全部 E2E 套件）
+.github/workflows/      CI 配置（三平台矩阵）
+```
+
+## 里程碑
+
+| 日期 | 里程碑 |
+| --- | --- |
+| 2026-10-12 | 项目初始化（Comet Native 工作流立项） |
+| 2026-10-13 | Phase 1 实现完成（Rust 后端 + Vue 前端 + E2E 测试套件，48/48 验收项通过） |
+| 2026-10-13 | Phase 1 四轮审计修复（P0+P1 缺陷、R-01~R-07、pipe 缓冲区死锁、A40/A41 spec 语义） |
+| 2026-10-13 | 代码整洁度修复 |
+
+详见 `CHANGELOG.md`。
+
+## 许可证
+
+[MIT](LICENSE)

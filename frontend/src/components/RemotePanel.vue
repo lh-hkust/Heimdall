@@ -61,8 +61,6 @@ const props = defineProps({
   remotes: { type: Array, default: () => [] },
   credentials: { type: Object, default: null },
   operating: { type: Boolean, default: false },
-  repoId: { type: String, default: '' },
-  branch: { type: String, default: '' },
 })
 const emit = defineEmits(['fetch', 'pull', 'push'])
 

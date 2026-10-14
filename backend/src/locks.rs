@@ -11,13 +11,13 @@ use crate::model::StatusResponse;
 
 const STALE_LOCK_THRESHOLD: Duration = Duration::from_secs(120);
 const LOCK_RETRY_LIMIT: u32 = 5;
+/// Base backoff (ms) for stale-lock cleanup retries: 50, 100, 150, ...
+const LOCK_RETRY_BASE_MS: u64 = 50;
 
 /// Per-repo state: lock coordination + singleflight status cache.
 pub struct RepoGuard {
     /// Process-internal read/write lock (async-compatible).
     pub rw_lock: RwLock<()>,
-    /// True when a write lock is held (for status dirty tracking).
-    pub dirty: std::sync::atomic::AtomicBool,
     /// singleflight status cache: last result + timestamp.
     pub cache: RwLock<Option<StatusCacheEntry>>,
     /// In-flight status future sharing.
@@ -63,7 +63,6 @@ impl LockRegistry {
             .or_insert_with(|| {
                 Arc::new(RepoGuard {
                     rw_lock: RwLock::new(()),
-                    dirty: std::sync::atomic::AtomicBool::new(true),
                     cache: RwLock::new(None),
                     inflight: Mutex::new(None),
                 })
@@ -82,7 +81,7 @@ pub struct InterProcessLock {
 }
 
 impl InterProcessLock {
-    pub fn new(repo_root: &Path, repo_id: &str) -> Self {
+    pub fn new(_repo_root: &Path, repo_id: &str) -> Self {
         let dir = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".heimdall")
@@ -119,7 +118,7 @@ impl InterProcessLock {
                         if attempt >= LOCK_RETRY_LIMIT {
                             return Err(AppError::index_locked("锁文件清理竞态，请重试"));
                         }
-                        tokio::time::sleep(Duration::from_millis(50 * attempt as u64)).await;
+                        tokio::time::sleep(Duration::from_millis(LOCK_RETRY_BASE_MS * attempt as u64)).await;
                         continue;
                     }
                     return Err(AppError::index_locked("另一个 Heimdall 实例正在操作该仓库"));
@@ -177,7 +176,6 @@ pub fn probe_index_lock(repo_root: &Path) -> AppResult<()> {
 /// Shared convenience: mark a repo's status cache dirty.
 pub async fn mark_dirty(registry: &LockRegistry, repo_id: &str) {
     let guard = registry.guard(repo_id).await;
-    guard.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut cache = guard.cache.write().await;
     if let Some(entry) = cache.as_mut() {
         entry.dirty = true;

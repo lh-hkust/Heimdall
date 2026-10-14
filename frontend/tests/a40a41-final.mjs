@@ -1,31 +1,18 @@
 import { chromium } from 'playwright';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn, nodeApi } from './helpers.mjs';
 
-const PORT = 2652;
+const PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${PORT}`;
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a40a41-final-'));
-function gitIn(cwd, ...args) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`git: ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-}
-let passed = 0, failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  OK ${name}`); }
-  else { failed++; console.log(`  FAIL ${name}`); }
-}
+const { check, summary } = makeReporter();
 async function api(method, ep, body, csrf) {
-  const res = await fetch(BASE + '/api/' + ep, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': csrf },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  let j = null; try { j = JSON.parse(text); } catch { j = { _raw: text }; }
-  return { status: res.status, body: j };
+  // Node-side fetch (matches the original suite): the CSRF token is passed
+  // explicitly, and the Host header is derived from the BASE URL.
+  const res = await nodeApi(BASE, method, ep, body, csrf);
+  return res;
 }
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=*'] });
@@ -169,6 +156,5 @@ console.log('\n[A41 UI] 未跟踪文件强确认对话框');
   check('A41 UI 确认后文件被删除', !fs.existsSync(path.join(repo, 'untracked.txt')));
 }
 
-console.log(`\n===== A40/A41 final: ${passed} passed, ${failed} failed =====`);
 await browser.close();
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('A40/A41 final'));

@@ -37,7 +37,7 @@
             <div class="ops">
               <el-button size="small" :disabled="!selectedFiles.length" @click="stageSelected">暂存选中</el-button>
               <el-button size="small" :disabled="!selectedFiles.length" @click="unstageSelected">取消暂存</el-button>
-              <el-tooltip :disabled="!hasSelectedStaged" content="已暂存文件需先取消暂存" placement="top">
+              <el-tooltip :disabled="!hasSelectedStaged" content="已暂存文件请先取消暂存" placement="top">
                 <span style="display: inline-block;">
                   <el-button
                     size="small"
@@ -69,8 +69,6 @@
               :remotes="repo.remotes"
               :credentials="remote.credentials"
               :operating="remote.operating"
-              :repo-id="repo.id"
-              :branch="repo.current"
               @fetch="handleFetch"
               @pull="handlePull"
               @push="handlePush"
@@ -98,6 +96,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
+import { handleError } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
@@ -174,7 +173,6 @@ async function openFile(path, mode) {
 }
 
 function onSelection(sel) {
-  console.log('[RV] onSelection', JSON.stringify(sel))
   selectedStaged.value = sel.staged || []
   selectedUnstaged.value = sel.unstaged || []
   selectedUntracked.value = sel.untracked || []
@@ -189,7 +187,7 @@ async function stageSelected() {
     await repo.stage(selectedFiles.value)
     ElMessage.success('暂存成功')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '暂存失败')
+    ElMessage.error(handleError(e, '暂存失败'))
   }
 }
 
@@ -198,7 +196,7 @@ async function unstageSelected() {
     await repo.unstage(selectedFiles.value)
     ElMessage.success('取消暂存成功')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '取消暂存失败')
+    ElMessage.error(handleError(e, '取消暂存失败'))
   }
 }
 
@@ -208,7 +206,7 @@ async function stageAll() {
     await repo.stage(files)
     ElMessage.success('全部暂存成功')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '暂存失败')
+    ElMessage.error(handleError(e, '暂存失败'))
   }
 }
 
@@ -218,14 +216,14 @@ async function unstageAll() {
     await repo.unstage(files)
     ElMessage.success('全部取消暂存成功')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '取消暂存失败')
+    ElMessage.error(handleError(e, '取消暂存失败'))
   }
 }
 
 async function discardSelected() {
   // A40: 已暂存文件必须"请先取消暂存"，不参与回滚。
   if (selectedStaged.value.length > 0) {
-    ElMessage.warning('已暂存文件需先取消暂存')
+    ElMessage.warning('已暂存文件请先取消暂存')
     return
   }
   const targets = [...selectedUnstaged.value, ...selectedUntracked.value]
@@ -237,8 +235,12 @@ async function discardSelected() {
     const hasUntracked = selectedUntracked.value.length > 0
     if (hasUntracked) {
       // A41: 未跟踪文件回滚属于删除操作，需要强确认。
+      // B-1: 混合选择时，将已修改文件一并写入强确认文案，避免其在同一确认下被静默回滚。
+      const message = selectedUnstaged.value.length > 0
+        ? `将删除未跟踪文件：${selectedUntracked.value.join(', ')}\n并将以下已修改文件回滚到 HEAD：${selectedUnstaged.value.join(', ')}\n此操作不可恢复！`
+        : `将删除未跟踪文件 ${selectedUntracked.value.join(', ')}，此操作不可恢复！`
       await ElMessageBox.confirm(
-        `将删除未跟踪文件 ${selectedUntracked.value.join(', ')}，此操作不可恢复！`,
+        message,
         '警告',
         { type: 'warning', confirmButtonText: '删除文件', cancelButtonText: '取消' }
       )
@@ -255,7 +257,7 @@ async function discardSelected() {
     ElMessage.success('回滚成功')
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') {
-      ElMessage.error(e?.response?.data?.error?.message || '回滚失败')
+      ElMessage.error(handleError(e, '回滚失败'))
     }
   }
 }
@@ -265,7 +267,7 @@ async function handleCommit({ message, description }) {
     await repo.commitChanges(message, description)
     ElMessage.success('提交成功')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '提交失败')
+    ElMessage.error(handleError(e, '提交失败'))
   }
 }
 
@@ -278,7 +280,7 @@ async function handleCheckout({ branch, strategy }) {
       ElMessage.success(`已切换到 ${branch}`)
     }
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '切换失败')
+    ElMessage.error(handleError(e, '切换失败'))
   }
 }
 
@@ -287,7 +289,7 @@ async function handleCreateBranch({ name, checkout }) {
     await repo.createBranchAndCheckout(name)
     ElMessage.success(`已创建分支 ${name}`)
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '创建分支失败')
+    ElMessage.error(handleError(e, '创建分支失败'))
   }
 }
 
@@ -302,7 +304,7 @@ async function handleFetch({ remote: name }) {
     await remote.fetchRemote(repo.id, name)
     ElMessage.success('Fetch 完成')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || 'Fetch 失败')
+    ElMessage.error(handleError(e, 'Fetch 失败'))
   }
 }
 
@@ -312,7 +314,7 @@ async function handlePull({ remote: name, strategy }) {
     await repo.loadAll(repo.id)
     ElMessage.success('Pull 完成')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || 'Pull 失败')
+    ElMessage.error(handleError(e, 'Pull 失败'))
   }
 }
 
@@ -321,7 +323,7 @@ async function handlePush({ remote: name, force, force_with_lease }) {
     await remote.push(repo.id, name, repo.current, force, force_with_lease)
     ElMessage.success('Push 完成')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || 'Push 失败')
+    ElMessage.error(handleError(e, 'Push 失败'))
   }
 }
 
@@ -330,7 +332,7 @@ async function handleMerge({ branch, mode }) {
     await repo.merge(branch, mode)
     ElMessage.success('合并成功')
   } catch (e) {
-    const msg = e?.response?.data?.error?.message || '合并失败'
+    const msg = handleError(e, '合并失败')
     if (msg.includes('冲突')) {
       ElMessageBox.confirm('合并产生冲突，是否中止合并？', '合并冲突', {
         confirmButtonText: '中止合并',
@@ -351,7 +353,7 @@ async function handleMergeAbort() {
     await repo.mergeAbort()
     ElMessage.success('已中止合并')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '中止合并失败')
+    ElMessage.error(handleError(e, '中止合并失败'))
   }
 }
 
@@ -367,7 +369,7 @@ async function handleReset({ mode, ref }) {
     ElMessage.success(`Reset --${mode} 成功`)
   } catch (e) {
     if (e === 'cancel' || e === 'close') return
-    ElMessage.error(e?.response?.data?.error?.message || 'Reset 失败')
+    ElMessage.error(handleError(e, 'Reset 失败'))
   }
 }
 
@@ -376,7 +378,7 @@ async function handleApplyStash({ stashId, drop }) {
     await repo.applyStash(stashId, drop)
     ElMessage.success('Stash 应用成功')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '应用 Stash 失败')
+    ElMessage.error(handleError(e, '应用 Stash 失败'))
   }
 }
 
@@ -385,7 +387,7 @@ async function handleDropStash({ stashId }) {
     await repo.dropStash(stashId)
     ElMessage.success('Stash 已删除')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.error?.message || '删除 Stash 失败')
+    ElMessage.error(handleError(e, '删除 Stash 失败'))
   }
 }
 </script>

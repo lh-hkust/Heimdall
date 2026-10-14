@@ -3,15 +3,12 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter } from './helpers.mjs';
 
 const PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${PORT}`;
 
-let passed = 0, failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  ✅ ${name}`); }
-  else { failed++; console.log(`  ❌ ${name}`); }
-}
+const { check, summary } = makeReporter();
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dbg-final-'));
 const bare = path.join(tmpRoot, 'origin.git');
@@ -59,5 +56,5 @@ console.log('  CLONE EXISTING (A29):', cloneFail.status, JSON.stringify(cloneFai
 check('已占用路径正确拒绝返回 409', cloneFail.status === 409);
 
 await browser.close();
-console.log(`\n===== Clone 测试结果: ${passed} 通过, ${failed} 失败 =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('Clone 测试结果'));
+

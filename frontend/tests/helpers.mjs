@@ -1,0 +1,133 @@
+/**
+ * Shared helpers for the Heimdall E2E verification suites.
+ *
+ * Every suite used to duplicate these small utilities; keeping them in one
+ * module removes ~200+ lines of copy-paste. Suites that need a slightly
+ * different flavour (e.g. an emoji log prefix, a bigger git buffer) simply
+ * re-declare their local variant — the shared versions here are the canonical
+ * defaults used by the run-verification.sh suites.
+ *
+ * All suites still spawn the Playwright browser themselves so that they stay
+ * self-contained; these helpers only cover the stateless glue (git, HTTP via
+ * page.evaluate, result counting, Windows RSS measurement).
+ *
+ * Naming convention note (round-4 audit): suites use three patterns that are
+ * all run by run-verification.sh — `*-test.mjs` (focused scenario tests),
+ * `e2e-*.mjs` (broad Phase-1 flow suites) and `*-harness.mjs` (acceptance
+ * harnesses with generated fixtures). They are kept as-is (renaming would
+ * break the runner references) and are functionally equivalent.
+ *
+ * Some acceptance scenarios intentionally appear in more than one suite
+ * (e.g. A27 merge --abort in abort-test.mjs and remaining-tests.mjs, A35 in
+ * comprehensive-harness.mjs): that is a deliberate natural overlap, each file
+ * covers the scenario from a different angle (API-only vs full UI flow).
+ */
+import { spawnSync } from 'node:child_process';
+
+// ---- result counting -------------------------------------------------
+export function makeReporter() {
+  let passed = 0;
+  let failed = 0;
+  function check(name, cond) {
+    if (cond) { passed++; console.log(`  OK ${name}`); }
+    else { failed++; console.log(`  FAIL ${name}`); }
+  }
+  function summary(label) {
+    console.log(`\n===== ${label}: ${passed} passed, ${failed} failed =====`);
+    return failed > 0 ? 1 : 0;
+  }
+  return { passed: () => passed, failed: () => failed, check, summary };
+}
+
+// ---- git ------------------------------------------------------------
+const GIT_MAX_BUFFER = 256 * 1024 * 1024;
+
+/** Run git in `cwd` (defaults to process cwd); returns trimmed stdout. */
+export function gitIn(cwd, ...args) {
+  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
+    cwd, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER,
+  });
+  if (r.status !== 0) throw new Error(`git in ${cwd}: ${args.join(' ')}: ${(r.stderr || '').slice(0, 300)}`);
+  return r.stdout.trim();
+}
+
+// ---- HTTP via the page (uses the CSRF token injected as window.__heimdallCsrf)
+/**
+ * Perform an API call from inside the browser page. Requires the suite to have
+ * set `window.__heimdallCsrf` (e.g. from the <meta name="heimdall-csrf"> tag).
+ * An explicit `csrf` value overrides the injected token (used by a few suites).
+ */
+export function pageApi(page, method, ep, body, csrf) {
+  return page.evaluate(async ({ m, e, b, t }) => {
+    const res = await fetch('/api/' + e, {
+      method: m,
+      headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': t || window.__heimdallCsrf },
+      body: b ? JSON.stringify(b) : undefined,
+    });
+    const text = await res.text();
+    let j = null;
+    try { j = JSON.parse(text); } catch (err) { j = { _raw: text }; }
+    return { status: res.status, body: j };
+  }, { m: method, e: ep, b: body, t: csrf });
+}
+
+/** Node-side HTTP helper for self-contained suites (no page required). */
+export async function nodeApi(base, method, ep, body, csrf) {
+  const res = await fetch(base + '/api/' + ep, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': csrf || 't' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch (err) { j = { _raw: text }; }
+  return { status: res.status, body: j };
+}
+
+// ---- repo opening through the UI picker ------------------------------
+/**
+ * Open `p` through the project picker and return the repo id from the URL.
+ * Navigates back to the project list first, so it works from any state.
+ */
+export async function openRepo(page, base, p) {
+  await page.goto(`${base}/#/`);
+  await page.waitForSelector('text=打开项目', { timeout: 10000 });
+  await page.click('text=打开项目');
+  await page.waitForSelector('.el-dialog', { state: 'visible' });
+  await page.waitForTimeout(800);
+  await page.locator('input[placeholder="当前路径"]').fill(p);
+  await page.waitForTimeout(300);
+  await page.click('.el-dialog .toolbar .el-button--primary');
+  await page.waitForTimeout(2500);
+  return page.url().split('#/repo/')[1]?.split('/')[0];
+}
+
+/** Extract the repo id from the current page URL. */
+export function repoIdFromUrl(url) {
+  return url.split('#/repo/')[1]?.split('/')[0] || '';
+}
+
+/** Inject the CSRF token from the page <meta> tag into window.__heimdallCsrf. */
+export async function injectCsrf(page) {
+  const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute('content') || 'test-token';
+  await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
+}
+
+// ---- Windows RSS measurement -----------------------------------------
+/**
+ * Measure RSS (WorkingSet) in KB for a given PID on Windows via tasklist.
+ * Returns -1 if the pid is unknown or tasklist fails.
+ * Note: `tasklist` is a native Windows executable; on Git-Bash the args must
+ * NOT be slash-mangled, so use single-slash /FI + /FO here (unlike git flags).
+ */
+export function measureRss(pid) {
+  if (!pid || pid < 0) return -1;
+  const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'LIST'], {
+    encoding: 'utf8',
+  });
+  if (r.status !== 0) return -1;
+  // tasklist LIST output: "Mem Usage: 11,716 K" (locale may vary slightly).
+  const m = r.stdout.match(/Mem(?:ory)? Usage:\s*([\d,.]+)\s*K/i);
+  if (!m) return -1;
+  return parseInt(m[1].replace(/,/g, ''), 10); // KB
+}

@@ -16,12 +16,27 @@ use crate::state::AppState;
 
 const SIMPLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
 const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
+/// Prefix length sniffed to detect binary files (NUL byte presence).
+const BINARY_SNIFF_SIZE: usize = 8192;
+/// Substrings that indicate a merge/stash/apply conflict in git stderr.
+/// Union of the signals historically checked in stash_pop / pull / merge.
+const CONFLICT_SIGNALS: &[&str] = &[
+    "CONFLICT",
+    "conflict",
+    "fix conflicts",
+    "Merge conflict",
+    "Automatic merge failed",
+    "merge failed",
+    "Index was not unstashed",
+    "already exists",
+    "would be overwritten",
+    "Pull is not possible",
+];
 
 /// Single git invocation result.
 pub struct GitOutput {
     pub stdout: String,
     pub stderr: String,
-    pub status: Option<i32>,
     pub success: bool,
 }
 
@@ -139,7 +154,6 @@ impl GitExecutor {
         Ok(GitOutput {
             stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
             stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
-            status: status.code(),
             success: status.success(),
         })
     }
@@ -178,11 +192,8 @@ impl GitExecutor {
     pub async fn status_with_branch(&self, repo_root: &Path) -> AppResult<StatusResponse> {
         let mut resp = self.status(repo_root).await?;
         // Merge/rebase in progress: check MERGE_HEAD / rebase-merge dirs.
-        resp.merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists()
-            || repo_root.join(".git").join("rebase-merge").exists()
-            || repo_root.join(".git").join("rebase-apply").exists();
-        resp.rebase_in_progress = repo_root.join(".git").join("rebase-merge").exists()
-            || repo_root.join(".git").join("rebase-apply").exists();
+        resp.merge_in_progress = is_merge_or_rebase_in_progress(repo_root);
+        resp.rebase_in_progress = is_rebase_in_progress(repo_root);
         // Current branch.
         if let Ok(head) = self.run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false).await {
             let branch = head.stdout.trim();
@@ -426,15 +437,7 @@ impl GitExecutor {
         let out = self.run_utf8(repo_root, &["stash", "pop", "--index"], false).await?;
         if !out.success && !out.stderr.contains("No stash entries found") {
             let stderr = out.stderr.trim();
-            let conflict_signals = [
-                "CONFLICT",
-                "conflict",
-                "Index was not unstashed",
-                "already exists",
-                "would be overwritten",
-                "Merge conflict",
-            ];
-            if conflict_signals.iter().any(|s| stderr.contains(s)) {
+            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
                 return Err(AppError::conflict(format!("stash pop 冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git stash pop 失败: {stderr}")));
@@ -533,16 +536,7 @@ impl GitExecutor {
             let combined = format!("{} {}", stderr, out.stdout.trim());
             // git pull conflict: exit code 1 and MERGE_HEAD is created.
             let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
-            let conflict_signals = [
-                "CONFLICT",
-                "conflict",
-                "fix conflicts",
-                "Merge conflict",
-                "Automatic merge failed",
-                "Pull is not possible",
-                "merge failed",
-            ];
-            if merge_in_progress || conflict_signals.iter().any(|s| combined.contains(s)) {
+            if merge_in_progress || CONFLICT_SIGNALS.iter().any(|s| combined.contains(s)) {
                 return Err(AppError::conflict(format!("pull 冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git pull 失败: {stderr}")));
@@ -606,15 +600,7 @@ impl GitExecutor {
         if !out.success {
             let stderr = out.stderr.trim();
             let combined = format!("{} {}", stderr, out.stdout.trim());
-            let conflict_signals = [
-                "CONFLICT",
-                "conflict",
-                "fix conflicts",
-                "Merge conflict",
-                "Automatic merge failed",
-                "merge failed",
-            ];
-            if conflict_signals.iter().any(|s| combined.contains(s)) {
+            if CONFLICT_SIGNALS.iter().any(|s| combined.contains(s)) {
                 return Err(AppError::conflict(format!("合并冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git merge 失败: {stderr}")));
@@ -674,6 +660,19 @@ impl GitExecutor {
     pub async fn is_git_repo(&self, path: &Path) -> bool {
         path.join(".git").exists()
     }
+}
+
+// ---- helpers ----
+
+/// True while a merge or rebase operation is in progress (detected via
+/// git's on-disk state markers under `.git`).
+pub(crate) fn is_merge_or_rebase_in_progress(root: &Path) -> bool {
+    root.join(".git").join("MERGE_HEAD").exists() || is_rebase_in_progress(root)
+}
+
+/// True while a rebase operation is in progress.
+pub(crate) fn is_rebase_in_progress(root: &Path) -> bool {
+    root.join(".git").join("rebase-merge").exists() || root.join(".git").join("rebase-apply").exists()
 }
 
 // ---- parsers ----
@@ -759,7 +758,7 @@ async fn is_binary(repo_root: &Path, path: &str) -> bool {
         Ok(f) => f,
         Err(_) => return false,
     };
-    let mut buf = [0u8; 8192];
+    let mut buf = [0u8; BINARY_SNIFF_SIZE];
     match file.read(&mut buf).await {
         Ok(0) => false,
         Ok(n) => buf[..n].contains(&0),
@@ -769,7 +768,7 @@ async fn is_binary(repo_root: &Path, path: &str) -> bool {
 
 /// Whitelist clone URL protocols: http(s)://, git@, file://, ssh://.
 /// Rejects dangerous transports like `ext::` that execute arbitrary commands.
-fn is_allowed_clone_url(url: &str) -> bool {
+pub(crate) fn is_allowed_clone_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return false;
@@ -833,12 +832,18 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
         if !in_hunk {
             continue;
         }
-        let (kind, text) = if line.starts_with("+") && !line.starts_with("+++") {
-            ('+', &line[1..])
-        } else if line.starts_with("-") && !line.starts_with("---") {
-            ('-', &line[1..])
-        } else if line.starts_with(' ') {
-            (' ', &line[1..])
+        let (kind, text) = if let Some(rest) = line.strip_prefix('+') {
+            if line.starts_with("+++") {
+                continue;
+            }
+            ('+', rest)
+        } else if let Some(rest) = line.strip_prefix('-') {
+            if line.starts_with("---") {
+                continue;
+            }
+            ('-', rest)
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            (' ', rest)
         } else {
             continue;
         };

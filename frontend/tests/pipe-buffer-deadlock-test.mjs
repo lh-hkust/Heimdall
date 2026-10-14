@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn } from './helpers.mjs';
 
 const FRONTEND_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(FRONTEND_DIR, '..', '..');
@@ -23,9 +24,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pipe-buffer-'));
 const repoPath = path.join(tmpRoot, 'repo');
 fs.mkdirSync(repoPath, { recursive: true });
 function g(...a) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...a], { cwd: repoPath, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`git ${a.join(' ')} failed: ${r.stderr}`);
-  return r.stdout.trim();
+  return gitIn(repoPath, ...a);
 }
 g('init', '-b', 'main');
 g('config', 'user.email', 't@t'); g('config', 'user.name', 't');
@@ -48,10 +47,22 @@ if (diffBytes < 70000) {
   process.exit(2);
 }
 
-// ---- spawn backend ----
-const backendPort = 28731;
-const proc = spawn(BACKEND_BIN, [], { env: { ...process.env, HEIMDALL_PORT: String(backendPort) }, stdio: 'ignore' });
-process.on('exit', () => { try { proc.kill(); } catch {} });
+// ---- spawn backend (or reuse one already running, e.g. via run-verification.sh) ----
+// The test is self-contained: when run standalone it spawns its own backend on
+// a fixed port. When HEIMDALL_PORT is set (run-verification.sh starts a shared
+// backend on 2652), it reuses that instance instead of starting a second one,
+// so the two never contend for ports or spawn duplicate heimdall processes.
+const reusePort = Number(process.env.HEIMDALL_PORT || 0);
+let backendPort;
+let proc = null;
+if (reusePort > 0) {
+  backendPort = reusePort;
+  console.log(`reusing existing backend on port ${backendPort}`);
+} else {
+  backendPort = 28731;
+  proc = spawn(BACKEND_BIN, [], { env: { ...process.env, HEIMDALL_PORT: String(backendPort) }, stdio: 'ignore' });
+  process.on('exit', () => { try { proc.kill(); } catch {} });
+}
 
 const BASE = `http://localhost:${backendPort}`;
 async function waitReady() {
@@ -74,11 +85,7 @@ function gitId(p) {
   }).then(r => r.json());
 }
 
-let passed = 0, failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  OK ${name}`); }
-  else { failed++; console.log(`  FAIL ${name}`); }
-}
+const { check, summary } = makeReporter();
 
 // ---- run ----
 await waitReady();
@@ -113,7 +120,6 @@ console.log(`status API: HTTP ${st.status} in ${stElapsed}ms`);
 check('status HTTP 200', st.status === 200);
 check('status < 5s', stElapsed < 5000);
 
-try { proc.kill(); } catch {}
+if (proc) { try { proc.kill(); } catch {} }
 
-console.log(`\n===== pipe-buffer-deadlock-test: ${passed} passed, ${failed} failed =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('pipe-buffer-deadlock'));

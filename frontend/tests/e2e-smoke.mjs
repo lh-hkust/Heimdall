@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn, openRepo } from './helpers.mjs';
 
 const BACKEND_PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${BACKEND_PORT}`;
@@ -17,9 +18,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-e2e-'));
 const repoPath = path.join(tmpRoot, 'repo');
 fs.mkdirSync(repoPath, { recursive: true });
 function git(...args) {
-  const r = spawnSync('git', args, { cwd: repoPath, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
-  return r.stdout.trim();
+  return gitIn(repoPath, ...args);
 }
 git('init', '-b', 'main');
 fs.writeFileSync(path.join(repoPath, 'file1.txt'), 'line1\nline2\nline3\n');
@@ -29,14 +28,7 @@ git('commit', '-m', 'initial commit');
 fs.appendFileSync(path.join(repoPath, 'file1.txt'), 'line4\n');
 fs.writeFileSync(path.join(repoPath, 'untracked.txt'), 'new\n');
 
-let passed = 0;
-let failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  ✅ ${name}`); }
-  else { failed++; console.log(`  ❌ ${name}`); }
-}
-
-const results = [];
+const { check, summary } = makeReporter();
 
 const browser = await chromium.launch({
   channel: 'chrome',
@@ -145,5 +137,4 @@ check('Fetch 完成提示', msg.includes('Fetch'));
 
 await browser.close();
 
-console.log(`\n===== 测试结果: ${passed} 通过, ${failed} 失败 =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('测试结果'));

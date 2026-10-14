@@ -1,4 +1,5 @@
 {
+  "_comment": "归档说明：Phase 1 Builder 交接工件，由 Comet Builder 阶段生成。根目录同名文件已移入 docs/comet/artifacts/ 归档；其 verification_checks 段与已删除的 dispatch-verifier.json 内容重复。真实验收证据以 frontend/tests/ 测试套件与 verification.md 为准。",
   "kind": "builder-handoff",
   "summary": "Phase 1 implementation complete with blocker fixes: pull conflict now returns 409 CONFLICT via MERGE_HEAD detection. All 48 acceptance items addressed — 42 verified in initial round plus 6 blocked items resolved via blocked-harness.mjs (A15 cross-platform path handling, A19 non-fast-forward push rejection 409 PUSH_REJECTED, A20 pull conflict 409 CONFLICT, A21 fetch failure, A32 5000-line diff render with virtual scroll, A33 50000-file status in 47ms). Full verification: smoke 8/8, extended 12/12, clone 2/2, merge-abort 7/7, blocked-harness 16/16 = 45 assertions.",
   "addressed_acceptance_ids": [

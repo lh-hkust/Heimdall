@@ -57,9 +57,6 @@ impl AppError {
     pub fn no_remote(msg: impl Into<String>) -> Self {
         Self::new("NO_REMOTE", msg, StatusCode::NOT_FOUND)
     }
-    pub fn no_credentials(msg: impl Into<String>) -> Self {
-        Self::new("NO_CREDENTIALS", msg, StatusCode::OK)
-    }
     pub fn push_rejected(msg: impl Into<String>) -> Self {
         Self::new("PUSH_REJECTED", msg, StatusCode::CONFLICT)
     }
@@ -74,9 +71,6 @@ impl AppError {
     }
     pub fn forbidden(msg: impl Into<String>) -> Self {
         Self::new("FORBIDDEN", msg, StatusCode::FORBIDDEN)
-    }
-    pub fn payload_too_large(msg: impl Into<String>) -> Self {
-        Self::new("PAYLOAD_TOO_LARGE", msg, StatusCode::PAYLOAD_TOO_LARGE)
     }
 
     pub fn code(&self) -> &'static str {

@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderValue, Method};
 use axum::response::IntoResponse;
@@ -25,8 +24,11 @@ use crate::state::AppState;
 #[folder = "../frontend/dist/"]
 struct Assets;
 
-const CSRF_TOKEN_HEADER: &str = "x-heimdall-csrf";
+pub(crate) const CSRF_TOKEN_HEADER: &str = "x-heimdall-csrf";
 const API_PREFIX: &str = "/api";
+
+/// Maximum request body size (1 MiB) for all write endpoints.
+const MAX_BODY_SIZE: usize = 1024 * 1024;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -35,8 +37,12 @@ async fn main() {
 
     let cors = CorsLayer::new()
         .allow_origin([
-            "http://localhost".parse::<HeaderValue>().unwrap(),
-            "http://127.0.0.1".parse::<HeaderValue>().unwrap(),
+            "http://localhost"
+                .parse::<HeaderValue>()
+                .expect("static localhost origin must be a valid HeaderValue"),
+            "http://127.0.0.1"
+                .parse::<HeaderValue>()
+                .expect("static 127.0.0.1 origin must be a valid HeaderValue"),
         ])
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([axum::http::HeaderName::from_static(CSRF_TOKEN_HEADER)]);
@@ -45,8 +51,8 @@ async fn main() {
         .nest(API_PREFIX, api::router())
         .fallback(get(static_handler))
         .layer(cors)
-        .layer(DefaultBodyLimit::max(1 * 1024 * 1024))
-        .layer(RequestBodyLimitLayer::new(1 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_BODY_SIZE))
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_SIZE))
         .with_state(state);
 
     // Use a random free port so a second instance does not collide;
@@ -66,13 +72,18 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let addr = listener.local_addr().unwrap();
+    let addr = listener
+        .local_addr()
+        .expect("bound listener must have a local address");
     println!("Heimdall listening on http://{addr}");
 
     // Best-effort: open the user's default browser.
     open_browser(&format!("http://{addr}"));
 
-    axum::serve(listener, app).await.unwrap();
+    if let Err(e) = axum::serve(listener, app).await {
+        eprintln!("Heimdall: 服务器运行失败: {e}");
+        std::process::exit(1);
+    }
 }
 
 /// Serve embedded frontend assets; the index page gets the CSRF token injected.
@@ -104,11 +115,10 @@ async fn static_handler(
         }
         None => (
             [(axum::http::header::CONTENT_TYPE, HeaderValue::from_static("text/html"))],
-            format!(
-                "<html><body><h1>Heimdall</h1><p>Frontend assets not built. \
-                 Run <code>npm run build</code> in the frontend directory.</p></body></html>"
-            )
-            .into_bytes(),
+            "<html><body><h1>Heimdall</h1><p>Frontend assets not built. \
+             Run <code>npm run build</code> in the frontend directory.</p></body></html>"
+                .to_string()
+                .into_bytes(),
         ),
     }
 }
@@ -175,18 +185,6 @@ pub(crate) fn ensure_within(root: &Path, candidate: &Path) -> Result<(), error::
     Ok(())
 }
 
-/// Respond with the unified error JSON format.
-pub(crate) async fn error_response(err: error::AppError) -> impl IntoResponse {
-    let status = err.status();
-    let payload = serde_json::json!({
-        "error": {
-            "code": err.code(),
-            "message": err.message(),
-        }
-    });
-    (status, axum::Json(payload))
-}
-
 /// Guard the Host header: only localhost:<port> or 127.0.0.1:<port> allowed.
 pub(crate) fn check_host(headers: &axum::http::HeaderMap) -> Result<(), error::AppError> {
     let host = headers
@@ -199,9 +197,4 @@ pub(crate) fn check_host(headers: &axum::http::HeaderMap) -> Result<(), error::A
     } else {
         Err(error::AppError::forbidden("非法 Host 头"))
     }
-}
-
-/// Utility: extract request JSON body as bytes with a size guard (1MB cap).
-pub async fn json_body(body: Bytes) -> Result<serde_json::Value, error::AppError> {
-    serde_json::from_slice(&body).map_err(|_| error::AppError::bad_request("请求体不是合法 JSON"))
 }

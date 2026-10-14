@@ -1,27 +1,23 @@
 // Audit B round-3 focused check: reset dialog flow + picker path input timing.
 import { chromium } from 'playwright';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn, openRepo } from './helpers.mjs';
 
-const PORT = Number(process.env.HEIMDALL_PORT || 27992);
+const PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${PORT}`;
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'audit3-'));
 const repoPath = path.join(tmpRoot, 'repo');
 fs.mkdirSync(repoPath, { recursive: true });
-function g(...a) {
-  const r = spawnSync('git', a, { cwd: repoPath, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(r.stderr);
-  return r.stdout.trim();
-}
-g('init', '-b', 'main');
+
+gitIn(repoPath, 'init', '-b', 'main');
 fs.writeFileSync(path.join(repoPath, 'a.txt'), 'base\n');
-g('add', '.');
-g('commit', '-m', 'base');
+gitIn(repoPath, 'add', '.');
+gitIn(repoPath, 'commit', '-m', 'base');
 fs.writeFileSync(path.join(repoPath, 'a.txt'), 'change\n');
-g('add', '.');
-g('commit', '-m', 'second');
+gitIn(repoPath, 'add', '.');
+gitIn(repoPath, 'commit', '-m', 'second');
 fs.writeFileSync(path.join(repoPath, 'a.txt'), 'worktree change\n');
 
 const browser = await chromium.launch({
@@ -34,13 +30,9 @@ const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute(
 await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForTimeout(1000);
 
-let passed = 0, failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  OK ${name}`); }
-  else { failed++; console.log(`  FAIL ${name}`); }
-}
+const { check, summary } = makeReporter();
 
-// Open repo through the picker.
+// Open repo through the picker (kept inline to verify the path-input timing check).
 await page.click('text=打开项目');
 await page.waitForSelector('.el-dialog', { state: 'visible' });
 await page.waitForTimeout(800);
@@ -81,5 +73,4 @@ check('reset dialog closed after success', !resetDialogVisible);
 check('repo still navigable', page.url().includes('/repo/'));
 
 await browser.close();
-console.log(`\n===== audit3-reset: ${passed} passed, ${failed} failed =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('audit3-reset'));

@@ -1,8 +1,8 @@
 import { chromium } from 'playwright';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn, openRepo, pageApi } from './helpers.mjs';
 
 const PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${PORT}`;
@@ -10,21 +10,16 @@ const BASE = `http://localhost:${PORT}`;
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dbg-rem-'));
 const repoPath = path.join(tmpRoot, 'repo');
 fs.mkdirSync(repoPath, { recursive: true });
-function g(...a) {
-  const r = spawnSync('git', a, { cwd: repoPath, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(r.stderr);
-  return r.stdout.trim();
-}
 
-g('init', '-b', 'main');
+gitIn(repoPath, 'init', '-b', 'main');
 fs.writeFileSync(path.join(repoPath, 'a.txt'), 'base\n');
-g('add', '.');
-g('commit', '-m', 'base');
-g('checkout', '-b', 'feature');
+gitIn(repoPath, 'add', '.');
+gitIn(repoPath, 'commit', '-m', 'base');
+gitIn(repoPath, 'checkout', '-b', 'feature');
 fs.writeFileSync(path.join(repoPath, 'b.txt'), 'feature\n');
-g('add', '.');
-g('commit', '-m', 'feature work');
-g('checkout', 'main');
+gitIn(repoPath, 'add', '.');
+gitIn(repoPath, 'commit', '-m', 'feature work');
+gitIn(repoPath, 'checkout', 'main');
 
 const browser = await chromium.launch({
   channel: 'chrome', headless: true, args: ['--no-proxy-server'],
@@ -34,30 +29,12 @@ await page.goto(BASE);
 const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute('content') || 'test-token';
 await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForTimeout(1500);
-await page.click('text=打开项目');
-await page.waitForSelector('.el-dialog', { state: 'visible' });
-await page.waitForTimeout(800);
-await page.locator('input[placeholder="当前路径"]').fill(repoPath);
-await page.waitForTimeout(300);
-await page.click('.el-dialog .toolbar .el-button--primary');
-await page.waitForTimeout(3000);
-const repoId = page.url().split('#/repo/')[1].split('/')[0];
+const repoId = await openRepo(page, BASE, repoPath);
 
-let passed = 0, failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  ✅ ${name}`); }
-  else { failed++; console.log(`  ❌ ${name}`); }
-}
+const { check, summary } = makeReporter();
 
 async function api(method, ep, body) {
-  return page.evaluate(async ({ m, e, b }) => {
-    const res = await fetch('/api/' + e, {
-      method: m,
-      headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
-      body: b ? JSON.stringify(b) : undefined,
-    });
-    return { status: res.status, body: await res.json() };
-  }, { m: method, e: ep, b: body });
+  return pageApi(page, method, ep, body);
 }
 
 // A22: reset --mixed
@@ -92,6 +69,9 @@ await api('POST', `repos/${repoId}/branches/checkout`, { branch: 'feature', stra
 fs.writeFileSync(path.join(repoPath, 'conflict.txt'), 'feature version\n');
 await api('POST', `repos/${repoId}/stage`, { files: ['conflict.txt'] });
 await api('POST', `repos/${repoId}/commit`, { message: 'feature conflict commit' });
+// Checkout main first, then merge feature → real conflict.
+await api('POST', `repos/${repoId}/branches/checkout`, { branch: 'main', strategy: 'force' });
+await page.waitForTimeout(800);
 const conflictMerge = await api('POST', `repos/${repoId}/merge`, { branch: 'feature', mode: 'no_ff' });
 check('冲突 merge 返回 conflict', conflictMerge.status === 409 || conflictMerge.status === 500);
 const abort = await api('POST', `repos/${repoId}/merge/abort`);
@@ -105,5 +85,4 @@ const creds = await api('GET', 'git/credentials');
 check('凭证检测返回数据', creds.status === 200);
 
 await browser.close();
-console.log(`\n===== 剩余场景: ${passed} 通过, ${failed} 失败 =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('剩余场景'));

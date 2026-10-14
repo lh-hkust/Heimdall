@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn, openRepo, pageApi, measureRss } from './helpers.mjs';
 
 const PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${PORT}`;
@@ -14,26 +15,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-blocked-'));
 const repoPath = path.join(tmpRoot, 'repo');
 fs.mkdirSync(repoPath, { recursive: true });
 
-let passed = 0, failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  ✅ ${name}`); }
-  else { failed++; console.log(`  ❌ ${name}`); }
-}
-
-function g(...args) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
-    cwd: repoPath, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
-  });
-  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr.slice(0, 200)}`);
-  return r.stdout.trim();
-}
-function gitIn(cwd, ...args) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
-    cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
-  });
-  if (r.status !== 0) throw new Error(`git in ${cwd}: ${args.join(' ')}: ${r.stderr.slice(0, 200)}`);
-  return r.stdout.trim();
-}
+const { check, summary } = makeReporter();
 
 // --- A19/A20 fixtures: bare remote + two clones ---
 const bareRepo = path.join(tmpRoot, 'origin.git');
@@ -42,18 +24,11 @@ spawnSync('git', ['init', '--bare', bareRepo], { encoding: 'utf8' });
 // --- A32 fixture: 5000-line file ---
 const bigRepo = path.join(tmpRoot, 'big-repo');
 fs.mkdirSync(bigRepo, { recursive: true });
-function gb(...args) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
-    cwd: bigRepo, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
-  });
-  if (r.status !== 0) throw new Error(`git big ${args.join(' ')}: ${r.stderr.slice(0, 200)}`);
-  return r.stdout.trim();
-}
 const bigLines = Array.from({ length: 5000 }, (_, i) => `line ${i}: const value_${i} = ${i * 7};`);
 fs.writeFileSync(path.join(bigRepo, 'bigfile.txt'), bigLines.join('\n') + '\n');
-gb('init', '-b', 'main');
-gb('add', '.');
-gb('commit', '-m', 'big base');
+gitIn(bigRepo, 'init', '-b', 'main');
+gitIn(bigRepo, 'add', '.');
+gitIn(bigRepo, 'commit', '-m', 'big base');
 // Modify ~500 lines
 const modified = bigLines.map((l, i) => (i % 10 === 0 ? l + ' // changed' : l));
 fs.writeFileSync(path.join(bigRepo, 'bigfile.txt'), modified.join('\n') + '\n');
@@ -61,14 +36,7 @@ fs.writeFileSync(path.join(bigRepo, 'bigfile.txt'), modified.join('\n') + '\n');
 // --- A33 fixture: 50000 files (batch created, single commit) ---
 const hugeRepo = path.join(tmpRoot, 'huge-repo');
 fs.mkdirSync(hugeRepo, { recursive: true });
-function gh(...args) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
-    cwd: hugeRepo, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
-  });
-  if (r.status !== 0) throw new Error(`git huge ${args.join(' ')}: ${(r.stderr || '').slice(0, 300)}`);
-  return r.stdout.trim();
-}
-gh('init', '-b', 'main');
+gitIn(hugeRepo, 'init', '-b', 'main');
 for (let d = 0; d < 100; d++) {
   const dir = path.join(hugeRepo, `dir${d}`);
   fs.mkdirSync(dir, { recursive: true });
@@ -76,8 +44,8 @@ for (let d = 0; d < 100; d++) {
     fs.writeFileSync(path.join(dir, `f${f}.txt`), `content ${d}-${f}\n`);
   }
 }
-gh('add', '.');
-gh('commit', '-m', 'huge base');
+gitIn(hugeRepo, 'add', '.');
+gitIn(hugeRepo, 'commit', '-m', 'huge base');
 // 500 changed files
 for (let d = 0; d < 10; d++) {
   for (let f = 0; f < 50; f++) {
@@ -95,30 +63,8 @@ const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute(
 await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForTimeout(1500);
 
-async function openRepo(p) {
-  // Navigate back to project list first, then open the picker.
-  await page.goto(`${BASE}/#/`);
-  await page.waitForSelector('text=打开项目');
-  await page.click('text=打开项目');
-  await page.waitForSelector('.el-dialog', { state: 'visible' });
-  await page.waitForTimeout(800);
-  await page.locator('input[placeholder="当前路径"]').fill(p);
-  await page.waitForTimeout(300);
-  await page.click('.el-dialog .toolbar .el-button--primary');
-  await page.waitForTimeout(2500);
-  const id = page.url().split('#/repo/')[1]?.split('/')[0];
-  return id;
-}
-
 async function api(method, ep, body) {
-  return page.evaluate(async ({ m, e, b }) => {
-    const res = await fetch('/api/' + e, {
-      method: m,
-      headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
-      body: b ? JSON.stringify(b) : undefined,
-    });
-    return { status: res.status, body: await res.json() };
-  }, { m: method, e: ep, b: body });
+  return pageApi(page, method, ep, body);
 }
 
 // === A19: push rejected (non-fast-forward) ===
@@ -138,7 +84,7 @@ gitIn(cloneA, 'add', '.');
 gitIn(cloneA, 'commit', '-m', 'A work');
 
 // Open cloneA via UI
-const idA = await openRepo(cloneA);
+const idA = await openRepo(page, BASE, cloneA);
 const pushRes = await api('POST', `repos/${idA}/push`, { remote: 'origin', branch: 'main', force: false, force_with_lease: false });
 console.log('  push 返回:', pushRes.status, JSON.stringify(pushRes.body));
 check('push 被拒绝返回 409', pushRes.status === 409);
@@ -153,7 +99,7 @@ check('fetch 失败返回错误', fetchRes.status >= 400);
 
 // === A32: diff render performance on 5000-line file ===
 console.log('\n[A32] Diff 渲染性能（5000 行文件）');
-const idBig = await openRepo(bigRepo);
+const idBig = await openRepo(page, BASE, bigRepo);
 // Verify the big file shows in status and Diff API returns data.
 const bigStatus = await api('GET', `repos/${idBig}/status`);
 check('大文件仓库状态返回', bigStatus.status === 200);
@@ -199,25 +145,14 @@ const backendPid = await page.evaluate(async () => {
     return j.pid || -1;
   } catch (e) { return -1; }
 });
-function measureRss(pid) {
-  if (pid < 0) return -1;
-  // Windows: tasklist /FI "PID eq <pid>" /FO LIST → parse "Mem Usage".
-  const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'LIST'], {
-    encoding: 'utf8',
-  });
-  if (r.status !== 0) return -1;
-  const m = r.stdout.match(/Mem(?:ory)? Usage:\s*([\d,.]+)\s*K/i);
-  if (!m) return -1;
-  return parseInt(m[1].replace(/,/g, ''), 10); // KB
-}
 const rssBefore = measureRss(backendPid);
-const idHuge = await openRepo(hugeRepo);
+const idHuge = await openRepo(page, BASE, hugeRepo);
 // Install Long Task observer for the status fetch + render window.
 await page.evaluate(() => {
   window.__longTasksA33 = [];
   if (window.__longTaskObserverA33) window.__longTaskObserverA33.disconnect();
   window.__longTaskObserverA33 = new PerformanceObserver((list) => {
-    for (const entry of list.getEntries()) window.__longTaskA33.push(entry);
+    for (const entry of list.getEntries()) window.__longTasksA33.push(entry);
   });
   try { window.__longTaskObserverA33.observe({ type: 'longtask', buffered: true }); } catch (e) {}
 });
@@ -257,7 +192,7 @@ gitIn(workY, 'push', 'origin', 'main');
 fs.writeFileSync(path.join(workX, 'shared.txt'), 'x version\n');
 gitIn(workX, 'add', '.');
 gitIn(workX, 'commit', '-m', 'X change');
-const idX = await openRepo(workX);
+const idX = await openRepo(page, BASE, workX);
 const pullRes = await api('POST', `repos/${idX}/pull`, { remote: 'origin', branch: 'main', strategy: 'merge' });
 console.log('  pull 返回:', pullRes.status, JSON.stringify(pullRes.body));
 check('pull 冲突产生', pullRes.status === 409);
@@ -274,5 +209,4 @@ const drivesRes = await api('GET', 'fs/drives');
 check('驱动器列表（Windows）', Array.isArray(drivesRes.body) && drivesRes.body.length > 0);
 
 await browser.close();
-console.log(`\n===== Blocked 夹具测试: ${passed} 通过, ${failed} 失败 =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('Blocked 夹具测试'));

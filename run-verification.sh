@@ -40,5 +40,11 @@ HEIMDALL_PORT=2652 node tests/blocked-harness.mjs
 HEIMDALL_PORT=2652 node tests/remaining-tests.mjs
 HEIMDALL_PORT=2652 node tests/comprehensive-harness.mjs
 HEIMDALL_PORT=2652 node tests/memory-test.mjs
+HEIMDALL_PORT=2652 node tests/a40a41-final.mjs
+# pipe-buffer-deadlock is self-contained but reuses the shared backend when
+# HEIMDALL_PORT is set (see file header); no second backend instance is spawned.
+HEIMDALL_PORT=2652 node tests/pipe-buffer-deadlock-test.mjs
+HEIMDALL_PORT=2652 node tests/audit3-discard-test.mjs
+HEIMDALL_PORT=2652 node tests/audit3-reset-test.mjs
 
 echo "All verification suites passed."

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
@@ -9,10 +10,14 @@ use axum::{Json, Router};
 use crate::check_host;
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
-use crate::git::GitExecutor;
+use crate::git::{is_allowed_clone_url, GitExecutor};
 use crate::locks;
 use crate::model::*;
 use crate::state::AppState;
+
+/// Status-cache freshness window: entries younger than this are served
+/// without re-running `git status`.
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(2);
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -67,35 +72,11 @@ async fn resolve_repo_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
     Ok(root)
 }
 
-/// Build GitExecutor + repo root for a request.
-fn git_for<'a>(state: &'a Arc<AppState>, root: &PathBuf) -> GitExecutor {
-    GitExecutor::new(state.clone())
-}
-
-/// Unified state-changing handler guard: Host check + CSRF + index.lock probe.
-async fn write_guard(
-    state: &AppState,
-    headers: &HeaderMap,
-    repo_root: &PathBuf,
-) -> AppResult<()> {
+/// Shared Host + CSRF check used by every write endpoint.
+fn check_csrf_and_host(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
     check_host(headers)?;
     if !headers
-        .get("X-Heimdall-CSRF")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v == state.csrf_token)
-        .unwrap_or(false)
-    {
-        return Err(AppError::forbidden("CSRF 校验失败"));
-    }
-    locks::probe_index_lock(repo_root)
-}
-
-/// CSRF + Host guard for write endpoints that have no repo_root (clone, init
-/// standalone, close_project). Skip the index.lock probe since no repo is open.
-async fn write_guard_no_repo(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
-    check_host(headers)?;
-    if !headers
-        .get("X-Heimdall-CSRF")
+        .get(crate::CSRF_TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(|v| v == state.csrf_token)
         .unwrap_or(false)
@@ -105,45 +86,20 @@ async fn write_guard_no_repo(state: &AppState, headers: &HeaderMap) -> AppResult
     Ok(())
 }
 
-/// Whitelist clone URL protocols: http(s)://, git@, file://, ssh://.
-/// Rejects dangerous transports like `ext::` that execute arbitrary commands.
-fn is_allowed_clone_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    // Reject obvious traversal / scheme-relative tricks.
-    if trimmed.starts_with("//") || trimmed.starts_with('\\') {
-        return false;
-    }
-    // Reject ext:: protocol (command execution risk).
-    if trimmed.starts_with("ext::") || trimmed.to_ascii_lowercase().starts_with("ext::") {
-        return false;
-    }
-    // SCP-like form: git@host:path or user@host:path
-    if trimmed.starts_with("git@") || trimmed.starts_with("ssh://") {
-        return true;
-    }
-    // Check URL scheme via split_once(':'
-    if let Some((scheme, rest)) = trimmed.split_once(':') {
-        let scheme = scheme.to_ascii_lowercase();
-        match scheme.as_str() {
-            "http" | "https" | "file" | "ssh" => return true,
-            _ => {
-                // Windows drive letter (e.g. "D:\repos\foo" or "D:/repos/foo")
-                // — allow as local path
-                if scheme.len() == 1
-                    && scheme.chars().next().unwrap().is_ascii_alphabetic()
-                    && (rest.starts_with('/') || rest.starts_with('\\'))
-                {
-                    return true;
-                }
-                return false;
-            }
-        }
-    }
-    // No colon at all — Unix absolute path or relative path; allow as local path
-    trimmed.starts_with('/')
+/// Unified state-changing handler guard: Host check + CSRF + index.lock probe.
+async fn write_guard(
+    state: &AppState,
+    headers: &HeaderMap,
+    repo_root: &Path,
+) -> AppResult<()> {
+    check_csrf_and_host(state, headers)?;
+    locks::probe_index_lock(repo_root)
+}
+
+/// CSRF + Host guard for write endpoints that have no repo_root (clone, init
+/// standalone, close_project). Skip the index.lock probe since no repo is open.
+async fn write_guard_no_repo(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
+    check_csrf_and_host(state, headers)
 }
 
 // ---- projects ----
@@ -179,7 +135,7 @@ async fn open_project(
         is_git_repo: true,
         last_opened: now_unix(),
     };
-    state.upsert_recent_project(project.clone()).await;
+    state.upsert_recent_project(project.clone()).await?;
     Ok(Json(project))
 }
 
@@ -205,12 +161,11 @@ async fn close_project(
     // Minimal: remove from recent list (does not delete files).
     let mut projects = state.read_projects().await;
     projects.retain(|p| p.id != id);
-    state.save_projects(projects).await;
+    state.save_projects(projects).await?;
     Ok(Json(serde_json::json!({ "closed": true })))
 }
 
 async fn get_view_state(
-    State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -234,7 +189,9 @@ async fn save_view_state(
     write_guard_no_repo(&state, &headers).await?;
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = home.join(".heimdall").join("view-states");
-    let _ = tokio::fs::create_dir_all(&dir).await;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| AppError::internal(format!("创建视图状态目录失败: {e}")))?;
     let path = dir.join(format!("{id}.json"));
     let value: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| AppError::bad_request("视图状态不是合法 JSON"))?;
@@ -249,7 +206,7 @@ async fn save_view_state(
 async fn browse_dir(
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<fsutil::BrowseResponse>, AppError> {
-    let path = params.get("path").cloned().unwrap_or_else(|| default_root());
+    let path = params.get("path").cloned().unwrap_or_else(default_root);
     let show_files = params.get("files").map(|v| v == "1").unwrap_or(false);
     Ok(Json(fsutil::browse(&path, show_files)?))
 }
@@ -289,7 +246,7 @@ async fn repo_status(
     {
         let cache = guard.cache.read().await;
         if let Some(entry) = cache.as_ref() {
-            let fresh = entry.at.elapsed() < std::time::Duration::from_secs(2);
+            let fresh = entry.at.elapsed() < STATUS_CACHE_TTL;
             if fresh && !entry.dirty {
                 return match entry.result.as_ref() {
                     Ok(r) => Ok(Json(r.clone())),
@@ -420,10 +377,7 @@ async fn checkout_branch(
     }
 
     // Check for in-progress merge or rebase.
-    if root.join(".git").join("MERGE_HEAD").exists()
-        || root.join(".git").join("rebase-merge").exists()
-        || root.join(".git").join("rebase-apply").exists()
-    {
+    if crate::git::is_merge_or_rebase_in_progress(&root) {
         ip_lock.release().await;
         return Err(AppError::merge_in_progress("merge/rebase 进行中，请先完成或中止"));
     }
@@ -437,36 +391,16 @@ async fn checkout_branch(
         Err(_) => false,
     };
 
-    let mut stash_created = false;
-    let mut stash_id: Option<u32> = None;
-    let original_branch = git.current_branch(&root).await.ok();
-
-    if has_changes && strategy == "smart" {
-        // Boundary: no-HEAD repo -> stash fails; skip stash for unborn branches.
-        let has_head = git
-            .run_utf8(&root, &["rev-parse", "--verify", "HEAD"], false)
-            .await
-            .map(|o| o.success)
-            .unwrap_or(false);
-        if has_head {
-            // Record stash baseline before push.
-            let before = git.run_utf8(&root, &["rev-parse", "-q", "--verify", "refs/stash"], false).await;
-            let before_ref = before.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
-            let push_result = git.stash_push(&root, Some(&format!("heimdall-checkout-{}", req.branch)), true).await;
-            if let Err(e) = push_result {
-                ip_lock.release().await;
-                return Err(e);
-            }
-            // Verify a stash was actually created.
-            let after = git.run_utf8(&root, &["rev-parse", "-q", "--verify", "refs/stash"], false).await;
-            let after_ref = after.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
-            if after_ref != before_ref && !after_ref.is_empty() {
-                stash_created = true;
-                // stash@{0} after push.
-                stash_id = Some(0);
-            }
+    let (stash_created, stash_result) =
+        prepare_stash(&git, &root, &req.branch, strategy, has_changes).await;
+    let stash_id = match stash_result {
+        Ok(id) => id,
+        Err(e) => {
+            ip_lock.release().await;
+            return Err(e);
         }
-    }
+    };
+    let original_branch = git.current_branch(&root).await.ok();
 
     let checkout_result = if strategy == "force" {
         git.checkout(&root, &req.branch, true).await
@@ -487,67 +421,10 @@ async fn checkout_branch(
 
     // Unstash after successful checkout.
     if stash_created {
-        let pop_result = git.stash_pop(&root).await;
-        match pop_result {
-            Ok(_) => {
-                ip_lock.release().await;
-                locks::mark_dirty(&state.locks, &id).await;
-                return Ok(Json(serde_json::json!({
-                    "success": true,
-                    "branch": req.branch,
-                    "had_changes": true,
-                    "stash_id": stash_id,
-                    "stash_created": true,
-                    "unstash_success": true,
-                    "conflicts": [],
-                    "final_state": "restored",
-                })));
-            }
-            Err(e) => {
-                if e.code() == "CONFLICT" || (e.code() == "GIT_ERROR" && e.message().contains("CONFLICT")) {
-                    // Conflict on pop: on_conflict handling.
-                    if on_conflict == "abort" {
-                        // Roll back: NON-force checkout to original branch to
-                        // preserve any changes on the target branch. If no
-                        // original branch (detached HEAD), keep the stash so the
-                        // user can recover with `git stash apply`.
-                        if let Some(orig) = original_branch {
-                            let _ = git.checkout(&root, &orig, false).await;
-                            // Second pop may also conflict; surface the stash_id
-                            // instead of silently swallowing the error.
-                            let second_pop = git.stash_apply(&root, 0, false).await;
-                            if let Err(pop_err) = second_pop {
-                                ip_lock.release().await;
-                                locks::mark_dirty(&state.locks, &id).await;
-                                return Err(AppError::conflict(format!(
-                                    "切换失败：恢复原分支时产生冲突，变更保留在 stash@{{0}} 中（{}）",
-                                    pop_err.message()
-                                )));
-                            }
-                        }
-                        ip_lock.release().await;
-                        locks::mark_dirty(&state.locks, &id).await;
-                        return Err(AppError::conflict("切换失败：恢复原分支时产生冲突，变更已保留在 stash 中"));
-                    }
-                    // keep_stashed: stash remains for user recovery.
-                    ip_lock.release().await;
-                    locks::mark_dirty(&state.locks, &id).await;
-                    return Ok(Json(serde_json::json!({
-                        "success": true,
-                        "branch": req.branch,
-                        "had_changes": true,
-                        "stash_id": stash_id,
-                        "stash_created": true,
-                        "unstash_success": false,
-                        "conflicts": ["pop 冲突，变更保留在 stash 中"],
-                        "final_state": "kept_stashed",
-                    })));
-                }
-                ip_lock.release().await;
-                locks::mark_dirty(&state.locks, &id).await;
-                return Err(e);
-            }
-        }
+        let unstash = unstash_or_recover(&git, &root, &req.branch, on_conflict, original_branch.as_deref()).await;
+        ip_lock.release().await;
+        locks::mark_dirty(&state.locks, &id).await;
+        return Ok(Json(unstash?));
     }
 
     ip_lock.release().await;
@@ -562,6 +439,108 @@ async fn checkout_branch(
         "conflicts": [],
         "final_state": "restored",
     })))
+}
+
+/// Stash working-tree changes before a smart checkout, if any exist and the
+/// repo has a HEAD. Returns `(was_stashed, Ok(stash_id))`, or `Err` if the
+/// stash push itself failed. A `None` stash_id means no stash was created.
+async fn prepare_stash(
+    git: &GitExecutor,
+    root: &Path,
+    branch: &str,
+    strategy: &str,
+    has_changes: bool,
+) -> (bool, AppResult<Option<u32>>) {
+    if !(has_changes && strategy == "smart") {
+        return (false, Ok(None));
+    }
+    // Boundary: no-HEAD repo -> stash fails; skip stash for unborn branches.
+    let has_head = git
+        .run_utf8(root, &["rev-parse", "--verify", "HEAD"], false)
+        .await
+        .map(|o| o.success)
+        .unwrap_or(false);
+    if !has_head {
+        return (false, Ok(None));
+    }
+    // Record stash baseline before push.
+    let before = git.run_utf8(root, &["rev-parse", "-q", "--verify", "refs/stash"], false).await;
+    let before_ref = before.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
+    if let Err(e) = git.stash_push(root, Some(&format!("heimdall-checkout-{branch}")), true).await {
+        return (false, Err(e));
+    }
+    // Verify a stash was actually created.
+    let after = git.run_utf8(root, &["rev-parse", "-q", "--verify", "refs/stash"], false).await;
+    let after_ref = after.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
+    if after_ref != before_ref && !after_ref.is_empty() {
+        // stash@{0} after push.
+        (true, Ok(Some(0)))
+    } else {
+        (false, Ok(None))
+    }
+}
+
+/// Unstash after a successful checkout; on a pop conflict, honor
+/// `on_conflict` (abort = roll back to the original branch, keep_stashed =
+/// leave the stash for manual recovery). The caller releases the ip_lock and
+/// marks the cache dirty after this resolves.
+async fn unstash_or_recover(
+    git: &GitExecutor,
+    root: &Path,
+    branch: &str,
+    on_conflict: &str,
+    original_branch: Option<&str>,
+) -> AppResult<serde_json::Value> {
+    let stash_id: Option<u32> = Some(0);
+    let pop_result = git.stash_pop(root).await;
+    match pop_result {
+        Ok(_) => Ok(serde_json::json!({
+            "success": true,
+            "branch": branch,
+            "had_changes": true,
+            "stash_id": stash_id,
+            "stash_created": true,
+            "unstash_success": true,
+            "conflicts": [],
+            "final_state": "restored",
+        })),
+        Err(e) => {
+            if e.code() == "CONFLICT" || (e.code() == "GIT_ERROR" && e.message().contains("CONFLICT")) {
+                // Conflict on pop: on_conflict handling.
+                if on_conflict == "abort" {
+                    // Roll back: NON-force checkout to original branch to
+                    // preserve any changes on the target branch. If no
+                    // original branch (detached HEAD), keep the stash so the
+                    // user can recover with `git stash apply`.
+                    if let Some(orig) = original_branch {
+                        let _ = git.checkout(root, orig, false).await;
+                        // Second pop may also conflict; surface the stash_id
+                        // instead of silently swallowing the error.
+                        if let Err(pop_err) = git.stash_apply(root, 0, false).await {
+                            return Err(AppError::conflict(format!(
+                                "切换失败：恢复原分支时产生冲突，变更保留在 stash@{{0}} 中（{}）",
+                                pop_err.message()
+                            )));
+                        }
+                    }
+                    return Err(AppError::conflict("切换失败：恢复原分支时产生冲突，变更已保留在 stash 中"));
+                }
+                // keep_stashed: stash remains for user recovery.
+                Ok(serde_json::json!({
+                    "success": true,
+                    "branch": branch,
+                    "had_changes": true,
+                    "stash_id": stash_id,
+                    "stash_created": true,
+                    "unstash_success": false,
+                    "conflicts": ["pop 冲突，变更保留在 stash 中"],
+                    "final_state": "kept_stashed",
+                }))
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 async fn stage(
@@ -677,17 +656,31 @@ async fn discard(
 
     // A40: 已暂存文件不允许回滚 —— 必须"请先取消暂存"。
     // 处于 conflicted 状态的文件也不允许直接回滚（属于未解决冲突）。
-    let mut staged_or_conflicted: Vec<String> = Vec::new();
-    for entry in status.staged.iter().chain(status.conflicted.iter()) {
-        if tracked.contains(&entry.path) && !staged_or_conflicted.contains(&entry.path) {
-            staged_or_conflicted.push(entry.path.clone());
+    // B-2: 分开报告冲突文件与已暂存文件，避免误导性文案（冲突文件并非已暂存）。
+    let mut staged: Vec<String> = Vec::new();
+    let mut conflicted: Vec<String> = Vec::new();
+    for entry in status.staged.iter() {
+        if tracked.contains(&entry.path) && !staged.contains(&entry.path) {
+            staged.push(entry.path.clone());
         }
     }
-    if !staged_or_conflicted.is_empty() {
+    for entry in status.conflicted.iter() {
+        if tracked.contains(&entry.path) && !conflicted.contains(&entry.path) {
+            conflicted.push(entry.path.clone());
+        }
+    }
+    if !conflicted.is_empty() {
+        ip_lock.release().await;
+        return Err(AppError::bad_request(format!(
+            "以下文件存在未解决的冲突，需先解决冲突：{}",
+            conflicted.join(", ")
+        )));
+    }
+    if !staged.is_empty() {
         ip_lock.release().await;
         return Err(AppError::bad_request(format!(
             "以下文件已暂存，需先取消暂存：{}",
-            staged_or_conflicted.join(", ")
+            staged.join(", ")
         )));
     }
 
@@ -787,8 +780,8 @@ async fn head(
         "branch": if detached { None } else { Some(branch) },
         "hash": hash,
         "detached": detached,
-        "merge_in_progress": root.join(".git").join("MERGE_HEAD").exists(),
-        "rebase_in_progress": root.join(".git").join("rebase-merge").exists() || root.join(".git").join("rebase-apply").exists(),
+        "merge_in_progress": crate::git::is_merge_or_rebase_in_progress(&root),
+        "rebase_in_progress": crate::git::is_rebase_in_progress(&root),
     })))
 }
 
@@ -1004,7 +997,7 @@ async fn reset(
 async fn init_repo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
+    AxumPath(_id): AxumPath<String>,
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
@@ -1027,7 +1020,7 @@ async fn init_repo(
         is_git_repo: true,
         last_opened: now_unix(),
     };
-    state.upsert_recent_project(project).await;
+    state.upsert_recent_project(project).await?;
     Ok(Json(serde_json::json!({ "initialized": true })))
 }
 
@@ -1059,7 +1052,7 @@ async fn init_standalone(
         is_git_repo: true,
         last_opened: now_unix(),
     };
-    state.upsert_recent_project(project).await;
+    state.upsert_recent_project(project).await?;
     Ok(Json(serde_json::json!({ "initialized": true, "id": id })))
 }
 
@@ -1180,7 +1173,7 @@ async fn clone_repo(
         is_git_repo: true,
         last_opened: now_unix(),
     };
-    state.upsert_recent_project(project).await;
+    state.upsert_recent_project(project).await?;
     Ok(Json(serde_json::json!({ "cloned": true, "id": id })))
 }
 

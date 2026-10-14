@@ -44,23 +44,28 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    pub async fn save_projects(&self, projects: Vec<ProjectInfo>) {
+    pub async fn save_projects(&self, projects: Vec<ProjectInfo>) -> crate::error::AppResult<()> {
         let file = ProjectsFile { projects };
-        let data = serde_json::to_string_pretty(&file).unwrap_or_default();
+        let data = serde_json::to_string_pretty(&file)
+            .map_err(|e| crate::error::AppError::internal(format!("序列化项目列表失败: {e}")))?;
         // Atomic write: temp file + rename.
         let tmp = self.projects_path.with_extension("json.tmp");
-        if tokio::fs::write(&tmp, data).await.is_ok() {
-            let _ = tokio::fs::rename(&tmp, &self.projects_path).await;
-        }
+        tokio::fs::write(&tmp, data)
+            .await
+            .map_err(|e| crate::error::AppError::internal(format!("写入项目列表失败: {e}")))?;
+        tokio::fs::rename(&tmp, &self.projects_path)
+            .await
+            .map_err(|e| crate::error::AppError::internal(format!("更新项目列表失败: {e}")))?;
+        Ok(())
     }
 
     /// Upsert a project into the recent list (most-recent first, capped).
-    pub async fn upsert_recent_project(&self, project: ProjectInfo) {
+    pub async fn upsert_recent_project(&self, project: ProjectInfo) -> crate::error::AppResult<()> {
         let mut list = self.read_projects().await;
         list.retain(|p| p.id != project.id);
         list.insert(0, project);
         list.truncate(MAX_RECENT_PROJECTS);
-        self.save_projects(list).await;
+        self.save_projects(list).await
     }
 }
 

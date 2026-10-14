@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { makeReporter, gitIn, pageApi } from './helpers.mjs';
 
 const PORT = Number(process.env.HEIMDALL_PORT || 2652);
 const BASE = `http://localhost:${PORT}`;
@@ -11,9 +12,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dbg-abort-'));
 const repoPath = path.join(tmpRoot, 'repo');
 fs.mkdirSync(repoPath, { recursive: true });
 function g(...a) {
-  const r = spawnSync('git', a, { cwd: repoPath, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(r.stderr);
-  return r.stdout.trim();
+  return gitIn(repoPath, ...a);
 }
 
 g('init', '-b', 'main');
@@ -47,21 +46,10 @@ await page.click('.el-dialog .toolbar .el-button--primary');
 await page.waitForTimeout(3000);
 const repoId = page.url().split('#/repo/')[1].split('/')[0];
 
-let passed = 0, failed = 0;
-function check(name, cond) {
-  if (cond) { passed++; console.log(`  ✅ ${name}`); }
-  else { failed++; console.log(`  ❌ ${name}`); }
-}
+const { check, summary } = makeReporter();
 
 async function api(method, ep, body) {
-  return page.evaluate(async ({ m, e, b }) => {
-    const res = await fetch('/api/' + e, {
-      method: m,
-      headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': window.__heimdallCsrf },
-      body: b ? JSON.stringify(b) : undefined,
-    });
-    return { status: res.status, body: await res.json() };
-  }, { m: method, e: ep, b: body });
+  return pageApi(page, method, ep, body);
 }
 
 console.log('\n[A27] merge --abort（冲突场景）');
@@ -84,5 +72,5 @@ check('abort 后 merge 状态清除', st2.body.merge_in_progress === false);
 check('abort 后冲突文件消失', st2.body.conflicted.length === 0);
 
 await browser.close();
-console.log(`\n===== A27 结果: ${passed} 通过, ${failed} 失败 =====`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(summary('A27 结果'));
+

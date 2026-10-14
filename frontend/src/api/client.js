@@ -46,4 +46,11 @@ client.interceptors.response.use(
   }
 )
 
+// Extract the backend error message from an axios error, falling back to a
+// caller-provided message when no structured error payload is present.
+// Example: ElMessage.error(handleError(e, '暂存失败'))
+export function handleError(e, fallback) {
+  return e?.response?.data?.error?.message || fallback
+}
+
 export default client

@@ -37,7 +37,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../stores/project'
-import { initRepo } from '../api'
+import { initRepo, handleError } from '../api'
 import FolderPickerModal from '../components/FolderPickerModal.vue'
 import CloneDialog from '../components/CloneDialog.vue'
 
@@ -60,7 +60,7 @@ async function handleOpen(path) {
     ElMessage.success(`已打开 ${project.name}`)
     router.push(`/repo/${project.id}`)
   } catch (e) {
-    const msg = e?.response?.data?.error?.message || '打开失败'
+    const msg = handleError(e, '打开失败')
     if (String(msg).includes('Git')) {
       // Non-git directory: offer to init.
       try {

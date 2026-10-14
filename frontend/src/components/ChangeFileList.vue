@@ -112,7 +112,6 @@ watch(() => props.untracked, () => {
 })
 
 function emitSelection() {
-  console.log('[CL] emitSelection', JSON.stringify({ s: selectedStaged.value, u: selectedUnstaged.value, t: selectedUntracked.value }))
   emit('selection', { staged: selectedStaged.value, unstaged: selectedUnstaged.value, untracked: selectedUntracked.value })
 }
 
