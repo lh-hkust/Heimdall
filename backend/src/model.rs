@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeEntry {
     pub path: String,
-    pub status: String,      // M/A/D/R/U/C
+    pub status: String, // M/A/D/R/U/C
     pub staged: bool,
     pub conflicted: bool,
     pub binary: bool,
@@ -120,7 +120,7 @@ pub struct CommitReq {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CheckoutReq {
     pub branch: String,
-    pub strategy: Option<String>, // smart | force | none
+    pub strategy: Option<String>,    // smart | force | none
     pub on_conflict: Option<String>, // abort | keep_stashed
 }
 

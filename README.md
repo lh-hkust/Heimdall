@@ -89,17 +89,52 @@ backend/               Rust 后端（Axum REST API + Git CLI 封装）
     error.rs           统一错误 JSON 格式与 HTTP 状态码映射
     model.rs           数据模型
     fsutil.rs          路径规范化（dunce）
-  tests/               Rust 侧冒烟测试
+  Cargo.toml           Rust 依赖与 release 构建配置（Rust 侧无独立测试目录，验收由前端 E2E 覆盖）
 frontend/              Vue 3 + Element Plus 前端
   src/                 App / router / stores / components / views
-  tests/               Playwright E2E 测试套件（对应各验收项）
+  tests/               Playwright E2E 测试套件（对应各验收项，见 "测试组织"）
 docs/                  Comet 项目文档
   comet/changes/rebased-web-git-tool/   brief / spec / verification
+  comet/changes/rebased-web-git-tool/specs/heimdall/   规格定义（spec.md）
   comet/artifacts/                      构建与验收历史工件归档
-  comet/specs/                          规格
 run-verification.sh    一键验证脚本（启动后端并跑全部 E2E 套件）
 .github/workflows/      CI 配置（三平台矩阵）
 ```
+
+## 测试组织
+
+`frontend/tests/` 是全部验收测试的载体，按命名约定分组（`run-verification.sh` 依次调用）：
+
+- `e2e-*.mjs` — 宽覆盖的 Phase 1 主流程套件（smoke / extended）
+- `*-test.mjs` — 聚焦场景测试（clone / abort / memory / pipe-buffer-deadlock / audit3-* / coverage-gap / a40a41-final）
+- `*-harness.mjs` — 验收 harness，基于本地 bare 仓库 + 生成 fixture 离线驱动（blocked / comprehensive）
+
+共享工具（`makeReporter`、`gitIn`、`pageApi`、`openRepo`、`measureRss`）与测试端口常量 `TEST_PORT`（默认 2652，可用 `HEIMDALL_PORT` 环境变量覆盖）集中在 `frontend/tests/helpers.mjs`。
+
+## 快速体验（5 分钟）
+
+面向新用户的一条完整路径：clone → 构建 → 启动 → 打开项目 → 提交 → 推送。
+
+```bash
+# 1. 克隆并进入仓库
+git clone <repo-url> heimdall
+cd heimdall
+
+# 2. 构建后端（release，约 1-3 分钟）
+cd backend
+cargo build --release
+
+# 3. 启动（默认自动打开浏览器，端口可用 HEIMDALL_PORT 指定）
+HEIMDALL_PORT=2652 ./target/release/heimdall
+```
+
+浏览器自动打开 `http://localhost:2652` 后：
+
+1. 点「打开项目」，选择（或新建）一个 Git 仓库目录；
+2. 修改一个文件，变更会出现在「变更」列表；输入提交信息并点「提交」；
+3. 推送前先在顶部选择分支并配置远程（`git remote add origin <url>`），然后点「推送」。
+
+> 提示：本机受公司代理拦截时，浏览器可能无法访问 `127.0.0.1`，请改用 `localhost` 地址访问。完整验证（48 项验收）见「验证」一节。
 
 ## 里程碑
 

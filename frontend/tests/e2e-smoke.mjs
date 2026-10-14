@@ -8,9 +8,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeReporter, gitIn, openRepo } from './helpers.mjs';
+import { makeReporter, gitIn, openRepo, TEST_PORT } from './helpers.mjs';
 
-const BACKEND_PORT = Number(process.env.HEIMDALL_PORT || 2652);
+const BACKEND_PORT = TEST_PORT;
 const BASE = `http://localhost:${BACKEND_PORT}`;
 
 // --- fixture repo setup ---

@@ -24,6 +24,13 @@
  */
 import { spawnSync } from 'node:child_process';
 
+// ---- shared test port -------------------------------------------------
+// Single source of truth for the E2E test port (2652). run-verification.sh,
+// the CI workflow and README all reference the same value. Suites may still
+// override via HEIMDALL_PORT (env wins), e.g. when the backend was started
+// manually on a different port.
+export const TEST_PORT = Number(process.env.HEIMDALL_PORT || 2652);
+
 // ---- result counting -------------------------------------------------
 export function makeReporter() {
   let passed = 0;

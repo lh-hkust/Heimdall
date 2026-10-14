@@ -23,12 +23,18 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/projects", get(list_projects).post(open_project))
         .route("/projects/:id", get(get_project).delete(close_project))
-        .route("/projects/:id/view-state", get(get_view_state).put(save_view_state))
+        .route(
+            "/projects/:id/view-state",
+            get(get_view_state).put(save_view_state),
+        )
         .route("/fs/browse", get(browse_dir))
         .route("/fs/drives", get(list_drives))
         .route("/fs/canonical", get(canonical_path))
         .route("/repos/:id/status", get(repo_status))
-        .route("/repos/:id/branches", get(list_branches).post(create_branch))
+        .route(
+            "/repos/:id/branches",
+            get(list_branches).post(create_branch),
+        )
         .route("/repos/:id/branches/current", get(get_current_branch))
         .route("/repos/:id/branches/checkout", post(checkout_branch))
         .route("/repos/:id/stage", post(stage))
@@ -49,7 +55,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/reset", post(reset))
         .route("/repos/:id/init", post(init_repo))
         .route("/repos/:id/stash", get(list_stash).post(create_stash))
-        .route("/repos/:id/stash/:stash_id", post(apply_stash).delete(drop_stash))
+        .route(
+            "/repos/:id/stash/:stash_id",
+            post(apply_stash).delete(drop_stash),
+        )
         .route("/repos/clone", post(clone_repo))
         .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
@@ -87,11 +96,7 @@ fn check_csrf_and_host(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
 }
 
 /// Unified state-changing handler guard: Host check + CSRF + index.lock probe.
-async fn write_guard(
-    state: &AppState,
-    headers: &HeaderMap,
-    repo_root: &Path,
-) -> AppResult<()> {
+async fn write_guard(state: &AppState, headers: &HeaderMap, repo_root: &Path) -> AppResult<()> {
     check_csrf_and_host(state, headers)?;
     locks::probe_index_lock(repo_root)
 }
@@ -104,7 +109,9 @@ async fn write_guard_no_repo(state: &AppState, headers: &HeaderMap) -> AppResult
 
 // ---- projects ----
 
-async fn list_projects(State(state): State<Arc<AppState>>) -> Result<Json<Vec<ProjectInfo>>, AppError> {
+async fn list_projects(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<ProjectInfo>>, AppError> {
     Ok(Json(state.read_projects().await))
 }
 
@@ -169,7 +176,10 @@ async fn get_view_state(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let path = home.join(".heimdall").join("view-states").join(format!("{id}.json"));
+    let path = home
+        .join(".heimdall")
+        .join("view-states")
+        .join(format!("{id}.json"));
     match tokio::fs::read_to_string(path).await {
         Ok(s) => {
             let value: serde_json::Value =
@@ -226,7 +236,10 @@ async fn canonical_path(
 fn default_root() -> String {
     #[cfg(target_os = "windows")]
     {
-        fsutil::drives().first().cloned().unwrap_or_else(|| "C:\\".to_string())
+        fsutil::drives()
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "C:\\".to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -334,7 +347,11 @@ async fn create_branch(
     let git = GitExecutor::new(state.clone());
     // Pre-check: branch must not already exist.
     let exists = git
-        .run_utf8(&root, &["rev-parse", "--verify", &format!("refs/heads/{}", req.name)], false)
+        .run_utf8(
+            &root,
+            &["rev-parse", "--verify", &format!("refs/heads/{}", req.name)],
+            false,
+        )
         .await
         .map(|o| o.success)
         .unwrap_or(false);
@@ -343,12 +360,19 @@ async fn create_branch(
         return Err(AppError::branch_exists(format!("分支 {} 已存在", req.name)));
     }
     let result = git
-        .create_branch(&root, &req.name, req.start_point.as_deref(), req.checkout.unwrap_or(false))
+        .create_branch(
+            &root,
+            &req.name,
+            req.start_point.as_deref(),
+            req.checkout.unwrap_or(false),
+        )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
-    Ok(Json(serde_json::json!({ "created": true, "name": req.name })))
+    Ok(Json(
+        serde_json::json!({ "created": true, "name": req.name }),
+    ))
 }
 
 async fn checkout_branch(
@@ -370,20 +394,33 @@ async fn checkout_branch(
 
     // Pre-verify target branch exists.
     let check = git
-        .run_utf8(&root, &["rev-parse", "--verify", &format!("refs/heads/{}", req.branch)], false)
+        .run_utf8(
+            &root,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{}", req.branch),
+            ],
+            false,
+        )
         .await;
     match check {
         Ok(out) if out.success => {}
         _ => {
             ip_lock.release().await;
-            return Err(AppError::branch_not_found(format!("分支 {} 不存在", req.branch)));
+            return Err(AppError::branch_not_found(format!(
+                "分支 {} 不存在",
+                req.branch
+            )));
         }
     }
 
     // Check for in-progress merge or rebase.
     if crate::git::is_merge_or_rebase_in_progress(&root) {
         ip_lock.release().await;
-        return Err(AppError::merge_in_progress("merge/rebase 进行中，请先完成或中止"));
+        return Err(AppError::merge_in_progress(
+            "merge/rebase 进行中，请先完成或中止",
+        ));
     }
 
     let strategy = req.strategy.as_deref().unwrap_or("smart");
@@ -425,7 +462,14 @@ async fn checkout_branch(
 
     // Unstash after successful checkout.
     if stash_created {
-        let unstash = unstash_or_recover(&git, &root, &req.branch, on_conflict, original_branch.as_deref()).await;
+        let unstash = unstash_or_recover(
+            &git,
+            &root,
+            &req.branch,
+            on_conflict,
+            original_branch.as_deref(),
+        )
+        .await;
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
         return Ok(Json(unstash?));
@@ -468,14 +512,25 @@ async fn prepare_stash(
         return (false, Ok(None));
     }
     // Record stash baseline before push.
-    let before = git.run_utf8(root, &["rev-parse", "-q", "--verify", "refs/stash"], false).await;
-    let before_ref = before.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
-    if let Err(e) = git.stash_push(root, Some(&format!("heimdall-checkout-{branch}")), true).await {
+    let before = git
+        .run_utf8(root, &["rev-parse", "-q", "--verify", "refs/stash"], false)
+        .await;
+    let before_ref = before
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
+    if let Err(e) = git
+        .stash_push(root, Some(&format!("heimdall-checkout-{branch}")), true)
+        .await
+    {
         return (false, Err(e));
     }
     // Verify a stash was actually created.
-    let after = git.run_utf8(root, &["rev-parse", "-q", "--verify", "refs/stash"], false).await;
-    let after_ref = after.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
+    let after = git
+        .run_utf8(root, &["rev-parse", "-q", "--verify", "refs/stash"], false)
+        .await;
+    let after_ref = after
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
     if after_ref != before_ref && !after_ref.is_empty() {
         // stash@{0} after push.
         (true, Ok(Some(0)))
@@ -509,7 +564,9 @@ async fn unstash_or_recover(
             "final_state": "restored",
         })),
         Err(e) => {
-            if e.code() == "CONFLICT" || (e.code() == "GIT_ERROR" && e.message().contains("CONFLICT")) {
+            if e.code() == "CONFLICT"
+                || (e.code() == "GIT_ERROR" && e.message().contains("CONFLICT"))
+            {
                 // Conflict on pop: on_conflict handling.
                 if on_conflict == "abort" {
                     // Roll back: FORCE checkout to the original branch. The
@@ -528,7 +585,9 @@ async fn unstash_or_recover(
                             )));
                         }
                     }
-                    return Err(AppError::conflict("切换失败：恢复原分支时产生冲突，变更已保留在 stash 中"));
+                    return Err(AppError::conflict(
+                        "切换失败：恢复原分支时产生冲突，变更已保留在 stash 中",
+                    ));
                 }
                 // keep_stashed: stash remains for user recovery.
                 Ok(serde_json::json!({
@@ -618,9 +677,13 @@ async fn commit(
         .unwrap_or(true);
     if detached {
         ip_lock.release().await;
-        return Err(AppError::detached_head("当前处于 detached HEAD 状态，无法提交，请先切换到分支"));
+        return Err(AppError::detached_head(
+            "当前处于 detached HEAD 状态，无法提交，请先切换到分支",
+        ));
     }
-    let result = git.commit(&root, req.message.trim(), req.description.as_deref()).await;
+    let result = git
+        .commit(&root, req.message.trim(), req.description.as_deref())
+        .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
@@ -762,7 +825,10 @@ async fn log(
 ) -> Result<Json<Vec<CommitEntry>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let page: u32 = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
-    let per_page: u32 = params.get("per_page").and_then(|v| v.parse().ok()).unwrap_or(50);
+    let per_page: u32 = params
+        .get("per_page")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
     let git = GitExecutor::new(state.clone());
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
@@ -783,13 +849,20 @@ async fn head(
     let sym_ref = git
         .run_utf8(&root, &["symbolic-ref", "--short", "HEAD"], false)
         .await;
-    let branch = sym_ref.as_ref().map(|o| o.stdout.trim().to_string()).unwrap_or_default();
+    let branch = sym_ref
+        .as_ref()
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
     let detached = match &sym_ref {
         Ok(o) => !o.success || o.stdout.trim().is_empty() || o.stdout.trim() == "HEAD",
         Err(_) => true,
     };
-    let hash_out = git.run_utf8(&root, &["rev-parse", "--short", "HEAD"], false).await;
-    let hash = hash_out.map(|o| o.stdout.trim().to_string()).unwrap_or_default();
+    let hash_out = git
+        .run_utf8(&root, &["rev-parse", "--short", "HEAD"], false)
+        .await;
+    let hash = hash_out
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
     Ok(Json(serde_json::json!({
         "branch": if detached { None } else { Some(branch) },
         "hash": hash,
@@ -806,7 +879,10 @@ async fn file_content(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let path = params.get("path").cloned().unwrap_or_default();
-    let reference = params.get("ref").cloned().unwrap_or_else(|| "HEAD".to_string());
+    let reference = params
+        .get("ref")
+        .cloned()
+        .unwrap_or_else(|| "HEAD".to_string());
     if path.is_empty() {
         return Err(AppError::bad_request("缺少 path 参数"));
     }
@@ -855,7 +931,11 @@ async fn fetch(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
-    let remote = req.get("remote").and_then(|v| v.as_str()).unwrap_or("origin").to_string();
+    let remote = req
+        .get("remote")
+        .and_then(|v| v.as_str())
+        .unwrap_or("origin")
+        .to_string();
     let guard = state.locks.guard(&id).await;
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
@@ -892,9 +972,13 @@ async fn pull(
         || !status.conflicted.is_empty();
     if dirty {
         ip_lock.release().await;
-        return Err(AppError::workspace_dirty("工作区有未提交改动，请先提交或暂存后再拉取"));
+        return Err(AppError::workspace_dirty(
+            "工作区有未提交改动，请先提交或暂存后再拉取",
+        ));
     }
-    let result = git.pull(&root, remote, branch, req.strategy.as_deref()).await;
+    let result = git
+        .pull(&root, remote, branch, req.strategy.as_deref())
+        .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
@@ -910,7 +994,9 @@ async fn push(
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
     if req.force == Some(true) && req.force_with_lease == Some(true) {
-        return Err(AppError::bad_request("force 与 force_with_lease 不能同时为 true"));
+        return Err(AppError::bad_request(
+            "force 与 force_with_lease 不能同时为 true",
+        ));
     }
     let remote = req.remote.as_deref().unwrap_or("origin");
     // Resolve current branch if not given.
@@ -927,10 +1013,18 @@ async fn push(
     let remotes = git.remotes(&root).await?;
     if remotes.is_empty() || !remotes.iter().any(|r| r.name == remote) {
         ip_lock.release().await;
-        return Err(AppError::no_remote(format!("未配置远程仓库 {remote}，无法推送")));
+        return Err(AppError::no_remote(format!(
+            "未配置远程仓库 {remote}，无法推送"
+        )));
     }
     let result = git
-        .push(&root, remote, &branch, req.force.unwrap_or(false), req.force_with_lease.unwrap_or(false))
+        .push(
+            &root,
+            remote,
+            &branch,
+            req.force.unwrap_or(false),
+            req.force_with_lease.unwrap_or(false),
+        )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1015,7 +1109,11 @@ async fn init_repo(
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let path = req
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let root = crate::sanitize_path(&path)?;
     let git = GitExecutor::new(state.clone());
     let result = git.init(&root).await;
@@ -1047,7 +1145,11 @@ async fn init_standalone(
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let path = req
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let root = crate::sanitize_path(&path)?;
     let git = GitExecutor::new(state.clone());
     let result = git.init(&root).await;
@@ -1100,7 +1202,11 @@ async fn create_stash(
     ip_lock.acquire().await?;
     let git = GitExecutor::new(state.clone());
     let result = git
-        .stash_push(&root, req.message.as_deref(), req.include_untracked.unwrap_or(false))
+        .stash_push(
+            &root,
+            req.message.as_deref(),
+            req.include_untracked.unwrap_or(false),
+        )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1121,7 +1227,9 @@ async fn apply_stash(
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
     let git = GitExecutor::new(state.clone());
-    let result = git.stash_apply(&root, stash_id, req.drop.unwrap_or(false)).await;
+    let result = git
+        .stash_apply(&root, stash_id, req.drop.unwrap_or(false))
+        .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
@@ -1165,7 +1273,9 @@ async fn clone_repo(
             has_content = d.next_entry().await.ok().flatten().is_some();
         }
         if has_content {
-            return Err(AppError::conflict("目标路径已存在且包含文件，请选择其他路径"));
+            return Err(AppError::conflict(
+                "目标路径已存在且包含文件，请选择其他路径",
+            ));
         }
     }
     let git = GitExecutor::new(state.clone());
@@ -1213,7 +1323,11 @@ async fn credentials(
     // Credential helper.
     let git = GitExecutor::new(state.clone());
     let helper = git
-        .run_utf8(Path::new("."), &["config", "--get", "credential.helper"], false)
+        .run_utf8(
+            Path::new("."),
+            &["config", "--get", "credential.helper"],
+            false,
+        )
         .await
         .map(|o| o.stdout.trim().to_string())
         .ok()

@@ -76,8 +76,8 @@ pub fn drives() -> Vec<String> {
 
 /// Canonicalize a path (UNC-safe).
 pub fn canonical(path: &str) -> AppResult<String> {
-    let p = dunce::canonicalize(Path::new(path))
-        .map_err(|_| AppError::invalid_path("路径无法解析"))?;
+    let p =
+        dunce::canonicalize(Path::new(path)).map_err(|_| AppError::invalid_path("路径无法解析"))?;
     Ok(p.to_string_lossy().to_string())
 }
 

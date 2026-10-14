@@ -6,6 +6,23 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$SCRIPT_DIR"
 
+# Version consistency check: backend (Cargo.toml) and frontend (package.json)
+# must declare the same version. This is the single source of truth for the
+# release process (see RELEASING.md); the check blocks verification when the
+# two drift apart.
+BACKEND_VERSION=$(grep -m1 '^version' "$ROOT/backend/Cargo.toml" | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
+FRONTEND_VERSION=$(grep -m1 '"version"' "$ROOT/frontend/package.json" | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+if [ -z "$BACKEND_VERSION" ] || [ -z "$FRONTEND_VERSION" ]; then
+  echo "error: cannot read version fields (backend='${BACKEND_VERSION}', frontend='${FRONTEND_VERSION}')" >&2
+  exit 1
+fi
+if [ "$BACKEND_VERSION" != "$FRONTEND_VERSION" ]; then
+  echo "error: version mismatch: backend=$BACKEND_VERSION frontend=$FRONTEND_VERSION" >&2
+  echo "fix: align the version in backend/Cargo.toml and frontend/package.json (see RELEASING.md)" >&2
+  exit 1
+fi
+echo "version consistency OK ($BACKEND_VERSION)"
+
 # Kill any stale backend process that may still hold the test port.
 # Windows: taskkill the heimdall.exe binary if present.
 taskkill //F //IM heimdall.exe 2>/dev/null || true
@@ -18,7 +35,8 @@ fi
 sleep 1
 
 # Start the backend on a fixed test port.
-HEIMDALL_PORT=2652 "$ROOT/backend/target/release/heimdall" > /tmp/heimdall-verify.log 2>&1 &
+# Log goes to backend/target/ (gitignored) so it never pollutes the repo.
+HEIMDALL_PORT=2652 "$ROOT/backend/target/release/heimdall" > "$ROOT/backend/target/verify.log" 2>&1 &
 BACKEND_PID=$!
 trap 'kill $BACKEND_PID 2>/dev/null || true' EXIT
 

@@ -1,0 +1,71 @@
+# AGENTS.md — 面向 AI Agent 的开发指引
+
+本文件为 AI 编程 Agent 提供 Heimdall 项目的快速上下文。面向人的完整流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，两者互相引用、不重复内容。
+
+## 项目速览
+
+- **中文单语项目**：文档、提交信息一律用中文。
+- **技术栈**：Rust 后端（Axum + tokio `current_thread`）+ Vue 3 前端（Vite 构建），前端内嵌为单个可执行文件。
+- **工作流**：Comet Native。`.comet/config.yaml` 为刻意入库跟踪的配置，勿删除、勿修改 `schema` 值。
+- **当前版本**：`0.1.0`（SemVer；发布流程见 `RELEASING.md`）。
+
+## 构建命令
+
+```bash
+# 后端（release）
+cargo build --release --manifest-path backend/Cargo.toml
+
+# 前端
+cd frontend && npm ci && npm run build
+
+# 全量验证（需先完成两端构建；脚本开头会自动校验前后端版本一致性）
+bash run-verification.sh
+```
+
+## 端口与二进制约定
+
+- 测试端口固定 **`HEIMDALL_PORT=2652`**（`run-verification.sh` 与全部 E2E 套件统一使用）。
+- 后端可执行文件：`backend/target/release/heimdall`。
+- 测试套件为 `frontend/tests/*.mjs`，单跑方式：
+
+  ```bash
+  cd frontend && HEIMDALL_PORT=2652 node tests/<file>.mjs
+  ```
+
+  （需先手动启动后端：`HEIMDALL_PORT=2652 ./backend/target/release/heimdall`）
+
+## 提交规范
+
+提交信息遵循 Conventional Commits：`<type>(<scope>): <subject>`，subject 用中文。类型：`feat` / `fix` / `test` / `docs` / `refactor` / `chore` / `style`。
+
+示例：`fix(backend): 修复状态缓存导致刷新无效`
+
+## do-not-commit 清单
+
+以下内容**不得**入库：
+
+- `frontend/node_modules/`、`backend/target/`、`frontend/dist/`
+- `*.log`
+- `.cac/`（CodeAgent 本地状态）
+- 测试临时文件（`debug*.tmp.mjs` 等调试残留）
+- 含**内部镜像 URL** 的配置；npm registry 必须公共（如 `https://registry.npmjs.org/`）
+
+对应规则见 `.gitignore`；Agent 在提交前应 `git status` 复核。
+
+## 测试产物策略
+
+- 测试用例（`frontend/tests/*.mjs`、`backend/tests/*`）**入库**，作为验收与回归证据。
+- 测试执行报告/临时输出**不入库**（如生成，追加到 `.gitignore` 或放置于 `/tmp`）。
+- `frontend/tests/debug-tooltip.mjs` 为调试脚本（非验收套件），改动需谨慎。
+- 新增测试文件提交前执行 `node --check <file>` 验证语法。
+
+## 工作流说明
+
+- 项目使用 Comet Native 工作流（`.comet/config.yaml` 在 `.gitignore` 首段通过 unignore 规则刻意跟踪）。
+- 变更产物存放于 `docs/comet/changes/`；Phase 1 验证结果见 `docs/comet/changes/rebased-web-git-tool/verification.md`。
+- 工作流事件可能自动沉淀个人记忆到 `.cac/`（不入库，Agent 不要提交该目录）。
+
+## 本地代理注意事项（重要）
+
+- 本机公司代理会拦截浏览器对 `127.0.0.1` 的回环访问。访问本地服务一律用 **`localhost`**（如 `http://localhost:2652`），**不要用 `127.0.0.1`**。
+- 启动浏览器/测试时如必要可附加 `--no-proxy-server` 参数避免代理拦截。

@@ -118,7 +118,10 @@ impl InterProcessLock {
                         if attempt >= LOCK_RETRY_LIMIT {
                             return Err(AppError::index_locked("锁文件清理竞态，请重试"));
                         }
-                        tokio::time::sleep(Duration::from_millis(LOCK_RETRY_BASE_MS * attempt as u64)).await;
+                        tokio::time::sleep(Duration::from_millis(
+                            LOCK_RETRY_BASE_MS * attempt as u64,
+                        ))
+                        .await;
                         continue;
                     }
                     return Err(AppError::index_locked("另一个 Heimdall 实例正在操作该仓库"));
@@ -163,10 +166,14 @@ pub fn probe_index_lock(repo_root: &Path) -> AppResult<()> {
                 })
                 .unwrap_or(true);
             if fresh {
-                Err(AppError::index_locked("外部 git 进程正在操作该仓库（index.lock 活跃）"))
+                Err(AppError::index_locked(
+                    "外部 git 进程正在操作该仓库（index.lock 活跃）",
+                ))
             } else {
                 // Stale lock: do NOT delete git's lock; surface a warning.
-                Err(AppError::index_locked("检测到 stale index.lock，请人工确认无 git 进程后手动清理"))
+                Err(AppError::index_locked(
+                    "检测到 stale index.lock，请人工确认无 git 进程后手动清理",
+                ))
             }
         }
         Err(_) => Ok(()),

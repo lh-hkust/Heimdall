@@ -109,7 +109,10 @@ async fn static_handler(
                 content
                     .replace(
                         "<head>",
-                        &format!("<head>\n<meta name=\"heimdall-csrf\" content=\"{}\">", state.csrf_token),
+                        &format!(
+                            "<head>\n<meta name=\"heimdall-csrf\" content=\"{}\">",
+                            state.csrf_token
+                        ),
                     )
                     .into_bytes()
             } else {
@@ -117,12 +120,16 @@ async fn static_handler(
             };
             let headers = [(
                 axum::http::header::CONTENT_TYPE,
-                mime.parse::<HeaderValue>().unwrap_or(HeaderValue::from_static("application/octet-stream")),
+                mime.parse::<HeaderValue>()
+                    .unwrap_or(HeaderValue::from_static("application/octet-stream")),
             )];
             (headers, bytes)
         }
         None => (
-            [(axum::http::header::CONTENT_TYPE, HeaderValue::from_static("text/html"))],
+            [(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html"),
+            )],
             "<html><body><h1>Heimdall</h1><p>Frontend assets not built. \
              Run <code>npm run build</code> in the frontend directory.</p></body></html>"
                 .to_string()
@@ -175,7 +182,9 @@ pub(crate) fn sanitize_path(input: &str) -> Result<PathBuf, error::AppError> {
         return Err(error::AppError::invalid_path("路径为空"));
     }
     let p = Path::new(input);
-    if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return Err(error::AppError::invalid_path("路径包含 .. 遍历"));
     }
     Ok(p.to_path_buf())
@@ -183,10 +192,10 @@ pub(crate) fn sanitize_path(input: &str) -> Result<PathBuf, error::AppError> {
 
 /// Ensure a path stays inside a project root (path traversal protection).
 pub(crate) fn ensure_within(root: &Path, candidate: &Path) -> Result<(), error::AppError> {
-    let canon_root = dunce::canonicalize(root)
-        .map_err(|_| error::AppError::invalid_path("项目路径无法解析"))?;
-    let canon_candidate = dunce::canonicalize(candidate)
-        .map_err(|_| error::AppError::not_found("文件不存在"))?;
+    let canon_root =
+        dunce::canonicalize(root).map_err(|_| error::AppError::invalid_path("项目路径无法解析"))?;
+    let canon_candidate =
+        dunce::canonicalize(candidate).map_err(|_| error::AppError::not_found("文件不存在"))?;
     if !canon_candidate.starts_with(&canon_root) {
         return Err(error::AppError::invalid_path("路径超出项目目录"));
     }

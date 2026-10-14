@@ -1,0 +1,123 @@
+# 贡献指南（Heimdall）
+
+欢迎为 Heimdall 贡献代码。本文档面向**人工**协作流程；AI Agent 请另见 [`AGENTS.md`](AGENTS.md)（命令速查与行为约束），两者互相引用、不重复内容。
+
+## 项目简介
+
+Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB）的 Web 架构可视化 Git 管理工具：Rust（Axum + tokio）+ 浏览器前端（Vue 3 + Element Plus），编译为单个可执行文件，启动后自动打开浏览器并仅绑定本机（localhost）。功能与架构详见 [`README.md`](README.md)。
+
+## 开发环境设置
+
+| 依赖 | 最低版本 | 说明 |
+| --- | --- | --- |
+| Rust / Cargo | 1.87+ | 后端工具链（rustc + cargo） |
+| Node.js | 20+ | 前端构建与 Playwright E2E 测试 |
+| Git | 2.56+ | 项目版本管理，同时是后端调用的 Git CLI |
+| Playwright 浏览器 | — | E2E 驱动系统 Chrome（`channel: 'chrome'`）；macOS / Linux 首次运行前执行 `cd frontend && npx playwright install chromium` |
+
+版本检查：
+
+```bash
+cargo --version
+node --version
+git --version
+```
+
+## 构建与测试
+
+### 后端（release 构建）
+
+```bash
+cargo build --release --manifest-path backend/Cargo.toml
+```
+
+产物：`backend/target/release/heimdall`。
+
+### 前端（构建内嵌资源）
+
+```bash
+cd frontend
+npm ci        # 干净安装（推荐，见"勿提交清单"）
+npm run build
+```
+
+产物：`frontend/dist/`，由后端 rust-embed 内嵌；修改前端后需重新执行 `cargo build --release` 才会体现到二进制。
+
+### 一键验证（全部 E2E 套件）
+
+```bash
+bash run-verification.sh
+```
+
+脚本会在 `HEIMDALL_PORT=2652` 启动 release 后端并依次运行 `frontend/tests/` 下全部 Playwright 套件。运行前需先完成上述两端构建。完整验证结果见 `docs/comet/changes/rebased-web-git-tool/verification.md`。
+
+### 单独运行某个测试套件
+
+```bash
+cd frontend
+HEIMDALL_PORT=2652 node tests/e2e-smoke.mjs
+```
+
+（需先手动启动后端：`HEIMDALL_PORT=2652 ./backend/target/release/heimdall`）
+
+## 提交规范
+
+> **生效范围**：从当前 HEAD 起强制生效；Phase 1 开发期间的历史提交不追溯重写。
+
+从当前 HEAD 起，所有提交必须遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 风格。
+
+格式：`<type>(<scope>): <subject>`
+
+- `<type>` 为下表之一。
+- `<scope>` 可选，建议取 `backend` / `frontend` / `tests` / `docs` / `ci` / `release` 等。
+- `<subject>` 建议用中文（与项目语言一致）；如用英文须在项目内保持一致。以动词开头、结尾不加句号。
+
+| 类型 | 用途 |
+| --- | --- |
+| `feat:` | 新功能 |
+| `fix:` | 缺陷修复 |
+| `test:` | 测试（新增或修改用例） |
+| `docs:` | 文档（README、CHANGELOG、贡献指南等） |
+| `refactor:` | 重构（不改变行为） |
+| `chore:` | 杂项（依赖、构建脚本、配置等） |
+| `style:` | 格式调整（不影响逻辑） |
+
+示例：
+
+```text
+fix(backend): 修复状态缓存导致刷新无效
+feat(frontend): 新增行级暂存面板
+docs: 补充发布流程说明
+test: 新增 pipe 缓冲区死锁回归用例
+```
+
+## PR 流程
+
+1. 从 `main` 切出特性分支：`git checkout -b feat/<topic>`（分支名与提交类型一致，如 `fix/<topic>`、`docs/<topic>`）。
+2. 按提交规范小步提交。
+3. 本地跑通测试（见下节"测试要求"）。
+4. 推送分支并创建 PR 至 `main`。
+5. 审查通过后合并；建议 Squash 合并并保留规范化 commit message。
+6. 涉及前后端联动改动时，合并前执行 `bash run-verification.sh` 全量验证。
+
+## 测试要求
+
+提交前必须满足：
+
+1. **测试语法检查**：新增/修改的测试文件先做语法验证：
+
+   ```bash
+   node --check frontend/tests/<your-test>.mjs
+   ```
+
+2. **相关套件通过**：运行受影响的测试套件（见上文"单独运行"）；涉及功能联动时运行全量 `bash run-verification.sh`。
+
+## 勿提交清单
+
+以下内容**不得**入库（`.gitignore` 已覆盖大部分，提交前用 `git status` 复核）：
+
+- `frontend/node_modules/`、`backend/target/`、`frontend/dist/`
+- `*.log`（运行日志、测试日志）
+- `.cac/`（CodeAgent 本地状态）
+- 测试临时文件（`debug*.tmp.mjs` 等调试残留）
+- 含**内部镜像 URL** 的配置（npm registry 必须保持公共源可解析，如 `https://registry.npmjs.org/`）；引入任何内部地址前先与维护者确认

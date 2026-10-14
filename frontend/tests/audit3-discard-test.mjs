@@ -14,9 +14,9 @@ import { chromium } from 'playwright';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeReporter, gitIn } from './helpers.mjs';
+import { makeReporter, gitIn, TEST_PORT } from './helpers.mjs';
 
-const PORT = Number(process.env.HEIMDALL_PORT || 2652);
+const PORT = TEST_PORT;
 const BASE = `http://localhost:${PORT}`;
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'audit3-discard-'));
 const repoPath = path.join(tmpRoot, 'repo');

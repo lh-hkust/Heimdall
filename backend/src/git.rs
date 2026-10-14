@@ -9,8 +9,8 @@ use tokio::time::timeout;
 
 use crate::error::{AppError, AppResult};
 use crate::model::{
-    BranchInfo, ChangeEntry, CommitEntry, DiffLine, DiffResponse, RemoteInfo, StatusResponse,
-    StashEntry,
+    BranchInfo, ChangeEntry, CommitEntry, DiffLine, DiffResponse, RemoteInfo, StashEntry,
+    StatusResponse,
 };
 use crate::state::AppState;
 
@@ -57,7 +57,11 @@ impl GitExecutor {
         args: &[&str],
         complex: bool,
     ) -> AppResult<GitOutput> {
-        let budget = if complex { COMPLEX_OP_TIMEOUT } else { SIMPLE_OP_TIMEOUT };
+        let budget = if complex {
+            COMPLEX_OP_TIMEOUT
+        } else {
+            SIMPLE_OP_TIMEOUT
+        };
         self.run_with_stdin(repo_root, args, None, budget).await
     }
 
@@ -84,7 +88,10 @@ impl GitExecutor {
         cmd.args(args)
             .current_dir(repo_root)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=5")
+            .env(
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o ConnectTimeout=5",
+            )
             .stdin(if stdin_data.is_some() {
                 Stdio::piped()
             } else {
@@ -149,7 +156,8 @@ impl GitExecutor {
                 return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
             }
         };
-        let status = status_res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?;
+        let status =
+            status_res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?;
 
         Ok(GitOutput {
             stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
@@ -163,7 +171,12 @@ impl GitExecutor {
     /// `git restore` byte-exact: on machines with system/global
     /// `core.autocrlf=true`, a checkout/restore would otherwise rewrite LF
     /// blobs to CRLF, leaving the working tree "modified" after a discard.
-    pub async fn run_utf8(&self, repo_root: &Path, args: &[&str], complex: bool) -> AppResult<GitOutput> {
+    pub async fn run_utf8(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        complex: bool,
+    ) -> AppResult<GitOutput> {
         let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
             .into_iter()
             .chain(args.iter().copied())
@@ -183,7 +196,10 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git status 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git status 失败: {}",
+                out.stderr.trim()
+            )));
         }
         parse_status(&out.stdout, repo_root).await
     }
@@ -195,7 +211,10 @@ impl GitExecutor {
         resp.merge_in_progress = is_merge_or_rebase_in_progress(repo_root);
         resp.rebase_in_progress = is_rebase_in_progress(repo_root);
         // Current branch.
-        if let Ok(head) = self.run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false).await {
+        if let Ok(head) = self
+            .run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false)
+            .await
+        {
             let branch = head.stdout.trim();
             if !branch.is_empty() && branch != "HEAD" {
                 resp.branch = Some(branch.to_string());
@@ -215,17 +234,31 @@ impl GitExecutor {
 
     pub async fn branches(&self, repo_root: &Path) -> AppResult<Vec<BranchInfo>> {
         let out = self
-            .run_utf8(repo_root, &["for-each-ref", "--format=%(refname:short)%09%(HEAD)%09%(upstream:short)", "refs/heads"], false)
+            .run_utf8(
+                repo_root,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname:short)%09%(HEAD)%09%(upstream:short)",
+                    "refs/heads",
+                ],
+                false,
+            )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git branch 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git branch 失败: {}",
+                out.stderr.trim()
+            )));
         }
         let mut branches = Vec::new();
         for line in out.stdout.lines() {
             let mut parts = line.split('\t');
             let name = parts.next().unwrap_or("").to_string();
             let is_current = parts.next().unwrap_or("") == "*";
-            let remote = parts.next().filter(|s| !s.is_empty()).map(|s| s.to_string());
+            let remote = parts
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
             branches.push(BranchInfo {
                 name,
                 current: is_current,
@@ -239,7 +272,9 @@ impl GitExecutor {
     }
 
     pub async fn current_branch(&self, repo_root: &Path) -> AppResult<String> {
-        let out = self.run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false).await?;
+        let out = self
+            .run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false)
+            .await?;
         Ok(out.stdout.trim().to_string())
     }
 
@@ -250,7 +285,10 @@ impl GitExecutor {
         args.extend(files.iter().map(|s| s.as_str()));
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git add 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git add 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -260,12 +298,20 @@ impl GitExecutor {
         args.extend(files.iter().map(|s| s.as_str()));
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git reset 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git reset 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
 
-    pub async fn commit(&self, repo_root: &Path, message: &str, description: Option<&str>) -> AppResult<()> {
+    pub async fn commit(
+        &self,
+        repo_root: &Path,
+        message: &str,
+        description: Option<&str>,
+    ) -> AppResult<()> {
         let mut args = vec!["commit", "-m", message];
         if let Some(desc) = description {
             args.push("-m");
@@ -287,7 +333,10 @@ impl GitExecutor {
         args.extend(files.iter().map(|s| s.as_str()));
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git restore 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git restore 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -322,14 +371,23 @@ impl GitExecutor {
     pub async fn diff_staged(&self, repo_root: &Path, path: &str) -> AppResult<DiffResponse> {
         // complex=true (120s): see diff_unstaged.
         let out = self
-            .run_utf8(repo_root, &["diff", "--cached", "--no-color", "--", path], true)
+            .run_utf8(
+                repo_root,
+                &["diff", "--cached", "--no-color", "--", path],
+                true,
+            )
             .await?;
         parse_diff(path, &out.stdout)
     }
 
     // ---- log ----
 
-    pub async fn log(&self, repo_root: &Path, page: u32, per_page: u32) -> AppResult<Vec<CommitEntry>> {
+    pub async fn log(
+        &self,
+        repo_root: &Path,
+        page: u32,
+        per_page: u32,
+    ) -> AppResult<Vec<CommitEntry>> {
         let skip = (page.saturating_sub(1)) * per_page;
         let args = [
             "log",
@@ -384,16 +442,20 @@ impl GitExecutor {
 
     pub async fn stash_list(&self, repo_root: &Path) -> AppResult<Vec<StashEntry>> {
         let out = self
-            .run_utf8(repo_root, &["stash", "list", "--pretty=format:%gd%x09%ar%x09%s"], false)
+            .run_utf8(
+                repo_root,
+                &["stash", "list", "--pretty=format:%gd%x09%ar%x09%s"],
+                false,
+            )
             .await?;
         let mut stashes = Vec::new();
         for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
             // Format like: stash@{0}  2 hours ago  message
             let first_tab = line.find('\t').unwrap_or(line.len());
             let id_text = &line[..first_tab]; // stash@{0}
-            // Strip the leading tab so splitn's first element is the relative
-            // time (previously the leading '\t' produced an empty first part,
-            // leaving `message` empty and `date` holding the relative time).
+                                              // Strip the leading tab so splitn's first element is the relative
+                                              // time (previously the leading '\t' produced an empty first part,
+                                              // leaving `message` empty and `date` holding the relative time).
             let rest = line[first_tab..].trim_start_matches('\t');
             let mut rest_parts = rest.splitn(3, '\t');
             let relative = rest_parts.next().unwrap_or("").trim().to_string();
@@ -430,14 +492,19 @@ impl GitExecutor {
         if !out.success {
             // "No local changes to save" is not an error.
             if !out.stderr.contains("No local changes to save") {
-                return Err(AppError::git_error(format!("git stash 失败: {}", out.stderr.trim())));
+                return Err(AppError::git_error(format!(
+                    "git stash 失败: {}",
+                    out.stderr.trim()
+                )));
             }
         }
         Ok(())
     }
 
     pub async fn stash_pop(&self, repo_root: &Path) -> AppResult<()> {
-        let out = self.run_utf8(repo_root, &["stash", "pop", "--index"], false).await?;
+        let out = self
+            .run_utf8(repo_root, &["stash", "pop", "--index"], false)
+            .await?;
         if !out.success && !out.stderr.contains("No stash entries found") {
             let stderr = out.stderr.trim();
             if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
@@ -460,16 +527,24 @@ impl GitExecutor {
         args.push(&stash_ref);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git stash 应用失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git stash 应用失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
 
     pub async fn stash_drop(&self, repo_root: &Path, id: u32) -> AppResult<()> {
         let stash_ref = format!("stash@{{{}}}", id);
-        let out = self.run_utf8(repo_root, &["stash", "drop", &stash_ref], false).await?;
+        let out = self
+            .run_utf8(repo_root, &["stash", "drop", &stash_ref], false)
+            .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git stash drop 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git stash drop 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -484,12 +559,21 @@ impl GitExecutor {
         args.push(branch);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git checkout 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git checkout 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
 
-    pub async fn create_branch(&self, repo_root: &Path, name: &str, start: Option<&str>, checkout: bool) -> AppResult<()> {
+    pub async fn create_branch(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        start: Option<&str>,
+        checkout: bool,
+    ) -> AppResult<()> {
         if checkout {
             // `git checkout -b <name> [start]` creates and switches in one step.
             let mut args = vec!["checkout", "-b", name];
@@ -498,7 +582,10 @@ impl GitExecutor {
             }
             let out = self.run_utf8(repo_root, &args, false).await?;
             if !out.success {
-                return Err(AppError::git_error(format!("git checkout -b 失败: {}", out.stderr.trim())));
+                return Err(AppError::git_error(format!(
+                    "git checkout -b 失败: {}",
+                    out.stderr.trim()
+                )));
             }
         } else {
             // `git branch <name> [start]` creates without switching.
@@ -508,7 +595,10 @@ impl GitExecutor {
             }
             let out = self.run_utf8(repo_root, &args, false).await?;
             if !out.success {
-                return Err(AppError::git_error(format!("git branch 失败: {}", out.stderr.trim())));
+                return Err(AppError::git_error(format!(
+                    "git branch 失败: {}",
+                    out.stderr.trim()
+                )));
             }
         }
         Ok(())
@@ -519,12 +609,21 @@ impl GitExecutor {
     pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["fetch", remote], true).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git fetch 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git fetch 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
 
-    pub async fn pull(&self, repo_root: &Path, remote: &str, branch: &str, strategy: Option<&str>) -> AppResult<()> {
+    pub async fn pull(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branch: &str,
+        strategy: Option<&str>,
+    ) -> AppResult<()> {
         let mut args = vec!["pull"];
         match strategy.unwrap_or("") {
             "rebase" => args.push("--rebase"),
@@ -582,7 +681,9 @@ impl GitExecutor {
         if !out.success {
             let stderr = out.stderr.trim();
             if stderr.contains("non-fast-forward") || stderr.contains("rejected") {
-                return Err(AppError::push_rejected("推送被拒绝，远程有新提交，请先 pull"));
+                return Err(AppError::push_rejected(
+                    "推送被拒绝，远程有新提交，请先 pull",
+                ));
             }
             return Err(AppError::git_error(format!("git push 失败: {stderr}")));
         }
@@ -612,9 +713,14 @@ impl GitExecutor {
     }
 
     pub async fn merge_abort(&self, repo_root: &Path) -> AppResult<()> {
-        let out = self.run_utf8(repo_root, &["merge", "--abort"], false).await?;
+        let out = self
+            .run_utf8(repo_root, &["merge", "--abort"], false)
+            .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git merge --abort 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git merge --abort 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -624,9 +730,14 @@ impl GitExecutor {
             "soft" => "--soft",
             _ => "--mixed",
         };
-        let out = self.run_utf8(repo_root, &["reset", flag, reference], false).await?;
+        let out = self
+            .run_utf8(repo_root, &["reset", flag, reference], false)
+            .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git reset 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git reset 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -636,7 +747,10 @@ impl GitExecutor {
     pub async fn init(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["init"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git init 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git init 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -651,10 +765,17 @@ impl GitExecutor {
             ));
         }
         let out = self
-            .run_utf8(Path::new("."), &["clone", url, path.to_str().unwrap_or("")], true)
+            .run_utf8(
+                Path::new("."),
+                &["clone", url, path.to_str().unwrap_or("")],
+                true,
+            )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git clone 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git clone 失败: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -675,7 +796,8 @@ pub(crate) fn is_merge_or_rebase_in_progress(root: &Path) -> bool {
 
 /// True while a rebase operation is in progress.
 pub(crate) fn is_rebase_in_progress(root: &Path) -> bool {
-    root.join(".git").join("rebase-merge").exists() || root.join(".git").join("rebase-apply").exists()
+    root.join(".git").join("rebase-merge").exists()
+        || root.join(".git").join("rebase-apply").exists()
 }
 
 // ---- parsers ----
@@ -707,7 +829,11 @@ async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> 
         // Strip surrounding quotes (porcelain v1 quotes paths with spaces).
         let path = path.trim_matches('"').to_string();
 
-        let conflicted_flag = x == 'U' || y == 'U' || (x == 'D' && y == 'D') || (x == 'A' && y == 'A') || (x == 'C' && y == 'C');
+        let conflicted_flag = x == 'U'
+            || y == 'U'
+            || (x == 'D' && y == 'D')
+            || (x == 'A' && y == 'A')
+            || (x == 'C' && y == 'C');
         let binary = is_binary(repo_root, &path).await;
 
         let entry = ChangeEntry {
@@ -904,7 +1030,12 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
 fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     // Format: @@ -12,5 +30,3 @@ optional
     let rest = line.trim_start_matches("@@").trim();
-    let parts: Vec<&str> = rest.split(" @@").next().unwrap_or(rest).split_whitespace().collect();
+    let parts: Vec<&str> = rest
+        .split(" @@")
+        .next()
+        .unwrap_or(rest)
+        .split_whitespace()
+        .collect();
     let left = parse_count(parts.first().copied().unwrap_or(""));
     let right = parse_count(parts.get(1).copied().unwrap_or(""));
     Some((left, right))
