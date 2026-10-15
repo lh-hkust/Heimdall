@@ -65,8 +65,8 @@
 
     <div v-if="conflicted.length" class="group">
       <div class="group-title"><span>冲突 ({{ conflicted.length }})</span></div>
-      <div v-for="f in conflicted" :key="f.path" class="file-row conflict">
-        <span>⚠️ {{ f.path }}</span>
+      <div v-for="f in conflicted" :key="f.path" class="file-row conflict" @click="$emit('open-file', f.path, 'conflict')">
+        <span class="conflict-text">⚠️ {{ f.path }}</span>
       </div>
     </div>
   </div>

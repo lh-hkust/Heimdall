@@ -1,8 +1,3 @@
-# >>> Comet managed project state >>>
-!/.comet/
-/.comet/*
-!/.comet/config.yaml
-# <<< Comet managed project state <<<
 
 # codegraph index cache
 .codegraph/
@@ -30,3 +25,8 @@ Thumbs.db
 debug*.tmp.mjs
 # 前端生成文件（unplugin-vue-components 自动生成）
 **/components.d.ts
+# >>> Comet managed project state >>>
+!/.comet/
+/.comet/*
+!/.comet/config.yaml
+# <<< Comet managed project state <<<

@@ -2,10 +2,11 @@
   <div class="repo-view" v-loading="repo.loading">
     <el-header class="topbar">
       <div class="left">
-        <el-button text @click="$router.push('/')">← 返回</el-button>
+        <el-button text @click="leaveRepo">← 返回</el-button>
         <span class="repo-name">{{ repo.status?.branch || repo.id }}</span>
         <el-tag :type="statusTagType" size="small">{{ statusLabel }}</el-tag>
         <el-tag v-if="repo.status?.merge_in_progress" type="danger" size="small">Merge in progress</el-tag>
+        <el-tag v-if="repo.head?.rebase_in_progress" type="danger" size="small">Rebase in progress</el-tag>
       </div>
       <div class="right">
         <BranchSelector
@@ -14,9 +15,11 @@
           :has-changes="hasChanges"
           @checkout="handleCheckout"
           @create="handleCreateBranch"
+          @delete-branch="deleteBranchVisible = true"
         />
+        <el-button size="small" text @click="stashVisible = true">🗂 Stash ({{ repo.stash.length }})</el-button>
+        <el-button size="small" text @click="tagVisible = true">🏷 Tags ({{ repo.tags.length }})</el-button>
         <el-button size="small" @click="refresh">🔄 刷新</el-button>
-        <StashRestorePanel :stash="repo.stash" @apply="handleApplyStash" @drop="handleDropStash" />
       </div>
     </el-header>
 
@@ -24,6 +27,36 @@
       <el-aside width="300px" class="sidebar">
         <el-tabs v-model="leftTab">
           <el-tab-pane label="变更" name="changes">
+            <div v-if="repo.status?.merge_in_progress || repo.head?.rebase_in_progress" class="conflict-banner">
+              <el-alert
+                :type="repo.status?.merge_in_progress ? 'warning' : 'error'"
+                :closable="false"
+                :title="repo.status?.merge_in_progress ? '合并冲突：请解决后提交或中止' : '变基冲突：请解决后继续或中止'"
+              >
+                <template #default>
+                  <div class="banner-actions">
+                    <el-button
+                      v-if="repo.status?.merge_in_progress"
+                      size="small"
+                      type="danger"
+                      @click="handleMergeAbort"
+                    >中止合并</el-button>
+                    <el-button
+                      v-if="repo.head?.rebase_in_progress"
+                      size="small"
+                      type="danger"
+                      @click="handleRebaseAbort"
+                    >中止变基</el-button>
+                    <el-button
+                      v-if="repo.head?.rebase_in_progress && !repo.status?.conflicted?.length"
+                      size="small"
+                      type="primary"
+                      @click="handleRebaseContinue"
+                    >继续变基</el-button>
+                  </div>
+                </template>
+              </el-alert>
+            </div>
             <ChangeFileList
               :staged="repo.status?.staged || []"
               :unstaged="repo.status?.unstaged || []"
@@ -58,6 +91,10 @@
               @commit="handleCommit"
             />
             <el-divider />
+            <div class="history-head">
+              <span>提交历史</span>
+              <el-button size="small" text @click="showGraph">🗺 日志图</el-button>
+            </div>
             <CommitHistory
               :commits="repo.log"
               :has-more="hasMoreLog"
@@ -83,21 +120,110 @@
       </el-aside>
 
       <el-main class="diff-area">
-        <div v-if="diffMultiHint" class="diff-hint">{{ diffMultiHint }}</div>
-        <DiffViewer :diff="diffView" :empty-text="diffEmptyText" />
+        <template v-if="mainView === 'conflict'">
+          <ConflictViewer
+            :conflict="repo.conflict"
+            @save="handleConflictSave"
+            @resolve-binary="handleResolveBinary"
+          />
+        </template>
+        <template v-else-if="mainView === 'graph'">
+          <LogGraph
+            :nodes="repo.graph"
+            :has-more="repo.graphHasMore"
+            :loading="graphLoading"
+            @load-more="loadMoreGraph"
+            @back-list="mainView = 'diff'"
+            @select-node="showNodeDetail"
+          />
+        </template>
+        <template v-else-if="mainView === 'blame'">
+          <BlameView
+            :path="diffStore.currentPath"
+            :lines="repo.blame"
+            :has-more="repo.blameHasMore"
+            :loading="blameLoading"
+            :disabled-reason="blameDisabledReason"
+            @load-more="loadMoreBlame"
+            @back-diff="mainView = 'diff'"
+          />
+        </template>
+        <template v-else>
+          <MainAreaHeader
+            :path="diffStore.currentPath"
+            :mode="diffStore.mode"
+            :count="selectedLineCount"
+            :blameable="blameable"
+            :view="mainView"
+            @blame="openBlame"
+            @close="closeFile"
+          >
+            <template #actions>
+              <el-button
+                v-if="diffStore.mode === 'unstaged'"
+                size="small"
+                :disabled="!selectedLines.length || !lineOpsEnabled"
+                @click="doLineStage('stage')"
+              >暂存选中行</el-button>
+              <el-button
+                v-if="diffStore.mode === 'staged'"
+                size="small"
+                :disabled="!selectedLines.length || !lineOpsEnabled"
+                @click="doLineStage('unstage')"
+              >取消暂存选中行</el-button>
+              <el-button
+                v-if="diffStore.mode === 'unstaged'"
+                size="small"
+                type="danger"
+                :disabled="!selectedLines.length || !lineOpsEnabled"
+                @click="doLineStage('revert')"
+              >回滚选中行</el-button>
+            </template>
+          </MainAreaHeader>
+          <div v-if="diffMultiHint" class="diff-hint">{{ diffMultiHint }}</div>
+          <DiffViewer
+            :diff="diffView"
+            :empty-text="diffEmptyText"
+            :selectable="lineOpsEnabled"
+            :selected-keys="selectedKeys"
+            @select="onLineSelect"
+          />
+        </template>
       </el-main>
     </el-container>
 
     <MergeDialog v-model="mergeVisible" :branches="repo.branches" @merge="handleMerge" />
     <ResetDialog v-model="resetVisible" @reset="handleReset" />
+    <StashDialog
+      v-model="stashVisible"
+      :stash="repo.stash"
+      :can-stash="hasChanges"
+      :repo-id="repo.id"
+      @create="handleCreateStash"
+      @apply="handleApplyStash"
+      @drop="handleDropStash"
+    />
+    <TagDialog
+      v-model="tagVisible"
+      :tags="repo.tags"
+      @create="handleCreateTag"
+      @push="handlePushTag"
+      @delete="handleDeleteTag"
+    />
+    <BranchDeleteDialog
+      v-model="deleteBranchVisible"
+      :branches="repo.branches"
+      @delete="handleDeleteBranch"
+      @delete-force="(name) => handleDeleteBranch(name, true)"
+    />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { useRoute } from 'vue-router'
-import { handleError } from '../api'
+import { useRoute, useRouter } from 'vue-router'
+import { handleError, getViewState, putViewState } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
@@ -109,9 +235,16 @@ import BranchSelector from '../components/BranchSelector.vue'
 import RemotePanel from '../components/RemotePanel.vue'
 import MergeDialog from '../components/MergeDialog.vue'
 import ResetDialog from '../components/ResetDialog.vue'
-import StashRestorePanel from '../components/StashRestorePanel.vue'
+import MainAreaHeader from '../components/MainAreaHeader.vue'
+import ConflictViewer from '../components/ConflictViewer.vue'
+import LogGraph from '../components/LogGraph.vue'
+import BlameView from '../components/BlameView.vue'
+import StashDialog from '../components/StashDialog.vue'
+import TagDialog from '../components/TagDialog.vue'
+import BranchDeleteDialog from '../components/BranchDeleteDialog.vue'
 
 const route = useRoute()
+const router = useRouter()
 const repo = useRepoStore()
 const diffStore = useDiffStore()
 const remote = useRemoteStore()
@@ -119,12 +252,24 @@ const remote = useRemoteStore()
 const leftTab = ref('changes')
 const mergeVisible = ref(false)
 const resetVisible = ref(false)
+const stashVisible = ref(false)
+const tagVisible = ref(false)
+const deleteBranchVisible = ref(false)
 const selectedFiles = ref([])
 const selectedStaged = ref([])
 const selectedUnstaged = ref([])
 const selectedUntracked = ref([])
 const logPage = ref(1)
 const hasMoreLog = ref(true)
+
+// Phase 2: main view switching + line selection.
+const mainView = ref('diff') // diff | conflict | graph | blame
+const selectedLineKeys = ref([])
+const selectedLineAnchor = ref(null)
+const graphLoading = ref(false)
+const blameLoading = ref(false)
+const graphNodeDetail = ref(null)
+const savedViewState = ref(null)
 
 const hasChanges = computed(() => {
   const s = repo.status
@@ -172,10 +317,376 @@ const diffMultiHint = computed(() => {
   return ''
 })
 
+// ---- Phase 2: line staging support ----
+
+// Line ops are enabled only for a tracked, non-binary file in a diffable mode.
+const lineOpsEnabled = computed(() => {
+  if (!diffStore.currentPath) return false
+  const mode = diffStore.mode
+  if (mode !== 'unstaged' && mode !== 'staged') return false
+  const diff = mode === 'staged' ? diffStore.staged : diffStore.unstaged
+  if (!diff || diff.binary) return false
+  // Untracked files have no HEAD baseline.
+  const s = repo.status
+  const untracked = (s?.untracked || []).some((f) => f.path === diffStore.currentPath)
+  if (untracked) return false
+  return true
+})
+
+const blameable = computed(() => {
+  if (!diffStore.currentPath || diffStore.mode === 'untracked') return false
+  const s = repo.status
+  const untracked = (s?.untracked || []).some((f) => f.path === diffStore.currentPath)
+  if (untracked) return false
+  return true
+})
+
+const blameDisabledReason = computed(() => {
+  if (!diffStore.currentPath) return ''
+  const s = repo.status
+  const untracked = (s?.untracked || []).some((f) => f.path === diffStore.currentPath)
+  if (untracked) return '文件尚未提交，无法 Blame'
+  const diff = diffStore.mode === 'staged' ? diffStore.staged : diffStore.unstaged
+  if (diff?.binary) return '二进制文件无法 Blame'
+  return ''
+})
+
+// Convert selected row keys to line ranges (side + absolute line numbers).
+const selectedLines = computed(() => {
+  const diff = diffStore.mode === 'staged' ? diffStore.staged : diffStore.unstaged
+  if (!diff) return []
+  const out = []
+  for (const key of selectedLineKeys.value) {
+    // key format: l{li} (left/delete line) or r{ri} (right/add line) or c{li}-{ri}
+    if (key.startsWith('l')) {
+      const li = parseInt(key.slice(1), 10)
+      const line = diff.left_lines[li]
+      if (line && line.kind === '-' && line.left_number != null) {
+        out.push({ side: 'left', from: line.left_number, to: line.left_number })
+      }
+    } else if (key.startsWith('r')) {
+      const ri = parseInt(key.slice(1), 10)
+      const line = diff.right_lines[ri]
+      if (line && line.kind === '+' && line.right_number != null) {
+        out.push({ side: 'right', from: line.right_number, to: line.right_number })
+      }
+    }
+  }
+  return out
+})
+
+const selectedLineCount = computed(() => (selectedLineKeys.value.length ? `已选 ${selectedLineKeys.value.length} 行` : ''))
+const selectedKeys = computed(() => selectedLineKeys.value)
+
+function onLineSelect({ key, mode, anchor }) {
+  if (mode === 'replace') {
+    selectedLineKeys.value = [key]
+    selectedLineAnchor.value = key
+  } else if (mode === 'toggle') {
+    if (selectedLineKeys.value.includes(key)) {
+      selectedLineKeys.value = selectedLineKeys.value.filter((k) => k !== key)
+    } else {
+      selectedLineKeys.value = [...selectedLineKeys.value, key]
+    }
+  } else if (mode === 'range') {
+    // Range between anchor and key (in selection order — use row indices).
+    selectedLineKeys.value = rangeBetween(anchor || selectedLineAnchor.value, key)
+  } else if (mode === 'drag') {
+    selectedLineKeys.value = rangeBetween(selectedLineAnchor.value, key)
+  }
+}
+
+function rangeBetween(a, b) {
+  const diff = diffStore.mode === 'staged' ? diffStore.staged : diffStore.unstaged
+  if (!diff) return []
+  const keys = []
+  const allLeft = diff.left_lines.map((_, i) => `l${i}`)
+  const allRight = diff.right_lines.map((_, i) => `r${i}`)
+  const order = [...allLeft, ...allRight] // approximate order
+  const ia = order.indexOf(a)
+  const ib = order.indexOf(b)
+  if (ia < 0 || ib < 0) return [b]
+  const lo = Math.min(ia, ib)
+  const hi = Math.max(ia, ib)
+  for (let i = lo; i <= hi; i++) {
+    const k = order[i]
+    if (k.startsWith('l')) {
+      const li = parseInt(k.slice(1), 10)
+      const line = diff.left_lines[li]
+      if (line.kind === '-') keys.push(k)
+    } else {
+      const ri = parseInt(k.slice(1), 10)
+      const line = diff.right_lines[ri]
+      if (line.kind === '+') keys.push(k)
+    }
+  }
+  return keys
+}
+
+async function doLineStage(action) {
+  if (!selectedLines.value.length) {
+    ElMessage.warning('请先选择变更行')
+    return
+  }
+  try {
+    await repo.stageLines(diffStore.currentPath, action, selectedLines.value)
+    ElMessage.success(action === 'stage' ? '行级暂存成功' : action === 'unstage' ? '行级取消暂存成功' : '行级回滚成功')
+    selectedLineKeys.value = []
+    // Reload the diff for the current mode.
+    if (diffStore.mode === 'staged') {
+      await diffStore.loadStaged(repo.id, diffStore.currentPath)
+    } else {
+      await diffStore.loadUnstaged(repo.id, diffStore.currentPath)
+    }
+  } catch (e) {
+    ElMessage.error(handleError(e, '行级操作失败'))
+  }
+}
+
+// ---- Phase 2: conflict resolution ----
+
+async function openFile(path, mode) {
+  if (mode === 'conflict') {
+    mainView.value = 'conflict'
+    try {
+      await repo.loadConflict(path)
+    } catch (e) {
+      ElMessage.error(handleError(e, '加载冲突失败'))
+    }
+    return
+  }
+  mainView.value = 'diff'
+  selectedLineKeys.value = []
+  if (mode === 'untracked') {
+    diffStore.setUntracked(path)
+    return
+  }
+  if (mode === 'staged') {
+    await diffStore.loadStaged(repo.id, path)
+  } else {
+    await diffStore.loadUnstaged(repo.id, path)
+  }
+}
+
+async function handleConflictSave({ choice }) {
+  try {
+    await repo.resolveConflict(diffStore.currentPath, { choices: [{ choice }] })
+    ElMessage.success('冲突已解决并标记')
+    mainView.value = 'diff'
+  } catch (e) {
+    ElMessage.error(handleError(e, '保存冲突解决失败'))
+  }
+}
+
+async function handleResolveBinary(side) {
+  try {
+    await repo.resolveConflict(diffStore.currentPath, { choices: [{ choice: side }] })
+    ElMessage.success('冲突已解决')
+    mainView.value = 'diff'
+  } catch (e) {
+    ElMessage.error(handleError(e, '解决失败'))
+  }
+}
+
+async function handleRebaseAbort() {
+  try {
+    await repo.rebaseAbort()
+    ElMessage.success('已中止变基')
+  } catch (e) {
+    ElMessage.error(handleError(e, '中止变基失败'))
+  }
+}
+
+async function handleRebaseContinue() {
+  try {
+    await repo.rebaseContinue()
+    ElMessage.success('变基继续完成')
+  } catch (e) {
+    ElMessage.error(handleError(e, '继续变基失败'))
+  }
+}
+
+// ---- Phase 2: log graph ----
+
+function showGraph() {
+  mainView.value = 'graph'
+  if (!repo.graph.length) loadMoreGraph()
+}
+
+async function loadMoreGraph() {
+  graphLoading.value = true
+  try {
+    const page = repo.graph.length ? repo.graphPage + 1 : 1
+    await repo.loadGraph(page, 100, repo.graph.length > 0)
+  } catch (e) {
+    ElMessage.error(handleError(e, '加载日志图失败'))
+  } finally {
+    graphLoading.value = false
+  }
+}
+
+function showNodeDetail(node) {
+  ElMessageBox.alert(
+    `完整哈希: ${node.hash}\n父提交: ${node.parents.join(', ') || '无'}\n\n${node.message}`,
+    `提交 ${node.short_hash}`,
+    { confirmButtonText: '关闭' }
+  )
+}
+
+// ---- Phase 2: blame ----
+
+async function openBlame() {
+  if (!diffStore.currentPath) return
+  repo.resetBlame()
+  mainView.value = 'blame'
+  await loadMoreBlame()
+}
+
+async function loadMoreBlame() {
+  if (!diffStore.currentPath || blameLoading.value) return
+  blameLoading.value = true
+  try {
+    const from = repo.blameFrom + 1
+    const to = from + 499
+    const lines = await repo.loadBlame(diffStore.currentPath, from, to)
+    repo.blameHasMore = lines.length >= 500
+  } catch (e) {
+    ElMessage.error(handleError(e, '加载 Blame 失败'))
+  } finally {
+    blameLoading.value = false
+  }
+}
+
+// ---- Phase 2: stash/tag/branch delete ----
+
+async function handleCreateStash({ message, include_untracked }) {
+  await repo.createStash(message, include_untracked)
+}
+
+async function handleApplyStash({ stashId, drop }) {
+  try {
+    await repo.applyStash(stashId, drop)
+    ElMessage.success('Stash 应用成功')
+  } catch (e) {
+    ElMessage.error(handleError(e, '应用 Stash 失败'))
+  }
+}
+
+async function handleDropStash({ stashId }) {
+  try {
+    await repo.dropStash(stashId)
+    ElMessage.success('Stash 已删除')
+  } catch (e) {
+    ElMessage.error(handleError(e, '删除 Stash 失败'))
+  }
+}
+
+async function handleCreateTag({ name, ref }) {
+  try {
+    await repo.createTag(name, ref)
+    ElMessage.success(`Tag ${name} 创建成功`)
+  } catch (e) {
+    ElMessage.error(handleError(e, 'Tag 创建失败'))
+  }
+}
+
+async function handlePushTag(tag) {
+  try {
+    await repo.pushTag(tag.name)
+    ElMessage.success(`Tag ${tag.name} 推送成功`)
+  } catch (e) {
+    ElMessage.error(handleError(e, 'Tag 推送失败'))
+  }
+}
+
+async function handleDeleteTag(tag) {
+  try {
+    await repo.deleteTag(tag.name)
+    ElMessage.success(`Tag ${tag.name} 已删除`)
+  } catch (e) {
+    ElMessage.error(handleError(e, 'Tag 删除失败'))
+  }
+}
+
+async function handleDeleteBranch(name, force = false) {
+  try {
+    await repo.deleteBranch(name, force)
+    ElMessage.success(`分支 ${name} 已删除`)
+  } catch (e) {
+    const msg = handleError(e, '删除分支失败')
+    if (msg.includes('未合并') && !force) {
+      ElMessageBox.confirm(
+        `${msg}\n\n强制删除将丢失这些提交，此操作不可恢复！`,
+        '强制删除分支',
+        { confirmButtonText: '强制删除', cancelButtonText: '取消', type: 'warning' }
+      ).then(async () => {
+        await repo.deleteBranch(name, true)
+        ElMessage.success(`分支 ${name} 已强制删除`)
+      }).catch(() => {})
+    } else {
+      ElMessage.error(msg)
+    }
+  }
+}
+
+function closeFile() {
+  diffStore.clear()
+  selectedLineKeys.value = []
+}
+
+// ---- Phase 2: view-state save/restore ----
+
+function buildViewState() {
+  return {
+    leftTab: leftTab.value,
+    diffMode: diffStore.mode,
+    currentFile: diffStore.currentPath,
+    graphOpen: mainView.value === 'graph',
+  }
+}
+
+async function restoreViewState() {
+  try {
+    const vs = await getViewState(route.params.id)
+    savedViewState.value = vs
+    if (vs.leftTab) leftTab.value = vs.leftTab
+    if (vs.currentFile && vs.diffMode) {
+      // Validate the file still exists in the current status lists.
+      const s = repo.status
+      const exists = s && (s.staged.concat(s.unstaged, s.untracked, s.conflicted)).some((f) => f.path === vs.currentFile)
+      if (exists) {
+        await openFile(vs.currentFile, vs.diffMode === 'staged' ? 'staged' : vs.diffMode === 'untracked' ? 'untracked' : 'unstaged')
+      }
+    }
+    if (vs.graphOpen) showGraph()
+  } catch (e) {
+    // Silent restore failure — treat as no saved state.
+  }
+}
+
+function leaveRepo() {
+  saveViewState()
+  router.push('/')
+}
+
+function saveViewState() {
+  try {
+    putViewState(route.params.id, buildViewState()).catch(() => {})
+  } catch (e) {
+    // Silent save failure.
+  }
+}
+
 onMounted(async () => {
   await repo.loadAll(route.params.id)
   await remote.loadCredentials()
   await repo.loadLog(1, 50)
+  await repo.loadTags()
+  await restoreViewState()
+})
+
+onUnmounted(() => {
+  saveViewState()
 })
 
 async function refresh() {
@@ -185,19 +696,6 @@ async function refresh() {
   const p = repo.refreshStatus(true)
   await p
   void repo.loadAll(route.params.id, true).catch(() => {})
-}
-
-async function openFile(path, mode) {
-  if (mode === 'untracked') {
-    // F-02: 未跟踪文件无 diff，显示"新文件（未跟踪）"提示，不调用 diff API
-    diffStore.setUntracked(path)
-    return
-  }
-  if (mode === 'staged') {
-    await diffStore.loadStaged(repo.id, path)
-  } else {
-    await diffStore.loadUnstaged(repo.id, path)
-  }
 }
 
 function onSelection(sel) {
@@ -402,23 +900,6 @@ async function handleReset({ mode, ref }) {
   }
 }
 
-async function handleApplyStash({ stashId, drop }) {
-  try {
-    await repo.applyStash(stashId, drop)
-    ElMessage.success('Stash 应用成功')
-  } catch (e) {
-    ElMessage.error(handleError(e, '应用 Stash 失败'))
-  }
-}
-
-async function handleDropStash({ stashId }) {
-  try {
-    await repo.dropStash(stashId)
-    ElMessage.success('Stash 已删除')
-  } catch (e) {
-    ElMessage.error(handleError(e, '删除 Stash 失败'))
-  }
-}
 </script>
 
 <style scoped>

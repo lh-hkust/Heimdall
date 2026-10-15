@@ -6,7 +6,16 @@
     </div>
     <div v-else class="diff-body" ref="scrollContainer" @scroll.passive="onScroll">
       <!-- Virtual scroll window -->
-      <div class="diff-row" v-for="row in visibleRows" :key="row.key">
+      <div
+        class="diff-row"
+        :class="rowClass(row)"
+        v-for="row in visibleRows"
+        :key="row.key"
+        :data-row-key="row.key"
+        @mousedown="onRowMouseDown($event, row)"
+        @mouseenter="onRowMouseEnter(row)"
+        @mouseup="onRowMouseUp"
+      >
         <span class="line-num left" :class="kindClass(row.left?.kind)">{{ row.left?.num ?? '' }}</span>
         <span class="line-content left" :class="kindClass(row.left?.kind)">{{ row.left?.text ?? '' }}</span>
         <span class="line-num right" :class="kindClass(row.right?.kind)">{{ row.right?.num ?? '' }}</span>
@@ -25,13 +34,21 @@ import { computed, onMounted, ref } from 'vue'
 const props = defineProps({
   diff: Object,
   emptyText: { type: String, default: '选择一个变更文件查看 Diff' },
+  selectable: { type: Boolean, default: false },
+  selectedKeys: { type: Array, default: () => [] },
 })
+const emit = defineEmits(['select'])
 
 // Virtual scroll state.
 const scrollContainer = ref(null)
 const scrollTop = ref(0)
 const ROW_HEIGHT = 22
 const VISIBLE_PAD = 40
+
+// Drag-selection state.
+const dragging = ref(false)
+const dragAnchor = ref(null)
+const lastHoverKey = ref(null)
 
 // Combine left/right lines into unified rows.
 const rows = computed(() => {
@@ -82,6 +99,54 @@ function onScroll() {
   scrollTop.value = scrollContainer.value?.scrollTop || 0
 }
 
+// ---- line selection ----
+
+// A row is "selectable" when it carries a change line (+ or -).
+function rowSelectable(row) {
+  if (!props.selectable) return false
+  return !!(row.left && row.left.kind === '-') || !!(row.right && row.right.kind === '+')
+}
+
+function rowClass(row) {
+  if (props.selectable && props.selectedKeys.includes(row.key)) return 'selected'
+  return ''
+}
+
+function rowKeyFromEvent(event) {
+  // Find the row element under the pointer.
+  const el = event.target.closest('.diff-row')
+  if (!el) return null
+  return el.dataset.rowKey || null
+}
+
+function onRowMouseDown(event, row) {
+  if (!props.selectable || !rowSelectable(row)) return
+  event.preventDefault()
+  dragging.value = true
+  dragAnchor.value = row.key
+  lastHoverKey.value = row.key
+  if (event.shiftKey) {
+    // Range extend from anchor: caller handles via select event.
+    emit('select', { key: row.key, mode: 'range', anchor: dragAnchor.value })
+  } else if (event.ctrlKey || event.metaKey) {
+    emit('select', { key: row.key, mode: 'toggle' })
+  } else {
+    emit('select', { key: row.key, mode: 'replace', anchor: row.key })
+  }
+}
+
+function onRowMouseEnter(row) {
+  if (!dragging.value || !rowSelectable(row)) return
+  if (lastHoverKey.value !== row.key) {
+    lastHoverKey.value = row.key
+    emit('select', { key: row.key, mode: 'drag', anchor: dragAnchor.value })
+  }
+}
+
+function onRowMouseUp() {
+  dragging.value = false
+}
+
 onMounted(() => {
   scrollTop.value = 0
 })
@@ -100,6 +165,9 @@ onMounted(() => {
 .line-content.left.context, .line-content.right.context { background: #fff; }
 .line-num.left.plus { background: #d4f5d6; }
 .line-num.left.minus { background: #ffd7d5; }
+.diff-row.selected .line-content { background: #fff7d6 !important; }
+.diff-row.selected .line-num { background: #ffe8a3 !important; }
+.diff-row.selected { box-shadow: inset 3px 0 0 #e6a23c; }
 .empty, .binary { height: 100%; display: flex; align-items: center; justify-content: center; color: #909399; }
 .no-change { padding: 20px; }
 </style>
