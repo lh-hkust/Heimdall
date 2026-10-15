@@ -449,6 +449,9 @@ async function openFile(path, mode) {
   if (mode === 'conflict') {
     mainView.value = 'conflict'
     try {
+      // Record the conflict file's own path so save/resolve always targets the
+      // conflict file, never a previously-opened diff file (P0 fix).
+      diffStore.currentPath = path
       await repo.loadConflict(path)
     } catch (e) {
       ElMessage.error(handleError(e, '加载冲突失败'))
@@ -469,8 +472,13 @@ async function openFile(path, mode) {
 }
 
 async function handleConflictSave({ choice }) {
+  const conflictPath = repo.conflict?.path || diffStore.currentPath
+  if (!conflictPath) {
+    ElMessage.error('未找到冲突文件路径')
+    return
+  }
   try {
-    await repo.resolveConflict(diffStore.currentPath, { choices: [{ choice }] })
+    await repo.resolveConflict(conflictPath, { choices: [{ choice }] })
     ElMessage.success('冲突已解决并标记')
     mainView.value = 'diff'
   } catch (e) {
@@ -479,8 +487,13 @@ async function handleConflictSave({ choice }) {
 }
 
 async function handleResolveBinary(side) {
+  const conflictPath = repo.conflict?.path || diffStore.currentPath
+  if (!conflictPath) {
+    ElMessage.error('未找到冲突文件路径')
+    return
+  }
   try {
-    await repo.resolveConflict(diffStore.currentPath, { choices: [{ choice: side }] })
+    await repo.resolveConflict(conflictPath, { choices: [{ choice: side }] })
     ElMessage.success('冲突已解决')
     mainView.value = 'diff'
   } catch (e) {
@@ -549,7 +562,12 @@ async function loadMoreBlame() {
     const from = repo.blameFrom + 1
     const to = from + 499
     const lines = await repo.loadBlame(diffStore.currentPath, from, to)
-    repo.blameHasMore = lines.length >= 500
+    // 返回 0 行（如 from/to 超出文件末尾）时终止分页，避免 hasMore 恒真死循环。
+    if (!lines.length) {
+      repo.blameHasMore = false
+    } else {
+      repo.blameHasMore = lines.length >= 500
+    }
   } catch (e) {
     ElMessage.error(handleError(e, '加载 Blame 失败'))
   } finally {

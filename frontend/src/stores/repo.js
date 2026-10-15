@@ -175,7 +175,11 @@ export const useRepoStore = defineStore('repo', {
       return result
     },
     async loadConflict(path) {
-      this.conflict = await getConflict(this.id, path)
+      const content = await getConflict(this.id, path)
+      // Ensure the store records which conflict file is being viewed so save /
+      // resolve always target this path (P0 fix), independent of diffStore.
+      if (content && !content.path) content.path = path
+      this.conflict = content
       return this.conflict
     },
     async resolveConflict(path, body) {
