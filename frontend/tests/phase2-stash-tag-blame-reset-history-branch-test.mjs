@@ -1,8 +1,8 @@
 /**
  * Heimdall Phase 2 验收测试：Stash / Tag / Blame / Reset / 项目历史 / 分支删除。
  *
- * 覆盖 21 个验收场景：
- *   Stash 管理（4）+ Tag 管理（4）+ Blame（3）+ Reset --hard（3）
+ * 覆盖 22 个验收场景：
+ *   Stash 管理（5）+ Tag 管理（4）+ Blame（3）+ Reset --hard（3）
  *   + 项目历史管理（3）+ 分支删除（4）
  *
  * 约束：
@@ -13,10 +13,9 @@
  *   - 文件末尾 process.exit(summary(...) === 0 ? 0 : 1)。
  *
  * 注意：
- *   - 后端 reset 端点当前只显式处理 "soft"（--soft），其他 mode 一律按 --mixed 执行
- *     （见 backend/src/git.rs::reset）。因此 mode:"hard" 实际执行 --mixed。本套件
- *     按后端真实行为断言，不臆测尚未实现的 --hard 语义。
- *   - reset 端点未对 merge-in-progress 做显式前置拦截；本套件按真实行为断言。
+ *   - reset 端点 mode:"hard" 执行 git reset --hard（丢弃工作区与暂存区变更）。
+ *   - reset 端点对 hard 模式在 merge/rebase 进行中显式拦截（409 MERGE_IN_PROGRESS）。
+ *   - stash-show 端点返回 { id, files, diff }（git stash show -p --stat）。
  */
 // Ensure localhost connections bypass any corporate proxy.
 process.env.NO_PROXY = process.env.NO_PROXY || 'localhost,127.0.0.1';
@@ -167,9 +166,10 @@ await scenario('[S3] Stash——应用冲突', async () => {
   fs.writeFileSync(path.join(repoPath, 'a.txt'), 'line\nworkspace\n');
   // apply stash@{0}：应产生冲突，stash 保留（drop:false）。
   const applied = await api('POST', `repos/${id}/stash/0`, { drop: false });
-  // 后端 stash_apply 走 git stash apply --index，冲突时 git 非零退出 → 500 GIT_ERROR。
-  check('冲突 apply 返回非 200', applied.status !== 200);
-  check('冲突 apply 返回错误体', !!applied.body?.error);
+  // 后端 stash_apply 冲突时检测 CONFLICT_SIGNALS → 返回 409 CONFLICT（审计要求，
+  // 而非原先的 500 GIT_ERROR）。
+  check('冲突 apply 返回 409', applied.status === 409);
+  check('冲突 apply 错误码 CONFLICT', applied.body?.error?.code === 'CONFLICT');
 
   // stash 应保留（未 drop）。
   const list = await api('GET', `repos/${id}/stash`);
@@ -206,6 +206,42 @@ await scenario('[S4] Stash——删除后序号重排', async () => {
   // 原 stash@{1} 重排为 stash@{0}，成为列表第一项。
   check('原 stash/1 变为列表第一项', list1.body[0]?.message !== firstMsgBefore);
   check('删除后首项 id 仍为 0', list1.body[0]?.id === 0);
+});
+
+await scenario('[S5] Stash——查看详情（stash-show）', async () => {
+  console.log('\n[S5] Stash——查看详情（stash-show）');
+  const { repoPath, git } = setupRepo('stash-show');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'a\n');
+  git('add', '.');
+  git('commit', '-m', 'base');
+  fs.writeFileSync(path.join(repoPath, 'b.txt'), 'b\n');
+  git('add', '.');
+  git('commit', '-m', 'add b');
+  // 两个已跟踪文件各制造未提交变更（stash 默认只收已跟踪变更）。
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'a\nchanged-a\n');
+  fs.writeFileSync(path.join(repoPath, 'b.txt'), 'b\nchanged-b\n');
+  const id = await openRepo(repoPath);
+
+  const created = await api('POST', `repos/${id}/stash`, {
+    message: 'show me',
+    include_untracked: false,
+  });
+  check('创建 stash 返回 200', created.status === 200);
+
+  // GET /stash-show/0：返回 files 数组 + diff 文本。
+  const show = await api('GET', `repos/${id}/stash-show/0`);
+  check('GET stash-show/0 返回 200', show.status === 200);
+  check('stash-show 返回 id=0', show.body?.id === 0);
+  check('stash-show 返回 files 数组', Array.isArray(show.body?.files));
+  check('stash-show files 含 a.txt', (show.body?.files || []).some((e) => e.path === 'a.txt'));
+  check('stash-show files 含 b.txt', (show.body?.files || []).some((e) => e.path === 'b.txt'));
+  check('stash-show 返回 diff 文本', typeof show.body?.diff === 'string' && show.body.diff.length > 0);
+  check('stash-show diff 含 a.txt 变更', (show.body?.diff || '').includes('changed-a'));
+  check('stash-show diff 含 b.txt 变更', (show.body?.diff || '').includes('changed-b'));
+
+  // 越界 stash-show 应返回 404（与 stash_drop 一致）。
+  const missing = await api('GET', `repos/${id}/stash-show/9`);
+  check('越界 stash-show 返回 404', missing.status === 404);
 });
 
 // ====================================================================
@@ -403,27 +439,31 @@ await scenario('[R1] Reset --hard', async () => {
   fs.writeFileSync(path.join(repoPath, 'a.txt'), 'v2\n');
   git('add', '.');
   git('commit', '-m', 'c2');
-  // 工作区未提交变更。
+  // 工作区未提交变更（已跟踪文件修改）。
   fs.writeFileSync(path.join(repoPath, 'a.txt'), 'v2\nuncommitted\n');
   const id = await openRepo(repoPath);
 
-  // 后端 reset 对 mode:"hard" 实际执行 --mixed（见 git.rs::reset）。
-  // --mixed HEAD~1：HEAD 移到 c1，暂存区重置到 c1，工作区文件内容保留（未提交变更仍在）。
+  // 记录 c1（HEAD~1）完整 hash 用于 HEAD 移动断言。
+  const c1Full = git('rev-parse', 'HEAD~1');
+
+  // mode:"hard" 语义：丢弃工作区与暂存区，HEAD 移动到 HEAD~1。
   const r = await api('POST', `repos/${id}/reset`, { mode: 'hard', ref: 'HEAD~1' });
   check('reset 返回 200', r.status === 200);
   check('reset 返回 reset:true', r.body?.reset === true);
 
   // HEAD 应移到 c1。
   const head = await api('GET', `repos/${id}/head`);
-  // 后端 reset --mixed HEAD~1 已把仓库 HEAD 移到 c1，本地 git rev-parse 也返回 c1。
   const c1Short = git('rev-parse', '--short', 'HEAD');
-  // reset 后 HEAD 指向 c1，验证 HEAD 已移动（不再指向 c2）。
-  check('HEAD 已移动到 HEAD~1', head.body?.hash === c1Short);
+  check('HEAD 已移动到 HEAD~1', head.body?.hash === c1Short && head.body?.hash.length > 0);
+  // 与本地 git rev-parse HEAD~1 对比（避免 --short 截断歧义）。
+  check('HEAD 完整 hash 等于 HEAD~1', c1Short === c1Full.slice(0, 7));
 
-  // 后端 mode:"hard" 实际为 --mixed：工作区文件内容保留，但暂存区重置。
+  // hard：已跟踪变更被丢弃，工作区文件恢复为 HEAD~1（c1=v1）内容。
+  check('工作区文件恢复为 HEAD~1 内容', fs.readFileSync(path.join(repoPath, 'a.txt'), 'utf8') === 'v1\n');
+
+  // status 应无 a.txt 变更（既不在 unstaged 也不在 staged）。
   const st = await api('GET', `repos/${id}/status`, undefined);
-  // --mixed 后工作区文件内容不变（仍是 v2\nuncommitted\n），但相对 HEAD(c1=v1) 出现差异。
-  check('reset 后工作区仍有 a.txt 变更', (st.body?.unstaged || []).some((e) => e.path === 'a.txt'));
+  check('status 无 a.txt 变更', !(st.body?.unstaged || []).some((e) => e.path === 'a.txt') && !(st.body?.staged || []).some((e) => e.path === 'a.txt'));
 });
 
 await scenario('[R2] Reset——merge 进行中防护', async () => {
@@ -448,17 +488,15 @@ await scenario('[R2] Reset——merge 进行中防护', async () => {
   const st = await api('GET', `repos/${id}/status`, undefined);
   check('merge 进行中', st.body?.merge_in_progress === true);
 
-  // 后端 reset 端点未对 merge-in-progress 做显式拦截；按真实行为断言：
-  // git reset --mixed HEAD~1 在 merge 进行中会执行（git 允许），并清除 MERGE_HEAD。
-  // 这里验证 reset 不会返回 500 级意外错误，且能完成。
+  // reset handler 对 hard 模式在 merge/rebase 进行中显式拦截（api.rs::reset）：
+  // 返回 409 MERGE_IN_PROGRESS，且仓库 merge 状态保持不变。
   const r = await api('POST', `repos/${id}/reset`, { mode: 'hard', ref: 'HEAD~1' });
-  // 记录真实行为：reset 在 merge 进行中可执行（git 不阻止）。
-  check('reset 在 merge 中返回 200 或错误（记录真实行为）', r.status === 200 || r.status >= 400);
-  if (r.status === 200) {
-    // 若 reset 成功，merge 状态应被清除（git reset 会清掉 MERGE_HEAD）。
-    const st2 = await api('GET', `repos/${id}/status`, undefined);
-    check('reset 后 merge 状态清除', st2.body?.merge_in_progress === false);
-  }
+  check('merge 中 hard reset 返回 409', r.status === 409);
+  check('merge 中 hard reset 错误码 MERGE_IN_PROGRESS', r.body?.error?.code === 'MERGE_IN_PROGRESS');
+
+  // 防护后 merge 仍进行中（未被 reset 清除）。
+  const st2 = await api('GET', `repos/${id}/status`, undefined);
+  check('防护后 merge 仍进行中', st2.body?.merge_in_progress === true);
 });
 
 await scenario('[R3] Reset——未跟踪文件保留', async () => {
@@ -475,13 +513,16 @@ await scenario('[R3] Reset——未跟踪文件保留', async () => {
   const r = await api('POST', `repos/${id}/reset`, { mode: 'hard', ref: 'HEAD' });
   check('reset 返回 200', r.status === 200);
 
-  // 后端 mode:"hard" 实际为 --mixed：--mixed HEAD 不移动 HEAD，只重置暂存区到 HEAD。
-  // 已跟踪变更 a.txt 仍在工作区（--mixed 不动工作区文件内容）。
-  // 未跟踪文件不受 --mixed 影响，应保留。
+  // mode:"hard" 执行 --hard：丢弃已跟踪工作区与暂存区变更（HEAD 不动）。
+  // 已跟踪变更 a.txt 应被丢弃，恢复为 HEAD 内容 v1。
+  check('已跟踪变更被丢弃（a.txt 恢复 HEAD 内容）', fs.readFileSync(path.join(repoPath, 'a.txt'), 'utf8') === 'v1\n');
+  // 未跟踪文件不受 --hard 影响，应保留。
   check('未跟踪文件保留', fs.existsSync(path.join(repoPath, 'untracked.txt')));
   const st = await api('GET', `repos/${id}/status`, undefined);
   // 未跟踪文件仍出现在 untracked 列表。
   check('未跟踪文件仍在 status untracked 列表', (st.body?.untracked || []).some((e) => e.path === 'untracked.txt'));
+  // 已跟踪变更 a.txt 不在 unstaged/staged 列表。
+  check('a.txt 不在未暂存/已暂存列表', !(st.body?.unstaged || []).some((e) => e.path === 'a.txt') && !(st.body?.staged || []).some((e) => e.path === 'a.txt'));
 });
 
 // ====================================================================

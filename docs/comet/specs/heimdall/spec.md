@@ -947,8 +947,8 @@ Then 行级操作按钮禁用且提示"新文件尚未纳入版本控制"
 三栏 Web Diff/Merge 组件：加载 base/ours/theirs 三版本，支持逐块接受 ours/theirs/手动合并，冲突解决后标记完成。并入 rebase abort/continue（否则 pull --rebase 冲突死锁）。
 
 **API**：
-- `GET /api/repos/{id}/conflict/{path}` — 获取冲突文件的三版本内容（base/ours/theirs，`git show :1:/:2:/:3:`；merge 场景 ours=当前分支、theirs=被合并分支；rebase 场景反转）
-- `POST /api/repos/{id}/conflict/{path}/resolve` — 将解决结果写入工作区并 `git add <path>` 标记冲突解决（写操作 15s 超时；body 为块级选择序列或完整内容，文件 >1MB 时禁止手动合并模式）
+- `GET /api/repos/{id}/conflict?path={path}` — 获取冲突文件的三版本内容（base/ours/theirs，`git show :1:/:2:/:3:`；merge 场景 ours=当前分支、theirs=被合并分支；rebase 场景反转；path 用 query 参数以支持子目录路径）
+- `POST /api/repos/{id}/conflict/resolve?path={path}` — 将解决结果写入工作区并 `git add <path>` 标记冲突解决（写操作 15s 超时；body 为块级选择序列或完整内容，文件 >1MB 时禁止手动合并模式；rebase 场景下 choices 的 ours/theirs 语义随显示反转：ours→stage 3、theirs→stage 2）
 - `POST /api/repos/{id}/rebase/abort` — 中止 rebase（`git rebase --abort`，rebase 冲突逃生路径）
 - `POST /api/repos/{id}/rebase/continue` — 冲突全部解决后继续 rebase（`git rebase --continue`，GIT_EDITOR=true 跳过编辑器）
 

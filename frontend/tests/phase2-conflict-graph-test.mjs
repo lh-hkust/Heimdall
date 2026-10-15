@@ -111,7 +111,7 @@ await scenario('[S1] 三路冲突解决——加载三版本', async () => {
   check('S1 status merge_in_progress=true', st.body?.merge_in_progress === true);
   check('S1 status conflicted 含 file.txt', (st.body?.conflicted || []).some((e) => e.path === 'file.txt'));
 
-  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict/file.txt`, null, CSRF);
+  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict?path=file.txt`, null, CSRF);
   check('S1 GET conflict 返回 200', resp.status === 200);
   check('S1 返回 path=file.txt', resp.body?.path === 'file.txt');
   check('S1 base 版本含 line2', (resp.body?.base || '').includes('line2'));
@@ -148,7 +148,7 @@ await scenario('[S2] 三路冲突解决——解决后标记', async () => {
   const r = await nodeApi(
     BASE,
     'POST',
-    `repos/${repoId}/conflict/file.txt/resolve`,
+    `repos/${repoId}/conflict/resolve?path=file.txt`,
     { content: resolvedContent },
     CSRF,
   );
@@ -188,7 +188,7 @@ await scenario('[S3] 三路冲突——deleted by us 类型 (DU)', async () => {
   const repoId = await openRepo(repoPath);
   check('S3 打开仓库成功', !!repoId);
 
-  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict/file.txt`, null, CSRF);
+  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict?path=file.txt`, null, CSRF);
   check('S3 GET conflict 返回 200', resp.status === 200);
   // DU 类型：ours（stage 2）不存在 → ours 为 null/空
   check('S3 ours 为空（已删除）', resp.body?.ours === null || resp.body?.ours === '');
@@ -220,7 +220,7 @@ await scenario('[S4] 三路冲突——both added 类型 (AA)', async () => {
   const repoId = await openRepo(repoPath);
   check('S4 打开仓库成功', !!repoId);
 
-  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict/new.txt`, null, CSRF);
+  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict?path=new.txt`, null, CSRF);
   check('S4 GET conflict 返回 200', resp.status === 200);
   // AA 类型：base（stage 1）不存在 → base 为 null/空
   check('S4 base 为空（双方新增）', resp.body?.base === null || resp.body?.base === '');
@@ -256,7 +256,7 @@ await scenario('[S5] 三路冲突——rebase 场景反转', async () => {
   const st = await nodeApi(BASE, 'GET', `repos/${repoId}/status`, null, CSRF);
   check('S5 status rebase_in_progress=true', st.body?.rebase_in_progress === true);
 
-  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict/file.txt`, null, CSRF);
+  const resp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict?path=file.txt`, null, CSRF);
   check('S5 GET conflict 返回 200', resp.status === 200);
   // rebase 场景 ours/theirs 被交换：ours=被变基分支(feature, 含 FEATURE)、theirs=上游(main, 含 MAIN)
   check('S5 ours（被变基分支）含 FEATURE', (resp.body?.ours || '').includes('FEATURE'));
@@ -341,7 +341,7 @@ await scenario('[S7] 三路冲突——部分解决与继续', async () => {
     const r = await nodeApi(
       BASE,
       'POST',
-      `repos/${repoId}/conflict/${f}/resolve`,
+      `repos/${repoId}/conflict/resolve?path=${f}`,
       { content: `${f} resolved\n` },
       CSRF,
     );
@@ -359,7 +359,7 @@ await scenario('[S7] 三路冲突——部分解决与继续', async () => {
   check('S7 merge_in_progress 仍为 true', st1.body?.merge_in_progress === true);
 
   // 未解决的 c.txt 仍可通过 GET conflict 访问三版本
-  const cResp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict/c.txt`, null, CSRF);
+  const cResp = await nodeApi(BASE, 'GET', `repos/${repoId}/conflict?path=c.txt`, null, CSRF);
   check('S7 未解决 c.txt 仍可 GET conflict', cResp.status === 200);
   check('S7 c.txt ours 含 main', (cResp.body?.ours || '').includes('main'));
   check('S7 c.txt theirs 含 feature', (cResp.body?.theirs || '').includes('feature'));
@@ -501,6 +501,80 @@ await scenario('[S11] 日志图——merge commit 双父边', async () => {
   // 当前 HEAD 应为 merge commit
   const current = nodes.find((n) => n.is_current);
   check('S11 当前节点为 merge commit', current && current.parents.length === 2);
+});
+
+// =====================================================================
+// rebase continue（补充验收：审计指出 rebase/continue 端点未测）
+// =====================================================================
+
+// S12: rebase 冲突后 resolve 全部文件 → POST rebase/continue → 完成变基
+await scenario('[S12] rebase 冲突解决后 continue', async () => {
+  const { repoPath, git } = setupRepo('rebase-continue');
+  fs.writeFileSync(path.join(repoPath, 'file.txt'), 'line1\nline2\nline3\n');
+  git('add', '.');
+  git('commit', '-m', 'init');
+  git('checkout', '-b', 'feature');
+  fs.writeFileSync(path.join(repoPath, 'file.txt'), 'line1\nFEATURE\nline3\n');
+  git('add', '.');
+  git('commit', '-m', 'feature change');
+  git('checkout', 'main');
+  fs.writeFileSync(path.join(repoPath, 'file.txt'), 'line1\nMAIN\nline3\n');
+  git('add', '.');
+  git('commit', '-m', 'main change');
+  git('checkout', 'feature');
+  const rb = gitRaw(repoPath, 'rebase', 'main');
+  check('S12 rebase 产生冲突', rb.status !== 0);
+
+  const repoId = await openRepo(repoPath);
+  check('S12 打开仓库成功', !!repoId);
+
+  const stBefore = await nodeApi(BASE, 'GET', `repos/${repoId}/status`, null, CSRF);
+  check('S12 continue 前 rebase_in_progress=true', stBefore.body?.rebase_in_progress === true);
+  check('S12 冲突列表含 file.txt', (stBefore.body?.conflicted || []).some((e) => e.path === 'file.txt'));
+
+  // 解决全部冲突文件：写回合并内容并 git add。
+  const resolved = 'line1\nRESOLVED\nline3\n';
+  const r = await nodeApi(
+    BASE,
+    'POST',
+    `repos/${repoId}/conflict/resolve?path=file.txt`,
+    { content: resolved },
+    CSRF,
+  );
+  check('S12 resolve 返回 200', r.status === 200);
+
+  const stMid = await nodeApi(BASE, 'GET', `repos/${repoId}/status`, null, CSRF);
+  check('S12 解决后冲突列表为空', (stMid.body?.conflicted || []).length === 0);
+
+  // POST rebase/continue → 200，rebase 完成（rebase_in_progress=false）。
+  const cont = await nodeApi(BASE, 'POST', `repos/${repoId}/rebase/continue`, null, CSRF);
+  check('S12 POST rebase/continue 返回 200', cont.status === 200);
+  check('S12 continue 返回 continued=true', cont.body?.continued === true);
+
+  const stAfter = await nodeApi(BASE, 'GET', `repos/${repoId}/status`, null, CSRF);
+  check('S12 continue 后 rebase_in_progress=false', stAfter.body?.rebase_in_progress === false);
+  check('S12 continue 后无冲突', (stAfter.body?.conflicted || []).length === 0);
+
+  // 工作区文件应为解决后的合并内容。
+  check('S12 工作区文件为合并内容', fs.readFileSync(path.join(repoPath, 'file.txt'), 'utf8').includes('RESOLVED'));
+  // 变基后的提交应应用在 main 之上。
+  const log = git('log', '--oneline', '-3');
+  check('S12 提交历史含 feature change', log.includes('feature change'));
+  check('S12 提交历史含 main change', log.includes('main change'));
+});
+
+// S13: 无进行中 rebase 时 continue → 400 防护
+await scenario('[S13] rebase continue——无进行中 rebase 拒绝', async () => {
+  const { repoPath, git } = setupRepo('rebase-continue-guard');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'a\n');
+  git('add', '.');
+  git('commit', '-m', 'base');
+  const repoId = await openRepo(repoPath);
+  check('S13 打开仓库成功', !!repoId);
+
+  const cont = await nodeApi(BASE, 'POST', `repos/${repoId}/rebase/continue`, null, CSRF);
+  check('S13 无 rebase 时 continue 返回 400', cont.status === 400);
+  check('S13 错误信息含 rebase', String(cont.body?.error?.message || '').includes('rebase'));
 });
 
 console.log(`\n共执行 ${scenarioCount} 个场景（每个场景独立隔离，单个失败不中断整体）`);
