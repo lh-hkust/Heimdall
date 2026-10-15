@@ -1,0 +1,141 @@
+<template>
+  <el-dialog :model-value="modelValue" title="Stash 管理" width="620px" @update:model-value="$emit('update:modelValue', $event)">
+    <div class="stash-dialog">
+      <div class="create-area">
+        <el-input v-model="message" placeholder="Stash 消息（可选）" size="small" style="flex: 1" />
+        <el-checkbox v-model="includeUntracked" size="small">包含未跟踪文件</el-checkbox>
+        <el-button size="small" type="primary" :disabled="!canStash" @click="doCreate">
+          {{ canStash ? '暂存变更' : '无变更可暂存' }}
+        </el-button>
+      </div>
+      <el-alert v-if="!canStash && stash.length > 0" type="info" :closable="false" title="工作区干净，无变更可暂存" style="margin: 8px 0" />
+
+      <div class="stash-list">
+        <div v-for="s in stash" :key="s.id" class="stash-item">
+          <div class="stash-head">
+            <span class="stash-name">{{ 'stash@{' + s.id + '}' }}</span>
+            <span class="stash-msg">{{ s.message || '（无消息）' }}</span>
+            <span class="stash-date">{{ s.date }}</span>
+            <span class="stash-ops">
+              <el-button size="small" text @click="doApply(s.id, false)">应用</el-button>
+              <el-button size="small" text @click="doApply(s.id, true)">应用并删除</el-button>
+              <el-button size="small" text @click="toggleShow(s.id)">查看</el-button>
+              <el-button size="small" text type="danger" @click="doDrop(s.id)">删除</el-button>
+            </span>
+          </div>
+          <div v-if="showId === s.id" class="stash-detail">
+            <template v-if="showContent">
+              <div class="stat-list">
+                <div v-for="f in showContent.files" :key="f.path" class="stat-row">
+                  <span>{{ f.path }}</span>
+                  <span class="stat-count">+{{ f.additions }} -{{ f.deletions }}</span>
+                </div>
+              </div>
+              <pre class="diff-pre">{{ showContent.diff }}</pre>
+            </template>
+            <el-skeleton v-else :rows="3" animated />
+          </div>
+        </div>
+        <el-empty v-if="!stash.length" description="暂无 stash" :image-size="40" />
+      </div>
+    </div>
+    <template #footer>
+      <el-button @click="$emit('update:modelValue', false)">关闭</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup>
+import { computed, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { showStash, handleError } from '../api'
+
+const props = defineProps({
+  modelValue: { type: Boolean, default: false },
+  stash: { type: Array, default: () => [] },
+  canStash: { type: Boolean, default: true },
+  repoId: { type: String, default: '' },
+})
+const emit = defineEmits(['update:modelValue', 'create', 'apply', 'drop'])
+
+const message = ref('')
+const includeUntracked = ref(true)
+const showId = ref(null)
+const showContent = ref(null)
+
+async function doCreate() {
+  try {
+    await emit('create', { message: message.value, include_untracked: includeUntracked.value })
+    message.value = ''
+    ElMessage.success('Stash 创建成功')
+  } catch (e) {
+    ElMessage.error(handleError(e, 'Stash 创建失败'))
+  }
+}
+
+async function doApply(id, drop) {
+  try {
+    await emit('apply', { stashId: id, drop })
+    showId.value = null
+  } catch (e) {
+    const msg = handleError(e, '应用 Stash 失败')
+    if (msg.includes('冲突')) {
+      try {
+        await ElMessageBox.confirm(
+          'Stash 与工作区产生冲突，stash 已保留；冲突文件已标记为冲突状态。请手动编辑解决后删除该 stash。',
+          'Stash 应用冲突',
+          { confirmButtonText: '知道了', cancelButtonText: '删除 stash', type: 'warning' }
+        )
+      } catch (cancel) {
+        if (cancel === 'cancel' || cancel === 'close') {
+          await emit('drop', { stashId: id })
+        }
+      }
+    } else {
+      ElMessage.error(msg)
+    }
+  }
+}
+
+async function doDrop(id) {
+  try {
+    await ElMessageBox.confirm(`确定删除 stash@{${id}}？`, '删除 Stash', { type: 'warning' })
+    await emit('drop', { stashId: id })
+    ElMessage.success('Stash 已删除')
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(handleError(e, '删除失败'))
+  }
+}
+
+async function toggleShow(id) {
+  if (showId.value === id) {
+    showId.value = null
+    showContent.value = null
+    return
+  }
+  showId.value = id
+  showContent.value = null
+  try {
+    showContent.value = await showStash(props.repoId, id)
+  } catch (e) {
+    ElMessage.error(handleError(e, '查看 Stash 失败'))
+  }
+}
+</script>
+
+<style scoped>
+.stash-dialog { max-height: 60vh; overflow: auto; }
+.create-area { display: flex; gap: 8px; align-items: center; }
+.stash-list { margin-top: 12px; }
+.stash-item { border-bottom: 1px solid #f0f2f5; padding: 6px 0; }
+.stash-head { display: flex; gap: 8px; align-items: center; }
+.stash-name { font-family: monospace; color: #409eff; flex-shrink: 0; }
+.stash-msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stash-date { color: #909399; font-size: 12px; flex-shrink: 0; }
+.stash-ops { flex-shrink: 0; }
+.stash-detail { margin-top: 8px; background: #f9fafc; padding: 8px; border-radius: 4px; }
+.stat-list { margin-bottom: 8px; }
+.stat-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2px 0; }
+.stat-count { color: #909399; }
+.diff-pre { max-height: 200px; overflow: auto; font-size: 11px; background: #fff; padding: 8px; border-radius: 4px; }
+</style>
