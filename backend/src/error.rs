@@ -39,11 +39,26 @@ impl AppError {
     pub fn branch_exists(msg: impl Into<String>) -> Self {
         Self::new("BRANCH_EXISTS", msg, StatusCode::CONFLICT)
     }
+    pub fn tag_exists(msg: impl Into<String>) -> Self {
+        Self::new("TAG_EXISTS", msg, StatusCode::CONFLICT)
+    }
+    pub fn tag_invalid(msg: impl Into<String>) -> Self {
+        Self::new("TAG_INVALID", msg, StatusCode::BAD_REQUEST)
+    }
     pub fn index_locked(msg: impl Into<String>) -> Self {
         Self::new("INDEX_LOCKED", msg, StatusCode::CONFLICT)
     }
     pub fn merge_in_progress(msg: impl Into<String>) -> Self {
         Self::new("MERGE_IN_PROGRESS", msg, StatusCode::CONFLICT)
+    }
+    pub fn rebase_in_progress(msg: impl Into<String>) -> Self {
+        Self::new("REBASE_IN_PROGRESS", msg, StatusCode::CONFLICT)
+    }
+    pub fn branch_in_use(msg: impl Into<String>) -> Self {
+        Self::new("BRANCH_IN_USE", msg, StatusCode::BAD_REQUEST)
+    }
+    pub fn branch_unmerged(msg: impl Into<String>) -> Self {
+        Self::new("BRANCH_UNMERGED", msg, StatusCode::CONFLICT)
     }
     pub fn detached_head(msg: impl Into<String>) -> Self {
         Self::new("DETACHED_HEAD", msg, StatusCode::UNPROCESSABLE_ENTITY)

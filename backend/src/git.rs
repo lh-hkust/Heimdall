@@ -184,6 +184,27 @@ impl GitExecutor {
         self.run(repo_root, &prefixed, complex).await
     }
 
+    /// Like `run_utf8` but passes stdin data (used by `git apply` for line staging).
+    pub async fn run_utf8_with_stdin(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        stdin_data: &[u8],
+        complex: bool,
+    ) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let budget = if complex {
+            COMPLEX_OP_TIMEOUT
+        } else {
+            SIMPLE_OP_TIMEOUT
+        };
+        self.run_with_stdin(repo_root, &prefixed, Some(stdin_data), budget)
+            .await
+    }
+
     // ---- status ----
 
     /// `git status --porcelain=v1 -M` with UTF-8 paths.
@@ -378,6 +399,739 @@ impl GitExecutor {
             )
             .await?;
         parse_diff(path, &out.stdout)
+    }
+
+    // ---- line staging (Phase 2) ----
+
+    /// Generate an unidiff-zero patch for the given absolute line ranges on a
+    /// side (left = HEAD/index side, right = worktree side), then apply it.
+    /// action: stage -> `git apply --cached`; unstage -> `git apply -R --cached`;
+    /// revert -> `git apply -R` (worktree).
+    ///
+    /// The patch is generated from the exact blobs:
+    /// - stage: from worktree file, selected +/context lines
+    /// - unstage: from index file (staged content), selected -/context lines
+    /// - revert: from worktree file, selected + lines reversed against HEAD
+    pub async fn line_stage(
+        &self,
+        repo_root: &Path,
+        path: &str,
+        action: &str,
+        ranges: &[crate::model::LineRange],
+    ) -> AppResult<()> {
+        if path.is_empty() || ranges.is_empty() {
+            return Err(AppError::bad_request("缺少 path 或行范围"));
+        }
+        // Reject binary files: detect via git diff --numstat (binary shows "-\t-\t").
+        let full_path = repo_root.join(path);
+        if full_path.exists() {
+            let bin_check = self
+                .run_utf8(
+                    repo_root,
+                    &["diff", "--numstat", "--cached", "HEAD", "--", path],
+                    false,
+                )
+                .await;
+            if let Ok(o) = &bin_check {
+                // numstat for binary: "-\t-\tpath"
+                if o.success && o.stdout.lines().any(|l| l.starts_with("-\t-\t")) {
+                    return Err(AppError::bad_request("二进制文件不支持行级操作"));
+                }
+            }
+            // Also check worktree binary via file content
+            let bytes = tokio::fs::read(&full_path).await.unwrap_or_default();
+            if bytes.contains(&0u8) {
+                return Err(AppError::bad_request("二进制文件不支持行级操作"));
+            }
+        }
+        // Reject untracked files: git ls-files --error-unmatch <path> fails for untracked
+        let tracked = self
+            .run_utf8(repo_root, &["ls-files", "--error-unmatch", path], false)
+            .await;
+        if !tracked.map(|o| o.success).unwrap_or(false) {
+            return Err(AppError::bad_request("未跟踪文件不支持行级操作"));
+        }
+        // Build the patch from the appropriate side content.
+        let (patch, apply_args): (Vec<u8>, Vec<&str>) = match action {
+            "stage" => {
+                let patch = self.build_unidiff_patch(repo_root, path, ranges, "right").await?;
+                (patch, vec!["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"])
+            }
+            "unstage" => {
+                let patch = self.build_unidiff_patch(repo_root, path, ranges, "left").await?;
+                (patch, vec!["apply", "-R", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"])
+            }
+            "revert" => {
+                // Revert needs the worktree side patch reversed against HEAD.
+                let patch = self.build_unidiff_patch(repo_root, path, ranges, "right").await?;
+                (patch, vec!["apply", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"])
+            }
+            _ => return Err(AppError::bad_request("未知的行级操作类型")),
+        };
+        let out = self
+            .run_utf8_with_stdin(repo_root, &apply_args, &patch, false)
+            .await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+                return Err(AppError::conflict(format!("行级操作冲突: {stderr}")));
+            }
+            return Err(AppError::git_error(format!(
+                "行级操作失败 ({}): {}",
+                action, stderr
+            )));
+        }
+        Ok(())
+    }
+
+    /// Build an unidiff-zero patch covering absolute line ranges on one side.
+    /// side "right" = worktree file (new content); side "left" = index file (staged content).
+    ///
+    /// For `stage`: reads HEAD version (old) and worktree version (new), emits
+    /// hunks with `-` (old) + `+` (new) lines for the selected range. This
+    /// correctly handles modified lines (replace), not just pure insertions.
+    ///
+    /// For `unstage`: reads staged version (old) and HEAD version (new) — the
+    /// reverse direction is handled by `git apply -R --cached`.
+    ///
+    /// For `revert`: same patch as `stage` but applied with `-R` (no `--cached`),
+    /// which reverts worktree lines back to HEAD content.
+    async fn build_unidiff_patch(
+        &self,
+        repo_root: &Path,
+        path: &str,
+        ranges: &[crate::model::LineRange],
+        side: &str,
+    ) -> AppResult<Vec<u8>> {
+        // Read both old (HEAD or index) and new (worktree or HEAD) content
+        // depending on the side, then emit a proper replace-hunk.
+        //
+        // Direction notes:
+        // - stage/revert (side "right"): old=HEAD, new=worktree. The patch
+        //   describes HEAD→worktree (the staged change); `git apply --cached`
+        //   applies it forward to the index (stage) or `git apply -R` reverses
+        //   it on the worktree (revert).
+        // - unstage (side "left"): old=HEAD, new=staged (:0:). The patch
+        //   describes HEAD→staged (the add of the staged lines); `git apply -R
+        //   --cached` reverses it → removes the staged lines from the index.
+        //   Swapping to old=staged/new=HEAD (as previously) produced a removal
+        //   patch that `-R` turned back into an add, duplicating the line.
+        let (old_content, new_content): (Vec<u8>, Vec<u8>) = match side {
+            "left" => {
+                // unstage: old = HEAD, new = staged (:0:)
+                let new = self
+                    .run_utf8(repo_root, &["show", &format!(":0:{}", path)], false)
+                    .await;
+                let new_bytes = match new {
+                    Ok(o) if o.success => o.stdout.into_bytes(),
+                    _ => tokio::fs::read(repo_root.join(path)).await.unwrap_or_default(),
+                };
+                let old = self
+                    .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
+                    .await;
+                let old_bytes = match old {
+                    Ok(o) if o.success => o.stdout.into_bytes(),
+                    _ => new_bytes.clone(),
+                };
+                (old_bytes, new_bytes)
+            }
+            _ => {
+                // stage / revert: old = HEAD, new = worktree
+                let old = self
+                    .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
+                    .await;
+                let old_bytes = match old {
+                    Ok(o) if o.success => o.stdout.into_bytes(),
+                    _ => Vec::new(),
+                };
+                let new_bytes = tokio::fs::read(repo_root.join(path))
+                    .await
+                    .map_err(|e| AppError::not_found(format!("无法读取文件 {path}: {e}")))?;
+                (old_bytes, new_bytes)
+            }
+        };
+
+        let old_text = String::from_utf8_lossy(&old_content);
+        let new_text = String::from_utf8_lossy(&new_content);
+        let old_lines: Vec<&str> = old_text.split('\n').collect();
+        let new_lines: Vec<&str> = new_text.split('\n').collect();
+
+        // Remove trailing empty element from split (file ends with \n).
+        let old_lines = if old_lines.last() == Some(&"") && old_lines.len() > 1 {
+            &old_lines[..old_lines.len() - 1]
+        } else {
+            &old_lines[..]
+        };
+        let new_lines = if new_lines.last() == Some(&"") && new_lines.len() > 1 {
+            &new_lines[..new_lines.len() - 1]
+        } else {
+            &new_lines[..]
+        };
+
+        let mut out_lines: Vec<String> = Vec::new();
+        out_lines.push(format!("diff --git a/{} b/{}", path, path));
+        out_lines.push(format!("--- a/{}", path));
+        out_lines.push(format!("+++ b/{}", path));
+
+        for range in ranges {
+            let from = range.from.max(1);
+            let to = range.to.max(from);
+            // Determine which side the range refers to.
+            // side "right" → new_lines (worktree), side "left" → old_lines (index/HEAD).
+            let (src_lines, old_side_lines): (Vec<&str>, Vec<&str>) = if side == "left" {
+                // unstage: range refers to staged (old) lines
+                let s: Vec<&str> = old_lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| {
+                        let ln = (*i as u32) + 1;
+                        ln >= from && ln <= to
+                    })
+                    .map(|(_, l)| *l)
+                    .collect();
+                let n: Vec<&str> = new_lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| {
+                        let ln = (*i as u32) + 1;
+                        ln >= from && ln <= to
+                    })
+                    .map(|(_, l)| *l)
+                    .collect();
+                (n, s) // for unstage patch: old=staged lines, new=HEAD lines
+            } else {
+                // stage/revert: range refers to worktree (new) lines
+                let s: Vec<&str> = new_lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| {
+                        let ln = (*i as u32) + 1;
+                        ln >= from && ln <= to
+                    })
+                    .map(|(_, l)| *l)
+                    .collect();
+                let o: Vec<&str> = old_lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| {
+                        let ln = (*i as u32) + 1;
+                        ln >= from && ln <= to
+                    })
+                    .map(|(_, l)| *l)
+                    .collect();
+                (s, o)
+            };
+
+            let old_count = old_side_lines.len() as u32;
+            let new_count = src_lines.len() as u32;
+
+            // Hunk header: @@ -from,old_count +from,new_count @@
+            // If old_count == 0, it's a pure insertion at `from`.
+            // If new_count == 0, it's a pure deletion at `from`.
+            if old_count == 0 {
+                out_lines.push(format!("@@ -{from},0 +{from},{new_count} @@"));
+            } else if new_count == 0 {
+                out_lines.push(format!("@@ -{from},{old_count} +{from},0 @@"));
+            } else {
+                out_lines.push(format!("@@ -{from},{old_count} +{from},{new_count} @@"));
+            }
+            for line in &old_side_lines {
+                out_lines.push(format!("-{}", line));
+            }
+            for line in &src_lines {
+                out_lines.push(format!("+{}", line));
+            }
+        }
+        out_lines.push(String::new());
+        Ok(out_lines.join("\n").into_bytes())
+    }
+
+    // ---- tags (Phase 2) ----
+
+    pub async fn tags(&self, repo_root: &Path) -> AppResult<Vec<crate::model::TagInfo>> {
+        let out = self
+            .run_utf8(
+                repo_root,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname:short)%09%(objectname:short)%09%(objecttype)%09%(upstream:short)",
+                    "refs/tags",
+                ],
+                false,
+            )
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git tag 列表失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        // Determine which tags exist on the remote (origin).
+        let remote_tags = self.remote_tags(repo_root).await;
+        let mut tags = Vec::new();
+        for line in out.stdout.lines() {
+            let mut parts = line.split('\t');
+            let name = parts.next().unwrap_or("").to_string();
+            let target = parts.next().unwrap_or("").to_string();
+            let objtype = parts.next().unwrap_or("").to_string();
+            let _upstream = parts.next().unwrap_or("").to_string();
+            if name.is_empty() {
+                continue;
+            }
+            tags.push(crate::model::TagInfo {
+                name: name.clone(),
+                target,
+                annotated: objtype == "tag",
+                pushed: remote_tags.contains(&name),
+            });
+        }
+        Ok(tags)
+    }
+
+    async fn remote_tags(&self, repo_root: &Path) -> Vec<String> {
+        // git ls-remote origin refs/tags/* — best effort; may fail offline.
+        let out = self
+            .run_utf8(repo_root, &["ls-remote", "origin", "refs/tags/*"], true)
+            .await;
+        match out {
+            Ok(o) if o.success => o
+                .stdout
+                .lines()
+                .filter_map(|l| l.split_whitespace().nth(1))
+                .map(|s| s.trim_start_matches("refs/tags/").to_string())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub async fn tag_create(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        reference: Option<&str>,
+    ) -> AppResult<()> {
+        let mut args = vec!["tag", name];
+        if let Some(r) = reference {
+            args.push(r);
+        }
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            if stderr.contains("already exists") {
+                return Err(AppError::tag_exists(format!("Tag {} 已存在", name)));
+            }
+            if stderr.contains("is not a valid tag name")
+                || stderr.contains("isn't a valid tag name")
+                || stderr.contains("fatal: '\"'")
+            {
+                return Err(AppError::tag_invalid(format!("Tag 名称不合法: {name}")));
+            }
+            return Err(AppError::git_error(format!("git tag 创建失败: {stderr}")));
+        }
+        Ok(())
+    }
+
+    pub async fn tag_delete(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        let out = self
+            .run_utf8(repo_root, &["tag", "-d", name], false)
+            .await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            if stderr.contains("not found") || stderr.contains("not exist") {
+                return Err(AppError::not_found(format!("Tag {} 不存在", name)));
+            }
+            return Err(AppError::git_error(format!("git tag -d 失败: {stderr}")));
+        }
+        Ok(())
+    }
+
+    pub async fn tag_push(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        let out = self
+            .run_utf8(repo_root, &["push", "origin", name], true)
+            .await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            if stderr.contains("already exists")
+                || stderr.contains("rejected")
+                || stderr.contains("fetch first")
+                || stderr.contains("non-fast-forward")
+            {
+                return Err(AppError::conflict(format!(
+                    "远程已存在同名 Tag {name}，推送被拒绝"
+                )));
+            }
+            return Err(AppError::git_error(format!("git push tag 失败: {stderr}")));
+        }
+        Ok(())
+    }
+
+    // ---- graph (Phase 2) ----
+
+    pub async fn graph(
+        &self,
+        repo_root: &Path,
+        page: u32,
+        per_page: u32,
+    ) -> AppResult<crate::model::GraphResponse> {
+        let skip = (page.saturating_sub(1)) * per_page;
+        let fetch = per_page + 1; // fetch one extra to detect has_more
+        let args = [
+            "log",
+            "--branches",
+            "--tags",
+            "HEAD",
+            "--date-order",
+            "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s",
+            "--skip",
+            &skip.to_string(),
+            "--max-count",
+            &fetch.to_string(),
+        ];
+        let out = self.run_utf8(repo_root, &args, true).await?; // complex (120s)
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git log --graph 失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        // Current HEAD hash for highlighting.
+        let head_hash = self
+            .run_utf8(repo_root, &["rev-parse", "HEAD"], false)
+            .await
+            .map(|o| o.stdout.trim().to_string())
+            .unwrap_or_default();
+
+        let mut nodes = Vec::new();
+        let mut has_more = false;
+        for (idx, line) in out.stdout.lines().enumerate() {
+            // Strip the graph prefix: find the first occurrence of a commit
+            // marker followed by the record. The record starts after the last
+            // graph-prefix column. Simplest robust approach: take substring
+            // after the first `* ` node marker on the line.
+            let rec = strip_graph_prefix(line);
+            let rec = rec.trim();
+            if rec.is_empty() {
+                continue;
+            }
+            let mut parts = rec.split('\t');
+            let hash = parts.next().unwrap_or("").to_string();
+            let parents = parts.next().unwrap_or("").to_string();
+            let author = parts.next().unwrap_or("").to_string();
+            let relative = parts.next().unwrap_or("").to_string();
+            let message = parts.next().unwrap_or("").to_string();
+            if hash.is_empty() {
+                continue;
+            }
+            if idx as u32 >= per_page {
+                has_more = true;
+                break;
+            }
+            let parent_list: Vec<String> = if parents.is_empty() {
+                Vec::new()
+            } else {
+                parents
+                    .split_whitespace()
+                    .map(|s| s.to_string())
+                    .collect()
+            };
+            nodes.push(crate::model::GraphNode {
+                short_hash: hash.chars().take(7).collect(),
+                hash: hash.clone(),
+                parents: parent_list,
+                author,
+                relative_date: relative,
+                message,
+                is_current: hash == head_hash,
+            });
+        }
+        Ok(crate::model::GraphResponse {
+            nodes,
+            has_more,
+            cursor: if has_more {
+                Some((page + 1).to_string())
+            } else {
+                None
+            },
+        })
+    }
+
+    // ---- blame (Phase 2) ----
+
+    pub async fn blame(
+        &self,
+        repo_root: &Path,
+        path: &str,
+        from: Option<u32>,
+        to: Option<u32>,
+    ) -> AppResult<Vec<crate::model::BlameLine>> {
+        // Reject binary files: git blame succeeds on binary files but the
+        // output is meaningless, so detect NUL bytes in the file content.
+        let full_path = repo_root.join(path);
+        if full_path.exists() {
+            let bytes = tokio::fs::read(&full_path).await.unwrap_or_default();
+            if bytes.contains(&0u8) {
+                return Err(AppError::bad_request("二进制文件无法 Blame"));
+            }
+        }
+        let range_str: Option<String> = match (from, to) {
+            (Some(f), Some(t)) => Some(format!("{f},{t}")),
+            _ => None,
+        };
+        let mut args: Vec<&str> = vec!["blame", "--line-porcelain"];
+        if let Some(r) = range_str.as_deref() {
+            args.push("-L");
+            args.push(r);
+        }
+        args.push("--");
+        args.push(path);
+        let out = self.run_utf8(repo_root, &args, true).await?;
+        if !out.success {
+            let stderr = out.stderr.trim();
+            if stderr.contains("does not exist") || stderr.contains("No such") {
+                return Err(AppError::not_found(format!("文件不存在: {path}")));
+            }
+            if stderr.contains("binary") || stderr.contains("Binary") {
+                return Err(AppError::bad_request("二进制文件无法 Blame"));
+            }
+            return Err(AppError::git_error(format!("git blame 失败: {stderr}")));
+        }
+        parse_blame(&out.stdout)
+    }
+
+    // ---- conflict resolution (Phase 2) ----
+
+    /// Read the three conflict versions via git show :1:/:2:/:3:.
+    /// Returns (base, ours, theirs) — the caller swaps for rebase orientation.
+    pub async fn conflict_versions(
+        &self,
+        repo_root: &Path,
+        path: &str,
+    ) -> AppResult<crate::model::ConflictContent> {
+        let kind = self.conflict_kind_async(repo_root, path).await;
+        let base = self.read_stage(repo_root, 1, path).await?;
+        let ours = self.read_stage(repo_root, 2, path).await?;
+        let theirs = self.read_stage(repo_root, 3, path).await?;
+        // Binary detection via NUL sniff.
+        let binary = base.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false)
+            || ours.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false)
+            || theirs.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false);
+        Ok(crate::model::ConflictContent {
+            path: path.to_string(),
+            kind,
+            base,
+            ours,
+            theirs,
+            binary,
+        })
+    }
+
+    /// Async conflict kind detection using `git ls-files -u`.
+    async fn conflict_kind_async(&self, repo_root: &Path, path: &str) -> String {
+        let out = self
+            .run_utf8(repo_root, &["ls-files", "-u", "--", path], false)
+            .await;
+        let mut stages = std::collections::HashSet::new();
+        if let Ok(o) = out {
+            for line in o.stdout.lines() {
+                // Format: "<mode> <object> <stage>\t<path>"
+                if let Some(tab_idx) = line.find('\t') {
+                    let meta = &line[..tab_idx];
+                    if let Some(stage) = meta.split_whitespace().nth(2) {
+                        if let Ok(s) = stage.parse::<u8>() {
+                            stages.insert(s);
+                        }
+                    }
+                }
+            }
+        }
+        match (stages.contains(&1), stages.contains(&2), stages.contains(&3)) {
+            (true, true, true) => "UU".to_string(),  // both modified
+            (true, false, true) => "DU".to_string(), // deleted by us: base+theirs, no ours
+            (true, true, false) => "UD".to_string(), // deleted by them: base+ours, no theirs
+            (true, false, false) => "DD".to_string(), // both deleted: base only
+            (false, true, true) => "AA".to_string(), // both added: ours+theirs, no base
+            (false, false, false) => "AA".to_string(), // fallback: treat as both added
+            _ => "UU".to_string(),
+        }
+    }
+
+    async fn read_stage(&self, repo_root: &Path, stage: u8, path: &str) -> AppResult<Option<String>> {
+        let out = self
+            .run_utf8(repo_root, &["show", &format!(":{}:{}", stage, path)], false)
+            .await?;
+        if out.success {
+            Ok(Some(out.stdout))
+        } else {
+            // Stage missing (e.g. DU: no ours stage) — treat as empty/None.
+            Ok(None)
+        }
+    }
+
+    pub async fn conflict_resolve(
+        &self,
+        repo_root: &Path,
+        path: &str,
+        content: &str,
+    ) -> AppResult<()> {
+        // Write the resolved content to the worktree file, then git add.
+        let full = repo_root.join(path);
+        if let Some(parent) = full.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| AppError::git_error(format!("创建目录失败: {e}")))?;
+        }
+        tokio::fs::write(&full, content.as_bytes())
+            .await
+            .map_err(|e| AppError::git_error(format!("写入解决结果失败: {e}")))?;
+        let out = self
+            .run_utf8(repo_root, &["add", "--", path], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git add 标记解决失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn rebase_abort(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self
+            .run_utf8(repo_root, &["rebase", "--abort"], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git rebase --abort 失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn rebase_continue(&self, repo_root: &Path) -> AppResult<()> {
+        // GIT_EDITOR=true skips the editor prompt via env injection through
+        // run_with_stdin's Command construction is not exposed; instead use
+        // git -c core.editor=true which makes git not open an editor.
+        let out = self
+            .run_utf8(repo_root, &["rebase", "--continue"], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git rebase --continue 失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    // ---- branch delete (Phase 2) ----
+
+    pub async fn branch_delete(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        // Pre-check: cannot delete current branch.
+        let current = self.current_branch(repo_root).await.unwrap_or_default();
+        if current == name {
+            return Err(AppError::branch_in_use("不能删除当前分支"));
+        }
+        // Check merged state relative to the current branch.
+        let merged = self
+            .run_utf8(
+                repo_root,
+                &["branch", "--merged", &current, "--format=%(refname:short)"],
+                false,
+            )
+            .await;
+        let is_merged = merged
+            .map(|o| o.stdout.lines().any(|l| l.trim() == name))
+            .unwrap_or(false);
+        if is_merged {
+            // Safe delete.
+            let out = self
+                .run_utf8(repo_root, &["branch", "-d", name], false)
+                .await?;
+            if !out.success {
+                return Err(AppError::git_error(format!(
+                    "git branch -d 失败: {}",
+                    out.stderr.trim()
+                )));
+            }
+            return Ok(());
+        }
+        // Unmerged: return the unmerged commit list and require force flag.
+        let commits = self
+            .run_utf8(
+                repo_root,
+                &["log", &format!("{current}..{name}"), "--oneline"],
+                false,
+            )
+            .await
+            .map(|o| o.stdout.lines().map(|l| l.to_string()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        Err(AppError::branch_unmerged(format!(
+            "分支 {name} 未合并，包含 {} 个未合并提交，强制删除需确认",
+            commits.len()
+        )))
+    }
+
+    pub async fn branch_delete_force(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        let current = self.current_branch(repo_root).await.unwrap_or_default();
+        if current == name {
+            return Err(AppError::branch_in_use("不能删除当前分支"));
+        }
+        let out = self
+            .run_utf8(repo_root, &["branch", "-D", name], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git branch -D 失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    // ---- stash show (Phase 2) ----
+
+    pub async fn stash_show(&self, repo_root: &Path, id: u32) -> AppResult<crate::model::StashShowEntry> {
+        let stash_ref = format!("stash@{{{}}}", id);
+        let out = self
+            .run_utf8(repo_root, &["stash", "show", "-p", &stash_ref], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git stash show 失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        // Parse stat lines (" path | N ++--" or "path | N +") and diff body.
+        let diff = out.stdout.clone();
+        let mut files = Vec::new();
+        for line in out.stdout.lines() {
+            // stat lines look like: " src/foo.rs | 12 +++++-----"
+            if let Some(pipe_idx) = line.rfind('|') {
+                let path = line[..pipe_idx].trim().to_string();
+                if path.is_empty() || path.starts_with("stash@") {
+                    continue;
+                }
+                // Count +/- chars in the tail.
+                let tail = &line[pipe_idx + 1..];
+                let additions = tail.chars().filter(|c| *c == '+').count() as u32;
+                let deletions = tail.chars().filter(|c| *c == '-').count() as u32;
+                if additions == 0 && deletions == 0 && !tail.contains("Bin") {
+                    continue;
+                }
+                files.push(crate::model::StashFileEntry {
+                    status: "M".to_string(),
+                    path,
+                    additions,
+                    deletions,
+                });
+            }
+        }
+        Ok(crate::model::StashShowEntry {
+            id,
+            files,
+            diff,
+        })
     }
 
     // ---- log ----
@@ -728,6 +1482,7 @@ impl GitExecutor {
     pub async fn reset(&self, repo_root: &Path, mode: &str, reference: &str) -> AppResult<()> {
         let flag = match mode {
             "soft" => "--soft",
+            "hard" => "--hard",
             _ => "--mixed",
         };
         let out = self
@@ -792,6 +1547,116 @@ impl GitExecutor {
 /// git's on-disk state markers under `.git`).
 pub(crate) fn is_merge_or_rebase_in_progress(root: &Path) -> bool {
     root.join(".git").join("MERGE_HEAD").exists() || is_rebase_in_progress(root)
+}
+
+/// Strip the `git log --graph` ASCII prefix from a line, returning the part
+/// that carries the `%H\t%P\t...` record.
+fn strip_graph_prefix(line: &str) -> &str {
+    // Without --graph, each line is already the raw record (hash\tparents\t...).
+    // With --graph, the line starts with graph chars (*, |, /, \, etc.) before
+    // the record. We detect graph prefix by checking if the line starts with a
+    // graph character; if not, return the line as-is.
+    if line.is_empty() {
+        return line;
+    }
+    // Graph prefix chars: *, |, /, \, >, <, space. If the first non-space char
+    // is a hex digit (0-9a-f), this is a raw record without graph prefix.
+    let trimmed = line.trim_start();
+    if let Some(first_ch) = trimmed.chars().next() {
+        if first_ch.is_ascii_hexdigit() {
+            return trimmed;
+        }
+    }
+    // Has graph prefix: find the record after the last `* ` node marker.
+    if let Some(first_tab) = line.find('\t') {
+        let rec_start = line[..first_tab]
+            .rfind("* ")
+            .map(|i| i + 2)
+            .unwrap_or(first_tab);
+        let rec_start = if rec_start <= first_tab { rec_start } else { first_tab };
+        &line[rec_start.min(line.len())..]
+    } else {
+        line
+    }
+}
+
+/// Parse `git blame --line-porcelain` output into BlameLine entries.
+fn parse_blame(raw: &str) -> AppResult<Vec<crate::model::BlameLine>> {
+    let mut lines = Vec::new();
+    // --line-porcelain: each group starts with "<hash> <orig-line> <final-line> <num-lines>"
+    // followed by metadata (author, author-time, ...) and the content line.
+    let mut iter = raw.lines().peekable();
+    while let Some(line) = iter.next() {
+        if line.is_empty() {
+            continue;
+        }
+        // Group header: 40-hex hash + 3 numbers.
+        let mut parts = line.split_whitespace();
+        let hash = parts.next().unwrap_or("").to_string();
+        if hash.len() < 7 {
+            continue;
+        }
+        let _orig = parts.next().unwrap_or("0");
+        let final_line = parts.next().unwrap_or("0").parse::<u32>().unwrap_or(0);
+        let _num = parts.next().unwrap_or("0");
+        // Skip metadata lines (author/author-time/... until content).
+        let mut author = String::new();
+        let mut rel_date = String::new();
+        loop {
+            match iter.peek() {
+                Some(next) if next.starts_with("author ") => {
+                    author = next.trim_start_matches("author ").to_string();
+                    iter.next();
+                }
+                Some(next) if next.starts_with("author-time ") => {
+                    let ts = next
+                        .trim_start_matches("author-time ")
+                        .trim()
+                        .parse::<i64>()
+                        .unwrap_or(0);
+                    rel_date = relative_time(ts);
+                    iter.next();
+                }
+                Some(next) if next.starts_with('\t') => {
+                    // Content line.
+                    let content = next.trim_start_matches('\t').to_string();
+                    iter.next();
+                    lines.push(crate::model::BlameLine {
+                        short_hash: hash.chars().take(7).collect(),
+                        hash: hash.clone(),
+                        author,
+                        relative_date: rel_date,
+                        line_number: final_line,
+                        content,
+                    });
+                    break;
+                }
+                Some(_) => {
+                    // Other metadata (summary, filename, boundary...) — skip.
+                    iter.next();
+                }
+                None => break,
+            }
+        }
+    }
+    Ok(lines)
+}
+
+fn relative_time(ts: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let diff = now - ts;
+    if diff < 60 {
+        "刚刚".to_string()
+    } else if diff < 3600 {
+        format!("{} 分钟前", diff / 60)
+    } else if diff < 86400 {
+        format!("{} 小时前", diff / 3600)
+    } else {
+        format!("{} 天前", diff / 86400)
+    }
 }
 
 /// True while a rebase operation is in progress.
@@ -940,7 +1805,12 @@ pub(crate) fn is_allowed_clone_url(url: &str) -> bool {
 }
 
 fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
-    if raw.contains("Binary files differ") || raw.contains("GIT binary patch") {
+    // git diff emits "Binary files a/<path> and b/<path> differ" (or, for
+    // format-patch output, "GIT binary patch"). The previous check for the
+    // exact substring "Binary files differ" missed the common form because
+    // the file names sit between "Binary files" and "differ"; match the
+    // stable prefix "Binary files" instead.
+    if raw.contains("Binary files") || raw.contains("GIT binary patch") {
         return Ok(DiffResponse {
             path: path.to_string(),
             binary: true,

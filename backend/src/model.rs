@@ -154,7 +154,7 @@ pub struct MergeReq {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ResetReq {
-    pub mode: String, // soft | mixed
+    pub mode: String, // soft | mixed | hard
     pub r#ref: Option<String>,
 }
 
@@ -170,7 +170,102 @@ pub struct StashReq {
     pub include_untracked: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StashApplyReq {
     pub drop: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagInfo {
+    pub name: String,
+    pub target: String, // short hash or object id
+    pub annotated: bool,
+    pub pushed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagCreateReq {
+    pub name: String,
+    pub r#ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphNode {
+    pub hash: String,
+    pub short_hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub relative_date: String,
+    pub message: String,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphResponse {
+    pub nodes: Vec<GraphNode>,
+    pub has_more: bool,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlameLine {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub relative_date: String,
+    pub line_number: u32,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictFileInfo {
+    pub path: String,
+    pub kind: String, // UU / DU / UD / DD / AA / RU / ...
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictContent {
+    pub path: String,
+    pub kind: String,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineStageReq {
+    pub path: String,
+    pub action: String, // stage | unstage | revert
+    pub ranges: Vec<LineRange>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LineRange {
+    pub side: Option<String>, // "left" | "right" (default "right")
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolveConflictReq {
+    /// Block-level choices: [{ "block": 0, "choice": "ours"|"theirs" }]
+    pub choices: Option<Vec<serde_json::Value>>,
+    /// Full manual merge content (used when no per-block choices).
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StashShowEntry {
+    pub id: u32,
+    pub files: Vec<StashFileEntry>,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StashFileEntry {
+    pub path: String,
+    pub status: String,
+    pub additions: u32,
+    pub deletions: u32,
 }

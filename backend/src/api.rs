@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
-use crate::git::{is_allowed_clone_url, GitExecutor};
+use crate::git::{is_allowed_clone_url, is_merge_or_rebase_in_progress, GitExecutor};
 use crate::locks;
 use crate::model::*;
 use crate::state::AppState;
@@ -59,6 +59,18 @@ pub fn router() -> Router<Arc<AppState>> {
             "/repos/:id/stash/:stash_id",
             post(apply_stash).delete(drop_stash),
         )
+        .route("/repos/:id/stash-show/:stash_id", get(show_stash))
+        .route("/repos/:id/diff/lines", post(line_stage))
+        .route("/repos/:id/graph", get(graph))
+        .route("/repos/:id/blame", get(blame))
+        .route("/repos/:id/tags", get(list_tags).post(create_tag))
+        .route("/repos/:id/tags/:name", delete(delete_tag))
+        .route("/repos/:id/tags/:name/push", post(push_tag))
+        .route("/repos/:id/conflict/:path", get(get_conflict))
+        .route("/repos/:id/conflict/:path/resolve", post(resolve_conflict))
+        .route("/repos/:id/rebase/abort", post(rebase_abort))
+        .route("/repos/:id/rebase/continue", post(rebase_continue))
+        .route("/repos/:id/branches/delete", post(delete_branch))
         .route("/repos/clone", post(clone_repo))
         .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
@@ -1085,6 +1097,24 @@ async fn reset(
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
     let git = GitExecutor::new(state.clone());
+    // Mode validation: only soft | mixed | hard are supported.
+    if !matches!(req.mode.as_str(), "soft" | "mixed" | "hard") {
+        ip_lock.release().await;
+        return Err(AppError::bad_request(format!(
+            "未知的 reset 模式: {}（仅支持 soft/mixed/hard）",
+            req.mode
+        )));
+    }
+    // Hard reset is destructive: refuse while a merge or rebase is in progress
+    // (spec: merge/rebase in-progress 时拒绝或强确认，后端直接拒绝保护).
+    if req.mode == "hard"
+        && crate::git::is_merge_or_rebase_in_progress(&root)
+    {
+        ip_lock.release().await;
+        return Err(AppError::merge_in_progress(
+            "merge/rebase 进行中禁止 Reset --hard，请先中止或解决冲突",
+        ));
+    }
     // Pre-check: reject reset on empty repos (no HEAD to reset to).
     let has_head = git
         .run_utf8(&root, &["rev-parse", "--verify", "HEAD"], false)
@@ -1338,6 +1368,329 @@ async fn credentials(
         credential_helper: helper.clone(),
         configured: !keys.is_empty() || agent || helper.is_some(),
     }))
+}
+
+// ---- Phase 2: line staging ----
+
+async fn line_stage(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<LineStageReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let _ = crate::sanitize_path(&req.path)?;
+    let full_path = root.join(&req.path);
+    crate::ensure_within(&root, &full_path)?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let result = git
+        .line_stage(&root, &req.path, &req.action, &req.ranges)
+        .await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(
+        serde_json::json!({ "applied": true, "action": req.action }),
+    ))
+}
+
+// ---- Phase 2: tags ----
+
+async fn list_tags(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<TagInfo>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = GitExecutor::new(state.clone());
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    Ok(Json(git.tags(&root).await?))
+}
+
+async fn create_tag(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<TagCreateReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if req.name.trim().is_empty() {
+        return Err(AppError::bad_request("Tag 名称不能为空"));
+    }
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let result = git
+        .tag_create(&root, req.name.trim(), req.r#ref.as_deref())
+        .await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "created": true })))
+}
+
+async fn delete_tag(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let result = git.tag_delete(&root, &name).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+async fn push_tag(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let result = git.tag_push(&root, &name).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "pushed": true })))
+}
+
+// ---- Phase 2: graph ----
+
+async fn graph(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<GraphResponse>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let page: u32 = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let per_page: u32 = params
+        .get("per_page")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    let git = GitExecutor::new(state.clone());
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    Ok(Json(git.graph(&root, page, per_page).await?))
+}
+
+// ---- Phase 2: blame ----
+
+async fn blame(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<BlameLine>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let path = params.get("path").cloned().unwrap_or_default();
+    if path.is_empty() {
+        return Err(AppError::bad_request("缺少 path 参数"));
+    }
+    let _ = crate::sanitize_path(&path)?;
+    let full_path = root.join(&path);
+    if full_path.exists() {
+        crate::ensure_within(&root, &full_path)?;
+    }
+    let from = params.get("from").and_then(|v| v.parse().ok());
+    let to = params.get("to").and_then(|v| v.parse().ok());
+    let git = GitExecutor::new(state.clone());
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    Ok(Json(git.blame(&root, &path, from, to).await?))
+}
+
+// ---- Phase 2: conflict resolution ----
+
+async fn get_conflict(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, path)): AxumPath<(String, String)>,
+) -> Result<Json<ConflictContent>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = GitExecutor::new(state.clone());
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let mut content = git.conflict_versions(&root, &path).await?;
+    // Rebase scenario: swap ours/theirs display so "ours" = rebased branch
+    // and "theirs" = upstream. The stage 2/3 meaning reverses under rebase.
+    if crate::git::is_rebase_in_progress(&root) {
+        std::mem::swap(&mut content.ours, &mut content.theirs);
+        content.kind = format!("{}-rebase", content.kind);
+    }
+    Ok(Json(content))
+}
+
+async fn resolve_conflict(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((id, path)): AxumPath<(String, String)>,
+    Json(req): Json<ResolveConflictReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let _ = crate::sanitize_path(&path)?;
+    let full_path = root.join(&path);
+    crate::ensure_within(&root, &full_path)?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    // If a manual merged content is provided, write it; otherwise if choices
+    // are provided, reconstruct the file from conflict blocks (simplified:
+    // apply the "ours"/"theirs" choice per block). For the automated path we
+    // currently support whole-file ours/theirs choice via `choices[0].choice`.
+    let content: String = if let Some(c) = req.content {
+        c
+    } else if let Some(choices) = req.choices {
+        if choices.is_empty() {
+            return Err(AppError::bad_request("缺少解决选择"));
+        }
+        // Simplification: first choice determines whole-file resolution.
+        let first = &choices[0];
+        let choice = first.get("choice").and_then(|v| v.as_str()).unwrap_or("");
+        match choice {
+            "ours" => {
+                let v = git
+                    .run_utf8(&root, &["show", &format!(":2:{}", path)], false)
+                    .await?;
+                if !v.success {
+                    return Err(AppError::conflict("无法读取 ours 版本"));
+                }
+                v.stdout
+            }
+            "theirs" => {
+                let v = git
+                    .run_utf8(&root, &["show", &format!(":3:{}", path)], false)
+                    .await?;
+                if !v.success {
+                    return Err(AppError::conflict("无法读取 theirs 版本"));
+                }
+                v.stdout
+            }
+            _ => return Err(AppError::bad_request("未知的解决选择")),
+        }
+    } else {
+        return Err(AppError::bad_request("缺少解决内容"));
+    };
+    let result = git.conflict_resolve(&root, &path, &content).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "resolved": true })))
+}
+
+// ---- Phase 2: rebase abort/continue ----
+
+async fn rebase_abort(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    if !crate::git::is_rebase_in_progress(&root) {
+        return Err(AppError::bad_request("当前没有进行中的 rebase"));
+    }
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let result = git.rebase_abort(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "aborted": true })))
+}
+
+async fn rebase_continue(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    if !crate::git::is_rebase_in_progress(&root) {
+        return Err(AppError::bad_request("当前没有进行中的 rebase"));
+    }
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let result = git.rebase_continue(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "continued": true })))
+}
+
+// ---- Phase 2: branch delete ----
+
+async fn delete_branch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let name = req
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if name.is_empty() {
+        return Err(AppError::bad_request("缺少分支名"));
+    }
+    let force = req.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let result = if force {
+        git.branch_delete_force(&root, &name).await
+    } else {
+        git.branch_delete(&root, &name).await
+    };
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "deleted": true, "name": name })))
+}
+
+// ---- Phase 2: stash show ----
+
+async fn show_stash(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, stash_id)): AxumPath<(String, u32)>,
+) -> Result<Json<StashShowEntry>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = GitExecutor::new(state.clone());
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    Ok(Json(git.stash_show(&root, stash_id).await?))
 }
 
 fn now_unix() -> u64 {
