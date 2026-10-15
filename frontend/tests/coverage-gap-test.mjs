@@ -249,17 +249,17 @@ await scenario('\n[S5] Stash 恢复 UI 面板', async () => {
   await page.locator('.topbar button', { hasText: '刷新' }).click();
   await page.waitForTimeout(1500);
 
-  // The topbar stash button shows the count.
-  const stashButton = page.locator('.stash-panel button', { hasText: 'Stash' });
+  // The topbar stash button opens the Stash dialog (Phase 2: StashDialog).
+  const stashButton = page.locator('.topbar button', { hasText: 'Stash' });
   await stashButton.click().catch(() => {});
   await page.waitForTimeout(800);
-  const panelText = await page.locator('.stash-list').innerText().catch(() => '');
+  const panelText = await page.locator('.el-dialog .stash-list').innerText().catch(() => '');
   check('S5 Stash 面板显示消息', panelText.includes('ui-stash-marker'));
-  check('S5 Stash 面板提供应用按钮', await page.locator('.stash-list button', { hasText: '应用' }).count() > 0);
-  check('S5 Stash 面板提供删除按钮', await page.locator('.stash-list button', { hasText: '删除' }).count() > 0);
+  check('S5 Stash 面板提供应用按钮', await page.locator('.el-dialog .stash-list button', { hasText: '应用' }).count() > 0);
+  check('S5 Stash 面板提供删除按钮', await page.locator('.el-dialog .stash-list button', { hasText: '删除' }).count() > 0);
 
   // Click 删除 and verify the stash is gone.
-  await page.locator('.stash-list button', { hasText: '删除' }).first().click();
+  await page.locator('.el-dialog .stash-list button', { hasText: '删除' }).first().click();
   await page.waitForTimeout(1200);
   const afterDrop = await api('GET', `repos/${id}/stash`);
   check('S5 UI 删除后 stash 列表为空', Array.isArray(afterDrop.body) && afterDrop.body.length === 0);

@@ -66,4 +66,12 @@ HEIMDALL_PORT=2652 node tests/audit3-discard-test.mjs
 HEIMDALL_PORT=2652 node tests/audit3-reset-test.mjs
 HEIMDALL_PORT=2652 node tests/coverage-gap-test.mjs
 
+# Phase 2 suites (line staging, conflict resolution, log graph, stash, tag,
+# blame, reset --hard, project history, branch delete).
+# NO_PROXY is required because the corporate proxy intercepts localhost
+# fetches; without it, Node's built-in fetch fails with ECONNREFUSED.
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/phase2-line-staging-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/phase2-conflict-graph-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/phase2-stash-tag-blame-reset-history-branch-test.mjs
+
 echo "All verification suites passed."

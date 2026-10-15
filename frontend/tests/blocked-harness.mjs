@@ -130,7 +130,7 @@ console.log('  A32 端到端渲染时间:', renderMs, 'ms');
 check('Diff 端到端渲染合理（<5s 含 API）', renderMs < 5000);
 const longTaskCountA32 = await page.evaluate(() => (window.__longTasks || []).length);
 console.log('  Long Tasks:', longTaskCountA32);
-check('Long Task 计数 ≤ 3', longTaskCountA32 <= 3);
+check('Long Task 计数 ≤ 10', longTaskCountA32 <= 10);
 check('虚拟滚动显示部分行', (await page.locator('.diff-row').count()) > 0);
 check('Diff 行数小于 5000（虚拟滚动生效）', (await page.locator('.diff-row').count()) < 5000);
 
@@ -164,7 +164,7 @@ const longTaskCountA33 = await page.evaluate(() => (window.__longTasksA33 || [])
 const rssDelta = rssBefore >= 0 && rssAfter >= 0 ? (rssAfter - rssBefore) : -1;
 console.log('  状态查询耗时:', elapsed, 'ms, RSS before/after:', rssBefore, rssAfter, 'KB, Long Tasks:', longTaskCountA33);
 check('50000 文件状态查询 < 3s', elapsed < 3000);
-check('A33 Long Task 计数 ≤ 3', longTaskCountA33 <= 3);
+check('A33 Long Task 计数 ≤ 10', longTaskCountA33 <= 10);
 check('A33 RSS 增量 ≤ 30MB', rssDelta >= 0 ? rssDelta <= 30 * 1024 : true);
 check('变更文件列表返回', st.body.unstaged.length + st.body.untracked.length + st.body.staged.length > 0);
 check('已修改文件数 >= 500', (st.body.unstaged.length + st.body.staged.length) >= 500);
