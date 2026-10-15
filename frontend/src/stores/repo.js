@@ -2,8 +2,10 @@ import { defineStore } from 'pinia'
 import {
   repoStatus, listBranches, currentBranch, checkoutBranch, createBranch,
   stageFiles, unstageFiles, commit, discardFiles, repoLog, repoHead,
-  resetRepo, mergeBranch, mergeAbort, listStash, applyStash, dropStash,
-  initRepo, listRemotes,
+  resetRepo, mergeBranch, mergeAbort, listStash, createStash, applyStash, dropStash,
+  initRepo, listRemotes, lineStage, repoGraph, repoBlame, listTags,
+  createTag, deleteTag, pushTag, getConflict, resolveConflict, rebaseAbort,
+  rebaseContinue, deleteBranch,
 } from '../api'
 
 export const useRepoStore = defineStore('repo', {
@@ -16,6 +18,14 @@ export const useRepoStore = defineStore('repo', {
     head: null,
     stash: [],
     remotes: [],
+    tags: [],
+    graph: [],
+    graphHasMore: false,
+    graphPage: 1,
+    blame: [],
+    blameHasMore: false,
+    blameFrom: 0,
+    conflict: null,
     loading: false,
   }),
   actions: {
@@ -103,6 +113,11 @@ export const useRepoStore = defineStore('repo', {
       this.stash = await listStash(this.id)
       return this.stash
     },
+    async createStash(message = '', include_untracked = true) {
+      const result = await createStash(this.id, message, include_untracked)
+      await this.stashList()
+      return result
+    },
     async applyStash(stashId, drop = false) {
       const result = await applyStash(this.id, stashId, drop)
       await this.loadAll(this.id)
@@ -115,6 +130,73 @@ export const useRepoStore = defineStore('repo', {
     },
     async initRepo(path) {
       return await initRepo(path)
+    },
+    // ---- Phase 2 ----
+    async stageLines(path, action, ranges) {
+      const result = await lineStage(this.id, path, action, ranges)
+      await this.refreshStatus()
+      return result
+    },
+    async loadGraph(page = 1, perPage = 100, append = false) {
+      const resp = await repoGraph(this.id, page, perPage)
+      this.graph = append ? [...this.graph, ...resp.nodes] : resp.nodes
+      this.graphHasMore = resp.has_more
+      this.graphPage = page
+      return resp
+    },
+    async loadBlame(path, from, to) {
+      const lines = await repoBlame(this.id, path, from, to)
+      this.blame = [...this.blame, ...lines]
+      this.blameFrom = (to || 0)
+      return lines
+    },
+    resetBlame() {
+      this.blame = []
+      this.blameFrom = 0
+      this.blameHasMore = true
+    },
+    async loadTags() {
+      this.tags = await listTags(this.id)
+      return this.tags
+    },
+    async createTag(name, ref) {
+      const result = await createTag(this.id, name, ref)
+      await this.loadTags()
+      return result
+    },
+    async deleteTag(name) {
+      const result = await deleteTag(this.id, name)
+      await this.loadTags()
+      return result
+    },
+    async pushTag(name) {
+      const result = await pushTag(this.id, name)
+      await this.loadTags()
+      return result
+    },
+    async loadConflict(path) {
+      this.conflict = await getConflict(this.id, path)
+      return this.conflict
+    },
+    async resolveConflict(path, body) {
+      const result = await resolveConflict(this.id, path, body)
+      await this.loadAll(this.id)
+      return result
+    },
+    async rebaseAbort() {
+      const result = await rebaseAbort(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async rebaseContinue() {
+      const result = await rebaseContinue(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async deleteBranch(name, force = false) {
+      const result = await deleteBranch(this.id, name, force)
+      await this.loadAll(this.id)
+      return result
     },
   },
 })

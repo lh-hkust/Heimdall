@@ -46,7 +46,27 @@ export const createStash = (id, message = '', include_untracked = true) =>
   client.post(`/repos/${id}/stash`, { message, include_untracked })
 export const applyStash = (id, stashId, drop = false) => client.post(`/repos/${id}/stash/${stashId}`, { drop })
 export const dropStash = (id, stashId) => client.delete(`/repos/${id}/stash/${stashId}`)
+export const showStash = (id, stashId) => client.get(`/repos/${id}/stash-show/${stashId}`)
 export const cloneRepo = (url, path) => client.post('/repos/clone', { url, path })
+
+// ---- Phase 2 ----
+export const lineStage = (id, path, action, ranges) =>
+  client.post(`/repos/${id}/diff/lines`, { path, action, ranges })
+export const repoGraph = (id, page = 1, per_page = 100) =>
+  client.get(`/repos/${id}/graph`, { params: { page, per_page } })
+export const repoBlame = (id, path, from, to) =>
+  client.get(`/repos/${id}/blame`, { params: { path, from, to } })
+export const listTags = (id) => client.get(`/repos/${id}/tags`)
+export const createTag = (id, name, ref = 'HEAD') => client.post(`/repos/${id}/tags`, { name, ref })
+export const deleteTag = (id, name) => client.delete(`/repos/${id}/tags/${name}`)
+export const pushTag = (id, name) => client.post(`/repos/${id}/tags/${name}/push`, {}, { timeout: 120000 })
+export const getConflict = (id, path) => client.get(`/repos/${id}/conflict/${path}`)
+export const resolveConflict = (id, path, body) => client.post(`/repos/${id}/conflict/${path}/resolve`, body)
+export const rebaseAbort = (id) => client.post(`/repos/${id}/rebase/abort`)
+export const rebaseContinue = (id) => client.post(`/repos/${id}/rebase/continue`)
+export const deleteBranch = (id, name, force = false) => client.post(`/repos/${id}/branches/delete`, { name, force })
+export const getViewState = (id) => client.get(`/projects/${id}/view-state`)
+export const putViewState = (id, state) => client.put(`/projects/${id}/view-state`, state)
 
 // ---- credentials ----
 export const getCredentials = () => client.get('/git/credentials')
