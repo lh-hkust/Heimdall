@@ -403,15 +403,20 @@ impl GitExecutor {
 
     // ---- line staging (Phase 2) ----
 
-    /// Generate an unidiff-zero patch for the given absolute line ranges on a
-    /// side (left = HEAD/index side, right = worktree side), then apply it.
-    /// action: stage -> `git apply --cached`; unstage -> `git apply -R --cached`;
-    /// revert -> `git apply -R` (worktree).
-    ///
-    /// The patch is generated from the exact blobs:
-    /// - stage: from worktree file, selected +/context lines
-    /// - unstage: from index file (staged content), selected -/context lines
-    /// - revert: from worktree file, selected + lines reversed against HEAD
+    /// Generate an unidiff-zero patch for the given absolute line ranges, then
+    /// apply it. Direction per action:
+    /// - stage:   old = index (:0:), new = worktree, `git apply --cached`.
+    ///   Patch describes index→worktree so the selected worktree lines are
+    ///   added to / removed from the index. Basing the old side on the current
+    ///   index (not HEAD) keeps partially-staged index and worktree consistent
+    ///   (P0 fix #1): added lines (side=right) become pure insertions, deleted
+    ///   lines (side=left) pure deletions, so trailing context lines are never
+    ///   consumed by a positional replace hunk.
+    /// - unstage: old = index (:0:), new = HEAD, `git apply --cached` (no -R).
+    ///   Patch describes index→HEAD: the staged lines in the range are replaced
+    ///   by their HEAD content instead of reversing an add-patch (P0 fix #2),
+    ///   which used to duplicate the line.
+    /// - revert:  old = HEAD, new = worktree, `git apply -R` (worktree).
     pub async fn line_stage(
         &self,
         repo_root: &Path,
@@ -454,16 +459,19 @@ impl GitExecutor {
         // Build the patch from the appropriate side content.
         let (patch, apply_args): (Vec<u8>, Vec<&str>) = match action {
             "stage" => {
-                let patch = self.build_unidiff_patch(repo_root, path, ranges, "right").await?;
+                let patch = self.build_unidiff_patch(repo_root, path, ranges, "stage").await?;
                 (patch, vec!["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"])
             }
             "unstage" => {
-                let patch = self.build_unidiff_patch(repo_root, path, ranges, "left").await?;
-                (patch, vec!["apply", "-R", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"])
+                // index → HEAD direction, applied forward (no -R): the staged
+                // lines are replaced by their HEAD content rather than
+                // reversed, which would duplicate the line.
+                let patch = self.build_unidiff_patch(repo_root, path, ranges, "unstage").await?;
+                (patch, vec!["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"])
             }
             "revert" => {
                 // Revert needs the worktree side patch reversed against HEAD.
-                let patch = self.build_unidiff_patch(repo_root, path, ranges, "right").await?;
+                let patch = self.build_unidiff_patch(repo_root, path, ranges, "revert").await?;
                 (patch, vec!["apply", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"])
             }
             _ => return Err(AppError::bad_request("未知的行级操作类型")),
@@ -484,59 +492,71 @@ impl GitExecutor {
         Ok(())
     }
 
-    /// Build an unidiff-zero patch covering absolute line ranges on one side.
-    /// side "right" = worktree file (new content); side "left" = index file (staged content).
+    /// Build an unidiff-zero patch covering absolute line ranges.
+    /// `action` is one of "stage" / "unstage" / "revert"; it selects the old
+    /// and new blobs and how each range maps onto them.
     ///
-    /// For `stage`: reads HEAD version (old) and worktree version (new), emits
-    /// hunks with `-` (old) + `+` (new) lines for the selected range. This
-    /// correctly handles modified lines (replace), not just pure insertions.
+    /// Range coordinates come from the diff view the frontend shows:
+    /// - stage/revert operate on the unstaged diff, so from/to refer to
+    ///   worktree line numbers. The `side` field on each range tells whether
+    ///   the selected lines are additions (side=right, + lines) or deletions
+    ///   (side=left, - lines).
+    /// - unstage operates on the staged diff (HEAD vs index), where from/to
+    ///   refer to index (right) / HEAD (left) line numbers.
     ///
-    /// For `unstage`: reads staged version (old) and HEAD version (new) — the
-    /// reverse direction is handled by `git apply -R --cached`.
-    ///
-    /// For `revert`: same patch as `stage` but applied with `-R` (no `--cached`),
-    /// which reverts worktree lines back to HEAD content.
+    /// To keep partially-staged index and worktree consistent, stage emits
+    /// pure insertion/deletion hunks driven by `side` instead of a positional
+    /// replace hunk: a replace hunk would delete the index line at the same
+    /// absolute position (which may be trailing context, not the line the user
+    /// selected), corrupting the index when index and worktree differ in size.
+    /// Unstage/revert keep the positional replace shape (the task scope).
     async fn build_unidiff_patch(
         &self,
         repo_root: &Path,
         path: &str,
         ranges: &[crate::model::LineRange],
-        side: &str,
+        action: &str,
     ) -> AppResult<Vec<u8>> {
-        // Read both old (HEAD or index) and new (worktree or HEAD) content
-        // depending on the side, then emit a proper replace-hunk.
-        //
-        // Direction notes:
-        // - stage/revert (side "right"): old=HEAD, new=worktree. The patch
-        //   describes HEAD→worktree (the staged change); `git apply --cached`
-        //   applies it forward to the index (stage) or `git apply -R` reverses
-        //   it on the worktree (revert).
-        // - unstage (side "left"): old=HEAD, new=staged (:0:). The patch
-        //   describes HEAD→staged (the add of the staged lines); `git apply -R
-        //   --cached` reverses it → removes the staged lines from the index.
-        //   Swapping to old=staged/new=HEAD (as previously) produced a removal
-        //   patch that `-R` turned back into an add, duplicating the line.
-        let (old_content, new_content): (Vec<u8>, Vec<u8>) = match side {
-            "left" => {
-                // unstage: old = HEAD, new = staged (:0:)
-                let new = self
-                    .run_utf8(repo_root, &["show", &format!(":0:{}", path)], false)
-                    .await;
-                let new_bytes = match new {
-                    Ok(o) if o.success => o.stdout.into_bytes(),
-                    _ => tokio::fs::read(repo_root.join(path)).await.unwrap_or_default(),
-                };
+        // Read the old and new content depending on the action.
+        // - stage:    old = index (:0:), new = worktree
+        // - unstage:  old = index (:0:), new = HEAD
+        // - revert:   old = HEAD, new = worktree
+        let (old_content, new_content): (Vec<u8>, Vec<u8>) = match action {
+            "unstage" => {
                 let old = self
-                    .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
+                    .run_utf8(repo_root, &["show", &format!(":0:{}", path)], false)
                     .await;
                 let old_bytes = match old {
                     Ok(o) if o.success => o.stdout.into_bytes(),
-                    _ => new_bytes.clone(),
+                    _ => tokio::fs::read(repo_root.join(path)).await.unwrap_or_default(),
+                };
+                let new = self
+                    .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
+                    .await;
+                let new_bytes = match new {
+                    Ok(o) if o.success => o.stdout.into_bytes(),
+                    _ => old_bytes.clone(),
                 };
                 (old_bytes, new_bytes)
             }
+            "stage" => {
+                // Old side = the current index, so the patch completes the
+                // partially-staged index up to the worktree state instead of
+                // replaying the HEAD→worktree delta (P0 fix #1).
+                let old = self
+                    .run_utf8(repo_root, &["show", &format!(":0:{}", path)], false)
+                    .await;
+                let old_bytes = match old {
+                    Ok(o) if o.success => o.stdout.into_bytes(),
+                    _ => tokio::fs::read(repo_root.join(path)).await.unwrap_or_default(),
+                };
+                let new_bytes = tokio::fs::read(repo_root.join(path))
+                    .await
+                    .map_err(|e| AppError::not_found(format!("无法读取文件 {path}: {e}")))?;
+                (old_bytes, new_bytes)
+            }
             _ => {
-                // stage / revert: old = HEAD, new = worktree
+                // revert: old = HEAD, new = worktree.
                 let old = self
                     .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
                     .await;
@@ -573,57 +593,62 @@ impl GitExecutor {
         out_lines.push(format!("--- a/{}", path));
         out_lines.push(format!("+++ b/{}", path));
 
+        // For stage, decide per range whether the worktree lines *replace*
+        // existing index lines or are pure insertions. The index line at the
+        // same position is part of the replacement only when it is not retained
+        // anywhere in the worktree; otherwise it is trailing context that must
+        // be kept (a positional replace hunk would delete it and corrupt the
+        // index when index and worktree differ in size — P0 fix #1).
+        let worktree_set: std::collections::HashSet<&str> = if action == "stage" {
+            new_lines.iter().copied().collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        // Sort ranges by position so that pure-insert hunks are applied in
+        // ascending order against the evolving index.
+        let mut ranges: Vec<&crate::model::LineRange> = ranges.iter().collect();
+        ranges.sort_by_key(|r| r.from);
+
         for range in ranges {
-            let from = range.from.max(1);
-            let to = range.to.max(from);
-            // Determine which side the range refers to.
-            // side "right" → new_lines (worktree), side "left" → old_lines (index/HEAD).
-            let (src_lines, old_side_lines): (Vec<&str>, Vec<&str>) = if side == "left" {
-                // unstage: range refers to staged (old) lines
-                let s: Vec<&str> = old_lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| {
-                        let ln = (*i as u32) + 1;
-                        ln >= from && ln <= to
-                    })
-                    .map(|(_, l)| *l)
-                    .collect();
-                let n: Vec<&str> = new_lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| {
-                        let ln = (*i as u32) + 1;
-                        ln >= from && ln <= to
-                    })
-                    .map(|(_, l)| *l)
-                    .collect();
-                (n, s) // for unstage patch: old=staged lines, new=HEAD lines
+            let from = range.from;
+            let to = range.to;
+            // Reject out-of-range or inverted ranges instead of silently
+            // clamping them (P1 fix #3).
+            if from == 0 || to < from {
+                return Err(AppError::bad_request("非法行范围"));
+            }
+
+            // Select the `-` and `+` lines for this hunk.
+            let (sel_old, sel_new): (Vec<&str>, Vec<&str>) = if action == "stage" {
+                let side = range.side.as_deref().unwrap_or("right");
+                if side == "left" {
+                    // Deletion: pure removal of the index lines.
+                    (Self::take_lines(old_lines, from, to), Vec::new())
+                } else {
+                    // Addition/replacement: take the worktree lines, and pair
+                    // them with the index lines at the same positions only when
+                    // those index lines were consumed (not present in the
+                    // worktree). Retained context lines are omitted so the
+                    // hunk is a pure insertion.
+                    let new_sel = Self::take_lines(new_lines, from, to);
+                    let old_sel: Vec<&str> = Self::take_lines(old_lines, from, to)
+                        .into_iter()
+                        .filter(|l| !worktree_set.contains(l))
+                        .collect();
+                    (old_sel, new_sel)
+                }
             } else {
-                // stage/revert: range refers to worktree (new) lines
-                let s: Vec<&str> = new_lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| {
-                        let ln = (*i as u32) + 1;
-                        ln >= from && ln <= to
-                    })
-                    .map(|(_, l)| *l)
-                    .collect();
-                let o: Vec<&str> = old_lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| {
-                        let ln = (*i as u32) + 1;
-                        ln >= from && ln <= to
-                    })
-                    .map(|(_, l)| *l)
-                    .collect();
-                (s, o)
+                // unstage (index→HEAD) / revert (HEAD→worktree): positional
+                // replace hunk — old lines at from..=to replaced by the new
+                // lines at from..=to.
+                (
+                    Self::take_lines(old_lines, from, to),
+                    Self::take_lines(new_lines, from, to),
+                )
             };
 
-            let old_count = old_side_lines.len() as u32;
-            let new_count = src_lines.len() as u32;
+            let old_count = sel_old.len() as u32;
+            let new_count = sel_new.len() as u32;
 
             // Hunk header: @@ -from,old_count +from,new_count @@
             // If old_count == 0, it's a pure insertion at `from`.
@@ -635,15 +660,29 @@ impl GitExecutor {
             } else {
                 out_lines.push(format!("@@ -{from},{old_count} +{from},{new_count} @@"));
             }
-            for line in &old_side_lines {
+            for line in &sel_old {
                 out_lines.push(format!("-{}", line));
             }
-            for line in &src_lines {
+            for line in &sel_new {
                 out_lines.push(format!("+{}", line));
             }
         }
         out_lines.push(String::new());
         Ok(out_lines.join("\n").into_bytes())
+    }
+
+    /// Collect the lines of `lines` whose 1-based absolute position falls in
+    /// `from..=to` (inclusive). Missing positions simply contribute nothing.
+    fn take_lines<'a>(lines: &[&'a str], from: u32, to: u32) -> Vec<&'a str> {
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                let ln = (*i as u32) + 1;
+                ln >= from && ln <= to
+            })
+            .map(|(_, l)| *l)
+            .collect()
     }
 
     // ---- tags (Phase 2) ----
@@ -689,9 +728,20 @@ impl GitExecutor {
     }
 
     async fn remote_tags(&self, repo_root: &Path) -> Vec<String> {
-        // git ls-remote origin refs/tags/* — best effort; may fail offline.
+        // Best effort; may fail offline. Skip entirely when there is no
+        // remote (otherwise every tags() call would hang on ls-remote).
+        let remotes = self
+            .run_utf8(repo_root, &["remote"], false)
+            .await
+            .map(|o| o.stdout.trim().to_string())
+            .unwrap_or_default();
+        if remotes.is_empty() {
+            return Vec::new();
+        }
+        // git ls-remote origin refs/tags/* — quick-fail on offline/unreachable:
+        // wrap in a short timeout so a dead remote cannot stall the tags view.
         let out = self
-            .run_utf8(repo_root, &["ls-remote", "origin", "refs/tags/*"], true)
+            .run_with_stdin(repo_root, &["ls-remote", "origin", "refs/tags/*"], None, Duration::from_secs(5))
             .await;
         match out {
             Ok(o) if o.success => o
@@ -710,6 +760,16 @@ impl GitExecutor {
         name: &str,
         reference: Option<&str>,
     ) -> AppResult<()> {
+        // git tag <name> [ref] 无 `--` 分隔符支持：name/ref 以 `-` 开头会被
+        // 当作选项（审计 D10），显式拒绝。
+        if name.starts_with('-') {
+            return Err(AppError::bad_request("名称不能以 - 开头"));
+        }
+        if let Some(r) = reference {
+            if r.starts_with('-') {
+                return Err(AppError::bad_request("ref 不能以 - 开头"));
+            }
+        }
         let mut args = vec!["tag", name];
         if let Some(r) = reference {
             args.push(r);
@@ -732,6 +792,10 @@ impl GitExecutor {
     }
 
     pub async fn tag_delete(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        // git tag -d 无 `--` 分隔符支持：`-` 前缀 name 会被当作选项（审计 D10）。
+        if name.starts_with('-') {
+            return Err(AppError::bad_request("名称不能以 - 开头"));
+        }
         let out = self
             .run_utf8(repo_root, &["tag", "-d", name], false)
             .await?;
@@ -746,6 +810,10 @@ impl GitExecutor {
     }
 
     pub async fn tag_push(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        // git push origin <name> 无 `--` 分隔符支持：`-` 前缀 name 会被当作选项（审计 D10）。
+        if name.starts_with('-') {
+            return Err(AppError::bad_request("名称不能以 - 开头"));
+        }
         let out = self
             .run_utf8(repo_root, &["push", "origin", name], true)
             .await?;
@@ -893,6 +961,12 @@ impl GitExecutor {
             if stderr.contains("binary") || stderr.contains("Binary") {
                 return Err(AppError::bad_request("二进制文件无法 Blame"));
             }
+            // `-L from,to` 的 to 超过文件末尾时 git 报
+            // "fatal: file X has only N lines"，属于范围越界而非服务端错误：
+            // 返回空数组（前端据此把 hasMore 置 false，避免分页死循环）。
+            if stderr.contains("has only") && stderr.contains("line") {
+                return Ok(Vec::new());
+            }
             return Err(AppError::git_error(format!("git blame 失败: {stderr}")));
         }
         parse_blame(&out.stdout)
@@ -1009,11 +1083,23 @@ impl GitExecutor {
     }
 
     pub async fn rebase_continue(&self, repo_root: &Path) -> AppResult<()> {
-        // GIT_EDITOR=true skips the editor prompt via env injection through
-        // run_with_stdin's Command construction is not exposed; instead use
-        // git -c core.editor=true which makes git not open an editor.
+        // Inject `-c core.editor=true -c sequence.editor=true` so that rebase
+        // steps needing an editor (reword/squash during continue) are skipped
+        // instead of hanging until timeout. `git rebase --abort` never opens an
+        // editor, so rebase_abort needs no such injection.
         let out = self
-            .run_utf8(repo_root, &["rebase", "--continue"], false)
+            .run_utf8(
+                repo_root,
+                &[
+                    "-c",
+                    "core.editor=true",
+                    "-c",
+                    "sequence.editor=true",
+                    "rebase",
+                    "--continue",
+                ],
+                false,
+            )
             .await?;
         if !out.success {
             return Err(AppError::git_error(format!(
@@ -1027,6 +1113,10 @@ impl GitExecutor {
     // ---- branch delete (Phase 2) ----
 
     pub async fn branch_delete(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        // `-` 前缀 name 会被 git 当作选项（审计 D10）；显式拒绝。
+        if name.starts_with('-') {
+            return Err(AppError::bad_request("分支名不能以 - 开头"));
+        }
         // Pre-check: cannot delete current branch.
         let current = self.current_branch(repo_root).await.unwrap_or_default();
         if current == name {
@@ -1073,6 +1163,10 @@ impl GitExecutor {
     }
 
     pub async fn branch_delete_force(&self, repo_root: &Path, name: &str) -> AppResult<()> {
+        // `-` 前缀 name 会被 git 当作选项（审计 D10）；显式拒绝。
+        if name.starts_with('-') {
+            return Err(AppError::bad_request("分支名不能以 - 开头"));
+        }
         let current = self.current_branch(repo_root).await.unwrap_or_default();
         if current == name {
             return Err(AppError::branch_in_use("不能删除当前分支"));
@@ -1093,13 +1187,26 @@ impl GitExecutor {
 
     pub async fn stash_show(&self, repo_root: &Path, id: u32) -> AppResult<crate::model::StashShowEntry> {
         let stash_ref = format!("stash@{{{}}}", id);
+        // `-p --stat`：--stat 输出 "path | N ++--" 行供 files 解析；-p 输出 diff 正文。
         let out = self
-            .run_utf8(repo_root, &["stash", "show", "-p", &stash_ref], false)
+            .run_utf8(repo_root, &["stash", "show", "-p", "--stat", &stash_ref], false)
             .await?;
         if !out.success {
+            let stderr = out.stderr.trim();
+            // stash@{N} 不存在（越界）时返回 not_found 而非 500 GIT_ERROR。
+            // git 在仓库无 stash / 请求越界时输出：
+            //   "fatal: log for 'stash' only has N entries"
+            // 或（stash 为空时）
+            //   "stash@{N} is not a valid reference"
+            if stderr.contains("log for 'stash' only has")
+                || (stderr.contains("stash@{") && stderr.contains("is not a valid reference"))
+            {
+                return Err(AppError::not_found(format!(
+                    "stash@{id} 不存在（可能已被删除）"
+                )));
+            }
             return Err(AppError::git_error(format!(
-                "git stash show 失败: {}",
-                out.stderr.trim()
+                "git stash show 失败: {stderr}"
             )));
         }
         // Parse stat lines (" path | N ++--" or "path | N +") and diff body.
@@ -1281,9 +1388,14 @@ impl GitExecutor {
         args.push(&stash_ref);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
+            let stderr = out.stderr.trim();
+            // stash apply/pop 与工作区变更冲突时 git 在 stderr 输出 CONFLICT 信号；
+            // 按审计要求返回 409 CONFLICT 而非 500 GIT_ERROR。
+            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+                return Err(AppError::conflict(format!("stash 应用冲突: {stderr}")));
+            }
             return Err(AppError::git_error(format!(
-                "git stash 应用失败: {}",
-                out.stderr.trim()
+                "git stash 应用失败: {stderr}"
             )));
         }
         Ok(())
@@ -1295,9 +1407,18 @@ impl GitExecutor {
             .run_utf8(repo_root, &["stash", "drop", &stash_ref], false)
             .await?;
         if !out.success {
+            let stderr = out.stderr.trim();
+            // stash@{N} 不存在（越界）时返回 not_found 而非 500 GIT_ERROR。
+            // git 在仓库有 stash 但请求越界时输出 "fatal: log for 'stash' only has N entries"。
+            if stderr.contains("log for 'stash' only has")
+                || (stderr.contains("stash@{") && stderr.contains("is not a valid reference"))
+            {
+                return Err(AppError::not_found(format!(
+                    "stash@{id} 不存在（可能已被删除）"
+                )));
+            }
             return Err(AppError::git_error(format!(
-                "git stash drop 失败: {}",
-                out.stderr.trim()
+                "git stash drop 失败: {stderr}"
             )));
         }
         Ok(())

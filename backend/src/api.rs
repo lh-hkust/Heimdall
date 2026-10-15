@@ -66,8 +66,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/tags", get(list_tags).post(create_tag))
         .route("/repos/:id/tags/:name", delete(delete_tag))
         .route("/repos/:id/tags/:name/push", post(push_tag))
-        .route("/repos/:id/conflict/:path", get(get_conflict))
-        .route("/repos/:id/conflict/:path/resolve", post(resolve_conflict))
+        // Conflict endpoints use ?path= query params (Axum 0.7 `:path` only
+        // matches a single segment, so subdirectory conflict files like
+        // `src/foo.txt` would 404 on a path-param route).
+        .route("/repos/:id/conflict", get(get_conflict))
+        .route("/repos/:id/conflict/resolve", post(resolve_conflict))
         .route("/repos/:id/rebase/abort", post(rebase_abort))
         .route("/repos/:id/rebase/continue", post(rebase_continue))
         .route("/repos/:id/branches/delete", post(delete_branch))
@@ -1523,9 +1526,15 @@ async fn blame(
 
 async fn get_conflict(
     State(state): State<Arc<AppState>>,
-    AxumPath((id, path)): AxumPath<(String, String)>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<ConflictContent>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
+    let path = params.get("path").cloned().unwrap_or_default();
+    if path.is_empty() {
+        return Err(AppError::bad_request("缺少 path 参数"));
+    }
+    let _ = crate::sanitize_path(&path)?;
     let git = GitExecutor::new(state.clone());
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
@@ -1542,10 +1551,15 @@ async fn get_conflict(
 async fn resolve_conflict(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    AxumPath((id, path)): AxumPath<(String, String)>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
     Json(req): Json<ResolveConflictReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
+    let path = params.get("path").cloned().unwrap_or_default();
+    if path.is_empty() {
+        return Err(AppError::bad_request("缺少 path 参数"));
+    }
     write_guard(&state, &headers, &root).await?;
     let _ = crate::sanitize_path(&path)?;
     let full_path = root.join(&path);
@@ -1555,6 +1569,11 @@ async fn resolve_conflict(
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
     let git = GitExecutor::new(state.clone());
+    // Under a rebase the stage semantics are reversed: git stage 2 is the
+    // upstream and stage 3 is the branch being rebased. get_conflict already
+    // swaps the display (ours = rebased branch), so resolve must read the
+    // matching stage: "ours" -> stage 3, "theirs" -> stage 2.
+    let rebase_reversed = crate::git::is_rebase_in_progress(&root);
     // If a manual merged content is provided, write it; otherwise if choices
     // are provided, reconstruct the file from conflict blocks (simplified:
     // apply the "ours"/"theirs" choice per block). For the automated path we
@@ -1570,8 +1589,9 @@ async fn resolve_conflict(
         let choice = first.get("choice").and_then(|v| v.as_str()).unwrap_or("");
         match choice {
             "ours" => {
+                let stage = if rebase_reversed { 3 } else { 2 };
                 let v = git
-                    .run_utf8(&root, &["show", &format!(":2:{}", path)], false)
+                    .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
                     .await?;
                 if !v.success {
                     return Err(AppError::conflict("无法读取 ours 版本"));
@@ -1579,8 +1599,9 @@ async fn resolve_conflict(
                 v.stdout
             }
             "theirs" => {
+                let stage = if rebase_reversed { 2 } else { 3 };
                 let v = git
-                    .run_utf8(&root, &["show", &format!(":3:{}", path)], false)
+                    .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
                     .await?;
                 if !v.success {
                     return Err(AppError::conflict("无法读取 theirs 版本"));
