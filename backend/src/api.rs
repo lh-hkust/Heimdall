@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use crate::check_host;
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
-use crate::git::{is_allowed_clone_url, is_merge_or_rebase_in_progress, GitExecutor};
+use crate::git::{is_allowed_clone_url, GitExecutor};
 use crate::locks;
 use crate::model::*;
 use crate::state::AppState;

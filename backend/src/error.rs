@@ -51,9 +51,6 @@ impl AppError {
     pub fn merge_in_progress(msg: impl Into<String>) -> Self {
         Self::new("MERGE_IN_PROGRESS", msg, StatusCode::CONFLICT)
     }
-    pub fn rebase_in_progress(msg: impl Into<String>) -> Self {
-        Self::new("REBASE_IN_PROGRESS", msg, StatusCode::CONFLICT)
-    }
     pub fn branch_in_use(msg: impl Into<String>) -> Self {
         Self::new("BRANCH_IN_USE", msg, StatusCode::BAD_REQUEST)
     }

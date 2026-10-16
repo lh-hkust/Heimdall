@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# commitlint 校验提交消息格式（Conventional Commits + type 白名单）
+# 通过 core.hooksPath=githooks 对 Agent 和人类开发者统一生效
+# commitlint 安装在 frontend/node_modules 下（devDependency），
+# 故在 frontend 目录运行 npx 解析本地依赖；commitlint.config.js 在
+# 仓库根目录，commitlint 会向上查找自动发现。
+ROOT=$(git rev-parse --show-toplevel)
+MSG_FILE=$(cd "$ROOT" && cd "$(dirname "$1")" && pwd)/$(basename "$1")
+cd "$ROOT/frontend" || {
+  echo "⚠ 无法进入 frontend 目录，跳过 commitlint 校验"
+  exit 0
+}
+exec npx --no-install commitlint --edit "$MSG_FILE" 2>/dev/null || {
+  echo "⚠ commitlint 校验失败（提交消息格式不符合 Conventional Commits）"
+  echo "  格式: <type>(<scope>): <subject>"
+  echo "  type: feat/fix/test/docs/refactor/chore/style/perf/build/ci"
+  echo "  示例: feat(backend): 实现行级暂存"
+  exit 1
+}

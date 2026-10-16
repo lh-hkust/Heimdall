@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# pre-commit: 版本一致性 + 文档失效引用快速检查
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+# 版本一致性
+BACKEND_VER=$(grep -m1 '^version' backend/Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
+FRONTEND_VER=$(grep -m1 '"version"' frontend/package.json | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+if [ -n "$BACKEND_VER" ] && [ -n "$FRONTEND_VER" ] && [ "$BACKEND_VER" != "$FRONTEND_VER" ]; then
+  echo "✗ 版本不一致: backend=$BACKEND_VER frontend=$FRONTEND_VER"
+  exit 1
+fi
+
+# 失效归档路径黑名单（排除 githooks 自身，避免检测脚本中的黑名单字符串自匹配）
+STAGED=$(git diff --cached --name-only | grep -v '^githooks/' | grep -v '^commitlint.config.js$')
+if echo "$STAGED" | xargs grep -l "docs/comet/changes/rebased-web-git-tool" 2>/dev/null | grep -q .; then
+  echo "⚠ 检测到失效归档路径引用（已归档为 docs/comet/archive/2026-10-13-rebased-web-git-tool/）"
+  exit 1
+fi

@@ -200,3 +200,14 @@ jobs:
             release/*.sha256
           if-no-files-found: error
           retention-days: 14
+
+  commitlint:
+    name: 提交消息格式校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: wagoid/commitlint-github-action@v5
+        with:
+          configFile: commitlint.config.js
