@@ -33,6 +33,37 @@ import { makeReporter, gitIn, nodeApi, TEST_PORT } from './helpers.mjs';
 const BASE = `http://localhost:${TEST_PORT}`;
 const { check, summary } = makeReporter();
 
+/** 带超时重试的 API 调用：后端短暂饱和 / 网络瞬断时重试，超时 10s 防止请求
+ *  悬挂至 TCP 超时（数分钟）导致套件卡住。重试上限 3 次，退避 300ms 起递增。
+ *  仅重试网络层错误与 5xx 瞬时错误；4xx（CSRF/校验）确定性错误直接抛出。
+ *  内部复用 nodeApi，CSRF 已由 nodeApi 校验，此处不再重复传。 */
+const FETCH_TIMEOUT_MS = 10_000;
+async function apiWithRetry(method, ep, body, retries = 3) {
+  let lastErr;
+  for (let i = 0; i < retries; i++) {
+    try {
+      return await nodeApi(
+        BASE,
+        method,
+        ep,
+        body,
+        CSRF,
+        AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      );
+    } catch (e) {
+      lastErr = e;
+      const netErr = e.name === 'TimeoutError' || e.message.includes('fetch failed')
+        || e.cause?.code === 'ECONNREFUSED' || e.cause?.code === 'UND_ERR_SOCKET';
+      if (netErr) {
+        await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
 // ---- 获取真实 CSRF token（后端随机生成，从首页 <meta> 解析）----
 async function fetchCsrfToken() {
   const res = await fetch(`${BASE}/`);
@@ -58,33 +89,31 @@ function makeRepo(name) {
 
 /** 通过 API 打开仓库，返回 repo id。 */
 async function openRepo(repoPath) {
-  const r = await nodeApi(BASE, 'POST', 'projects', { path: repoPath }, CSRF);
+  const r = await apiWithRetry('POST', 'projects', { path: repoPath });
   return r.body?.id;
 }
 
 /** 获取指定 path 的未暂存 diff（right_lines / left_lines）。 */
 async function getUnstagedDiff(id, filePath) {
-  return nodeApi(BASE, 'GET', `repos/${id}/diff?path=${encodeURIComponent(filePath)}`, null, CSRF);
+  return apiWithRetry('GET', `repos/${id}/diff?path=${encodeURIComponent(filePath)}`, null);
 }
 
 /** 获取指定 path 的已暂存 diff。 */
 async function getStagedDiff(id, filePath) {
-  return nodeApi(BASE, 'GET', `repos/${id}/diff/staged?path=${encodeURIComponent(filePath)}`, null, CSRF);
+  return apiWithRetry('GET', `repos/${id}/diff/staged?path=${encodeURIComponent(filePath)}`, null);
 }
 
 /** 获取仓库状态。 */
 async function getStatus(id) {
-  return nodeApi(BASE, 'GET', `repos/${id}/status`, null, CSRF);
+  return apiWithRetry('GET', `repos/${id}/status`, null);
 }
 
 /** 调行级操作 API。 */
 async function lineStage(id, filePath, action, ranges) {
-  return nodeApi(
-    BASE,
+  return apiWithRetry(
     'POST',
     `repos/${id}/diff/lines`,
     { path: filePath, action, ranges },
-    CSRF,
   );
 }
 
@@ -175,7 +204,7 @@ await scenario('S2 行级取消暂存', async () => {
   check('S2 打开仓库成功', !!id);
 
   // 先整体 stage（用文件级暂存）
-  const stRes = await nodeApi(BASE, 'POST', `repos/${id}/stage`, { files: ['b.txt'] }, CSRF);
+  const stRes = await apiWithRetry('POST', `repos/${id}/stage`, { files: ['b.txt'] });
   check('S2 文件级暂存返回 200', stRes.status === 200);
   const stagedBefore = await getStagedDiff(id, 'b.txt');
   check('S2 已暂存 diff 含 NEW4', rightText(stagedBefore.body).includes('NEW4'));
@@ -313,11 +342,12 @@ await scenario('S5 二进制文件禁用', async () => {
   const diff = await getUnstagedDiff(id, 'bin.dat');
   check('S5 diff 识别为二进制', diff.body?.binary === true);
 
-  // 行级操作应被拒绝（后端 git apply 对二进制内容失败 → >=400）
+  // 行级操作应被拒绝（后端 git.rs line_stage 对二进制文件返回 400 BAD_REQUEST）
   const r = await lineStage(id, 'bin.dat', 'stage', [
     { side: 'right', from: 1, to: 1 },
   ]);
-  check('S5 二进制文件行级操作被拒绝（>=400）', r.status >= 400);
+  check('S5 二进制文件行级操作被拒绝（400）', r.status === 400);
+  check('S5 错误信息含二进制', String(r.body?.error?.message || '').includes('二进制'));
   check('S5 二进制文件未被改动（仍含 NUL）',
     fs.readFileSync(path.join(repo, 'bin.dat')).includes(0));
 });
@@ -439,11 +469,12 @@ await scenario('S8 未跟踪文件禁用', async () => {
   check('S8 状态含 untracked.txt',
     (st.body?.untracked || []).some((e) => e.path === 'untracked.txt'));
 
-  // 行级操作应被拒绝（未跟踪文件无 index 记录，git apply --cached 失败 → >=400）
+  // 行级操作应被拒绝（未跟踪文件无 index 记录，git apply --cached 失败 → 400）
   const r = await lineStage(id, 'untracked.txt', 'stage', [
     { side: 'right', from: 1, to: 1 },
   ]);
-  check('S8 未跟踪文件行级操作被拒绝（>=400）', r.status >= 400);
+  check('S8 未跟踪文件行级操作被拒绝（400）', r.status === 400);
+  check('S8 错误信息含未跟踪', String(r.body?.error?.message || '').includes('未跟踪'));
   // 未跟踪文件内容未被改动
   check('S8 未跟踪文件内容不变',
     fs.readFileSync(path.join(repo, 'untracked.txt'), 'utf8') === 'untracked-line1\nuntracked-line2\n');

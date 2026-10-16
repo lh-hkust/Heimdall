@@ -49,29 +49,36 @@ for i in $(seq 1 30); do
 done
 
 # Run the E2E suites (each exits non-zero on failure).
+# Every suite is wrapped in `timeout` per AGENTS.md「验证执行规范」: a suite that
+# hangs (backend saturated, git op stuck) fails fast instead of blocking the
+# whole script. Phase 2 suites use the mandated 60s/180s/120s limits.
 cd "$ROOT/frontend"
-HEIMDALL_PORT=2652 node tests/e2e-smoke.mjs
-HEIMDALL_PORT=2652 node tests/e2e-extended.mjs
-HEIMDALL_PORT=2652 node tests/clone-test.mjs
-HEIMDALL_PORT=2652 node tests/abort-test.mjs
-HEIMDALL_PORT=2652 node tests/blocked-harness.mjs
-HEIMDALL_PORT=2652 node tests/remaining-tests.mjs
-HEIMDALL_PORT=2652 node tests/comprehensive-harness.mjs
-HEIMDALL_PORT=2652 node tests/memory-test.mjs
-HEIMDALL_PORT=2652 node tests/a40a41-final.mjs
+timeout 120s node tests/e2e-smoke.mjs
+timeout 120s node tests/e2e-extended.mjs
+timeout 120s node tests/clone-test.mjs
+timeout 120s node tests/abort-test.mjs
+timeout 600s node tests/blocked-harness.mjs
+timeout 120s node tests/remaining-tests.mjs
+timeout 300s node tests/comprehensive-harness.mjs
+timeout 180s node tests/memory-test.mjs
+timeout 120s node tests/a40a41-final.mjs
 # pipe-buffer-deadlock is self-contained but reuses the shared backend when
 # HEIMDALL_PORT is set (see file header); no second backend instance is spawned.
-HEIMDALL_PORT=2652 node tests/pipe-buffer-deadlock-test.mjs
-HEIMDALL_PORT=2652 node tests/audit3-discard-test.mjs
-HEIMDALL_PORT=2652 node tests/audit3-reset-test.mjs
-HEIMDALL_PORT=2652 node tests/coverage-gap-test.mjs
+timeout 120s node tests/pipe-buffer-deadlock-test.mjs
+timeout 120s node tests/audit3-discard-test.mjs
+timeout 120s node tests/audit3-reset-test.mjs
+timeout 180s node tests/coverage-gap-test.mjs
 
 # Phase 2 suites (line staging, conflict resolution, log graph, stash, tag,
 # blame, reset --hard, project history, branch delete).
 # NO_PROXY is required because the corporate proxy intercepts localhost
 # fetches; without it, Node's built-in fetch fails with ECONNREFUSED.
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/phase2-line-staging-test.mjs
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/phase2-conflict-graph-test.mjs
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/phase2-stash-tag-blame-reset-history-branch-test.mjs
+# Timeouts follow AGENTS.md: 行级暂存 60s、冲突图 180s、stash-tag 120s。
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 60s node tests/phase2-line-staging-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 180s node tests/phase2-conflict-graph-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 120s node tests/phase2-stash-tag-blame-reset-history-branch-test.mjs
+# Phase 2 UI 渲染套件（Playwright DOM 断言：ConflictViewer/LogGraph/Stash/Tag/
+# Blame/DiffViewer 行选择/暗色模式/Reset hard）。
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 180s node tests/phase2-ui-test.mjs
 
 echo "All verification suites passed."

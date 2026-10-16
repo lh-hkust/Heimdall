@@ -78,12 +78,21 @@ export function pageApi(page, method, ep, body, csrf) {
   }, { m: method, e: ep, b: body, t: csrf });
 }
 
-/** Node-side HTTP helper for self-contained suites (no page required). */
-export async function nodeApi(base, method, ep, body, csrf) {
+/** Node-side HTTP helper for self-contained suites (no page required).
+ *  Requires a real CSRF token (from the <meta name="heimdall-csrf"> tag): the
+ *  backend compares the header against a random per-process token, so a fake
+ *  fallback would silently 403 — a missing token is an explicit error instead.
+ *  Optional `signal` (e.g. AbortSignal.timeout) is forwarded to fetch so
+ *  callers can bound request duration. */
+export async function nodeApi(base, method, ep, body, csrf, signal) {
+  if (!csrf) {
+    throw new Error('nodeApi 需要 CSRF token（从 <meta name="heimdall-csrf"> 获取）');
+  }
   const res = await fetch(base + '/api/' + ep, {
     method,
-    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': csrf || 't' },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': csrf },
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   });
   const text = await res.text();
   let j = null;
