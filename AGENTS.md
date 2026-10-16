@@ -66,6 +66,17 @@ bash run-verification.sh
 - 涉及编译器/打包器（makensis、cargo、npm build）必须真实编译并断言产物；安装/卸载验证一律静默模式（NSIS `/S`）+ 产物/注册表断言。
 - GUI 交互项（语言切换、路径选择、进程检测弹窗）明确标注「需人工验收」，不假装通过。
 
+## 验证执行规范（重要）
+
+执行测试套件时**禁止用 bash 循环串行重跑**（`for i in 1 2 3 ...; do node tests/xxx.mjs; done`）——不可观测、无超时控制、无 checkpoint、末轮卡住前序全部重做。必须遵守：
+
+1. **单次有超时**：每个套件用 `timeout 120s`（行级暂存 60s、冲突图 180s、stash-tag 120s）包裹，超时即判失败。
+2. **逐次输出结果**：`timeout N bash -c '... | tail -1'` 直接打印末行汇总，不在后台静默重定向。
+3. **失败即停**：单次失败立即报告，不继续重跑其余轮次。
+4. **run-verification.sh 为唯一全量入口**：回归验证直接 `bash run-verification.sh`，不自造循环。
+5. **单实例后端**：测试前 `taskkill //F //IM heimdall.exe` 确保单实例（多实例竞争 2652 端口导致 flaky）。
+6. **subagent 30 分钟无输出判卡死**：长时间无输出的 subagent 应终止并接手，不应无限等待。
+
 ## 工作流说明
 
 - 项目使用 Comet Native 工作流（`.comet/config.yaml` 在 `.gitignore` 首段通过 unignore 规则刻意跟踪）。
