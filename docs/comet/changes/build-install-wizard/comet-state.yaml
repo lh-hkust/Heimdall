@@ -11,7 +11,7 @@ spec_changes:
     operation: modify
     source: specs/heimdall/spec.md
     delta_source: specs/heimdall/delta.yaml
-    base_hash: 142b1bd84980ada8cd82f6c43c5207fc42b9ee743570fc80980307bdadd8bd9b
+    base_hash: 45aa037e60d05119c2722f7aec48faac9920b03982f849282a12319b380f23a3
 workspace:
   isolation: worktree
   change_branch: feature/build-install-wizard
