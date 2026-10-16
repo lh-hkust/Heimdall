@@ -1,11 +1,12 @@
 schema: comet.native.v4
 name: build-install-wizard
 language: zh-CN
-phase: shape
+phase: build
 status: active
-state_version: 25
+state_version: 27
 brief: brief.md
 document_constraints_version: 1
+shape_confirmation_hash: 38dc2ab6e1ed7b7573a77f2d47595ebca42ea4677b316ea517e62f5cd9b4a8f3
 spec_changes:
   - capability: heimdall
     operation: modify
@@ -18,17 +19,233 @@ workspace:
   target_branch: main
   finish: merge
 loop:
-  stage: shape
+  stage: building
   goal_cycle: 3
-  iteration: 0
+  iteration: 1
   attempt: 0
   retry_epoch: 0
   failed_iteration_count: 0
   no_progress_count: 0
   execution_failure_count: 0
   previous_unresolved_ids: []
-  next_action: prepare-shape-confirmation
-acceptance: []
+  next_action: submit-builder-candidate
+acceptance:
+  - id: A1
+    source: brief.md
+    text: "A1a: 一键构建脚本（`scripts/build-dist.sh`）端到端产出「便携版 zip（目录结构包）」与「安装包
+      exe」，两产物存在且非空"
+    result: pending
+    reason: null
+  - id: A2
+    source: brief.md
+    text: "A1b: 产物文件名版本号与 `backend/Cargo.toml`/`frontend/package.json` 的 version 一致"
+    result: pending
+    reason: null
+  - id: A3
+    source: brief.md
+    text: "A1c: 每个产物旁生成同名 `.sha256` 校验和文件，内容正确"
+    result: pending
+    reason: null
+  - id: A4
+    source: brief.md
+    text: "A2: 便携版解压后直接运行 `heimdall.exe` 即可启动服务并打开浏览器，无需安装、无注册表写入；解压目录含 PORTABLE.txt
+      数据位置提示；`scripts/cleanup-portable.sh` 可一键删除解压目录与 `~/.heimdall/` 数据"
+    result: pending
+    reason: null
+  - id: A5
+    source: brief.md
+    text: "A3a: 安装向导语言按系统 UI 语言自动选择（中文变体→简体中文，否则 English）"
+    result: pending
+    reason: null
+  - id: A6
+    source: brief.md
+    text: "A3b: 语言下拉框可手动切换「简体中文 / English」，切换后文案即时切换且已填路径/选项状态保留"
+    result: pending
+    reason: null
+  - id: A7
+    source: brief.md
+    text: "A4: 安装向导支持选择安装路径；目标目录非空（除系统隐藏文件外）时给出明确提示；路径含中文/空格可正常安装"
+    result: pending
+    reason: null
+  - id: A8
+    source: brief.md
+    text: "A5a: 安装完成后安装目录含 `heimdall.exe` 与 `Uninstall.exe`"
+    result: pending
+    reason: null
+  - id: A9
+    source: brief.md
+    text: "A5b: 开始菜单/桌面快捷方式生成；系统「应用和功能」列表出现 Heimdall 记录（含 DisplayIcon 图标）；完成页「运行
+      Heimdall」勾选后自动启动"
+    result: pending
+    reason: null
+  - id: A10
+    source: brief.md
+    text: "A6a: 卸载时检测到安装目录内 `heimdall.exe` 运行，提示用户手动关闭后重试（不自动 kill）；取消则中止卸载"
+    result: pending
+    reason: null
+  - id: A11
+    source: brief.md
+    text: "A6b: 安装时检测到旧版 Heimdall 运行，提示用户手动关闭后继续（不自动 kill）"
+    result: pending
+    reason: null
+  - id: A12
+    source: brief.md
+    text: "A7: 卸载向导让用户确认是否删除程序数据（「删除 Heimdall 程序数据」复选框默认不勾选），勾选后删除
+      `~/.heimdall/`，不勾选则保留"
+    result: pending
+    reason: null
+  - id: A13
+    source: brief.md
+    text: "A8a: 卸载后系统「应用和功能」列表记录与 `Software\\Heimdall` 注册表键被删除"
+    result: pending
+    reason: null
+  - id: A14
+    source: brief.md
+    text: "A8b: 卸载后开始菜单与桌面快捷方式被移除"
+    result: pending
+    reason: null
+  - id: A15
+    source: brief.md
+    text: "A8c: 卸载后安装目录被完整删除"
+    result: pending
+    reason: null
+  - id: A16
+    source: brief.md
+    text: "A9: 升级安装：已装旧版本时新安装器检测并提示「建议先卸载旧版」，确认后自动卸载旧版并继续安装新版"
+    result: pending
+    reason: null
+  - id: A17
+    source: brief.md
+    text: "A10: 静默安装 `/S /D=<path>` 与静默卸载 `Uninstall.exe /S` 可用；`/D` 为最后参数且路径不加引号"
+    result: pending
+    reason: null
+  - id: A18
+    source: brief.md
+    text: "A11: 磁盘空间不足时安装向导提示并阻止继续"
+    result: pending
+    reason: null
+  - id: A19
+    source: brief.md
+    text: "A12: 构建脚本中途失败（前端构建失败/NSIS 缺失或编译失败）时以非零退出码退出并输出明确错误指引；NSIS 缺失时提示安装并加入 PATH"
+    result: pending
+    reason: null
+  - id: A20
+    source: specs/heimdall/spec.md
+    text: 一键构建便携版与安装包（A1a） Given 开发机已安装 Rust 工具链、Node.js 与前端依赖，且前后端版本号一致，PATH 中存在
+      NSIS `makensis` When 用户运行一键构建脚本（`scripts/build-dist.sh`） Then
+      脚本依次完成版本校验、前端构建并内嵌（`npm run build` → `cargo build --release`）、打包，并产出
+      `release/heimdall-<version>-win-x64.zip`（便携版）与
+      `release/heimdall-setup-<version>-win-x64.exe`（安装包）两个产物，且产物文件存在、非空
+    result: pending
+    reason: null
+  - id: A21
+    source: specs/heimdall/spec.md
+    text: 构建产物版本一致性与校验和（A1b/A1c） Given 前后端版本一致（如 0.1.0） When 用户运行构建脚本成功 Then 产物文件名中的
+      `<version>` 与 `backend/Cargo.toml`/`frontend/package.json` 的 version
+      字段一致，且每个产物旁生成同名 `.sha256` 校验和文件，校验和内容与产物实际内容匹配（`sha256sum -c` 通过）
+    result: pending
+    reason: null
+  - id: A22
+    source: specs/heimdall/spec.md
+    text: 构建脚本失败与 NSIS 缺失（A12） Given 开发机未安装 NSIS（`makensis` 不在 PATH），或前端构建/NSIS
+      编译将要失败 When 用户运行构建脚本 Then 脚本检测到 NSIS 缺失时输出「未检测到 NSIS，请从
+      nsis.sourceforge.io 下载 NSIS 3.x 并加入
+      PATH」指引并以非零退出码退出；任一步骤失败时以非零退出码退出并输出明确错误信息，且不自动清理已产出文件（错误信息中提示残留路径）
+    result: pending
+    reason: null
+  - id: A23
+    source: specs/heimdall/spec.md
+    text: 便携版免安装运行（A2） Given 用户已解压 `heimdall-<version>-win-x64.zip` 得到 `heimdall/`
+      目录（含 `heimdall.exe`、`README.txt`、`PORTABLE.txt`、图标） When 用户直接运行目录内的
+      `heimdall.exe` Then Heimdall 本地服务启动并在默认浏览器打开主界面，全程无需安装、无注册表写入，且
+      `~/.heimdall/` 数据目录正常创建；`PORTABLE.txt` 内容明示数据位置与完全移除方法
+    result: pending
+    reason: null
+  - id: A24
+    source: specs/heimdall/spec.md
+    text: 便携版数据清理脚本（D11 验收） Given 用户已运行过便携版且 `~/.heimdall/` 有数据 When 用户运行
+      `scripts/cleanup-portable.sh <解压目录>` Then 脚本删除解压目录与 `~/.heimdall/`
+      数据，输出完成提示
+    result: pending
+    reason: null
+  - id: A25
+    source: specs/heimdall/spec.md
+    text: 安装向导语言自动选择（A3a） Given 用户在 Windows 上启动安装包，系统 UI 语言为简体中文（任一中文变体） When 安装向导显示
+      Then 向导界面默认显示简体中文文案；语言下拉框列出「简体中文 / English」两个选项 Given 系统 UI 语言非中文（如日文/英文）
+      When 安装向导显示 Then 向导界面默认显示 English 文案
+    result: pending
+    reason: null
+  - id: A26
+    source: specs/heimdall/spec.md
+    text: 安装向导语言手动切换（A3b） Given 安装向导已显示且用户已选择安装路径、勾选安装选项 When 用户在下拉框切换语言（如简体中文 ↔
+      English） Then 向导全部文案即时切换为所选语言，且已填写的安装路径与已勾选的安装选项状态保持不变
+    result: pending
+    reason: null
+  - id: A27
+    source: specs/heimdall/spec.md
+    text: 安装路径选择与空目录校验（A4/A11） Given 用户在安装向导的路径选择页 When
+      用户选择一个已存在且非空的目标目录（含除系统隐藏文件外的文件）并点击「下一步」 Then
+      向导显示「目标目录不为空，请选择空目录」提示并阻止继续；用户选择空目录（或新建目录）后可以继续安装 Given
+      用户在路径选择页输入含中文/空格的目标路径（如 `C:\Program Files\海姆达尔\`） When 用户完成安装 Then
+      安装成功、快捷方式路径正确、卸载能完整清理 Given 用户选择无写入权限/只读目录，或目标盘剩余空间不足 When 用户点击「下一步」或开始安装
+      Then 向导提示「无法写入该目录」或「磁盘空间不足」并阻止继续
+    result: pending
+    reason: null
+  - id: A28
+    source: specs/heimdall/spec.md
+    text: 安装完成与快捷方式（A5a/A5b） Given 用户在安装向导完成路径选择、安装选项勾选「创建开始菜单/桌面快捷方式」 When 安装进度完成
+      Then 安装目录包含 `heimdall.exe` 与 `Uninstall.exe`；开始菜单与桌面生成 Heimdall
+      快捷方式；系统「应用和功能」列表出现 Heimdall 记录（含卸载入口、DisplayIcon 图标）；完成页「运行
+      Heimdall」勾选后自动启动
+    result: pending
+    reason: null
+  - id: A29
+    source: specs/heimdall/spec.md
+    text: 卸载时检测运行进程（A6a） Given Heimdall 已安装且正在运行（安装目录内 `heimdall.exe` 进程存在） When
+      用户从系统「应用和功能」或开始菜单启动卸载器 Then 卸载器检测到 Heimdall 正在运行，显示「Heimdall
+      正在运行，请关闭后重试」提示；用户关闭 Heimdall 后重试，卸载继续；若用户不关闭并取消，卸载中止且安装目录与数据保持不变 Given
+      安装版未运行但便携版 Heimdall 正在运行（从其他路径） When 用户启动安装版卸载器 Then
+      卸载器不检测便携版进程（检测范围限于安装目录内），安装版卸载正常继续
+    result: pending
+    reason: null
+  - id: A30
+    source: specs/heimdall/spec.md
+    text: 安装时检测旧版运行（A6b） Given 用户已安装旧版本且旧版本 Heimdall 正在运行 When 用户运行新版本安装包 Then
+      安装向导检测到旧版本运行，提示「检测到旧版本 Heimdall 正在运行，请关闭后重试」；用户关闭后继续，不自动终止进程
+    result: pending
+    reason: null
+  - id: A31
+    source: specs/heimdall/spec.md
+    text: 卸载确认删除程序数据（默认保留）（A7） Given Heimdall 已安装且 `~/.heimdall/` 存在程序数据（项目列表、设置）
+      When 用户在卸载向导的确认页看到「删除 Heimdall 程序数据（项目列表与设置）」复选框（默认不勾选） Then
+      用户直接点击「卸载」后，`~/.heimdall/` 数据被保留；用户勾选该复选框后点击「卸载」，`~/.heimdall/` 数据被删除
+      Given `~/.heimdall/` 内文件被占用（如便携版正在运行） When 用户勾选删除数据并卸载 Then
+      删除失败时提示「部分数据文件被占用，无法删除，请手动关闭相关程序后重试」，且不中断卸载（注册表/快捷方式/安装目录仍清理）
+    result: pending
+    reason: null
+  - id: A32
+    source: specs/heimdall/spec.md
+    text: 卸载清理系统记录（A8a/A8b/A8c） Given Heimdall 已安装（含注册表卸载记录、快捷方式） When
+      用户完成卸载（数据删除选项按任意选择） Then 安装目录被完整删除；系统「应用和功能」列表的 Heimdall
+      记录消失；`Software\Heimdall` 注册表键被删除；开始菜单与桌面快捷方式被移除
+    result: pending
+    reason: null
+  - id: A33
+    source: specs/heimdall/spec.md
+    text: 升级安装（A9） Given 用户已安装 v0.1.0（注册表 `Software\Heimdall\Install` 存在）且旧版未运行 When
+      用户运行 v0.2.0 安装包 Then 安装向导检测到已安装版本并提示「检测到已安装版本
+      0.1.0，建议先卸载旧版」，提供「自动卸载旧版后继续」按钮；用户确认后旧版被静默卸载（`<旧安装目录>\Uninstall.exe
+      /S`），新版安装继续，且 `~/.heimdall/` 程序数据保留
+    result: pending
+    reason: null
+  - id: A34
+    source: specs/heimdall/spec.md
+    text: 静默安装与静默卸载（A10） Given 用户执行 `heimdall-setup-<version>-win-x64.exe /S
+      /D=C:\Program Files\Heimdall` When 安装完成 Then 无任何 UI
+      弹出，安装到指定路径（含空格路径不加引号也能正确解析），安装目录内容与交互安装一致 Given 用户执行 `Uninstall.exe /S`
+      When 卸载完成 Then 无 UI 弹出，安装目录被删除、注册表记录被清理，且 `~/.heimdall/` 数据被保留（静默卸载默认保留数据）
+    result: pending
+    reason: null
 builder_handoff: null
 blockers: []
 verification: null
