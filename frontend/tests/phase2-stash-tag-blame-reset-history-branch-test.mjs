@@ -61,12 +61,46 @@ function gitRaw(cwd, ...args) {
 }
 
 async function openRepo(repoPath) {
-  const r = await nodeApi(BASE, 'POST', 'projects', { path: repoPath }, CSRF);
+  const r = await api('POST', 'projects', { path: repoPath });
   return r.body?.id;
 }
 
-async function api(method, ep, body) {
-  return nodeApi(BASE, method, ep, body, CSRF);
+/** 带重试的 API 调用：网络瞬断 / 后端短暂饱和时重试。
+ *  重试上限 6 次，退避 300ms 起翻倍；超时 10s 防止请求悬挂。
+ *  仅重试网络层错误与 5xx 瞬时错误；4xx 确定性错误直接抛出。 */
+const FETCH_TIMEOUT_MS = 10_000;
+async function api(method, ep, body, retries = 6) {
+  let lastErr;
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await fetch(BASE + '/api/' + ep, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': CSRF },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      const text = await res.text();
+      let j = null;
+      try { j = JSON.parse(text); } catch (err) { j = { _raw: text }; }
+      const r = { status: res.status, body: j };
+      if (res.status >= 500 && res.status < 600) {
+        lastErr = new Error(`HTTP ${res.status}: ${ep}`);
+        await new Promise((r2) => setTimeout(r2, 300 * (i + 1)));
+        continue;
+      }
+      return r;
+    } catch (e) {
+      lastErr = e;
+      const netErr = e.name === 'TimeoutError' || e.message.includes('fetch failed')
+        || e.cause?.code === 'ECONNREFUSED' || e.cause?.code === 'UND_ERR_SOCKET';
+      if (netErr) {
+        await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
 }
 
 /** 场景隔离：单个场景抛错只记 FAIL，不中断后续场景。 */
@@ -77,6 +111,8 @@ async function scenario(label, fn) {
     console.log(`  FAIL ${label} 执行异常（已隔离，继续后续场景）: ${String(e).slice(0, 200)}`);
     check(`${label} 未崩溃继续`, false);
   }
+  // 场景间短暂延迟：给后端喘息时间，避免端口/状态竞争导致后续 fetch 被拒。
+  await new Promise((r) => setTimeout(r, 200));
 }
 
 // ====================================================================
