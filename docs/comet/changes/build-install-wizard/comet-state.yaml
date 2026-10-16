@@ -4,6 +4,7 @@ language: zh-CN
 phase: archive
 status: active
 state_version: 16
+state_version: 14
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: dfb27357433afb238e29604428a69c2c3516d221b47d3b70312019764bb97b39
