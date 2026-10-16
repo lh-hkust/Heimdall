@@ -54,9 +54,11 @@ Heimdall 提供两种 Windows 分发形态（由 `scripts/build-dist.sh` 一键�
 运行 `heimdall-setup-<version>-win-x64.exe` 进入安装向导：
 
 - **语言**：简体中文 / English，按系统 UI 语言自动选择，可手动切换
-- **路径**：默认 `%LOCALAPPDATA%\Programs\Heimdall`（免管理员）；目标目录非空时提示
+- **路径**：默认 `%LOCALAPPDATA%\Programs\Heimdall`（免管理员，user 级安装）；目标目录非空时提示
 - **快捷方式**：开始菜单 + 桌面（可在选项页取消）
-- **卸载**：从系统「应用和功能」或开始菜单触发；卸载时检测运行中的 Heimdall（提示手动关闭）；可确认是否删除程序数据（默认保留）
+- **升级**：检测到已装旧版本时提示先卸载，可自动卸载旧版后继续（程序数据保留）
+- **卸载**：从系统「应用和功能」或开始菜单触发；卸载时检测运行中的 Heimdall（提示手动关闭，不自动结束）；可确认是否删除程序数据（默认保留）
+- **快速启动**：安装后可用 `Win+R` 输入 `heimdall` 直接启动（App Paths 注册）
 - **静默安装**：`heimdall-setup.exe /S /D=<路径>`（`/D` 为最后参数、路径不加引号）
 
 > 提示：安装包未代码签名，Windows SmartScreen 首次运行可能显示警告，点击「更多信息」→「仍要运行」即可。

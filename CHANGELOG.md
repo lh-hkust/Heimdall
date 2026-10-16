@@ -2,6 +2,20 @@
 
 本项目的所有显著变更记录于此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本语义参考 [Semantic Versioning](https://semver.org/lang/zh-CN/)。发布流程见 `RELEASING.md`。
 
+## [Unreleased]
+
+### 构建与安装向导特性（2026-10-16）
+
+- 新增 `scripts/build-dist.sh` 一键构建脚本：产出 Windows 便携版 zip + NSIS 安装包 exe + sha256 校验和（版本一致性校验、npm build → cargo build 单次内嵌、NSIS 缺失报错指引、探测 tauri/Program Files 位置的 makensis）。
+- 新增 `scripts/cleanup-portable.sh` 便携版清理脚本（删除解压目录与 `~/.heimdall/` 程序数据，含目录名防误删校验）。
+- 新增 NSIS 安装向导（`installer/`）：中英双语（按系统 UI 语言自动选择 + 手动切换）、安装路径选择 + 空目录校验 + 磁盘空间检查、开始菜单/桌面快捷方式、系统卸载记录（含 DisplayIcon）、App Paths 注册（Win+R heimdall 启动）、进程检测（按路径匹配，仅提示手动关闭不自动 kill）、卸载确认删除程序数据（默认保留）、升级检测旧版提示卸载、静默安装 `/S /D=`。
+- CI（`.github/workflows/ci.yml`）新增 `build-dist` job：windows runner 执行构建 + NSIS 编译验证 + 静默安装/卸载 E2E smoke test + 上传发行 artifact。
+- 新增 `frontend/tests/build-dist-test.mjs`（62 项自动化验收，含真实 NSIS 编译断言）。
+- 新增占位图标 `assets/heimdall.ico`（多尺寸 16~256）+ NSIS 位图。
+- 新增 `docs/verification-principles.md` 验证原则文档（禁止交互弹窗式自动化验证、要求真实编译断言等），并接入 `AGENTS.md`/`CONTRIBUTING.md` 引用。
+- README.md 新增「下载与安装」章节（便携版/安装包使用说明）；RELEASING.md 新增「发行产物构建」章节。
+- 完整验收证据见 `docs/comet/changes/build-install-wizard/verification.md`（34 项验收）。
+
 ## [0.1.0] - 2026-10-14
 
 ### 项目初始化（2026-10-12）

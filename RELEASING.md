@@ -29,7 +29,15 @@ bash scripts/build-dist.sh
 - `--skip-frontend`：跳过前端构建与后端重编译（复用既有 `backend/target/release/heimdall.exe`）
 - `--skip-nsis`：仅产出便携版（不编译安装包）
 
-前置依赖：Rust 工具链（`cargo`）、Node.js（`npm`）、NSIS 3.x（`makensis` 在 PATH）。脚本会校验前后端版本一致、检测依赖缺失并给出指引。
+前置依赖：Rust 工具链（`cargo`）、Node.js（`npm`）、NSIS 3.x（`makensis` 在 PATH 或自动探测 `%LOCALAPPDATA%\tauri\NSIS`、Program Files 位置）。脚本会校验前后端版本一致、检测依赖缺失并给出指引。
+
+校验产物完整性：
+
+```bash
+cd release && sha256sum -c *.sha256
+```
+
+> `release/` 已 gitignore，不入库；产物由 CI `build-dist` job 在 windows runner 上自动产出并上传 artifact。
 
 ## 发布流程
 
