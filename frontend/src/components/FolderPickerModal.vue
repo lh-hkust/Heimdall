@@ -5,7 +5,7 @@
         <el-select v-if="drives.length > 1" v-model="currentDrive" size="small" style="width: 90px" @change="goDrive">
           <el-option v-for="d in drives" :key="d" :label="d" :value="d" />
         </el-select>
-        <el-button size="small" @click="goUp">⬆ 上一级</el-button>
+        <el-button size="small" @click="goUp"><el-icon><ArrowUp /></el-icon> 上一级</el-button>
         <el-input
           :model-value="currentPath"
           size="small"
@@ -26,7 +26,7 @@
         <el-table :data="filteredEntries" size="small" highlight-current-row @row-dblclick="enterDir">
           <el-table-column label="名称">
             <template #default="{ row }">
-              <span :class="{ 'is-dir': row.is_dir }">📁 {{ row.name }}</span>
+              <span :class="{ 'is-dir': row.is_dir }"><el-icon v-if="row.is_dir"><Folder /></el-icon> {{ row.name }}</span>
             </template>
           </el-table-column>
           <el-table-column label="操作" width="100">

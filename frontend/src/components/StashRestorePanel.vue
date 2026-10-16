@@ -2,7 +2,7 @@
   <div class="stash-panel">
     <el-popover placement="left" width="340" trigger="click">
       <template #reference>
-        <el-button size="small" text>🗂 Stash ({{ stash.length }})</el-button>
+        <el-button size="small" text><el-icon><Coin /></el-icon> Stash ({{ stash.length }})</el-button>
       </template>
       <div class="stash-list">
         <div v-for="s in stash" :key="s.id" class="stash-item">

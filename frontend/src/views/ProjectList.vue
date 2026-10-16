@@ -2,7 +2,7 @@
   <div class="project-list">
     <el-container>
       <el-header class="header">
-        <h1>🛡️ Heimdall</h1>
+        <h1><el-icon><Shield /></el-icon> Heimdall</h1>
         <div class="header-actions">
           <el-button type="primary" @click="pickerVisible = true">打开项目</el-button>
           <el-button @click="cloneVisible = true">克隆仓库</el-button>

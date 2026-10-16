@@ -66,7 +66,7 @@ const props = defineProps({
   hasMore: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
 })
-const emit = defineEmits(['load-more', 'back-list', 'select-node'])
+const emit = defineEmits(['load-more', 'back-list'])
 
 const GRAPH_W = 160
 const ROW_H = 26
@@ -114,11 +114,10 @@ function loadMore() {
   emit('load-more')
 }
 
-// 点击节点：内部打开详情抽屉，同时向上冒泡 select-node 供父组件使用
+// 点击节点：内部打开详情抽屉（不向上冒泡 select-node，避免与抽屉产生双重弹窗）
 function onRowClick(node) {
   selected.value = node
   detailVisible.value = true
-  emit('select-node', node)
 }
 
 // IntersectionObserver for auto-loading more on scroll to bottom.

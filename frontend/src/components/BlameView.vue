@@ -33,6 +33,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import MainAreaHeader from './MainAreaHeader.vue'
+import { useUiStore } from '../stores/ui'
+
+const ui = useUiStore()
 
 const props = defineProps({
   path: { type: String, default: '' },
@@ -61,7 +64,8 @@ function onScroll() {
 // Stable color per commit hash.
 // 前 5 个从 CSS 主题变量（--el-color-*）动态读取，跟随主题且规避 JS 内硬编码；
 // 若变量缺失则回退到 Element Plus 默认语义色。后 3 个为固定补充色。
-const PALETTE = (() => {
+// 改为函数每次调用时读取，以响应主题切换后 CSS 变量值的变化。
+function getPalette() {
   const cs = getComputedStyle(document.documentElement)
   const read = (name, fallback) => {
     const v = cs.getPropertyValue(name).trim()
@@ -77,11 +81,13 @@ const PALETTE = (() => {
     '#7a5cff',
     '#2f9e8f',
   ]
-})()
+}
 function colorFor(hash) {
+  void ui.theme // 建立响应式依赖，主题切换时触发重新渲染重新读取调色板
+  const palette = getPalette()
   let sum = 0
   for (const ch of hash) sum += ch.charCodeAt(0)
-  return PALETTE[sum % PALETTE.length]
+  return palette[sum % palette.length]
 }
 
 onMounted(() => {

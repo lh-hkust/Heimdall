@@ -160,7 +160,7 @@ onMounted(() => {
 .diff-body { flex: 1; overflow: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
 .diff-row { display: flex; min-height: 22px; line-height: 22px; }
 .line-num { width: 48px; text-align: right; padding-right: 6px; color: var(--el-text-color-secondary); user-select: none; flex-shrink: 0; }
-.line-content { flex: 1; white-space: pre; }
+.line-content { flex: 1; min-width: 0; white-space: pre; }
 .line-content.left { border-right: 1px solid var(--el-border-color-lighter); }
 .line-num.left { border-right: 1px solid var(--el-border-color-lighter); }
 .line-content.left.plus, .line-content.right.plus { background: var(--el-color-success-light-8); }

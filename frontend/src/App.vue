@@ -5,7 +5,13 @@
 </template>
 
 <script setup>
+import { watchEffect } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import { useUiStore } from './stores/ui'
+const ui = useUiStore()
+watchEffect(() => {
+  document.documentElement.classList.toggle('dark', ui.theme === 'dark')
+})
 </script>
 
 <style>
