@@ -59,11 +59,29 @@ function onScroll() {
 }
 
 // Stable color per commit hash.
+// 前 5 个从 CSS 主题变量（--el-color-*）动态读取，跟随主题且规避 JS 内硬编码；
+// 若变量缺失则回退到 Element Plus 默认语义色。后 3 个为固定补充色。
+const PALETTE = (() => {
+  const cs = getComputedStyle(document.documentElement)
+  const read = (name, fallback) => {
+    const v = cs.getPropertyValue(name).trim()
+    return v || fallback
+  }
+  return [
+    read('--el-color-primary', '#409eff'),
+    read('--el-color-success', '#67c23a'),
+    read('--el-color-warning', '#e6a23c'),
+    read('--el-color-danger', '#f56c6c'),
+    read('--el-text-color-secondary', '#909399'),
+    '#b88230',
+    '#7a5cff',
+    '#2f9e8f',
+  ]
+})()
 function colorFor(hash) {
-  const palette = ['#409eff', '#67c23a', '#e6a23c', '#f56c6c', '#909399', '#b88230', '#7a5cff', '#2f9e8f']
   let sum = 0
   for (const ch of hash) sum += ch.charCodeAt(0)
-  return palette[sum % palette.length]
+  return PALETTE[sum % PALETTE.length]
 }
 
 onMounted(() => {
@@ -79,14 +97,14 @@ onMounted(() => {
 
 <style scoped>
 .blame-view { height: 100%; display: flex; flex-direction: column; }
-.empty { height: 100%; display: flex; align-items: center; justify-content: center; color: #909399; }
+.empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
 .blame-body { flex: 1; overflow-y: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
 .blame-row { display: flex; height: 22px; line-height: 22px; }
 .blame-meta { width: 70px; flex-shrink: 0; text-align: right; padding-right: 8px; font-family: monospace; }
-.blame-author { width: 90px; flex-shrink: 0; color: #606266; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.blame-date { width: 70px; flex-shrink: 0; color: #909399; font-size: 11px; }
-.blame-num { width: 40px; flex-shrink: 0; text-align: right; color: #c0c4cc; padding-right: 6px; user-select: none; }
-.blame-content { flex: 1; white-space: pre; overflow: hidden; text-overflow: ellipsis; border-left: 1px solid #e4e7ed; padding-left: 6px; }
+.blame-author { width: 90px; flex-shrink: 0; color: var(--el-text-color-regular); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blame-date { width: 70px; flex-shrink: 0; color: var(--el-text-color-secondary); font-size: 11px; }
+.blame-num { width: 40px; flex-shrink: 0; text-align: right; color: var(--el-border-color); padding-right: 6px; user-select: none; }
+.blame-content { flex: 1; white-space: pre; overflow: hidden; text-overflow: ellipsis; border-left: 1px solid var(--el-border-color-lighter); padding-left: 6px; }
 .loading-hint { padding: 8px; }
 .sentinel { height: 1px; }
 </style>

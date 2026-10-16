@@ -83,7 +83,7 @@ function doReset() {
 </script>
 
 <style scoped>
-.hint { font-size: 12px; color: #909399; margin-top: 4px; }
+.hint { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px; }
 .quick-chips { margin-top: 6px; display: flex; gap: 4px; }
 .chip { cursor: pointer; }
 </style>

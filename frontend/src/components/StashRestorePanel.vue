@@ -49,7 +49,7 @@ async function doDrop(id) {
 </script>
 
 <style scoped>
-.stash-item { display: flex; gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid #f0f2f5; }
+.stash-item { display: flex; gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
 .msg { flex: 1; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meta { color: #909399; font-size: 11px; }
+.meta { color: var(--el-text-color-secondary); font-size: 11px; }
 </style>

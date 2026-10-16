@@ -8,7 +8,11 @@
       <el-checkbox-group v-model="selectedStaged" @change="emitSelection">
         <div v-for="f in pagedStaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'staged')">
           <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'staged')">
-            <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
+            <span :class="statusClass(f)">
+              <el-icon v-if="statusIcon(f)"><component :is="statusIcon(f)" /></el-icon>
+              <template v-else>•</template>
+              {{ f.path }}
+            </span>
           </el-checkbox>
         </div>
       </el-checkbox-group>
@@ -30,7 +34,11 @@
       <el-checkbox-group v-model="selectedUnstaged" @change="emitSelection">
         <div v-for="f in pagedUnstaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'unstaged')">
           <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'unstaged')">
-            <span :class="statusClass(f)">{{ statusIcon(f) }} {{ f.path }}</span>
+            <span :class="statusClass(f)">
+              <el-icon v-if="statusIcon(f)"><component :is="statusIcon(f)" /></el-icon>
+              <template v-else>•</template>
+              {{ f.path }}
+            </span>
           </el-checkbox>
         </div>
       </el-checkbox-group>
@@ -49,7 +57,11 @@
       <el-checkbox-group v-model="selectedUntracked" @change="emitSelection">
         <div v-for="f in pagedUntracked" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'untracked')">
           <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'untracked')">
-            <span class="untracked">{{ statusIcon(f) }} {{ f.path }}</span>
+            <span class="untracked">
+              <el-icon v-if="statusIcon(f)"><component :is="statusIcon(f)" /></el-icon>
+              <template v-else>•</template>
+              {{ f.path }}
+            </span>
           </el-checkbox>
         </div>
       </el-checkbox-group>
@@ -66,7 +78,7 @@
     <div v-if="conflicted.length" class="group">
       <div class="group-title"><span>冲突 ({{ conflicted.length }})</span></div>
       <div v-for="f in conflicted" :key="f.path" class="file-row conflict" @click="$emit('open-file', f.path, 'conflict')">
-        <span class="conflict-text">⚠️ {{ f.path }}</span>
+        <span class="conflict-text"><el-icon><Warning /></el-icon> {{ f.path }}</span>
       </div>
     </div>
   </div>
@@ -74,6 +86,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { Close, EditPen, Plus, QuestionFilled, Sort, Warning } from '@element-plus/icons-vue'
 import PaginationBar from './PaginationBar.vue'
 
 const props = defineProps({
@@ -131,9 +144,11 @@ const pagedStaged = computed(() => paginate(props.staged, stagedPage.value))
 const pagedUnstaged = computed(() => paginate(props.unstaged, unstagedPage.value))
 const pagedUntracked = computed(() => paginate(props.untracked, untrackedPage.value))
 
+// 返回图标组件名（配合 template 中的 <component :is="..."> 渲染）；
+// 未知状态返回空串，template 回退为 '•'。
 function statusIcon(f) {
-  const map = { M: '✎', A: '＋', D: '✕', R: '⇄', U: '？' }
-  return map[f.status] || '•'
+  const map = { M: EditPen, A: Plus, D: Close, R: Sort, U: QuestionFilled }
+  return map[f.status] || ''
 }
 function statusClass(f) {
   if (f.conflicted) return 'conflict-text'
@@ -143,12 +158,12 @@ function statusClass(f) {
 
 <style scoped>
 .group { margin-bottom: 8px; }
-.group-title { display: flex; justify-content: space-between; align-items: center; font-weight: 600; padding: 4px 8px; background: #f5f7fa; }
+.group-title { display: flex; justify-content: space-between; align-items: center; font-weight: 600; padding: 4px 8px; background: var(--el-fill-color-light); }
 .file-row { padding: 2px 8px; cursor: pointer; border-radius: 4px; }
-.file-row:hover { background: #f0f2f5; }
-.untracked { color: #909399; }
-.added { color: #67c23a; }
-.deleted { color: #f56c6c; }
-.modified { color: #e6a23c; }
-.conflict-text { color: #f56c6c; font-weight: 600; }
+.file-row:hover { background: var(--el-fill-color-lighter); }
+.untracked { color: var(--el-text-color-secondary); }
+.added { color: var(--el-color-success); }
+.deleted { color: var(--el-color-danger); }
+.modified { color: var(--el-color-warning); }
+.conflict-text { color: var(--el-color-danger); font-weight: 600; }
 </style>

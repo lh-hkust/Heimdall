@@ -96,7 +96,7 @@ function handleCloneDone(project) {
 </script>
 
 <style scoped>
-.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e4e7ed; }
+.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--el-border-color-lighter); }
 .header h1 { font-size: 22px; }
 .recent { max-width: 900px; margin: 24px auto; }
 </style>

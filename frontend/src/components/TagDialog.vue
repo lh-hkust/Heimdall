@@ -84,8 +84,8 @@ async function doDelete(tag) {
 .tag-dialog { max-height: 60vh; overflow: auto; }
 .create-area { display: flex; gap: 8px; align-items: center; }
 .tag-list { margin-top: 12px; }
-.tag-item { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #f0f2f5; }
+.tag-item { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--el-fill-color-lighter); }
 .tag-name { font-family: monospace; font-weight: 600; }
-.tag-target { font-family: monospace; color: #909399; }
+.tag-target { font-family: monospace; color: var(--el-text-color-secondary); }
 .tag-ops { margin-left: auto; flex-shrink: 0; }
 </style>

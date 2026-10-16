@@ -141,6 +141,6 @@ function onPathInput(value) {
 <style scoped>
 .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .crumbs { margin-bottom: 4px; }
-.footer-hint { color: #909399; font-size: 12px; margin-top: 8px; }
+.footer-hint { color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px; }
 .is-dir { font-weight: 500; }
 </style>

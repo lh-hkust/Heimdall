@@ -17,9 +17,15 @@
           @create="handleCreateBranch"
           @delete-branch="deleteBranchVisible = true"
         />
-        <el-button size="small" text @click="stashVisible = true">🗂 Stash ({{ repo.stash.length }})</el-button>
-        <el-button size="small" text @click="tagVisible = true">🏷 Tags ({{ repo.tags.length }})</el-button>
-        <el-button size="small" @click="refresh">🔄 刷新</el-button>
+        <el-button size="small" text @click="stashVisible = true">
+          <el-icon><Coin /></el-icon>&nbsp;Stash ({{ repo.stash.length }})
+        </el-button>
+        <el-button size="small" text @click="tagVisible = true">
+          <el-icon><PriceTag /></el-icon>&nbsp;Tags ({{ repo.tags.length }})
+        </el-button>
+        <el-button size="small" @click="refresh">
+          <el-icon><Refresh /></el-icon>&nbsp;刷新
+        </el-button>
       </div>
     </el-header>
 
@@ -93,7 +99,9 @@
             <el-divider />
             <div class="history-head">
               <span>提交历史</span>
-              <el-button size="small" text @click="showGraph">🗺 日志图</el-button>
+              <el-button size="small" text @click="showGraph">
+                <el-icon><MapLocation /></el-icon>&nbsp;日志图
+              </el-button>
             </div>
             <CommitHistory
               :commits="repo.log"
@@ -222,6 +230,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Coin, MapLocation, PriceTag, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { handleError, getViewState, putViewState } from '../api'
 import { useRepoStore } from '../stores/repo'
@@ -922,13 +931,13 @@ async function handleReset({ mode, ref }) {
 
 <style scoped>
 .repo-view { height: 100%; display: flex; flex-direction: column; }
-.topbar { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e4e7ed; padding: 0 12px; }
+.topbar { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--el-border-color-lighter); padding: 0 12px; }
 .topbar .left { display: flex; align-items: center; gap: 8px; }
 .topbar .right { display: flex; align-items: center; gap: 8px; }
 .repo-name { font-weight: 600; }
 .body { flex: 1; overflow: hidden; }
-.sidebar { border-right: 1px solid #e4e7ed; display: flex; flex-direction: column; }
+.sidebar { border-right: 1px solid var(--el-border-color-lighter); display: flex; flex-direction: column; }
 .sidebar .ops { padding: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
 .diff-area { overflow: hidden; padding: 0; }
-.diff-hint { padding: 6px 12px; font-size: 12px; color: #e6a23c; background: #fdf6ec; border-bottom: 1px solid #faecd8; }
+.diff-hint { padding: 6px 12px; font-size: 12px; color: var(--el-color-warning); background: var(--el-color-warning-light-9); border-bottom: 1px solid var(--el-color-warning-light-8); }
 </style>

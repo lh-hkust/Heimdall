@@ -25,6 +25,6 @@ function go(p) {
 </script>
 
 <style scoped>
-.pagination-bar { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px 8px; font-size: 12px; color: #606266; }
+.pagination-bar { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px 8px; font-size: 12px; color: var(--el-text-color-regular); }
 .info { white-space: nowrap; }
 </style>

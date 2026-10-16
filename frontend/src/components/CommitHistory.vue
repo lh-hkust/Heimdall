@@ -21,9 +21,9 @@ defineEmits(['load-more'])
 </script>
 
 <style scoped>
-.commit-row { display: flex; gap: 8px; padding: 6px 8px; border-bottom: 1px solid #f0f2f5; align-items: baseline; }
-.hash { font-family: monospace; color: #409eff; flex-shrink: 0; }
+.commit-row { display: flex; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--el-border-color-lighter); align-items: baseline; }
+.hash { font-family: monospace; color: var(--el-color-primary); flex-shrink: 0; }
 .msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meta { color: #909399; font-size: 12px; flex-shrink: 0; }
+.meta { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }
 .more { text-align: center; padding: 4px; }
 </style>

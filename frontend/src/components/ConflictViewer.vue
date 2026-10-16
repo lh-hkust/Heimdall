@@ -110,17 +110,17 @@ function resolveBinary(side) {
 
 <style scoped>
 .conflict-viewer { height: 100%; display: flex; flex-direction: column; }
-.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #909399; }
+.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--el-text-color-secondary); }
 .binary-actions { display: flex; gap: 8px; }
 .merge-body { flex: 1; overflow: auto; display: flex; flex-direction: column; padding: 12px; gap: 8px; }
 .columns { display: flex; gap: 8px; flex: 1; min-height: 0; }
-.col { flex: 1; border: 1px solid #e4e7ed; border-radius: 4px; display: flex; flex-direction: column; min-width: 0; }
+.col { flex: 1; border: 1px solid var(--el-border-color-lighter); border-radius: 4px; display: flex; flex-direction: column; min-width: 0; }
 .col.dim { opacity: 0.5; }
-.col-title { padding: 6px 10px; font-weight: 600; background: #f5f7fa; border-bottom: 1px solid #e4e7ed; font-size: 12px; }
+.col-title { padding: 6px 10px; font-weight: 600; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-lighter); font-size: 12px; }
 .col-content { flex: 1; overflow: auto; margin: 0; padding: 8px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; white-space: pre; }
 .base-toggle { text-align: center; }
-.result-area { border: 1px solid #409eff; border-radius: 4px; }
-.result-title { padding: 6px 10px; font-weight: 600; background: #ecf5ff; font-size: 12px; }
+.result-area { border: 1px solid var(--el-color-primary); border-radius: 4px; }
+.result-title { padding: 6px 10px; font-weight: 600; background: var(--el-color-primary-light-9); font-size: 12px; }
 .result-content { margin: 0; padding: 8px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; white-space: pre; max-height: 200px; overflow: auto; }
 .rebase-note { padding: 8px; }
 </style>

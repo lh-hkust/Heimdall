@@ -9,13 +9,16 @@
       <slot name="actions" />
       <el-button v-if="blameable && view === 'diff'" size="small" text @click="$emit('blame')">Blame</el-button>
       <el-button v-if="view === 'blame'" size="small" text @click="$emit('back-diff')">返回 Diff</el-button>
-      <el-button v-if="closable" size="small" text @click="$emit('close')">✕</el-button>
+      <el-button v-if="closable" size="small" text @click="$emit('close')">
+        <el-icon><Close /></el-icon>
+      </el-button>
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
+import { Close } from '@element-plus/icons-vue'
 
 const props = defineProps({
   path: { type: String, default: '' },
@@ -44,8 +47,8 @@ const modeTagType = computed(() => {
   align-items: center;
   height: 40px;
   padding: 0 12px;
-  border-bottom: 1px solid #e4e7ed;
-  background: #f5f7fa;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-light);
   gap: 8px;
   flex-shrink: 0;
 }

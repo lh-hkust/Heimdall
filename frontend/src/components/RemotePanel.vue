@@ -47,7 +47,7 @@
       :closable="false"
       style="margin-top: 8px"
     />
-    <div v-if="!remotes.length" class="no-remote" style="margin-top: 8px; color: #909399; font-size: 12px">
+    <div v-if="!remotes.length" class="no-remote" style="margin-top: 8px; color: var(--el-text-color-secondary); font-size: 12px">
       未配置远程仓库
     </div>
   </div>
