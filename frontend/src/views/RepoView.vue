@@ -142,7 +142,6 @@
             :loading="graphLoading"
             @load-more="loadMoreGraph"
             @back-list="mainView = 'diff'"
-            @select-node="showNodeDetail"
           />
         </template>
         <template v-else-if="mainView === 'blame'">
@@ -277,7 +276,6 @@ const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
 const graphLoading = ref(false)
 const blameLoading = ref(false)
-const graphNodeDetail = ref(null)
 const savedViewState = ref(null)
 
 const hasChanges = computed(() => {
@@ -545,14 +543,6 @@ async function loadMoreGraph() {
   } finally {
     graphLoading.value = false
   }
-}
-
-function showNodeDetail(node) {
-  ElMessageBox.alert(
-    `完整哈希: ${node.hash}\n父提交: ${node.parents.join(', ') || '无'}\n\n${node.message}`,
-    `提交 ${node.short_hash}`,
-    { confirmButtonText: '关闭' }
-  )
 }
 
 // ---- Phase 2: blame ----

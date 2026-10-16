@@ -44,6 +44,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { ArrowUp, Folder } from '@element-plus/icons-vue'
 import { browseDir, listDrives } from '../api'
 
 const props = defineProps({ modelValue: Boolean })

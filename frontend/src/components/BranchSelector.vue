@@ -2,7 +2,7 @@
   <div class="branch-selector">
     <el-dropdown trigger="click" @command="handleCommand">
       <el-button>
-        {{ currentBranch || '选择分支' }} <el-icon><arrow-down /></el-icon>
+        {{ currentBranch || '选择分支' }} <el-icon><ArrowDown /></el-icon>
       </el-button>
       <template #dropdown>
         <el-dropdown-menu>
