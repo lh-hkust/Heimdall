@@ -4,7 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, 'feature/**']
+    paths:
+      - 'installer/**'
+      - 'scripts/build-dist.sh'
+      - 'scripts/cleanup-portable.sh'
+      - 'assets/**'
+      - '.github/workflows/ci.yml'
+      - 'frontend/tests/build-dist-test.mjs'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -100,3 +107,96 @@ jobs:
         run: bash run-verification.sh
         shell: bash
         timeout-minutes: 30
+
+  # 发行产物构建：在 windows runner 上产出便携版 zip + NSIS 安装包 + sha256，
+  # 上传为 artifact（不自动创建 GitHub Release）。
+  build-dist:
+    needs: build-and-verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install NSIS
+        run: |
+          choco install nsis -y --no-progress
+          # P2-5：用 Add-Content 避免 >> 产生的 UTF-16 LE BOM 问题
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files (x86)\NSIS'
+        shell: powershell
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build distribution artifacts
+        run: bash scripts/build-dist.sh
+        shell: bash
+
+      # P0-5/P0-6：NSIS 编译验证 + 安装/卸载 E2E smoke test
+      - name: NSIS compile & install/uninstall smoke test
+        # P1-A：MSYS2_ARG_CONV_EXCL 禁用 MSYS 路径转换，防止 /S 被转成 S:/、/v 被转成 V:/
+        # P2-D：清理旧版本产物避免 head -1 取到旧安装包
+        # P3-C：用轮询等待替代 sleep 2，慢机器不偶发失败
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -e
+          # 清理旧产物，确保取到本次构建的安装包
+          rm -rf release/heimdall-setup-*.exe
+          # 安装器已由 build-dist.sh 产出；静默安装到临时目录
+          INSTALLER=$(ls release/heimdall-setup-*.exe | head -1)
+          test -n "$INSTALLER" || { echo "error: 未找到安装包"; exit 1; }
+          TEST_DIR="$LOCALAPPDATA\\Programs\\HeimdallSmokeTest"
+          # 静默安装（NSIS /S /D 必须为最后参数，路径不加引号）
+          "$INSTALLER" /S /D=$TEST_DIR
+          # 验证安装目录内容
+          test -f "$TEST_DIR/heimdall.exe"
+          test -f "$TEST_DIR/Uninstall.exe"
+          # 验证注册表卸载记录
+          reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heimdall" /v DisplayName
+          # 静默卸载（默认保留数据）
+          "$TEST_DIR/Uninstall.exe" /S
+          # 轮询等待卸载完成（最多 30 秒）
+          for i in $(seq 1 30); do
+            if [ ! -e "$TEST_DIR/heimdall.exe" ]; then break; fi
+            sleep 1
+          done
+          # 验证安装目录已删除
+          test ! -e "$TEST_DIR/heimdall.exe"
+          # 验证注册表已清理
+          ! reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heimdall" 2>/dev/null
+          echo "NSIS install/uninstall smoke test PASSED"
+        shell: bash
+
+      - name: Run build-dist static tests
+        run: node tests/build-dist-test.mjs
+        working-directory: frontend
+        shell: bash
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: heimdall-dist
+          path: |
+            release/*.zip
+            release/*.exe
+            release/*.sha256
+          if-no-files-found: error
+          retention-days: 14

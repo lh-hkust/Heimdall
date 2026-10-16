@@ -1,0 +1,98 @@
+schema: comet.capability-association.v1
+status: suggested
+workflow: native
+capability: heimdall
+current_spec: docs/comet/specs/heimdall/spec.md
+current_hash: 142b1bd84980ada8cd82f6c43c5207fc42b9ee743570fc80980307bdadd8bd9b
+confidence: high
+query: 当前缺少构建脚本，也没有安装包，希望增加：1. 免安装、直接运行的便携版；2.
+  安装包支持用户选择安装引导的语言、安装路径，自动停止正在运行的进程，可以释放为多个文件、动态链接库；3. 卸载允许用户确定是否删除程序数据。对标
+  rebased 项目(D:\OpenSource\DetachHead\rebased)的构建、安装向导规格。
+reason: 当前总 Spec 已命中，并找到 1 个历史来源；已核对当前能力文件，匹配 9 个查询词（high）
+historical_sources:
+  - docs/comet/archive/2026-10-13-rebased-web-git-tool/specs/heimdall/spec.md
+evidence:
+  - source: docs/comet/specs/heimdall/spec.md
+    kind: native-spec
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "# Heimdall（海姆达尔）完整目标规格\r
+
+      \r
+
+      ## 概述\r
+
+      \r
+
+      Heimdall 是一个极低内存占用的 Web 架构可视化 Git 管理工具。它从 JetBrains IDE 内置 Git 管理功能（参考
+      `DetachHead/rebased` 项目）中汲取灵感，以 Rust 后端 + Vue 3 前端 + Git CLI
+      的技术栈，在浏览器中提供完整的 Git 管理体验。\r
+
+      \r
+
+      ## 架构\r
+
+      \r
+
+      ### 技术栈\r
+
+      \r
+
+      | 层 | 技术 | 说明 |\r
+
+      |----|------|------|\r
+
+      | 后端 | Rust | 极低内存（<50MB，基线 <10MB），单线程 Tokio（`#[tokio::main(flavor =
+      \"current_thread\")]`），`opt-level=\"z\"`, `panic=\"abort\"` |\r
+
+      | HTTP 框架 | Axum | 0.7+，Tower 中间件生态 |\r
+
+      | 静态资源内嵌 | rust-embed | 前端构建产物嵌入二进制，单文件分发 |\r
+
+      | 路径处理 | dunce | 处理 Windows UNC 路径 |\r
+
+      | 前端 | Vue 3 + Element Plus | Composition API，按需引入（unplugin-auto-import）
+      |\r
+
+      | 状态管理 | Pinia | 4 个 "
+  - source: docs/comet/archive/2026-10-13-rebased-web-git-tool/specs/heimdall/spec.md
+    kind: native-archive
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "# Heimdall（海姆达尔）完整目标规格\r
+
+      \r
+
+      ## 概述\r
+
+      \r
+
+      Heimdall 是一个极低内存占用的 Web 架构可视化 Git 管理工具。它从 JetBrains IDE 内置 Git 管理功能（参考
+      `DetachHead/rebased` 项目）中汲取灵感，以 Rust 后端 + Vue 3 前端 + Git CLI
+      的技术栈，在浏览器中提供完整的 Git 管理体验。\r
+
+      \r
+
+      ## 架构\r
+
+      \r
+
+      ### 技术栈\r
+
+      \r
+
+      | 层 | 技术 | 说明 |\r
+
+      |----|------|------|\r
+
+      | 后端 | Rust | 极低内存（<50MB，基线 <10MB），单线程 Tokio（`#[tokio::main(flavor =
+      \"current_thread\")]`），`opt-level=\"z\"`, `panic=\"abort\"` |\r
+
+      | HTTP 框架 | Axum | 0.7+，Tower 中间件生态 |\r
+
+      | 静态资源内嵌 | rust-embed | 前端构建产物嵌入二进制，单文件分发 |\r
+
+      | 路径处理 | dunce | 处理 Windows UNC 路径 |\r
+
+      | 前端 | Vue 3 + Element Plus | Composition API，按需引入（unplugin-auto-import）
+      |\r
+
+      | 状态管理 | Pinia | 4 个 "

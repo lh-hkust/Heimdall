@@ -111,6 +111,7 @@ test: 新增 pipe 缓冲区死锁回归用例
    ```
 
 2. **相关套件通过**：运行受影响的测试套件（见上文"单独运行"）；涉及功能联动时运行全量 `bash run-verification.sh`。
+3. **遵循验证原则**：自动化验证的应该/禁止项见 [`docs/verification-principles.md`](docs/verification-principles.md)——涉及编译器/打包器必须真实编译并断言产物；安装/卸载验证一律静默模式 + 产物/注册表断言；禁止交互弹窗式自动化验证。
 
 ## 勿提交清单
 

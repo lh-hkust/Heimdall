@@ -14,6 +14,8 @@
 backend/target/
 frontend/node_modules/
 frontend/dist/
+# 发行产物（便携版 zip、安装包、sha256）
+release/
 *.log
 
 # 常见系统/编辑器文件
@@ -24,5 +26,7 @@ Thumbs.db
 .idea/
 # 测试报告
 *-report*.md
+# 调试残留（AGENTS.md do-not-commit 清单）
+debug*.tmp.mjs
 # 前端生成文件（unplugin-vue-components 自动生成）
 **/components.d.ts

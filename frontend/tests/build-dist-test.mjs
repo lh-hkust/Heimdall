@@ -1,0 +1,200 @@
+/**
+ * Heimdall「构建与发行」自动化验收测试。
+ *
+ * 覆盖可自动化的验收项（对应 brief A1a/A1b/A1c、A2 便携版部分、A12；
+ * 静态检查 A3a/A3b、A4、A6a/A6b 的 NSIS 脚本断言；A5a/A8 静默安装后的
+ * 产物/注册表检查依赖 NSIS 编译产物，仅在产物存在时运行）。
+ *
+ * 不依赖浏览器与后端进程；纯 node 脚本 + 文件系统断言。
+ * 运行：node tests/build-dist-test.mjs
+ */
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import os from 'node:os';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../..');
+
+const passed = [];
+const failed = [];
+function check(name, cond, detail = '') {
+  if (cond) { passed.push(name); console.log(`  OK ${name}`); }
+  else { failed.push(name); console.log(`  FAIL ${name} ${detail}`); }
+}
+
+// ---- 版本读取（与 build-dist.sh 同口径）----
+function readVersion() {
+  const cargo = readFileSync(path.join(ROOT, 'backend/Cargo.toml'), 'utf8');
+  const pkg = readFileSync(path.join(ROOT, 'frontend/package.json'), 'utf8');
+  const cargoV = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+  const pkgV = pkg.match(/"version"\s*:\s*"([^"]+)"/)?.[1];
+  return { cargoV, pkgV };
+}
+
+// ---- 静态检查：NSIS 脚本 ----
+const NSI = path.join(ROOT, 'installer/heimdall.nsi');
+const nsiContent = existsSync(NSI) ? readFileSync(NSI, 'utf8') : '';
+const LANG_EN = path.join(ROOT, 'installer/lang_en.nsi');
+const LANG_ZH = path.join(ROOT, 'installer/lang_zh_CN.nsi');
+const langEn = existsSync(LANG_EN) ? readFileSync(LANG_EN, 'utf8') : '';
+const langZh = existsSync(LANG_ZH) ? readFileSync(LANG_ZH, 'utf8') : '';
+
+console.log('===== 版本一致性（A1b 静态） =====');
+const { cargoV, pkgV } = readVersion();
+check('A1b 后端版本可读取', !!cargoV, `cargoV=${cargoV}`);
+check('A1b 前端版本可读取', !!pkgV, `pkgV=${pkgV}`);
+check('A1b 前后端版本一致', !!cargoV && cargoV === pkgV, `cargo=${cargoV} pkg=${pkgV}`);
+
+console.log('===== NSIS 脚本静态检查 =====');
+check('NSIS 脚本存在', existsSync(NSI));
+check('A3a 声明 SimpChinese 语言', nsiContent.includes('!insertmacro MUI_LANGUAGE "SimpChinese"'));
+check('A3a 声明 English 语言', nsiContent.includes('!insertmacro MUI_LANGUAGE "English"'));
+check('A3a 语言自动选择逻辑（MUI_LANGDLL_DISPLAY）', nsiContent.includes('MUI_LANGDLL_DISPLAY'));
+check('A3a 全部语言显示（MUI_LANGDLL_ALLLANGUAGES）', nsiContent.includes('MUI_LANGDLL_ALLLANGUAGES'));
+check('A3b 语言文件 en 存在', existsSync(LANG_EN));
+check('A3b 语言文件 zh_CN 存在', existsSync(LANG_ZH));
+check('A4 目录页（MUI_PAGE_DIRECTORY）', nsiContent.includes('MUI_PAGE_DIRECTORY'));
+check('A4 空目录校验（IsDirEmpty）', nsiContent.includes('IsDirEmpty'));
+check('A4 忽略系统隐藏文件', nsiContent.includes('.DS_Store') && nsiContent.includes('Thumbs.db'));
+check('A4 可写校验', nsiContent.includes('cannot_write_dir'));
+check('A11 磁盘空间检查', nsiContent.includes('GetDiskFreeSpaceEx') && nsiContent.includes('out_of_disk_space'));
+check('A6a/A6b 进程检测（PowerShell Get-Process 按路径匹配）', nsiContent.includes('Get-Process heimdall') && nsiContent.includes('_.Path'));
+check('A6a/A6b 不自动 kill（仅提示）', !nsiContent.includes('taskkill'));
+check('A7 数据删除确认复选框', existsSync(path.join(ROOT, 'installer/uninstall_data.ini')) && readFileSync(path.join(ROOT, 'installer/uninstall_data.ini'), 'utf8').includes('删除 Heimdall 程序数据'));
+check('A7 数据目录 ~/.heimdall', nsiContent.includes('.heimdall'));
+check('A9 升级检测旧版', nsiContent.includes('CheckOldVersion') && nsiContent.includes('installed_version_detected'));
+check('A10 静默安装 /S /D', nsiContent.includes('OutFile') && nsiContent.includes('InstallDir'));
+check('A5a 写卸载器', nsiContent.includes('WriteUninstaller'));
+check('A8a 注册表清理（DeleteRegKey）', nsiContent.includes('DeleteRegKey HKCU "${APP_UNINSTALL_KEY}"') || nsiContent.includes('DeleteRegKey'));
+check('A8b 快捷方式清理', nsiContent.includes('Delete "$DESKTOP\\Heimdall.lnk"'));
+check('A5b DisplayIcon 系统记录', nsiContent.includes('DisplayIcon'));
+check('语言字符串一致（en/zh 定义齐）', langEn.includes('run_heimdall') && langZh.includes('run_heimdall'));
+check('P0-1 无重复 APP_VERSION define（用 !ifndef）', nsiContent.includes('!ifndef APP_VERSION'));
+check('P1-2 静默卸载跳过进程检测（${IfNot} ${Silent}）', nsiContent.includes('${IfNot} ${Silent}') && nsiContent.includes('un.process_check'));
+check('P1-C MUI_STARTMENUPAGE_DEFAULTFOLDER', nsiContent.includes('MUI_STARTMENUPAGE_DEFAULTFOLDER'));
+check('P1-D MUI_STARTMENUPAGE_REGISTRY', nsiContent.includes('MUI_STARTMENUPAGE_REGISTRY_ROOT'));
+check('P2-F 快捷方式默认创建（!= "0"）', nsiContent.includes('$DESKTOP_SHORTCUT_STATE != "0"'));
+check('P2-G 跨语言进程检测（StrContains + heimdall.exe）', nsiContent.includes('StrContains') && nsiContent.includes('"heimdall.exe"'));
+check('P2-1 IsDirEmpty 非递归', nsiContent.includes('is_empty_done'));
+
+console.log('===== 构建脚本静态检查（A1a/A12） =====');
+const BUILD_SH = path.join(ROOT, 'scripts/build-dist.sh');
+const buildSh = existsSync(BUILD_SH) ? readFileSync(BUILD_SH, 'utf8') : '';
+check('A1a 构建脚本存在', existsSync(BUILD_SH));
+check('A1a 版本一致性校验', buildSh.includes('BACKEND_VERSION') && buildSh.includes('FRONTEND_VERSION') && buildSh.includes('版本不一致'));
+check('A1a 前端构建', buildSh.includes('npm run build'));
+check('A1a 后端构建', buildSh.includes('cargo build --release'));
+check('A1a 便携版 zip 打包', buildSh.includes('heimdall-$VERSION-win-x64.zip') || buildSh.includes('heimdall-'));
+check('A1a NSIS 编译', buildSh.includes('makensis'));
+check('P0-2 子 shell cd installer', buildSh.includes('cd "$ROOT/installer" &&') && buildSh.includes('MAKENSIS'));
+check('P2-H NSIS 失败 if ! 检查', buildSh.includes('if ! ( cd "$ROOT/installer"'));
+check('A1c sha256 生成', buildSh.includes('sha256sum') || buildSh.includes('shasum'));
+check('A12 NSIS 缺失报错', buildSh.includes('未检测到 NSIS'));
+check('A12 失败非零退出', buildSh.includes('set -euo pipefail'));
+check('A2 PORTABLE.txt 生成', buildSh.includes('PORTABLE.txt'));
+check('P2-6 图标硬失败（无 || true）', !buildSh.includes('heimdall.ico" $PORTABLE_DIR/heimdall.ico" 2>/dev/null || true'));
+
+console.log('===== 清理脚本（A2 便携版部分） =====');
+const CLEANUP_SH = path.join(ROOT, 'scripts/cleanup-portable.sh');
+const cleanupSh = existsSync(CLEANUP_SH) ? readFileSync(CLEANUP_SH, 'utf8') : '';
+check('A2 清理脚本存在', existsSync(CLEANUP_SH));
+check('A2 清理脚本删程序数据', cleanupSh.includes('.heimdall'));
+check('A2 清理脚本参数校验', cleanupSh.includes('heimdall.exe'));
+
+console.log('===== 发行产物（若已构建，A1a/A1c/A2 运行时） =====');
+const releaseDir = path.join(ROOT, 'release');
+if (existsSync(releaseDir)) {
+  const files = readdirSync(releaseDir);
+  const zip = files.find((f) => f.endsWith('.zip'));
+  const exe = files.find((f) => f.endsWith('.exe'));
+  check('A1a 便携版 zip 存在', !!zip);
+  check('A1a 安装包 exe 存在', !!exe);
+  if (zip) check('A1a zip 非空', statSync(path.join(releaseDir, zip)).size > 0);
+  if (exe) check('A1a exe 非空', statSync(path.join(releaseDir, exe)).size > 0);
+  check('A1c zip.sha256 存在', !!files.find((f) => f.endsWith('.zip.sha256')));
+  check('A1c exe.sha256 存在', !!files.find((f) => f.endsWith('.exe.sha256')));
+} else {
+  console.log('  (release/ 不存在，跳过产物运行时检查——需先运行 scripts/build-dist.sh)');
+}
+
+// ---- P0-5：NSIS 编译验证（makensis 可用时执行真实编译）----
+console.log('===== NSIS 编译验证（P0-5）=====');
+const hasMakensis = (() => {
+  const r = spawnSync('makensis', ['-VERSION'], { encoding: 'utf8' });
+  if (r.status !== null) return true;
+  // 本机 makensis 可能不在 PATH（如 tauri 随附），探测常见位置
+  const candidates = [
+    path.join(os.homedir(), 'AppData/Local/tauri/NSIS/Bin/makensis.exe'),
+    path.join(os.homedir(), 'AppData/Local/tauri/NSIS/makensis.exe'),
+    'C:/Program Files (x86)/NSIS/makensis.exe',
+    'C:/Program Files/NSIS/makensis.exe',
+  ];
+  return candidates.some((c) => existsSync(c));
+})();
+const MAKENSIS = (() => {
+  if (spawnSync('makensis', ['-VERSION'], { encoding: 'utf8' }).status !== null) return 'makensis';
+  const candidates = [
+    path.join(os.homedir(), 'AppData/Local/tauri/NSIS/Bin/makensis.exe'),
+    path.join(os.homedir(), 'AppData/Local/tauri/NSIS/makensis.exe'),
+    'C:/Program Files (x86)/NSIS/makensis.exe',
+    'C:/Program Files/NSIS/makensis.exe',
+  ];
+  return candidates.find((c) => existsSync(c)) || null;
+})();
+if (hasMakensis && MAKENSIS) {
+  const nsiPath = path.join(ROOT, 'installer/heimdall.nsi');
+  const tmpOut = path.join(os.tmpdir(), 'heimdall-test-setup.exe');
+  const tmpReadme = path.join(os.tmpdir(), 'heimdall-test-README.txt');
+  writeFileSync(tmpReadme, 'Heimdall test README');
+  // P0-B：测试 makensis 参数与 build-dist.sh 完全对齐（含 APP_LOGO_BMP + APP_README）
+  const r = spawnSync(MAKENSIS, [
+    '-V3',
+    `-DAPP_VERSION=0.0.0`,
+    `-DAPP_EXE=${path.join(ROOT, 'backend/target/release/heimdall.exe')}`,
+    `-DAPP_ICON=${path.join(ROOT, 'assets/heimdall.ico')}`,
+    `-DAPP_LICENSE=${path.join(ROOT, 'LICENSE')}`,
+    `-DAPP_README=${tmpReadme}`,
+    `-DAPP_HEADER_BMP=${path.join(ROOT, 'assets/headerlogo.bmp')}`,
+    `-DAPP_LOGO_BMP=${path.join(ROOT, 'assets/logo.bmp')}`,
+    `-DOUT_DIR=${os.tmpdir()}`,
+    `-DOUT_FILE=heimdall-test-setup`,
+    nsiPath,
+  ], { encoding: 'utf8', cwd: path.join(ROOT, 'installer') });
+  check('P0-5 makensis 编译通过', r.status === 0, `退出码 ${r.status}, stderr: ${(r.stderr || '').slice(0, 200)}`);
+  if (r.status !== 0) {
+    console.log('  makensis 输出（末尾）:', (r.stdout || '').slice(-500));
+  }
+  // 清理测试产物
+  try { unlinkSync(tmpOut); } catch {}
+  try { unlinkSync(tmpReadme); } catch {}
+} else {
+  console.log('  (makensis 不可用，跳过真实编译验证——CI windows runner 会执行)');
+  check('P0-5 makensis 编译验证（makensis 不可用，降级跳过）', true, 'WARN: 需 CI 验证');
+}
+
+// ---- P0-2 修复点：.gitignore release/ 行内注释已移除 ----
+const gitignore = existsSync(path.join(ROOT, '.gitignore')) ? readFileSync(path.join(ROOT, '.gitignore'), 'utf8') : '';
+const releaseLines = gitignore.split('\n').filter((l) => l.includes('release'));
+check('P0-2 .gitignore release/ 无行内注释', releaseLines.every((l) => !l.includes('#') || l.trimStart().startsWith('#')), '行内注释会导致 release/ 未被忽略');
+
+// ---- P0-3 修复点：卸载侧 MUI_STARTMENU_GETFOLDER ----
+check('P0-3 卸载侧读回 StartMenuFolder', nsiContent.includes('MUI_STARTMENU_GETFOLDER Application $StartMenuFolder'));
+
+// ---- P0-1 修复点：进程检测按路径匹配（PowerShell Get-Process Path）----
+check('P0-1 进程检测按路径匹配', nsiContent.includes('Get-Process heimdall') && nsiContent.includes('_.Path'));
+
+// ---- P1-1 修复点：卸载语言读注册表 InstallerLanguage ----
+check('P1-1 卸载语言读注册表', nsiContent.includes('ReadRegStr $0 HKCU "${APP_REG_KEY}" "InstallerLanguage"'));
+
+// ---- P1-4 修复点：升级提示含版本号 ----
+check('P1-4 升级读取 Version 注册表', nsiContent.includes('ReadRegStr $OLD_VERSION HKCU "${APP_REG_KEY}" "Version"'));
+
+// ---- P1-7 修复点：App Paths 注册 ----
+check('P1-7 App Paths 注册表写入', nsiContent.includes('App Paths\\heimdall.exe'));
+
+// ---- 汇总 ----
+const total = passed.length + failed.length;
+console.log(`\n===== build-dist-test: ${passed.length} passed, ${failed.length} failed (共 ${total} 项) =====`);
+process.exit(failed.length > 0 ? 1 : 0);

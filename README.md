@@ -37,9 +37,41 @@ Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，
 - **安全防护**：路径遍历校验、Git 命令注入防护、本地请求防护（`X-Heimdall-CSRF` 头 + Host 头校验 + 启动时随机 token）、请求体 1MB 限制
 - **跨平台**：Windows / Linux / macOS；所有 git 命令统一 `git -c core.quotepath=false ...` 保证非 ASCII 路径原始 UTF-8 输出；路径规范化使用 `dunce::canonicalize`
 
+## 下载与安装
+
+Heimdall 提供两种 Windows 分发形态（由 `scripts/build-dist.sh` 一键产出）：
+
+### 便携版（免安装）
+
+解压 `heimdall-<version>-win-x64.zip` 得到 `heimdall/` 目录，直接运行 `heimdall.exe` 即可启动本地服务并自动打开浏览器。**无需安装、无注册表写入**。
+
+- 程序数据存储于 `%USERPROFILE%\.heimdall\`（项目列表、设置、视图状态）
+- 完全移除：删除解压目录 + `~/.heimdall\`（或用 `bash scripts/cleanup-portable.sh <解压目录>` 一键清理）
+- 解压目录内 `PORTABLE.txt` 与 `README.txt` 有完整说明
+
+### 安装包（NSIS 向导）
+
+运行 `heimdall-setup-<version>-win-x64.exe` 进入安装向导：
+
+- **语言**：简体中文 / English，按系统 UI 语言自动选择，可手动切换
+- **路径**：默认 `%LOCALAPPDATA%\Programs\Heimdall`（免管理员）；目标目录非空时提示
+- **快捷方式**：开始菜单 + 桌面（可在选项页取消）
+- **卸载**：从系统「应用和功能」或开始菜单触发；卸载时检测运行中的 Heimdall（提示手动关闭）；可确认是否删除程序数据（默认保留）
+- **静默安装**：`heimdall-setup.exe /S /D=<路径>`（`/D` 为最后参数、路径不加引号）
+
+> 提示：安装包未代码签名，Windows SmartScreen 首次运行可能显示警告，点击「更多信息」→「仍要运行」即可。
+
 ## 快速开始
 
 ### 后端（正式运行）
+
+一键构建（含前端内嵌 + 便携版/安装包打包，需 NSIS）：
+
+```bash
+bash scripts/build-dist.sh --skip-nsis   # 仅产出便携版（不编译 NSIS 安装包）
+```
+
+或手动构建后运行：
 
 ```bash
 cd backend
@@ -97,8 +129,13 @@ docs/                  Comet 项目文档
   comet/changes/rebased-web-git-tool/   brief / spec / verification
   comet/changes/rebased-web-git-tool/specs/heimdall/   规格定义（spec.md）
   comet/artifacts/                      构建与验收历史工件归档
+assets/                发行资源（heimdall.ico 图标、NSIS 位图）
+installer/             NSIS 安装向导脚本（heimdall.nsi + 语言文件 + 页面配置）
+scripts/
+  build-dist.sh        一键构建脚本（便携版 zip + 安装包 exe + sha256）
+  cleanup-portable.sh  便携版清理脚本（删除解压目录与程序数据）
 run-verification.sh    一键验证脚本（启动后端并跑全部 E2E 套件）
-.github/workflows/      CI 配置（三平台矩阵）
+.github/workflows/      CI 配置（三平台矩阵 + windows 发行产物构建）
 ```
 
 ## 测试组织

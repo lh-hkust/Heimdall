@@ -59,6 +59,13 @@ bash run-verification.sh
 - `frontend/tests/debug-tooltip.mjs` 为调试脚本（非验收套件），改动需谨慎。
 - 新增测试文件提交前执行 `node --check <file>` 验证语法。
 
+## 验证原则（重要）
+
+- 自动化验证的应该/禁止项见 [`docs/verification-principles.md`](docs/verification-principles.md)，**执行验证前必须先读**。
+- 核心：验证必须可自动化、可断言、可重复；**禁止交互弹窗式自动化验证**（如 NSIS 安装器弹窗不自动关闭）、禁止静态断言替代真实编译、禁止测试与构建参数不一致、禁止把 blocked 项主观转为 passed。
+- 涉及编译器/打包器（makensis、cargo、npm build）必须真实编译并断言产物；安装/卸载验证一律静默模式（NSIS `/S`）+ 产物/注册表断言。
+- GUI 交互项（语言切换、路径选择、进程检测弹窗）明确标注「需人工验收」，不假装通过。
+
 ## 工作流说明
 
 - 项目使用 Comet Native 工作流（`.comet/config.yaml` 在 `.gitignore` 首段通过 unignore 规则刻意跟踪）。

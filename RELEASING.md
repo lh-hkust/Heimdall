@@ -8,6 +8,29 @@
 - 新功能（向后兼容）→ 次版本 +1
 - 缺陷修复 → 修订版本 +1
 
+## 发行产物构建
+
+一键构建脚本（需 Rust 工具链、Node.js、NSIS `makensis` 已加入 PATH）：
+
+```bash
+bash scripts/build-dist.sh
+```
+
+产物输出到 `release/`（gitignore）：
+
+| 产物 | 说明 |
+|------|------|
+| `heimdall-<version>-win-x64.zip` | 便携版（目录结构包：`heimdall.exe` + README + 图标 + PORTABLE.txt） |
+| `heimdall-setup-<version>-win-x64.exe` | NSIS 安装包（中英双语向导、路径选择、卸载确认删除数据） |
+| `*.sha256` | 每个产物的 SHA-256 校验和 |
+
+参数：
+
+- `--skip-frontend`：跳过前端构建与后端重编译（复用既有 `backend/target/release/heimdall.exe`）
+- `--skip-nsis`：仅产出便携版（不编译安装包）
+
+前置依赖：Rust 工具链（`cargo`）、Node.js（`npm`）、NSIS 3.x（`makensis` 在 PATH）。脚本会校验前后端版本一致、检测依赖缺失并给出指引。
+
 ## 发布流程
 
 1. **更新 CHANGELOG.md**
@@ -43,7 +66,15 @@
 
    脚本会启动 release 后端（`HEIMDALL_PORT=2652`）并运行全部 E2E 套件；全部通过方可发布。
 
-5. **推送**
+5. **构建发行产物**
+
+   ```bash
+   bash scripts/build-dist.sh
+   ```
+
+   产出便携版 zip 与安装包 exe（含 sha256）。CI（`.github/workflows/ci.yml`）的 `build-dist` job 也会在 windows runner 上自动产出并上传 artifact。
+
+6. **推送**
 
    ```bash
    git push origin main --tags
@@ -53,4 +84,4 @@
 
 ## 版本一致性校验
 
-`run-verification.sh` 开头已内置前后端版本一致性检查（对比 `backend/Cargo.toml` 与 `frontend/package.json` 的 `version` 字段），不一致时立即失败并退出。发布前以该检查通过为准。
+`run-verification.sh` 开头已内置前后端版本一致性检查（对比 `backend/Cargo.toml` 与 `frontend/package.json` 的 `version` 字段），不一致时立即失败并退出。`scripts/build-dist.sh` 同样内置该校验。发布前以该检查通过为准。
