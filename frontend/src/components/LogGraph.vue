@@ -20,7 +20,7 @@
         :class="{ current: node.is_current }"
         v-for="node in visibleNodes"
         :key="node.hash"
-        @click="$emit('select-node', node)"
+        @click="onRowClick(node)"
       >
         <div class="graph-col">
           <svg :width="GRAPH_W" :height="ROW_H" class="graph-svg">
@@ -114,6 +114,13 @@ function loadMore() {
   emit('load-more')
 }
 
+// 点击节点：内部打开详情抽屉，同时向上冒泡 select-node 供父组件使用
+function onRowClick(node) {
+  selected.value = node
+  detailVisible.value = true
+  emit('select-node', node)
+}
+
 // IntersectionObserver for auto-loading more on scroll to bottom.
 onMounted(() => {
   if (typeof IntersectionObserver === 'undefined') return
@@ -128,21 +135,21 @@ onMounted(() => {
 
 <style scoped>
 .log-graph { height: 100%; display: flex; flex-direction: column; }
-.empty { height: 100%; display: flex; align-items: center; justify-content: center; color: #909399; }
+.empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
 .graph-body { flex: 1; overflow-y: auto; }
 .graph-row { display: flex; height: 26px; line-height: 26px; cursor: pointer; }
-.graph-row:hover { background: #f5f7fa; }
-.graph-row.current { box-shadow: inset 3px 0 0 #67c23a; background: #f0f9eb; }
+.graph-row:hover { background: var(--el-fill-color-light); }
+.graph-row.current { box-shadow: inset 3px 0 0 var(--el-color-success); background: var(--el-color-success-light-9); }
 .graph-col { width: 160px; flex-shrink: 0; position: relative; }
 .graph-svg { display: block; }
-.node { fill: #409eff; }
-.node-current { fill: #67c23a; }
-.edge { stroke: #c0c4cc; stroke-width: 1.5; }
-.edge-merge { stroke: #e6a23c; stroke-width: 2; }
+.node { fill: var(--el-color-primary); }
+.node-current { fill: var(--el-color-success); }
+.edge { stroke: var(--el-border-color); stroke-width: 1.5; }
+.edge-merge { stroke: var(--el-color-warning); stroke-width: 2; }
 .info-col { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
-.hash { font-family: monospace; color: #409eff; flex-shrink: 0; }
+.hash { font-family: monospace; color: var(--el-color-primary); flex-shrink: 0; }
 .msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meta { color: #909399; font-size: 12px; flex-shrink: 0; }
+.meta { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }
 .current-chip { flex-shrink: 0; }
 .sentinel { height: 1px; }
 .detail-msg { white-space: pre-wrap; }

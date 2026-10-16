@@ -18,9 +18,9 @@
             <span class="stash-date">{{ s.date }}</span>
             <span class="stash-ops">
               <el-button size="small" text @click="doApply(s.id, false)">应用</el-button>
-              <el-button size="small" text @click="doApply(s.id, true)">应用并删除</el-button>
+              <el-button size="small" text :loading="droppingId === s.id" :disabled="droppingId !== null" @click="doApply(s.id, true)">应用并删除</el-button>
               <el-button size="small" text @click="toggleShow(s.id)">查看</el-button>
-              <el-button size="small" text type="danger" @click="doDrop(s.id)">删除</el-button>
+              <el-button size="small" text type="danger" :loading="droppingId === s.id" :disabled="droppingId !== null" @click="doDrop(s.id)">删除</el-button>
             </span>
           </div>
           <div v-if="showId === s.id" class="stash-detail">
@@ -62,6 +62,7 @@ const message = ref('')
 const includeUntracked = ref(true)
 const showId = ref(null)
 const showContent = ref(null)
+const droppingId = ref(null)
 
 async function doCreate() {
   try {
@@ -74,6 +75,7 @@ async function doCreate() {
 }
 
 async function doApply(id, drop) {
+  if (drop) droppingId.value = id
   try {
     await emit('apply', { stashId: id, drop })
     showId.value = null
@@ -84,7 +86,7 @@ async function doApply(id, drop) {
         await ElMessageBox.confirm(
           'Stash 与工作区产生冲突，stash 已保留；冲突文件已标记为冲突状态。请手动编辑解决后删除该 stash。',
           'Stash 应用冲突',
-          { confirmButtonText: '知道了', cancelButtonText: '删除 stash', type: 'warning' }
+          { confirmButtonText: '保留并手动解决', cancelButtonText: '删除此 stash', type: 'warning' }
         )
       } catch (cancel) {
         if (cancel === 'cancel' || cancel === 'close') {
@@ -94,16 +96,21 @@ async function doApply(id, drop) {
     } else {
       ElMessage.error(msg)
     }
+  } finally {
+    droppingId.value = null
   }
 }
 
 async function doDrop(id) {
+  droppingId.value = id
   try {
     await ElMessageBox.confirm(`确定删除 stash@{${id}}？`, '删除 Stash', { type: 'warning' })
     await emit('drop', { stashId: id })
     ElMessage.success('Stash 已删除')
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(handleError(e, '删除失败'))
+  } finally {
+    droppingId.value = null
   }
 }
 
@@ -127,15 +134,15 @@ async function toggleShow(id) {
 .stash-dialog { max-height: 60vh; overflow: auto; }
 .create-area { display: flex; gap: 8px; align-items: center; }
 .stash-list { margin-top: 12px; }
-.stash-item { border-bottom: 1px solid #f0f2f5; padding: 6px 0; }
+.stash-item { border-bottom: 1px solid var(--el-fill-color-lighter); padding: 6px 0; }
 .stash-head { display: flex; gap: 8px; align-items: center; }
-.stash-name { font-family: monospace; color: #409eff; flex-shrink: 0; }
+.stash-name { font-family: monospace; color: var(--el-color-primary); flex-shrink: 0; }
 .stash-msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stash-date { color: #909399; font-size: 12px; flex-shrink: 0; }
+.stash-date { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }
 .stash-ops { flex-shrink: 0; }
-.stash-detail { margin-top: 8px; background: #f9fafc; padding: 8px; border-radius: 4px; }
+.stash-detail { margin-top: 8px; background: var(--el-fill-color-light); padding: 8px; border-radius: 4px; }
 .stat-list { margin-bottom: 8px; }
 .stat-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2px 0; }
-.stat-count { color: #909399; }
-.diff-pre { max-height: 200px; overflow: auto; font-size: 11px; background: #fff; padding: 8px; border-radius: 4px; }
+.stat-count { color: var(--el-text-color-secondary); }
+.diff-pre { max-height: 200px; overflow: auto; font-size: 11px; background: var(--el-bg-color); padding: 8px; border-radius: 4px; }
 </style>

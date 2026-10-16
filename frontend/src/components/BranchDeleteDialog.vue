@@ -8,13 +8,16 @@
           <el-tag v-if="b.current" size="small" type="success">当前</el-tag>
           <el-tag v-if="b.remote" size="small" type="info">远程跟踪</el-tag>
           <span class="branch-ops">
-            <el-button
-              size="small"
-              type="danger"
-              :disabled="b.current || !!b.remote"
-              :title="b.current ? '不能删除当前分支' : b.remote ? '不能删除远程跟踪分支' : ''"
-              @click="doDelete(b)"
-            >删除</el-button>
+            <el-tooltip :content="b.current ? '不能删除当前分支' : b.remote ? '不能删除远程跟踪分支' : ''">
+              <span>
+                <el-button
+                  size="small"
+                  type="danger"
+                  :disabled="b.current || !!b.remote"
+                  @click="doDelete(b)"
+                >删除</el-button>
+              </span>
+            </el-tooltip>
           </span>
         </div>
         <el-empty v-if="!filteredBranches.length" description="无匹配分支" :image-size="40" />
@@ -79,7 +82,7 @@ async function doDelete(branch) {
 <style scoped>
 .branch-delete-dialog { max-height: 60vh; overflow: auto; }
 .branch-list { margin-top: 12px; }
-.branch-item { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #f0f2f5; }
+.branch-item { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--el-fill-color-lighter); }
 .branch-name { font-family: monospace; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .branch-ops { flex-shrink: 0; }
 </style>

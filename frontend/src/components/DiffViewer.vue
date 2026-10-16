@@ -121,7 +121,10 @@ function rowKeyFromEvent(event) {
 
 function onRowMouseDown(event, row) {
   if (!props.selectable || !rowSelectable(row)) return
-  event.preventDefault()
+  // 仅当点击发生在行号（选择操作区）时阻止默认行为，行内容区允许选择/复制文本
+  if (event.target.closest('.line-num')) {
+    event.preventDefault()
+  }
   dragging.value = true
   dragAnchor.value = row.key
   lastHoverKey.value = row.key
@@ -154,20 +157,20 @@ onMounted(() => {
 
 <style scoped>
 .diff-viewer { height: 100%; display: flex; flex-direction: column; }
-.diff-body { flex: 1; overflow-y: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
+.diff-body { flex: 1; overflow: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
 .diff-row { display: flex; min-height: 22px; line-height: 22px; }
-.line-num { width: 48px; text-align: right; padding-right: 6px; color: #909399; user-select: none; flex-shrink: 0; }
-.line-content { flex: 1; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
-.line-content.left { border-right: 1px solid #e4e7ed; }
-.line-num.left { border-right: 1px solid #e4e7ed; }
-.line-content.left.plus, .line-content.right.plus { background: #e6ffed; }
-.line-content.left.minus, .line-content.right.minus { background: #ffebe9; }
-.line-content.left.context, .line-content.right.context { background: #fff; }
-.line-num.left.plus { background: #d4f5d6; }
-.line-num.left.minus { background: #ffd7d5; }
-.diff-row.selected .line-content { background: #fff7d6 !important; }
-.diff-row.selected .line-num { background: #ffe8a3 !important; }
-.diff-row.selected { box-shadow: inset 3px 0 0 #e6a23c; }
-.empty, .binary { height: 100%; display: flex; align-items: center; justify-content: center; color: #909399; }
+.line-num { width: 48px; text-align: right; padding-right: 6px; color: var(--el-text-color-secondary); user-select: none; flex-shrink: 0; }
+.line-content { flex: 1; white-space: pre; }
+.line-content.left { border-right: 1px solid var(--el-border-color-lighter); }
+.line-num.left { border-right: 1px solid var(--el-border-color-lighter); }
+.line-content.left.plus, .line-content.right.plus { background: var(--el-color-success-light-8); }
+.line-content.left.minus, .line-content.right.minus { background: var(--el-color-danger-light-9); }
+.line-content.left.context, .line-content.right.context { background: var(--el-bg-color); }
+.line-num.left.plus { background: var(--el-color-success-light-7); }
+.line-num.left.minus { background: var(--el-color-danger-light-7); }
+.diff-row.selected .line-content { background: var(--el-color-warning-light-9) !important; }
+.diff-row.selected .line-num { background: var(--el-color-warning-light-8) !important; }
+.diff-row.selected { box-shadow: inset 3px 0 0 var(--el-color-warning); }
+.empty, .binary { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
 .no-change { padding: 20px; }
 </style>

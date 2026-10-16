@@ -9,8 +9,8 @@
           <el-dropdown-item v-for="b in branches" :key="b.name" :command="b.name" :disabled="b.current">
             {{ b.name }}<el-tag v-if="b.current" size="small" type="success" style="margin-left: 8px">当前</el-tag>
           </el-dropdown-item>
-          <el-dropdown-item divided command="__create__">＋ 新建分支...</el-dropdown-item>
-          <el-dropdown-item command="__delete__">🗑 删除分支...</el-dropdown-item>
+          <el-dropdown-item divided command="__create__"><el-icon><Plus /></el-icon> 新建分支...</el-dropdown-item>
+          <el-dropdown-item command="__delete__"><el-icon><Delete /></el-icon> 删除分支...</el-dropdown-item>
         </el-dropdown-menu>
       </template>
     </el-dropdown>
