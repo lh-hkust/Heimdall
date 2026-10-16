@@ -5,15 +5,15 @@ base_version: 1
 legacy_hash: a616237eb3986551de62e7b63ab4433d7745544704d11dc8985bca1e7b177732
 base_requirements: {}
 independent_requirements:
-  line-staging: 087b282e767464ef06e3f2698a610a33e9b1801f491ee873736c9153ebfbc979
-  conflict-resolution: b0f1ac805eb22783676ddddb089f9ff9424383d212a1707fbbf7b25e1bca9120
-  log-graph: a6690f32fd931f166e6d641b2a96509c6b6b93dfd895f94acdefefbcb7b14e72
-  stash-management: 0867180f09cb7357a341d2b3b1c18b7601e19f32af6f1b4d70a4fe4a98dfeeec
-  tag-management: d84e0acf5949039e1d8e757ccdf3a4eafb3702ea3b4fd4b4d36ac9aefaf45b81
-  blame: 21d737a8a82059d5aa8794279293f287e238ccb80139c0c8b83ef03d466c919f
-  reset-hard: 40ebb188a21e2657717f3dc95ab934ed3ae44c5ff5928c81fbbc077a5e081e06
-  project-history: 52f49dbe0af23f353ff108de17348abdc3bd896e835bc4edb92717a0959c1bab
-  branch-delete: 98c9ddf1e4737eaeffbd092c9a17b8a9320c20b323840c91cc99f752efe34509
+  line-staging: null
+  conflict-resolution: null
+  log-graph: null
+  stash-management: null
+  tag-management: null
+  blame: null
+  reset-hard: null
+  project-history: null
+  branch-delete: null
 
 operations:
   - id: build-install-wizard
