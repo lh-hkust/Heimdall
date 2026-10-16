@@ -49,7 +49,7 @@ npm run build
 bash run-verification.sh
 ```
 
-脚本会在 `HEIMDALL_PORT=2652` 启动 release 后端并依次运行 `frontend/tests/` 下全部 Playwright 套件。运行前需先完成上述两端构建。完整验证结果见 `docs/comet/changes/rebased-web-git-tool/verification.md`。
+脚本会在 `HEIMDALL_PORT=2652` 启动 release 后端并依次运行 `frontend/tests/` 下全部 Playwright 套件。运行前需先完成上述两端构建。完整验证结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`。
 
 ### 单独运行某个测试套件
 

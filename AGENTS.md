@@ -4,7 +4,7 @@
 
 ## 项目速览
 
-- **中文单语项目**：文档、提交信息一律用中文。
+- **中文优先项目**：文档与提交信息以中文为主，用户面文档（README）提供英文摘要。
 - **技术栈**：Rust 后端（Axum + tokio `current_thread`）+ Vue 3 前端（Vite 构建），前端内嵌为单个可执行文件。
 - **工作流**：Comet Native。`.comet/config.yaml` 为刻意入库跟踪的配置，勿删除、勿修改 `schema` 值。
 - **当前版本**：`0.1.0`（SemVer；发布流程见 `RELEASING.md`）。
@@ -56,7 +56,6 @@ bash run-verification.sh
 
 - 测试用例（`frontend/tests/*.mjs`、`backend/tests/*`）**入库**，作为验收与回归证据。
 - 测试执行报告/临时输出**不入库**（如生成，追加到 `.gitignore` 或放置于 `/tmp`）。
-- `frontend/tests/debug-tooltip.mjs` 为调试脚本（非验收套件），改动需谨慎。
 - 新增测试文件提交前执行 `node --check <file>` 验证语法。
 
 ## 验证原则（重要）
@@ -80,7 +79,7 @@ bash run-verification.sh
 ## 工作流说明
 
 - 项目使用 Comet Native 工作流（`.comet/config.yaml` 在 `.gitignore` 首段通过 unignore 规则刻意跟踪）。
-- 变更产物存放于 `docs/comet/changes/`；Phase 1 验证结果见 `docs/comet/changes/rebased-web-git-tool/verification.md`。
+- 变更产物存放于 `docs/comet/changes/`；Phase 1 验证结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`。
 - 工作流事件可能自动沉淀个人记忆到 `.cac/`（不入库，Agent 不要提交该目录）。
 
 ## 本地代理注意事项（重要）

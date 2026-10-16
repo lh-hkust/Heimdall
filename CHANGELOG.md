@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### Phase 2 实现（2026-10-15）
+
+- 后端：新增 14 个 API 路由（行级暂存、三路冲突解决 GET/POST、rebase abort/continue、日志图、Blame、Tag CRUD+推送、Stash 查看、分支删除）+ 对应 Git 方法（`line_stage`/`build_unidiff_patch`/`conflict_versions`/`conflict_kind_async`/`graph`/`blame`/`tags`/`stash_show`/`rebase_abort`/`rebase_continue`/`branch_delete`）。
+- 前端：新增 7 个组件（MainAreaHeader/ConflictViewer/LogGraph/BlameView/StashDialog/TagDialog/BranchDeleteDialog），更新 4 个组件（DiffViewer 行选择/ResetDialog --hard/ChangeFileList 冲突可点击/BranchSelector 删除入口），RepoView 改造为多文档区架构。
+- 测试：新增 3 个 API 级 E2E 套件（295 断言）+ 1 个 UI 渲染套件（50 断言），覆盖 40 个验收场景。
+- 暗色模式：App.vue watchEffect + main.js dark/css-vars.css + 54 处 CSS 主题变量 + BlameView PALETTE 响应主题。
+- 图标体系：接入 @element-plus/icons-vue 全局注册，emoji 统一替换为 el-icon。
+- 验证规范：run-verification.sh 全套件加 timeout 包裹；AGENTS.md 新增验证执行规范。
+- 完整验收证据见 `docs/comet/archive/2026-10-15-heimdall-phase2/verification.md`（40/40 验收通过）。
+
 ### 构建与安装向导特性（2026-10-16）
 
 - 新增 `scripts/build-dist.sh` 一键构建脚本：产出 Windows 便携版 zip + NSIS 安装包 exe + sha256 校验和（版本一致性校验、npm build → cargo build 单次内嵌、NSIS 缺失报错指引、探测 tauri/Program Files 位置的 makensis）。
@@ -21,7 +31,7 @@
 ### 项目初始化（2026-10-12）
 
 - 项目立项（Comet Native 工作流，change：`rebased-web-git-tool`）。
-- 产出项目简介（`docs/comet/changes/rebased-web-git-tool/brief.md`）与规格（`specs/heimdall/spec.md`）：27 项功能清单（Phase 1：12 项 / Phase 2：8 项 / Phase 3：8 项，含重编号项）、48 项验收场景、内存/性能约束、安全约束。
+- 产出项目简介（`docs/comet/archive/2026-10-13-rebased-web-git-tool/brief.md`）与规格（`specs/heimdall/spec.md`）：27 项功能清单（Phase 1：12 项 / Phase 2：8 项 / Phase 3：8 项，含重编号项）、48 项验收场景、内存/性能约束、安全约束。
 
 ### Phase 1 实现（2026-10-13）
 
@@ -46,4 +56,4 @@
 - 新增 `RELEASING.md`（发布流程与版本单一源说明）。
 - 版本一致性校验：`run-verification.sh` 开头对比 `backend/Cargo.toml` 与 `frontend/package.json` 的 `version`，不一致即失败（见 `RELEASING.md`）。
 
-> 完整验收证据见 `docs/comet/changes/rebased-web-git-tool/verification.md`（48/48 验收项通过）。
+> 完整验收证据见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`（48/48 验收项通过）。

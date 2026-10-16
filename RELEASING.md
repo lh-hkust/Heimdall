@@ -48,7 +48,7 @@ cd release && sha256sum -c *.sha256
    ## [0.2.0] - <YYYY-MM-DD>
    ```
 
-   实现细节收敛为摘要，完整验收证据指向 `docs/comet/changes/rebased-web-git-tool/verification.md`。
+   实现细节收敛为摘要，完整验收证据指向 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`。
 
 2. **确认两端版本一致**（版本单一源）
    手动核对以下两处的 `version` 字段（或直接执行步骤 4 的 `bash run-verification.sh`，脚本开头会自动校验并阻止不一致）：

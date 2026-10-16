@@ -2,9 +2,9 @@
 
 **极低内存 Web 架构可视化 Git 管理工具**
 
-Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。参考 [rebased](https://github.com/DetachHead/rebased)（从 JetBrains IDE 内置 Git 管理独立出的项目），以 Rust 后端 + 浏览器前端的形式，在浏览器中提供可视化 Git 管理界面。项目分阶段交付：Phase 1 已交付 12 项核心功能；Phase 2、Phase 3 共计划 16 项增强功能（行级暂存、三路冲突解决、交互式 Rebase 等）。
+Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。参考 [rebased](https://github.com/DetachHead/rebased)（从 JetBrains IDE 内置 Git 管理独立出的项目），以 Rust 后端 + 浏览器前端的形式，在浏览器中提供可视化 Git 管理界面。项目分阶段交付：Phase 1 已交付 12 项核心功能；Phase 2 已交付 9 项增强功能（行级暂存、三路冲突解决、Git 日志图、Stash 管理、Tag 管理、Blame、Reset --hard、项目历史管理、分支删除）；Phase 3 计划 7 项增强功能（交互式 Rebase 等）。
 
-> 项目详情、验收场景与约束见 `docs/comet/changes/rebased-web-git-tool/brief.md` 与 `docs/comet/changes/rebased-web-git-tool/specs/heimdall/spec.md`。
+> 项目详情、验收场景与约束见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/brief.md` 与 `docs/comet/specs/heimdall/spec.md`。
 
 ## 核心特性（Phase 1，12 项）
 
@@ -20,6 +20,18 @@ Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，
 10. **Clone** — 克隆远程仓库（file:// 离线可测），目标路径已存在时拒绝
 11. **最小凭证检测** — 警告制，不阻断操作
 12. **Stash 最小恢复子集** — 查看 / 应用 / 删除 stash，供智能切换冲突后恢复用户变更
+
+## 核心特性（Phase 2，9 项）
+
+1. **行级暂存** — Diff 视图按行选择提交范围，`git apply --cached --unidiff-zero` 应用选中 patch；支持跨 hunk 选择、部分暂存、行级回滚；二进制/未跟踪文件禁用
+2. **三路冲突解决** — base/ours/theirs 三版本合并视图，逐块接受 ours/theirs；支持 UU/DU/UD/DD/AA 冲突类型矩阵；rebase 场景 ours/theirs 自动反转；rebase abort/continue
+3. **Git 日志图** — 分支拓扑可视化（SVG 节点+边），`%P` 父字段为权威数据；分页游标式续传；merge commit 双父边；节点详情抽屉
+4. **Stash 管理完整 UI** — 创建/应用/删除/查看 stash；应用冲突引导；删除后序号重排
+5. **Tag 管理** — 创建/删除/推送轻量 Tag；客户端非法字符预校验；重名 409；远程已存在拒绝
+6. **Blame/Annotate** — 行级 blame，`-L` 分段读取大文件；虚拟滚动增量加载；二进制文件禁用
+7. **Reset --hard** — 在 soft/mixed 基础上增加 hard 模式；强确认 checkbox；merge 进行中防护；未跟踪文件保留
+8. **项目历史管理** — 最近项目列表持久化 + 视图状态还原（离开时保存，打开时还原，失效降级）
+9. **分支删除** — 已合并/未合并确认流程；当前分支拒绝；远程跟踪分支禁用；含斜杠分支名透传
 
 ## 技术栈
 
@@ -108,7 +120,7 @@ npm run build
 bash run-verification.sh
 ```
 
-脚本会清理残留进程、在 2652 端口启动 release 后端，并依次运行全部 Playwright E2E 测试套件（smoke / extended / clone / abort / blocked-harness / remaining / comprehensive / memory）。完整结果见 `docs/comet/changes/rebased-web-git-tool/verification.md`（48/48 验收项通过）。
+脚本会清理残留进程、在 2652 端口启动 release 后端，并依次运行全部 Playwright E2E 测试套件（smoke / extended / clone / abort / blocked-harness / remaining / comprehensive / memory）。完整结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`（48/48 验收项通过）。
 
 ## 项目结构
 
@@ -128,8 +140,9 @@ frontend/              Vue 3 + Element Plus 前端
   src/                 App / router / stores / components / views
   tests/               Playwright E2E 测试套件（对应各验收项，见 "测试组织"）
 docs/                  Comet 项目文档
-  comet/changes/rebased-web-git-tool/   brief / spec / verification
-  comet/changes/rebased-web-git-tool/specs/heimdall/   规格定义（spec.md）
+  comet/archive/2026-10-13-rebased-web-git-tool/   brief / spec / verification（Phase 1 归档）
+  comet/specs/heimdall/                规格定义（spec.md）
+  comet/archive/2026-10-15-heimdall-phase2/        Phase 2 验证证据
   comet/artifacts/                      构建与验收历史工件归档
 assets/                发行资源（heimdall.ico 图标、NSIS 位图）
 installer/             NSIS 安装向导脚本（heimdall.nsi + 语言文件 + 页面配置）
@@ -147,6 +160,10 @@ run-verification.sh    一键验证脚本（启动后端并跑全部 E2E 套件�
 - `e2e-*.mjs` — 宽覆盖的 Phase 1 主流程套件（smoke / extended）
 - `*-test.mjs` — 聚焦场景测试（clone / abort / memory / pipe-buffer-deadlock / audit3-* / coverage-gap / a40a41-final）
 - `*-harness.mjs` — 验收 harness，基于本地 bare 仓库 + 生成 fixture 离线驱动（blocked / comprehensive）
+- `phase2-line-staging-test.mjs` — 行级暂存 8 场景 66 断言（stage/unstage/revert/跨 hunk/二进制/未跟踪禁用）
+- `phase2-conflict-graph-test.mjs` — 三路冲突 7 场景 + 日志图 4 场景 + rebase continue 2 场景（111 断言）
+- `phase2-stash-tag-blame-reset-history-branch-test.mjs` — Stash/Tag/Blame/Reset/历史/分支删除 21 场景（118 断言）
+- `phase2-ui-test.mjs` — Phase 2 UI 渲染 8 场景（Playwright DOM 断言：ConflictViewer/LogGraph/Stash/Tag/Blame/DiffViewer 行选择/暗色模式/Reset hard）
 
 共享工具（`makeReporter`、`gitIn`、`pageApi`、`openRepo`、`measureRss`）与测试端口常量 `TEST_PORT`（默认 2652，可用 `HEIMDALL_PORT` 环境变量覆盖）集中在 `frontend/tests/helpers.mjs`。
 
@@ -183,6 +200,10 @@ HEIMDALL_PORT=2652 ./target/release/heimdall
 | 2026-10-13 | Phase 1 实现完成（Rust 后端 + Vue 前端 + E2E 测试套件，48/48 验收项通过） |
 | 2026-10-13 | Phase 1 四轮审计修复（P0+P1 缺陷、R-01~R-07、pipe 缓冲区死锁、A40/A41 spec 语义） |
 | 2026-10-13 | 代码整洁度修复 |
+| 2026-10-15 | Phase 2 实现完成（9 项功能：行级暂存/三路冲突/日志图/Stash/Tag/Blame/Reset --hard/项目历史/分支删除，40/40 验收通过） |
+| 2026-10-15 | Phase 2 十轮审计修复（P0 数据完整性 + P1 功能错误 + UI/UX 合规 + 测试方案改进） |
+| 2026-10-16 | 构建与安装向导特性（便携版 + NSIS 安装包 + 卸载） |
+| 2026-10-16 | 仓库整洁度审计与文档刷新 |
 
 详见 `CHANGELOG.md`。
 
