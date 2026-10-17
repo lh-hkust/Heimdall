@@ -91,6 +91,16 @@ docs: 补充发布流程说明
 test: 新增 pipe 缓冲区死锁回归用例
 ```
 
+### 激活本地钩子（一次性，新克隆/首次配置必做）
+
+仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）。`.git/hooks/` 默认仅有 sample，必须显式激活 `core.hooksPath` 才生效：
+
+```bash
+git config core.hooksPath githooks
+```
+
+不执行此命令则本地钩子不运行（仅 CI commitlint job 兜底远程校验）。
+
 ## PR 流程
 
 1. 从 `main` 切出特性分支：`git checkout -b feat/<topic>`（分支名与提交类型一致，如 `fix/<topic>`、`docs/<topic>`）。

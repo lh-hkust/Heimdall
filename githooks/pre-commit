@@ -12,7 +12,10 @@ if [ -n "$BACKEND_VER" ] && [ -n "$FRONTEND_VER" ] && [ "$BACKEND_VER" != "$FRON
 fi
 
 # 失效归档路径黑名单（排除 githooks 自身，避免检测脚本中的黑名单字符串自匹配）
-STAGED=$(git diff --cached --name-only | grep -v '^githooks/' | grep -v '^commitlint.config.js$')
+# 注：管道末尾 `|| true` 吞掉 grep 退出码——空暂存区或全部被 grep -v 过滤时，
+# 最后一个 grep 无匹配返回退出码 1，会触发 `set -e` 直接退出 1，
+# 使任何「只提交 githooks/ 或 commitlint.config.js」的提交失败。
+STAGED=$(git diff --cached --name-only | grep -v '^githooks/' | grep -v '^commitlint.config.js$' || true)
 if echo "$STAGED" | xargs grep -l "docs/comet/changes/rebased-web-git-tool" 2>/dev/null | grep -q .; then
   echo "⚠ 检测到失效归档路径引用（已归档为 docs/comet/archive/2026-10-13-rebased-web-git-tool/）"
   exit 1

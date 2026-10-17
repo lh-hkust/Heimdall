@@ -1,3 +1,10 @@
+// Release builds use the Windows GUI subsystem (no console window).
+// Debug builds keep the console so `cargo run` output is visible.
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +24,18 @@ mod git;
 mod locks;
 mod model;
 mod state;
+#[cfg(target_os = "windows")]
+mod tray;
 use crate::state::AppState;
+
+/// Heimdall 默认端口：2652。
+///
+/// 含义：「Heimdall 守护 Bifröst（彩虹桥）」——
+///   26 = 字母 B（2）+ R（18）→ Bifröst 缩写映射（2×13=26）
+///   52 = 寓意「我守护」（5=我，2=「守」谐音）
+/// 同时与测试套件固定端口（`HEIMDALL_PORT=2652`）保持单一端口源（SSOT），
+/// 避免默认端口与测试端口分裂为两个值。
+const DEFAULT_PORT: u16 = 2652;
 
 /// Embedded frontend static assets (built by the Vue project).
 #[derive(RustEmbed)]
@@ -32,6 +50,12 @@ const MAX_BODY_SIZE: usize = 1024 * 1024;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    // --show-console: on Windows, allocate a console window for debugging.
+    #[cfg(target_os = "windows")]
+    if std::env::args().any(|a| a == "--show-console") {
+        show_console_window();
+    }
+
     // The app binds to localhost only, accepts no external connections.
     let state = AppState::new();
 
@@ -55,22 +79,75 @@ async fn main() {
         .layer(RequestBodyLimitLayer::new(MAX_BODY_SIZE))
         .with_state(state);
 
-    // Use a random free port so a second instance does not collide;
-    // honor HEIMDALL_PORT env for deterministic testing.
-    let port: u16 = std::env::var("HEIMDALL_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let listener = match tokio::net::TcpListener::bind(("localhost", port)).await {
-        Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            eprintln!("Heimdall: 端口 {port} 已被占用，请释放该端口或设置 HEIMDALL_PORT 环境变量指定其他端口。");
-            std::process::exit(1);
+    // Port resolution strategy (D2/D3):
+    //   1. HEIMDALL_PORT env → explicit port (only controls port, does NOT
+    //      affect tray/browser behavior). Conflict → exit(1).
+    //   2. No env → default port 2652. Conflict → fall back to random free port.
+    //
+    // Test mode (skip tray + skip browser auto-open) is marked by a separate
+    // HEIMDALL_TEST=1 env var, NOT by HEIMDALL_PORT — users may set
+    // HEIMDALL_PORT to pin a fixed port while still wanting the full desktop
+    // experience (tray + browser auto-open). See docs/design-principles.md
+    // D2/D3 for the rationale.
+    //
+    // P3-1: 区分「未设置」与「设置但无效」——HEIMDALL_PORT=abc 等无效值
+    // 不再静默当作未设置，而是 eprintln + exit(1)，避免掩盖配置错误。
+    let explicit_port = match std::env::var("HEIMDALL_PORT") {
+        Ok(v) => match v.parse::<u16>() {
+            Ok(p) => Some(p),
+            Err(_) => {
+                eprintln!(
+                    "Heimdall: HEIMDALL_PORT 值 '{v}' 无效（需为 0-65535 整数），退出"
+                );
+                std::process::exit(1);
+            }
+        },
+        Err(_) => None,
+    };
+
+    // P1-4 单例互斥（named mutex）：桌面模式下检测已有实例。若有，第二实例
+    // 探测既有实例的端口（2652..2699）并通过浏览器打开其页面后静默退出，
+    // 避免出现「多托盘图标 + 端口漂移 + 多浏览器标签页」堆积。测试模式
+    // （HEIMDALL_TEST=1）跳过互斥检测，否则单元/集成测试的桌面模式 spawn
+    // 会因 mutex 检测失败。对标 VS Code/微信/Telegram/Dropbox 单实例行为。
+    //
+    // 测试模式标记在 main 早期读取一次，便于后续多分支共享。
+    let is_test_mode = std::env::var("HEIMDALL_TEST")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let no_browser = std::env::args().any(|a| a == "--no-browser");
+
+    #[cfg(target_os = "windows")]
+    if !is_test_mode && !check_single_instance() {
+        eprintln!("Heimdall: 已有实例运行，打开既有页面后退出");
+        // 探测既有实例端口范围（递增探测窗口 2652..=2699）
+        for port in 2652..=2699u16 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                if !no_browser {
+                    open_browser(&format!("http://localhost:{port}"));
+                }
+                std::process::exit(0);
+            }
         }
-        Err(e) => {
-            eprintln!("Heimdall: 绑定 localhost:{port} 失败: {e}");
-            std::process::exit(1);
-        }
+        // 未探测到既有实例端口（mutex 可能残留）——继续启动本实例
+        eprintln!("Heimdall: mutex 检测到已有实例但端口探测失败，继续启动");
+    }
+
+    let (listener, resolved_port, fell_back) = match explicit_port {
+        Some(port) => match bind_port(port, false).await {
+            Ok(result) => result,
+            Err(e) => {
+                eprintln!("Heimdall: 绑定 localhost:{port} 失败: {e}");
+                std::process::exit(1);
+            }
+        },
+        None => match bind_port(DEFAULT_PORT, true).await {
+            Ok(result) => result,
+            Err(e) => {
+                eprintln!("Heimdall: 绑定默认端口 {DEFAULT_PORT} 失败: {e}");
+                std::process::exit(1);
+            }
+        },
     };
     let addr = listener
         .local_addr()
@@ -79,18 +156,132 @@ async fn main() {
     // when opening the browser: corporate HTTP proxies intercept 127.0.0.1
     // requests but bypass localhost. See experience_proxy_loopback.md.
     let browser_url = format!("http://localhost:{}", addr.port());
-    println!("Heimdall listening on http://{addr} (browser: {browser_url})");
+    if fell_back {
+        eprintln!(
+            "Heimdall: 默认端口 {DEFAULT_PORT} 被占用，已回退到端口 {}",
+            addr.port()
+        );
+    }
+    eprintln!("Heimdall listening on http://{addr} (browser: {browser_url})");
 
-    // Best-effort: open the user's default browser.
-    // Skip when HEIMDALL_PORT is set (test/CI mode) to avoid spawning
-    // browsers repeatedly during automated test runs.
-    if std::env::var("HEIMDALL_PORT").is_err() {
+    // Start the system tray (Windows only, desktop mode only). The tray runs
+    // on its own thread and communicates quit requests via a static AtomicBool
+    // polled by the shutdown watcher below.
+    #[cfg(target_os = "windows")]
+    let _tray_handle = if !is_test_mode {
+        Some(tray::start_tray(resolved_port))
+    } else {
+        None
+    };
+
+    // Best-effort: open the user's default browser (desktop mode only).
+    // --no-browser suppresses the auto-open, used by the autostart Run-key
+    // invocation so a boot-time start doesn't shove a browser tab in the
+    // user's face (matches Dropbox/OneDrive/Telegram autostart behavior).
+    if !is_test_mode && !no_browser {
         open_browser(&browser_url);
     }
 
-    if let Err(e) = axum::serve(listener, app).await {
+    let server = axum::serve(listener, app);
+
+    // On Windows desktop mode, wire the tray-quit signal into graceful
+    // shutdown. In test/CI mode, serve normally (no tray → no shutdown signal).
+    //
+    // graceful shutdown 由 axum 内部等待当前请求完成，但 git 命令超时上限
+    // 为 120s（git.rs COMPLEX_OP_TIMEOUT）。我们用 130s 兜底超时强退，
+    // 防止极端情况下（如 git 命令 hang 死）graceful shutdown 永远等不到完成。
+    #[cfg(target_os = "windows")]
+    let result = if !is_test_mode {
+        let shutdown_tx = tokio::sync::oneshot::channel::<()>();
+        let shutdown_rx = shutdown_tx.1;
+        let _quit_watcher = tokio::spawn(async move {
+            loop {
+                if tray::is_quit_requested() {
+                    let _ = shutdown_tx.0.send(());
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        });
+        let serve_fut = server.with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+        });
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(130),
+            serve_fut,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_elapsed) => {
+                eprintln!("Heimdall: graceful shutdown 超时（130s），强制退出");
+                std::process::exit(0);
+            }
+        }
+    } else {
+        server.await
+    };
+    #[cfg(not(target_os = "windows"))]
+    let result = server.await;
+
+    if let Err(e) = result {
         eprintln!("Heimdall: 服务器运行失败: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Bind a TCP listener on 127.0.0.1 (IPv4 loopback) with the given port.
+///
+/// Bind 到 127.0.0.1 而非 localhost：避免 hosts 文件篡改导致监听到非本机网卡，
+/// 同时避免 localhost 双栈解析（IPv4/IPv6）导致浏览器与监听器地址族不一致。
+/// 浏览器打开仍用 localhost（绕过公司代理对 127.0.0.1 的拦截——浏览器从
+/// localhost 进入走 hosts 解析，命中 127.0.0.1 localhost 即可访问本服务）。
+///
+/// `allow_fallback`: when true and the port is in use, probe upward
+/// `port+1 .. port+48` (e.g. 2652 → 2653..2699) for a free port. This keeps
+/// the fallback port **predictable** so browser bookmarks/shortcuts remain
+/// usable in the common single-conflict case, and firewall/proxy bypass
+/// rules (which typically cover a small port range) stay effective. Only
+/// when the entire 48-port window is occupied do we fall back to a truly
+/// OS-assigned random port (extreme edge case). When `allow_fallback` is
+/// false, any bind failure (including AddrInUse) is returned as an error.
+///
+/// See `docs/design-principles.md`「端口冲突策略」for the rationale of
+/// preferring incremental probing over random assignment.
+async fn bind_port(
+    port: u16,
+    allow_fallback: bool,
+) -> std::io::Result<(tokio::net::TcpListener, u16, bool)> {
+    // 主端口尝试
+    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => {
+            let actual = l.local_addr()?.port();
+            Ok((l, actual, false))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && allow_fallback => {
+            // 递增探测：port+1 .. port+48（如 2652 起 → 2653..2699）
+            // 上限 48 个端口避免无限探测；找不到则回退到 OS 随机（极端兜底）
+            for offset in 1..=48u16 {
+                let candidate = match port.checked_add(offset) {
+                    Some(c) => c,
+                    None => break, // u16 溢出保护
+                };
+                if let Ok(l) = tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {
+                    let actual = l.local_addr()?.port();
+                    return Ok((l, actual, true));
+                }
+            }
+            // 递增探测全失败——回退到 OS 随机端口（极端兜底，打印警告）
+            eprintln!(
+                "Heimdall: 端口 {}-{} 均被占用，回退到 OS 随机端口",
+                port,
+                port.saturating_add(48)
+            );
+            let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+            let actual = l.local_addr()?.port();
+            Ok((l, actual, true))
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -161,10 +352,17 @@ fn mime_for(path: &str) -> &'static str {
 fn open_browser(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn();
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", url]);
+        // GUI 子系统下 `cmd /C start` 会闪现控制台窗口，加 CREATE_NO_WINDOW 抑制
+        // （与 git.rs 的 CREATE_NO_WINDOW 同一教训——OS 不会为 GUI 子系统父进程
+        // 隐式加 CREATE_NO_WINDOW，必须显式设置）。
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
     }
+    // macOS / Linux 保持不变
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("open").arg(url).spawn();
@@ -174,6 +372,81 @@ fn open_browser(url: &str) {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }
+
+/// Open the browser to a URL — public wrapper for use by the tray module.
+/// On Windows the GUI subsystem has no console; `cmd /C start` is launched
+/// with CREATE_NO_WINDOW to suppress the console-window flash.
+pub fn open_browser_externally(url: &str) {
+    open_browser(url);
+}
+
+/// Allocate and show a console window (Windows, `--show-console` debug mode).
+///
+/// When the binary is compiled with `windows_subsystem = "windows"` (release),
+/// there is no attached console. This function allocates one so log output
+/// (`eprintln!`) becomes visible — useful for diagnosing port conflicts etc.
+#[cfg(target_os = "windows")]
+fn show_console_window() {
+    use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
+    // SW_SHOW = 5 (i32 in windows-sys 0.61)
+    const SW_SHOW: i32 = 5;
+    unsafe {
+        // AllocConsole returns 0 on failure; if a console is already attached
+        // (debug build), this is a no-op.
+        if AllocConsole() != 0 {
+            let hwnd = GetConsoleWindow();
+            if !hwnd.is_null() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+        }
+    }
+}
+
+/// P1-4: Single-instance check via a named mutex (Windows).
+///
+/// Creates a named mutex; if the mutex already exists (another instance is
+/// running), returns `false` so the caller can open the existing instance's
+/// page and exit silently. The mutex handle is stored in a `static AtomicPtr`
+/// (`SINGLE_INSTANCE_MUTEX`) so it stays alive for the process lifetime —
+/// the OS reclaims it on process exit. If mutex creation fails for any reason,
+/// returns `true` (fail-open: do not block the user from starting the app).
+///
+/// Skipped in test mode (`HEIMDALL_TEST=1`) — see the caller in `main`.
+#[cfg(target_os = "windows")]
+fn check_single_instance() -> bool {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = "Heimdall_SingleInstance_Mutex\0"
+        .encode_utf16()
+        .collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+        if handle.is_null() {
+            // 创建失败——不阻塞用户，允许继续启动
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            // 既有实例持有该 mutex——本实例应退出
+            // CloseHandle 关闭本进程取得的 duplicate 句柄（不影响既有实例持有）
+            use windows_sys::Win32::Foundation::CloseHandle;
+            let _ = CloseHandle(handle);
+            return false;
+        }
+        // 持有 mutex 句柄到进程退出（不主动 close，避免 OS 提前回收）。
+        // HANDLE 是 *mut c_void（Copy）——用 `static` 持有而不是 mem::forget
+        // （clippy forgetting_copy_types 警告）。存到 static 让句柄活到进程退出。
+        SINGLE_INSTANCE_MUTEX.store(handle, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+}
+
+/// 静态持有单例 mutex 句柄——保证活到进程退出（OS 在进程退出时回收）。
+/// 用 `AtomicPtr<c_void>` 而非 `mem::forget`，避免 clippy forgetting_copy_types。
+#[cfg(target_os = "windows")]
+static SINGLE_INSTANCE_MUTEX: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// Sanitize a filesystem path provided by the client: reject traversal and
 /// canonicalize via dunce (UNC-safe on Windows).

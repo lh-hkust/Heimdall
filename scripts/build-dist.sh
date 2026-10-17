@@ -116,14 +116,18 @@ Heimdall（海姆达尔）便携版
 
 运行：双击 heimdall.exe，或在命令行执行：
   heimdall.exe
-启动后本地服务自动绑定随机空闲端口并打开默认浏览器（可用 HEIMDALL_PORT 环境变量指定固定端口）。
+启动后本地服务绑定默认端口 2652（含义：Heimdall 守护 Bifröst）并打开默认浏览器。
+端口 2652 被占用时递增探测 2653..2699 找空闲端口（48 个端口全占用才回退 OS 随机端口）。
+可用 HEIMDALL_PORT 环境变量指定固定端口。
+Windows 下以后台模式运行（无 CMD 窗口），系统托盘出现图标（右键：打开页面/退出）。
+添加 --show-console 参数可显示控制台窗口用于调试。
 
 数据位置：程序数据（项目列表、设置、视图状态）存储在用户目录：
   %USERPROFILE%\.heimdall\
 删除本目录即可移除便携版；如需同时清除程序数据，请删除上述 .heimdall 目录
 （或用本目录内 cleanup-portable.sh 一键清理）。
 
-端口：默认随机分配；若与安装版同时运行请使用不同 HEIMDALL_PORT。
+端口：默认 2652，冲突时递增探测 2653..2699；若与安装版同时运行请使用不同 HEIMDALL_PORT。
 EOF
 
 # PORTABLE.txt：数据位置提示（明示完全移除方法）
@@ -172,7 +176,9 @@ Heimdall（海姆达尔）
 极低内存 Web 架构可视化 Git 管理工具。
 
 运行：双击 heimdall.exe（安装版从开始菜单/桌面快捷方式启动）。
-端口：默认随机分配，可用 HEIMDALL_PORT 环境变量指定固定端口。
+端口：默认 2652（Heimdall 守护 Bifröst），冲突时递增探测 2653..2699（48 个端口全占用才回退随机）；可用 HEIMDALL_PORT 环境变量指定固定端口。
+后台运行：Windows 下无 CMD 窗口，系统托盘出现图标（右键：打开页面/退出）；--show-console 可显示控制台调试。
+开机自启：安装向导「开机自动启动 Heimdall」选项（默认勾选），通过注册表 Run 键实现。
 数据位置：%USERPROFILE%\.heimdall\
 EOF
   APP_README_TMP="$RELEASE_DIR/portable/README.txt"

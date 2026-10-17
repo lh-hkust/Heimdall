@@ -64,6 +64,7 @@ Var StartMenuFolder
 Var OLD_INSTALL_DIR
 Var DESKTOP_SHORTCUT_STATE
 Var STARTMENU_SHORTCUT_STATE
+Var AUTOSTART_STATE
 
 ; ---- 安装页面 ----
 !insertmacro MUI_PAGE_WELCOME
@@ -203,13 +204,14 @@ Function CheckDirectoryLeave
   Call CheckAvailableDiskSpace
 FunctionEnd
 
-; ---- 安装选项页（桌面快捷方式复选框，InstallOptions）----
+; ---- 安装选项页（桌面快捷方式 + 开机自启，InstallOptions）----
 Function ConfirmShortcuts
   !insertmacro MUI_HEADER_TEXT "$(create_shortcuts_group)" ""
   ; 按当前语言写入页面文案（避免硬编码中文/英文）
   WriteINIStr "$PLUGINSDIR\shortcuts.ini" "Field 1" "Text" "$(create_shortcuts_group)"
   WriteINIStr "$PLUGINSDIR\shortcuts.ini" "Field 2" "Text" "$(create_desktop_shortcut)"
   WriteINIStr "$PLUGINSDIR\shortcuts.ini" "Field 3" "Text" "$(create_start_menu_shortcut)"
+  WriteINIStr "$PLUGINSDIR\shortcuts.ini" "Field 4" "Text" "$(autostart_heimdall)"
   !insertmacro INSTALLOPTIONS_DISPLAY "shortcuts.ini"
 FunctionEnd
 
@@ -217,6 +219,7 @@ Function CreateShortcuts
   ; 空值（ReadINIStr 失败或静默安装未显示页面）视为默认创建（!="0" 触发创建）
   ReadINIStr $DESKTOP_SHORTCUT_STATE "$PLUGINSDIR\shortcuts.ini" "Field 2" "State"
   ReadINIStr $STARTMENU_SHORTCUT_STATE "$PLUGINSDIR\shortcuts.ini" "Field 3" "State"
+  ReadINIStr $AUTOSTART_STATE "$PLUGINSDIR\shortcuts.ini" "Field 4" "State"
 FunctionEnd
 
 ; ---- 升级检测（检测旧版本，提示卸载）----
@@ -323,6 +326,17 @@ Section "Install"
   ; 桌面快捷方式（默认创建；用户在选项页取消才不创建）
   ${If} $DESKTOP_SHORTCUT_STATE != "0"
     CreateShortCut "$DESKTOP\Heimdall.lnk" "$INSTDIR\heimdall.exe" "" "$INSTDIR\heimdall.exe" 0
+  ${EndIf}
+
+  ; 开机自动启动（默认勾选；用户在选项页取消才不写入）
+  ; 静默安装（/S）时 ReadINIStr 未显示页面，$AUTOSTART_STATE 为空 → 视为默认勾选（!="0" 触发写入）
+  ; 升级安装时先无条件删除旧 Run 键（避免旧路径残留），再按用户勾选决定写入
+  ; Run 键启动加 --no-browser：开机自启不弹浏览器（对标 Dropbox/OneDrive/Telegram
+  ; 自启不弹主界面的惯例）。安装完成页「运行 Heimdall」(MUI_FINISHPAGE_RUN) 仍直接
+  ; 启动 heimdall.exe（无 --no-browser），用户刚装完期望看到界面。
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Heimdall"
+  ${If} $AUTOSTART_STATE != "0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Heimdall" '"$INSTDIR\heimdall.exe" --no-browser'
   ${EndIf}
 SectionEnd
 
@@ -432,6 +446,8 @@ Section "Uninstall"
   DeleteRegKey HKCU "${APP_REG_KEY}"
   ; P1-7：清理 App Paths 注册（Win+R heimdall 启动支持）
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\heimdall.exe"
+  ; 开机自启清理（无条件删除 Run 键，无论安装时是否勾选自启）
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Heimdall"
 
   ; 刷新 Shell 图标缓存（SHChangeNotify，无需 WinShell.nsh）
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'

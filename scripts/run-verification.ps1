@@ -1,0 +1,215 @@
+﻿<#
+.SYNOPSIS
+    Heimdall 全量验证脚本（PowerShell 版）：启动后端并运行全部 E2E 测试套件。
+    Windows 环境下无需 Git Bash，可直接在 PowerShell 中执行。
+
+.DESCRIPTION
+    镜像脚本：本文件与 run-verification.sh 互为镜像，改动必须同步；
+    frontend/tests/build-dist-test.mjs 静态断言两脚本等价（P2-3 双脚本漂移防护）。
+
+    警告：脚本会 taskkill 所有 heimdall.exe 进程（含用户正在使用的桌面实例），
+    因测试端口与默认端口同为 2652（AGENTS.md 单实例后端约束）——
+    运行前请先手动退出 Heimdall 桌面实例（托盘「退出」）以免数据丢失。
+
+    对标 run-verification.sh 的 PowerShell 实现：
+      1. 版本一致性校验（backend/Cargo.toml 与 frontend/package.json）
+      2. 清理残留 heimdall.exe 进程与 2652 端口占用
+      3. 在 HEIMDALL_PORT=2652 启动 release 后端（日志到 backend/target/verify.log）
+      4. 依次运行 frontend/tests/ 下全部 Playwright E2E 套件
+      5. 运行 port-fallback / tray-smoke（后台模式独立子进程套件）
+      6. 全部通过后输出 "All verification suites passed."
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts/run-verification.ps1
+
+.NOTES
+    需先完成两端构建（scripts/build-dist.ps1 或 bash scripts/build-dist.sh）。
+    测试端口固定 2652（HEIMDALL_PORT），与 AGENTS.md 约定一致。
+    每个套件用超时保护（Start-Process + Wait-Process -Timeout，超时判失败）。
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+# ---- 路径（脚本位于 scripts/，ROOT 为仓库根）----
+$SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ROOT = Split-Path -Parent $SCRIPT_DIR
+
+function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
+function Write-Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; exit 1 }
+
+# 原生命令忽略退出码执行（taskkill 找不到进程等场景退出码非零是正常情况，
+# 但 $ErrorActionPreference='Stop' 下 2>$null 重定向会把 NativeCommandError
+# 当作终止错误——这里统一用 ErrorActionPreference='Continue' + 捕获忽略）。
+function Invoke-Native {
+    param([string[]]$Args)
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($Args.Length -eq 1) {
+            & $Args[0] 2>$null | Out-Null
+        } else {
+            $exe = $Args[0]
+            $params = $Args[1..($Args.Length - 1)]
+            & $exe @params 2>$null | Out-Null
+        }
+    } catch {
+        # 原生命令错误忽略（进程未找到等）
+    }
+    $ErrorActionPreference = $prevEAP
+}
+
+# ---- 版本一致性校验（单一版本源）----
+Write-Step '版本一致性校验'
+$CARGO_TOML = Join-Path $ROOT 'backend\Cargo.toml'
+$PKG_JSON = Join-Path $ROOT 'frontend\package.json'
+$cargoContent = Get-Content -Raw -Path $CARGO_TOML
+$pkgContent = Get-Content -Raw -Path $PKG_JSON
+$backendVersion = [regex]::Match($cargoContent, '^version\s*=\s*"([^"]+)"', 'Multiline').Groups[1].Value
+$frontendVersion = [regex]::Match($pkgContent, '"version"\s*:\s*"([^"]+)"').Groups[1].Value
+if (-not $backendVersion -or -not $frontendVersion) {
+    Write-Fail "cannot read version fields (backend='$backendVersion', frontend='$frontendVersion')"
+}
+if ($backendVersion -ne $frontendVersion) {
+    Write-Fail "version mismatch: backend=$backendVersion frontend=$frontendVersion"
+}
+Write-Host "version consistency OK ($backendVersion)"
+
+# ---- 清理残留后端进程（多实例竞争 2652 端口导致 flaky）----
+Write-Step '清理残留 heimdall.exe 进程'
+Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
+Start-Sleep -Seconds 1
+
+# ---- 启动后端（测试端口 2652，日志到 backend/target/verify.log）----
+# 注：Start-Process 的 RedirectStandardOutput 与 RedirectStandardError 不能
+# 指向同一文件（PowerShell 限制，与 bash 的 2>&1 不同），因此用两个文件。
+Write-Step '启动后端 (HEIMDALL_PORT=2652)'
+$LOG_OUT = Join-Path $ROOT 'backend\target\verify.out.log'
+$LOG_ERR = Join-Path $ROOT 'backend\target\verify.err.log'
+if (Test-Path $LOG_OUT) { Remove-Item -Force $LOG_OUT }
+if (Test-Path $LOG_ERR) { Remove-Item -Force $LOG_ERR }
+# HEIMDALL_TEST=1 标记测试模式（跳过托盘 + 跳过自动打开浏览器），
+# 与 HEIMDALL_PORT 解耦——HEIMDALL_PORT 仅控制端口，不影响桌面/测试行为。
+# 详见 backend/src/main.rs 注释 + docs/design-principles.md D2/D3。
+$env:HEIMDALL_PORT = '2652'
+$env:HEIMDALL_TEST = '1'
+$backend = Start-Process -FilePath (Join-Path $ROOT 'backend\target\release\heimdall.exe') `
+    -WorkingDirectory $ROOT `
+    -RedirectStandardOutput $LOG_OUT -RedirectStandardError $LOG_ERR `
+    -PassThru -WindowStyle Hidden
+
+# 等待后端可接受连接（最多 15s）
+$ready = $false
+for ($i = 0; $i -lt 30; $i++) {
+    try {
+        $resp = Invoke-WebRequest -Uri 'http://localhost:2652/api/fs/drives' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+        if ($resp.StatusCode -eq 200) { $ready = $true; break }
+    } catch {
+        Start-Sleep -Milliseconds 500
+    }
+}
+if (-not $ready) {
+    Write-Fail '后端未在 15s 内就绪'
+    Invoke-Native @("taskkill", "/F", "/PID", "$backend.Id")
+}
+
+# ---- 运行 E2E 套件 ----
+function Invoke-Suite {
+    param(
+        [string]$TestFile,
+        [int]$TimeoutSec = 120,
+        [switch]$NoProxy
+    )
+    $testPath = Join-Path $ROOT "frontend\tests\$TestFile"
+    if (-not (Test-Path $testPath)) {
+        Write-Host "WARN: 套件不存在，跳过 $TestFile" -ForegroundColor Yellow
+        return
+    }
+    Write-Host "==> 运行 $TestFile (timeout ${TimeoutSec}s)"
+    if ($NoProxy) {
+        $env:NO_PROXY = 'localhost,127.0.0.1'
+        $env:no_proxy = 'localhost,127.0.0.1'
+        $env:HEIMDALL_PORT = '2652'
+        $env:HEIMDALL_TEST = '1'
+    }
+    # 用 Start-Job 运行套件：job 在独立进程运行 node，输出由 job 捕获。
+    # 不用 Start-Process -RedirectStandardOutput（实测重定向 stdout 到文件会
+    # 破坏 Playwright Chromium 环境，导致 "Target page, context or browser
+    # has been closed"——Chromium 与终端/句柄交互异常）。
+    $jobRoot = $ROOT
+    $job = Start-Job -ScriptBlock {
+        param($root, $file)
+        Set-Location (Join-Path $root 'frontend')
+        & node "tests/$file" 2>&1
+        exit $LASTEXITCODE
+    } -ArgumentList $jobRoot, $TestFile
+
+    if (-not (Wait-Job $job -Timeout $TimeoutSec)) {
+        # 超时——kill job
+        Stop-Job $job -ErrorAction SilentlyContinue
+        Remove-Job $job -Force -ErrorAction SilentlyContinue
+        Write-Fail "$TestFile 超时（${TimeoutSec}s）"
+    }
+    $out = Receive-Job $job
+    $jobState = $job.State
+    Remove-Job $job -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:NO_PROXY -ErrorAction SilentlyContinue
+    Remove-Item Env:no_proxy -ErrorAction SilentlyContinue
+    Remove-Item Env:HEIMDALL_PORT -ErrorAction SilentlyContinue
+    Remove-Item Env:HEIMDALL_TEST -ErrorAction SilentlyContinue
+
+    # 输出末行汇总（测试文件末尾打印 "N passed, M failed"）
+    $out | Select-Object -Last 10 | ForEach-Object { Write-Host "  $_" }
+    $summary = $out | Select-Object -Last 1
+    if ($summary -match '(\d+)\s+failed' -and [int]$Matches[1] -gt 0) {
+        Write-Fail "$TestFile 有失败断言: $summary"
+    }
+    if ($summary -notmatch 'passed') {
+        Write-Fail "$TestFile 无汇总行（可能运行异常）：$($jobState)"
+    }
+}
+
+# Phase 1 + Phase 2 套件（共享后端实例，HEIMDALL_PORT=2652）
+Invoke-Suite 'e2e-smoke.mjs' 120
+Invoke-Suite 'e2e-extended.mjs' 120
+Invoke-Suite 'clone-test.mjs' 120
+Invoke-Suite 'abort-test.mjs' 120
+Invoke-Suite 'blocked-harness.mjs' 600
+Invoke-Suite 'remaining-tests.mjs' 120
+Invoke-Suite 'comprehensive-harness.mjs' 300
+Invoke-Suite 'memory-test.mjs' 180
+Invoke-Suite 'a40a41-final.mjs' 120
+Invoke-Suite 'pipe-buffer-deadlock-test.mjs' 120
+Invoke-Suite 'audit3-discard-test.mjs' 120
+Invoke-Suite 'audit3-reset-test.mjs' 120
+Invoke-Suite 'coverage-gap-test.mjs' 180
+
+# Phase 2 套件（NO_PROXY 环境变量防代理拦截 localhost）
+Invoke-Suite 'phase2-line-staging-test.mjs' 60 -NoProxy
+Invoke-Suite 'phase2-conflict-graph-test.mjs' 180 -NoProxy
+Invoke-Suite 'phase2-stash-tag-blame-reset-history-branch-test.mjs' 120 -NoProxy
+Invoke-Suite 'phase2-ui-test.mjs' 180 -NoProxy
+
+# ---- 后台运行 + 托盘套件（独立子进程，需先关闭共享后端释放 2652）----
+Write-Step '关闭共享后端，释放 2652 端口（port-fallback/tray-smoke 需独立进程）'
+Invoke-Native @("taskkill", "/F", "/PID", "$backend.Id")
+Start-Sleep -Seconds 1
+Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
+Start-Sleep -Seconds 1
+
+# port-fallback-test.mjs：A1c 默认端口启动、A2a/A2b 回退、A2c 显式冲突退出
+Invoke-Suite 'port-fallback-test.mjs' 60
+# tray-smoke-test.mjs：A4a 托盘进程、A4b 内存、A4c shutdown API、A11a 超时兜底
+Invoke-Suite 'tray-smoke-test.mjs' 60
+
+# 注：build-dist-test.mjs（A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载）由
+# CI windows runner 单独执行（.github/workflows/ci.yml build-dist job），
+# 不纳入本脚本避免本地+CI 重复 makensis 编译。
+
+# ---- 收尾 ----
+Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
+Remove-Item Env:HEIMDALL_PORT -ErrorAction SilentlyContinue
+Remove-Item Env:HEIMDALL_TEST -ErrorAction SilentlyContinue
+Write-Host 'All verification suites passed.' -ForegroundColor Green
+exit 0

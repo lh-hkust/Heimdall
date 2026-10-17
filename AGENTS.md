@@ -7,19 +7,33 @@
 - **中文优先项目**：文档与提交信息以中文为主，用户面文档（README）提供英文摘要。
 - **技术栈**：Rust 后端（Axum + tokio `current_thread`）+ Vue 3 前端（Vite 构建），前端内嵌为单个可执行文件。
 - **工作流**：Comet Native。`.comet/config.yaml` 为刻意入库跟踪的配置，勿删除、勿修改 `schema` 值。
-- **当前版本**：`0.1.0`（SemVer；发布流程见 `RELEASING.md`）。
+- **当前版本**：`0.2.0`（SemVer；发布流程见 `RELEASING.md`）。
 
 ## 构建命令
 
+Windows 环境提供 Bash 与 PowerShell 两套等价脚本（推荐用 PowerShell，无需 Git Bash）：
+
+```powershell
+# 发行构建（便携版 zip + NSIS 安装包 + sha256）
+powershell -ExecutionPolicy Bypass -File scripts/build-dist.ps1            # 完整构建
+powershell -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -SkipFrontend -SkipNsis   # 复用已有二进制，仅打包
+```
+
 ```bash
-# 后端（release）
+# Bash 版（Git Bash / Linux）
+bash scripts/build-dist.sh          # 等价于 build-dist.ps1
+bash run-verification.sh            # 全量验证（Bash 版）
+```
+
+```powershell
+# 全量验证（PowerShell 版；需先完成两端构建；脚本开头会自动校验前后端版本一致性）
+powershell -ExecutionPolicy Bypass -File scripts/run-verification.ps1
+```
+
+```bash
+# 单步构建（不打包）
 cargo build --release --manifest-path backend/Cargo.toml
-
-# 前端
 cd frontend && npm ci && npm run build
-
-# 全量验证（需先完成两端构建；脚本开头会自动校验前后端版本一致性）
-bash run-verification.sh
 ```
 
 ## 端口与二进制约定
@@ -39,6 +53,16 @@ bash run-verification.sh
 提交信息遵循 Conventional Commits：`<type>(<scope>): <subject>`，subject 用中文。类型：`feat` / `fix` / `test` / `docs` / `refactor` / `chore` / `style`。
 
 示例：`fix(backend): 修复状态缓存导致刷新无效`
+
+### 激活本地钩子（一次性，新克隆/首次配置必做）
+
+仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）。`.git/hooks/` 默认仅有 sample，必须显式激活 `core.hooksPath` 才生效：
+
+```bash
+git config core.hooksPath githooks
+```
+
+不执行此命令则本地钩子不运行（仅 CI commitlint job 兜底远程校验）。
 
 ## do-not-commit 清单
 

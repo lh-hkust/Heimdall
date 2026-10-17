@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Heimdall Phase 1 verification runner: starts backend, runs E2E suites.
 # Used by the Comet Runtime check plan.
+# 警告：脚本会 taskkill 所有 heimdall.exe 进程（含用户正在使用的桌面实例），
+# 因测试端口与默认端口同为 2652（AGENTS.md 单实例后端约束）——
+# 运行前请先手动退出 Heimdall 桌面实例（托盘「退出」）以免数据丢失。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -35,8 +38,11 @@ fi
 sleep 1
 
 # Start the backend on a fixed test port.
+# HEIMDALL_TEST=1 标记测试模式（跳过托盘 + 跳过自动打开浏览器），
+# 与 HEIMDALL_PORT 解耦——HEIMDALL_PORT 仅控制端口，不影响桌面/测试行为。
+# 详见 backend/src/main.rs 注释 + docs/design-principles.md D2/D3。
 # Log goes to backend/target/ (gitignored) so it never pollutes the repo.
-HEIMDALL_PORT=2652 "$ROOT/backend/target/release/heimdall" > "$ROOT/backend/target/verify.log" 2>&1 &
+HEIMDALL_TEST=1 HEIMDALL_PORT=2652 "$ROOT/backend/target/release/heimdall" > "$ROOT/backend/target/verify.log" 2>&1 &
 BACKEND_PID=$!
 trap 'kill $BACKEND_PID 2>/dev/null || true' EXIT
 
@@ -74,11 +80,38 @@ timeout 180s node tests/coverage-gap-test.mjs
 # NO_PROXY is required because the corporate proxy intercepts localhost
 # fetches; without it, Node's built-in fetch fails with ECONNREFUSED.
 # Timeouts follow AGENTS.md: 行级暂存 60s、冲突图 180s、stash-tag 120s。
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 60s node tests/phase2-line-staging-test.mjs
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 180s node tests/phase2-conflict-graph-test.mjs
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 120s node tests/phase2-stash-tag-blame-reset-history-branch-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 60s node tests/phase2-line-staging-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/phase2-conflict-graph-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/phase2-stash-tag-blame-reset-history-branch-test.mjs
 # Phase 2 UI 渲染套件（Playwright DOM 断言：ConflictViewer/LogGraph/Stash/Tag/
 # Blame/DiffViewer 行选择/暗色模式/Reset hard）。
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 timeout 180s node tests/phase2-ui-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/phase2-ui-test.mjs
+
+# ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
+# 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），
+# 不能与第 39 行的共享后端实例（HEIMDALL_PORT=2652）竞争端口。
+# 先关闭共享后端，确保 2652 端口空闲（A1c 默认端口启动断言依赖此）。
+kill $BACKEND_PID 2>/dev/null || true
+sleep 1
+taskkill //F //IM heimdall.exe 2>/dev/null || true
+sleep 1
+
+# port-fallback-test.mjs / tray-smoke-test.mjs 仅 Windows 运行（依赖 GUI 子系统二进制 .exe）。
+# Linux/macOS 上 cargo 产物是 `heimdall`（无 .exe 后缀），且无托盘/Windows GUI 子系统，
+# 强行运行会因 existsSync=false → exit(2) 中止整个脚本（set -euo pipefail）。
+# 套件内部已用 process.platform 门控（非 Windows 直接 exit 0），此处再加 shell 层门控
+# 避免在无 .exe 产物时进入 timeout 调用。
+if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
+  echo "SKIP: port-fallback-test.mjs / tray-smoke-test.mjs 仅 Windows 运行（依赖 GUI 子系统二进制）"
+else
+  # port-fallback-test.mjs：A1c 默认端口启动、A2a/A2b 端口冲突回退、A2c 显式端口冲突退出
+  timeout 60s node tests/port-fallback-test.mjs
+  # tray-smoke-test.mjs：A4a 托盘进程存活、A4b 内存预算、A4c POST /api/system/shutdown、A11a graceful shutdown 兜底
+  timeout 60s node tests/tray-smoke-test.mjs
+fi
+
+# 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）
+# 由 CI windows runner 单独执行（.github/workflows/ci.yml 的 build-dist job），
+# 不纳入 run-verification.sh 避免本地+CI 重复 makensis 编译。
 
 echo "All verification suites passed."

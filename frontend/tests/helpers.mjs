@@ -29,6 +29,10 @@ import { spawnSync } from 'node:child_process';
 // the CI workflow and README all reference the same value. Suites may still
 // override via HEIMDALL_PORT (env wins), e.g. when the backend was started
 // manually on a different port.
+//
+// 注意：HEIMDALL_PORT 仅控制端口（不影响托盘/浏览器行为）。
+// 测试模式（跳过托盘 + 跳过自动打开浏览器）由独立标记 HEIMDALL_TEST=1 控制，
+// 由 run-verification.sh/ps1 在启动共享后端实例时设置——本文件不读取该变量。
 export const TEST_PORT = Number(process.env.HEIMDALL_PORT || 2652);
 
 // ---- result counting -------------------------------------------------

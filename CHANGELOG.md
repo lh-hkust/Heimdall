@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-10-17
+
+### 后台运行 + 系统托盘 + 开机自启（2026-10-17）
+
+- 默认端口号设计为 **2652**（含义：Heimdall 守护 Bifröst——`26`=Bifröst 映射，`52`=「我守护」寓意），与测试端口保持单一端口源（SSOT）；默认端口被占用时自动回退随机空闲端口（而非直接退出），`HEIMDALL_PORT` 显式端口冲突仍直接退出（保持测试确定性）。
+- Windows release 构建切换为 GUI 子系统（`windows_subsystem = "windows"`），双击 `heimdall.exe` 无 CMD 窗口弹出；新增 `--show-console` 参数用 `AllocConsole` 临时创建控制台用于调试。
+- 新增系统托盘（`tray-icon` crate）：独立线程运行 Win32 消息泵，右键菜单含「打开页面」「退出」；点击「打开页面」打开浏览器，点击「退出」触发 graceful shutdown 并移除托盘图标。
+- 安装向导快捷方式选项页新增「开机自动启动 Heimdall」复选框（默认勾选），勾选时写入注册表 `HKCU\...\Run\Heimdall`；卸载时无条件清理该注册表项；静默安装默认启用开机自启。
+- 新增 `backend/src/tray.rs`（Windows 条件编译，跨平台安全）。
+- 更新 README（后台运行/托盘/开机自启说明）、CHANGELOG、spec delta（`docs/comet/changes/background-tray-autostart/`）。
+
 ### Phase 2 实现（2026-10-15）
 
 - 后端：新增 14 个 API 路由（行级暂存、三路冲突解决 GET/POST、rebase abort/continue、日志图、Blame、Tag CRUD+推送、Stash 查看、分支删除）+ 对应 Git 方法（`line_stage`/`build_unidiff_patch`/`conflict_versions`/`conflict_kind_async`/`graph`/`blame`/`tags`/`stash_show`/`rebase_abort`/`rebase_continue`/`branch_delete`）。

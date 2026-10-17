@@ -47,6 +47,16 @@ check('A1b 后端版本可读取', !!cargoV, `cargoV=${cargoV}`);
 check('A1b 前端版本可读取', !!pkgV, `pkgV=${pkgV}`);
 check('A1b 前后端版本一致', !!cargoV && cargoV === pkgV, `cargo=${cargoV} pkg=${pkgV}`);
 
+console.log('===== 默认端口含义文档（A1a/A1b 静态） =====');
+const DESIGN_PRINCIPLES = path.join(ROOT, 'docs/design-principles.md');
+const designContent = existsSync(DESIGN_PRINCIPLES) ? readFileSync(DESIGN_PRINCIPLES, 'utf8') : '';
+check('A1a 设计哲学文档存在', existsSync(DESIGN_PRINCIPLES), `expected: ${DESIGN_PRINCIPLES}`);
+check('A1b 文档含端口号 2652', designContent.includes('2652'));
+check('A1b 文档含 Bifröst 含义', designContent.includes('Bifröst') || designContent.includes('Bifrost'));
+const MAIN_RS = path.join(ROOT, 'backend/src/main.rs');
+const mainRsContent = existsSync(MAIN_RS) ? readFileSync(MAIN_RS, 'utf8') : '';
+check('A1a main.rs 含 DEFAULT_PORT 常量', mainRsContent.includes('const DEFAULT_PORT: u16 = 2652'));
+
 console.log('===== NSIS 脚本静态检查 =====');
 check('NSIS 脚本存在', existsSync(NSI));
 check('A3a 声明 SimpChinese 语言', nsiContent.includes('!insertmacro MUI_LANGUAGE "SimpChinese"'));
@@ -78,6 +88,12 @@ check('P1-D MUI_STARTMENUPAGE_REGISTRY', nsiContent.includes('MUI_STARTMENUPAGE_
 check('P2-F 快捷方式默认创建（!= "0"）', nsiContent.includes('$DESKTOP_SHORTCUT_STATE != "0"'));
 check('P2-G 跨语言进程检测（StrContains + heimdall.exe）', nsiContent.includes('StrContains') && nsiContent.includes('"heimdall.exe"'));
 check('P2-1 IsDirEmpty 非递归', nsiContent.includes('is_empty_done'));
+check('A5c 开机自启复选框（shortcuts.ini Field 4）', existsSync(path.join(ROOT, 'installer/shortcuts.ini')) && readFileSync(path.join(ROOT, 'installer/shortcuts.ini'), 'utf8').includes('开机自动启动 Heimdall'));
+check('A5c 开机自启写入 Run 键（WriteRegStr Run）', nsiContent.includes('CurrentVersion\\Run') && nsiContent.includes('WriteRegStr HKCU'));
+check('A6c 卸载清理 Run 键（DeleteRegValue）', nsiContent.includes('DeleteRegValue HKCU') && nsiContent.includes('CurrentVersion\\Run'));
+check('A5c 静默安装默认自启（空值 != "0"）', nsiContent.includes('$AUTOSTART_STATE != "0"'));
+// A6d 升级时防御性删除旧 Run 键：安装段先 DeleteRegValue 再条件 WriteRegStr
+check('A6d 安装段先 DeleteRegValue Run 键（防御性清理）', nsiContent.includes('DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Heimdall"') && nsiContent.includes('$AUTOSTART_STATE != "0"'));
 
 console.log('===== 构建脚本静态检查（A1a/A12） =====');
 const BUILD_SH = path.join(ROOT, 'scripts/build-dist.sh');
@@ -166,6 +182,84 @@ if (hasMakensis && MAKENSIS) {
   if (r.status !== 0) {
     console.log('  makensis 输出（末尾）:', (r.stdout || '').slice(-500));
   }
+
+  // ---- 真实 /S 静默安装/卸载后注册表断言（A5c/A6b）----
+  // 不能在 build-dist-test 跑之前清掉 tmpOut——下面要用它做真实静默安装
+  if (r.status === 0 && existsSync(tmpOut)) {
+    console.log('===== 真实 /S 静默安装/卸载后注册表断言（A5c/A6b）=====');
+    const testDir = path.join(os.tmpdir(), 'heimdall-autostart-test');
+    // 清理旧测试目录
+    spawnSync('rmdir', ['/S', '/Q', testDir.replace(/\//g, '\\')], { shell: true });
+    // 静默安装：/D 必须是最后参数，路径不加引号，无空格用正斜杠
+    // 注意 NSIS /D 在 Git Bash 下需 MSYS2_ARG_CONV_EXCL='*' 防止路径转换
+    const installArgs = ['/S', `/D=${testDir.replace(/\//g, '\\')}`];
+    const installEnv = { ...process.env, MSYS2_ARG_CONV_EXCL: '*' };
+    const installR = spawnSync(tmpOut, installArgs, {
+      encoding: 'utf8',
+      env: installEnv,
+      shell: false,
+      timeout: 60000,
+    });
+    check('A5c 真实 /S 静默安装退出码 0', installR.status === 0,
+      `status=${installR.status} stderr=${(installR.stderr || '').slice(0, 200)}`);
+
+    // 检查安装目录确实有 heimdall.exe（确认安装成功）
+    const installedExe = path.join(testDir, 'heimdall.exe');
+    check('A5c /S 安装后 heimdall.exe 存在', existsSync(installedExe),
+      `expected: ${installedExe}`);
+
+    // A5c 断言：Run\Heimdall 存在
+    const regQuery = (valName) => spawnSync('reg', [
+      'query',
+      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+      '/v', valName,
+    ], { encoding: 'utf8' });
+
+    const regAfterInstall = regQuery('Heimdall');
+    check('A5c /S 安装后 Run\\Heimdall 存在',
+      regAfterInstall.status === 0 && regAfterInstall.stdout.includes('Heimdall'),
+      `status=${regAfterInstall.status} stdout=${regAfterInstall.stdout.slice(0, 200)}`);
+
+    // A6b 断言：/S 卸载后 Run\Heimdall 已删除
+    const uninstExe = path.join(testDir, 'Uninstall.exe');
+    if (existsSync(uninstExe)) {
+      // NSIS 静默卸载：Uninstall.exe /S（不带 _?=——/S 时 NSIS 会自复制
+      // Uninstall.exe 到临时目录运行卸载段，_?= 仅适用于非静默场景且会
+      // 干扰卸载段执行）
+      const uninstR = spawnSync(uninstExe, ['/S'], {
+        encoding: 'utf8',
+        env: installEnv,
+        shell: false,
+        timeout: 30000,
+      });
+      // NSIS /S 卸载是异步自复制运行的：spawnSync 返回时卸载可能未完成。
+      // 轮询等待 Run\Heimdall 消失（最多 10s × 500ms 间隔），避免错误时机断言。
+      // 用 execSync 调用一个短延迟命令模拟 sleep（跨平台：Windows 用 ping，其他用 sleep）。
+      let regAfterUninst = regQuery('Heimdall');
+      for (let i = 0; i < 20 && regAfterUninst.status === 0 && regAfterUninst.stdout.includes('Heimdall'); i++) {
+        // 500ms 延迟
+        if (process.platform === 'win32') {
+          spawnSync('ping', ['-n', '1', '-w', '500', '127.0.0.1'], { stdio: 'ignore' });
+        } else {
+          spawnSync('sleep', ['0.5']);
+        }
+        regAfterUninst = regQuery('Heimdall');
+      }
+      check('A6b /S 卸载后 Run\\Heimdall 已删除',
+        regAfterUninst.status !== 0 || !regAfterUninst.stdout.includes('Heimdall'),
+        `status=${regAfterUninst.status} stdout=${regAfterUninst.stdout.slice(0, 200)}`);
+      // 清理残留 Uninstall.exe（卸载器已自删或残留）与目录
+      try { unlinkSync(uninstExe); } catch {}
+    } else {
+      check('A6b /S 卸载（Uninstall.exe 不存在，跳过）', false, `expected: ${uninstExe}`);
+    }
+
+    // 清理测试目录
+    spawnSync('rmdir', ['/S', '/Q', testDir.replace(/\//g, '\\')], { shell: true });
+  } else if (r.status === 0) {
+    console.log('  (tmpOut 不存在，跳过 A5c/A6b 真实安装/卸载注册表断言)');
+  }
+
   // 清理测试产物
   try { unlinkSync(tmpOut); } catch {}
   try { unlinkSync(tmpReadme); } catch {}
@@ -193,6 +287,31 @@ check('P1-4 升级读取 Version 注册表', nsiContent.includes('ReadRegStr $OL
 
 // ---- P1-7 修复点：App Paths 注册 ----
 check('P1-7 App Paths 注册表写入', nsiContent.includes('App Paths\\heimdall.exe'));
+
+// ---- P2-3 双脚本漂移防护：build-dist.ps1 与 build-dist.sh 等价 ----
+console.log('===== P2-3 双脚本漂移防护（PowerShell 镜像脚本等价断言） =====');
+const BUILD_PS1 = path.join(ROOT, 'scripts/build-dist.ps1');
+const buildPs1 = existsSync(BUILD_PS1) ? readFileSync(BUILD_PS1, 'utf8') : '';
+check('P2-3 build-dist.ps1 存在', existsSync(BUILD_PS1));
+check('P2-3 build-dist.ps1 含镜像脚本注释', buildPs1.includes('镜像脚本') && buildPs1.includes('build-dist.sh'));
+check('P2-3 build-dist.ps1 含 -DAPP_VERSION', buildPs1.includes('-DAPP_VERSION'));
+check('P2-3 build-dist.ps1 含 -DAPP_EXE', buildPs1.includes('-DAPP_EXE'));
+check('P2-3 build-dist.ps1 含 -DAPP_ICON', buildPs1.includes('-DAPP_ICON'));
+check('P2-3 build-dist.ps1 含 -DAPP_LICENSE', buildPs1.includes('-DAPP_LICENSE'));
+check('P2-3 build-dist.ps1 含 -DAPP_README', buildPs1.includes('-DAPP_README'));
+check('P2-3 build-dist.ps1 含 -DAPP_HEADER_BMP', buildPs1.includes('-DAPP_HEADER_BMP'));
+check('P2-3 build-dist.ps1 含 -DAPP_LOGO_BMP', buildPs1.includes('-DAPP_LOGO_BMP'));
+check('P2-3 build-dist.ps1 含 -DOUT_DIR', buildPs1.includes('-DOUT_DIR'));
+check('P2-3 build-dist.ps1 含 -DOUT_FILE', buildPs1.includes('-DOUT_FILE'));
+check('P2-3 build-dist.ps1 含 SkipFrontend/SkipNsis 参数', buildPs1.includes('SkipFrontend') && buildPs1.includes('SkipNsis'));
+// run-verification.ps1 等价断言
+const RUN_PS1 = path.join(ROOT, 'scripts/run-verification.ps1');
+const runPs1 = existsSync(RUN_PS1) ? readFileSync(RUN_PS1, 'utf8') : '';
+check('P2-3 run-verification.ps1 存在', existsSync(RUN_PS1));
+check('P2-3 run-verification.ps1 含镜像脚本注释', runPs1.includes('镜像脚本') && runPs1.includes('run-verification.sh'));
+check('P2-3 run-verification.ps1 含版本校验', runPs1.includes('backendVersion') && runPs1.includes('frontendVersion'));
+check('P2-3 run-verification.ps1 含 HEIMDALL_TEST', runPs1.includes('HEIMDALL_TEST'));
+check('P2-3 run-verification.ps1 含 HEIMDALL_PORT=2652', runPs1.includes('HEIMDALL_PORT') && runPs1.includes('2652'));
 
 // ---- 汇总 ----
 const total = passed.length + failed.length;

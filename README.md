@@ -68,8 +68,9 @@ Heimdall 提供两种 Windows 分发形态（由 `scripts/build-dist.sh` 一键�
 - **语言**：简体中文 / English，按系统 UI 语言自动选择，可手动切换
 - **路径**：默认 `%LOCALAPPDATA%\Programs\Heimdall`（免管理员，user 级安装）；目标目录非空时提示
 - **快捷方式**：开始菜单 + 桌面（可在选项页取消）
+- **开机自启**：选项页含「开机自动启动 Heimdall」复选框（默认勾选），勾选时注册表写入 `HKCU\...\Run\Heimdall`；卸载时自动清理
 - **升级**：检测到已装旧版本时提示先卸载，可自动卸载旧版后继续（程序数据保留）
-- **卸载**：从系统「应用和功能」或开始菜单触发；卸载时检测运行中的 Heimdall（提示手动关闭，不自动结束）；可确认是否删除程序数据（默认保留）
+- **卸载**：从系统「应用和功能」或开始菜单触发；卸载时检测运行中的 Heimdall（提示手动关闭，不自动结束）；可确认是否删除程序数据（默认保留）；清理开机自启注册表项
 - **快速启动**：安装后可用 `Win+R` 输入 `heimdall` 直接启动（App Paths 注册）
 - **静默安装**：`heimdall-setup.exe /S /D=<路径>`（`/D` 为最后参数、路径不加引号）
 
@@ -79,9 +80,15 @@ Heimdall 提供两种 Windows 分发形态（由 `scripts/build-dist.sh` 一键�
 
 ### 后端（正式运行）
 
-一键构建（含前端内嵌 + 便携版/安装包打包，需 NSIS）：
+一键构建（含前端内嵌 + 便携版/安装包打包，需 NSIS）。Windows 环境推荐用 PowerShell 脚本（无需 Git Bash）：
+
+```powershell
+# PowerShell 版（Windows 原生）
+powershell -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -SkipNsis   # 仅产出便携版（不编译 NSIS 安装包）
+```
 
 ```bash
+# Bash 版（等价，Git Bash / Linux）
 bash scripts/build-dist.sh --skip-nsis   # 仅产出便携版（不编译 NSIS 安装包）
 ```
 
@@ -93,7 +100,7 @@ cargo build --release
 HEIMDALL_PORT=2652 ./target/release/heimdall
 ```
 
-启动后终端会打印监听地址（如 `http://localhost:2652`），并自动打开默认浏览器。不设置 `HEIMDALL_PORT` 时会自动选取随机空闲端口。
+启动后终端会打印监听地址（如 `http://localhost:2652`），并自动打开默认浏览器。不设置 `HEIMDALL_PORT` 时默认使用端口 **2652**（含义：Heimdall 守护 Bifröst——`26`=Bifröst 映射，`52`=「我守护」寓意）；默认端口被占用时自动回退到随机空闲端口。Windows release 构建以后台模式运行（无 CMD 窗口），系统托盘出现 Heimdall 图标（右键菜单：打开页面 / 退出）。添加 `--show-console` 参数可显示控制台窗口用于调试。
 
 ### 前端（开发模式）
 
@@ -116,18 +123,25 @@ npm run build
 
 ## 验证
 
+Windows 环境推荐用 PowerShell 版验证脚本（无需 Git Bash）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/run-verification.ps1
+```
+
 ```bash
+# Bash 版（等价，Git Bash / Linux）
 bash run-verification.sh
 ```
 
-脚本会清理残留进程、在 2652 端口启动 release 后端，并依次运行全部 Playwright E2E 测试套件（smoke / extended / clone / abort / blocked-harness / remaining / comprehensive / memory）。完整结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`（48/48 验收项通过）。
+脚本会清理残留进程、在 2652 端口启动 release 后端，并依次运行全部 Playwright E2E 测试套件（smoke / extended / clone / abort / blocked-harness / remaining / comprehensive / memory / Phase 2 / port-fallback / tray-smoke）。完整结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`（48/48 验收项通过）。
 
 ## 项目结构
 
 ```
 backend/               Rust 后端（Axum REST API + Git CLI 封装）
   src/
-    main.rs            入口：绑定 localhost、打开浏览器、静态资源内嵌
+    main.rs            入口：绑定 localhost、打开浏览器、静态资源内嵌、端口冲突检测、后台运行
     api.rs             REST 路由（projects / repos / fs / git / system）
     git.rs             Git 命令封装（锁、超时、环境注入）
     locks.rs           跨进程锁文件与超时语义
@@ -147,9 +161,11 @@ docs/                  Comet 项目文档
 assets/                发行资源（heimdall.ico 图标、NSIS 位图）
 installer/             NSIS 安装向导脚本（heimdall.nsi + 语言文件 + 页面配置）
 scripts/
-  build-dist.sh        一键构建脚本（便携版 zip + 安装包 exe + sha256）
+  build-dist.sh        一键构建脚本（bash，便携版 zip + 安装包 exe + sha256）
+  build-dist.ps1       一键构建脚本（PowerShell 版，Windows 原生无需 Git Bash）
+  run-verification.ps1 一键验证脚本（PowerShell 版，启动后端并跑全部 E2E 套件）
   cleanup-portable.sh  便携版清理脚本（删除解压目录与程序数据）
-run-verification.sh    一键验证脚本（启动后端并跑全部 E2E 套件）
+run-verification.sh    一键验证脚本（bash，启动后端并跑全部 E2E 套件）
 .github/workflows/      CI 配置（三平台矩阵 + windows 发行产物构建）
 ```
 

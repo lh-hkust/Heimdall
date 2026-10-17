@@ -1,0 +1,21 @@
+schema: comet.capability-association.v1
+status: suggested
+workflow: native
+capability: heimdall
+current_spec: docs/comet/specs/heimdall/spec.md
+confidence: high
+query: |
+  comet 当前 heimdall 运行时打开一个 CMD 窗口，不支持后台运行，一不小心就关掉了，
+  希望支持后台运行，且方便从系统托盘打开。
+  1. 重新设计默认端口（含义结合软件名称/功能/定位）+ 端口冲突检测
+  2. 不要显示 CMD 窗口
+  3. 托盘图标支持重启、打开页面
+  4. 开机自动启动（安装向导最后一步允许用户选择不随系统启动）
+reason: 当前总 Spec 已命中；本 change 增强后端运行形态（后台/托盘/自启）与默认端口含义，不改动 Git 管理功能。
+historical_sources:
+  - docs/comet/archive/2026-10-13-rebased-web-git-tool/specs/heimdall/spec.md
+evidence:
+  - source: docs/comet/specs/heimdall/spec.md
+    kind: native-spec
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "# Heimdall（海姆达尔）完整目标规格"

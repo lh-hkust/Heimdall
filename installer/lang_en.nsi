@@ -14,6 +14,7 @@ LangString run_heimdall ${LANG_ENGLISH} "Run Heimdall"
 LangString create_shortcuts_group ${LANG_ENGLISH} "Shortcuts"
 LangString create_start_menu_shortcut ${LANG_ENGLISH} "Create Start Menu shortcut"
 LangString create_desktop_shortcut ${LANG_ENGLISH} "Create desktop shortcut"
+LangString autostart_heimdall ${LANG_ENGLISH} "Launch Heimdall on system startup"
 
 ; Uninstall
 LangString uninstall_title ${LANG_ENGLISH} "Uninstall Heimdall"

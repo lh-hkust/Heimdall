@@ -78,6 +78,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
         .route("/system", get(system_info))
+        .route("/system/shutdown", post(system_shutdown))
 }
 
 // ---- helpers ----
@@ -1210,6 +1211,37 @@ async fn system_info() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "pid": std::process::id() }))
 }
 
+/// POST /system/shutdown — 触发 graceful shutdown。
+///
+/// 该端点通过设置静态 AtomicBool 退出标志通知主运行时退出。
+/// 主运行时（main.rs）轮询 `tray::is_quit_requested()` 检测该标志后调用
+/// `axum::serve` 的 graceful shutdown。
+///
+/// 设计目的：使托盘菜单「退出」与 API 触发走同一条退出路径，从而可
+/// 通过 HTTP 自动化测试 graceful shutdown 而无需点击托盘 GUI。
+///
+/// 安全：与所有写端点一致，调 `check_csrf_and_host`（Host 头 + CSRF token），
+/// 防止本机其他进程/恶意网页通过 loopback 直接 POST 终止 Heimdall（本地 DoS）。
+async fn system_shutdown(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    #[cfg(target_os = "windows")]
+    {
+        crate::tray::signal_quit();
+        Ok(Json(serde_json::json!({ "shutdown": true, "via": "tray_signal" })))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // 非 Windows 平台：没有托盘，shutdown 信号无消费者——返回 not_supported。
+        // 主要用于在 CI（Linux/macOS）上跑测试时该端点不被期待触发退出。
+        let _ = state;
+        let _ = headers;
+        Ok(Json(serde_json::json!({ "shutdown": false, "reason": "no_tray_on_non_windows" })))
+    }
+}
+
 async fn list_stash(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -1345,10 +1377,19 @@ async fn credentials(
         }
     }
     // SSH agent check.
-    let agent = tokio::process::Command::new("ssh-add")
+    let mut agent_cmd = tokio::process::Command::new("ssh-add");
+    agent_cmd
         .args(["-L"])
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        // tokio::process::Command inherits std's CommandExt on Windows;
+        // creation_flags is available without an explicit trait import.
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        agent_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let agent = agent_cmd
         .output()
         .await
         .map(|o| !o.stdout.is_empty())

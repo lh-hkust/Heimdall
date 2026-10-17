@@ -14,6 +14,7 @@ LangString run_heimdall ${LANG_SIMPCHINESE} "运行 Heimdall"
 LangString create_shortcuts_group ${LANG_SIMPCHINESE} "快捷方式"
 LangString create_start_menu_shortcut ${LANG_SIMPCHINESE} "创建开始菜单快捷方式"
 LangString create_desktop_shortcut ${LANG_SIMPCHINESE} "创建桌面快捷方式"
+LangString autostart_heimdall ${LANG_SIMPCHINESE} "开机自动启动 Heimdall"
 
 ; 卸载
 LangString uninstall_title ${LANG_SIMPCHINESE} "卸载 Heimdall"

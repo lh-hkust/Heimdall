@@ -101,6 +101,18 @@ impl GitExecutor {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        // On Windows, prevent child console windows from flashing when the
+        // parent is a GUI-subsystem binary (windows_subsystem = "windows").
+        // CREATE_NO_WINDOW (0x08000000) suppresses the implicit console that
+        // a console-subsystem child (git.exe) would otherwise allocate.
+        // tokio::process::Command inherits std's CommandExt on Windows, so
+        // creation_flags is available without an explicit trait import.
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
         // spawn() is sync (returns Result), so time-bounding the whole
         // invocation below is what matters; wrap the spawn error here.
         let mut child = cmd
