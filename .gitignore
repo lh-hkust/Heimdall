@@ -28,6 +28,7 @@ debug*.tmp.mjs
 **/auto-imports.d.ts
 # Runtime artifacts
 .logs/
+.worktrees/
 # >>> Comet managed project state >>>
 !/.comet/
 /.comet/*
