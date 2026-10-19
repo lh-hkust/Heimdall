@@ -31,3 +31,5 @@ debug*.tmp.mjs
 /.comet/*
 !/.comet/config.yaml
 # <<< Comet managed project state <<<
+# Runtime artifacts
+.logs/
