@@ -81,6 +81,14 @@ pub fn canonical(path: &str) -> AppResult<String> {
     Ok(p.to_string_lossy().to_string())
 }
 
+/// Canonicalize a path without error (None on failure). Used for comparing
+/// paths like the main worktree vs repo root where the path may not exist yet.
+pub fn canonicalize_quiet(path: &Path) -> Option<String> {
+    dunce::canonicalize(path)
+        .map(|p| p.to_string_lossy().to_string())
+        .ok()
+}
+
 /// Compute the SHA-256 project id: first 32 hex chars of the normalized path.
 pub fn project_id(path: &Path) -> String {
     use sha2::{Digest, Sha256};

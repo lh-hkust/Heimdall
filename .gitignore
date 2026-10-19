@@ -26,10 +26,10 @@ debug*.tmp.mjs
 # 前端生成文件（unplugin-vue-components / unplugin-auto-import 自动生成）
 **/components.d.ts
 **/auto-imports.d.ts
+# Runtime artifacts
+.logs/
 # >>> Comet managed project state >>>
 !/.comet/
 /.comet/*
 !/.comet/config.yaml
 # <<< Comet managed project state <<<
-# Runtime artifacts
-.logs/

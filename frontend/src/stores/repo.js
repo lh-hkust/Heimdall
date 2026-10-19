@@ -6,6 +6,15 @@ import {
   initRepo, listRemotes, lineStage, repoGraph, repoBlame, listTags,
   createTag, deleteTag, pushTag, getConflict, resolveConflict, rebaseAbort,
   rebaseContinue, deleteBranch,
+  // Phase 3
+  cherryPick, cherryPickAbort, cherryPickContinue, cherryPickSkip,
+  revertCommits, revertAbort, revertContinue, revertSkip,
+  rebaseTodo, rebaseInteractive,
+  listWorktrees, createWorktree, deleteWorktree, lockWorktree, unlockWorktree,
+  listSubmodules, updateSubmodules, addSubmodule,
+  addRemote, patchRemote, removeRemote, deleteRemoteTag,
+  getGitignore, putGitignore, addGitignoreRules,
+  searchCommits,
 } from '../api'
 
 export const useRepoStore = defineStore('repo', {
@@ -27,6 +36,12 @@ export const useRepoStore = defineStore('repo', {
     blameFrom: 0,
     conflict: null,
     loading: false,
+    // Phase 3
+    worktrees: [],
+    submodules: [],
+    searchResults: [],
+    searchHasMore: false,
+    searchPage: 1,
   }),
   actions: {
     async loadAll(id, force = false) {
@@ -201,6 +216,138 @@ export const useRepoStore = defineStore('repo', {
       const result = await deleteBranch(this.id, name, force)
       await this.loadAll(this.id)
       return result
+    },
+    // ---- Phase 3 ----
+    async doCherryPick(commits) {
+      const result = await cherryPick(this.id, commits)
+      await this.loadAll(this.id)
+      if (this.graph?.length) await this.loadGraph(1, 100)
+      return result
+    },
+    async doCherryPickAbort() {
+      const result = await cherryPickAbort(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doCherryPickContinue() {
+      const result = await cherryPickContinue(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doCherryPickSkip() {
+      const result = await cherryPickSkip(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doRevert(commits) {
+      const result = await revertCommits(this.id, commits)
+      await this.loadAll(this.id)
+      if (this.graph?.length) await this.loadGraph(1, 100)
+      return result
+    },
+    async doRevertAbort() {
+      const result = await revertAbort(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doRevertContinue() {
+      const result = await revertContinue(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doRevertSkip() {
+      const result = await revertSkip(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async loadRebaseTodo(upstream) {
+      return await rebaseTodo(this.id, upstream)
+    },
+    async doRebaseInteractive(upstream, entries) {
+      const result = await rebaseInteractive(this.id, upstream, entries)
+      await this.loadAll(this.id)
+      if (this.graph?.length) await this.loadGraph(1, 100)
+      return result
+    },
+    async loadWorktrees() {
+      this.worktrees = await listWorktrees(this.id)
+      return this.worktrees
+    },
+    async doCreateWorktree(path, ref, new_branch = false, branch_name = null) {
+      const result = await createWorktree(this.id, path, ref, new_branch, branch_name)
+      await this.loadWorktrees()
+      await this.loadAll(this.id)
+      return result
+    },
+    async doDeleteWorktree(path, force = false) {
+      const result = await deleteWorktree(this.id, path, force)
+      await this.loadWorktrees()
+      return result
+    },
+    async doLockWorktree(path) {
+      const result = await lockWorktree(this.id, path)
+      await this.loadWorktrees()
+      return result
+    },
+    async doUnlockWorktree(path) {
+      const result = await unlockWorktree(this.id, path)
+      await this.loadWorktrees()
+      return result
+    },
+    async loadSubmodules() {
+      this.submodules = await listSubmodules(this.id)
+      return this.submodules
+    },
+    async doUpdateSubmodules() {
+      const result = await updateSubmodules(this.id)
+      await this.loadSubmodules()
+      return result
+    },
+    async doAddSubmodule(url, path) {
+      const result = await addSubmodule(this.id, url, path)
+      await this.loadSubmodules()
+      await this.loadAll(this.id)
+      return result
+    },
+    async doAddRemote(name, url) {
+      const result = await addRemote(this.id, name, url)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doPatchRemote(name, new_name = null, url = null) {
+      const result = await patchRemote(this.id, name, new_name, url)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doRemoveRemote(name) {
+      const result = await removeRemote(this.id, name)
+      await this.loadAll(this.id)
+      return result
+    },
+    async doDeleteRemoteTag(name, remote = 'origin') {
+      const result = await deleteRemoteTag(this.id, name, remote)
+      await this.loadTags()
+      return result
+    },
+    async loadGitignore(target = '') {
+      return await getGitignore(this.id, target)
+    },
+    async doPutGitignore(content, target = '') {
+      const result = await putGitignore(this.id, content, target)
+      await this.refreshStatus(true)
+      return result
+    },
+    async doAddGitignoreRules(rules) {
+      const result = await addGitignoreRules(this.id, rules)
+      await this.refreshStatus(true)
+      return result
+    },
+    async doSearch(q, type = 'message', page = 1, perPage = 50, append = false) {
+      const resp = await searchCommits(this.id, q, type, page, perPage)
+      this.searchResults = append ? [...this.searchResults, ...resp.results] : resp.results
+      this.searchHasMore = resp.has_more
+      this.searchPage = page
+      return resp
     },
   },
 })

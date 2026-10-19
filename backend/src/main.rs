@@ -50,6 +50,23 @@ const MAX_BODY_SIZE: usize = 1024 * 1024;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    // Internal subcommands: Heimdall registers itself as GIT_SEQUENCE_EDITOR /
+    // GIT_EDITOR for interactive rebase. git invokes the editor as a command
+    // line; we point it at our own binary so the rebase message injection has
+    // zero external runtime dependency (no python / sh / powershell).
+    //
+    //   heimdall _heimdall-seq-editor <todo-file> <source-todo-file>
+    //     Copy <source-todo-file> onto <todo-file> (the path git passes as $1).
+    //
+    //   heimdall _heimdall-msg-editor <queue-file> <target-file>
+    //     Pop the first NUL-terminated message from <queue-file> and write it
+    //     to <target-file> (the COMMIT_EDITMSG path git passes as $1). Empty
+    //     queue => leave the file untouched (keep the original subject).
+    if let Some(cmd) = parse_internal_subcommand() {
+        run_internal_subcommand(cmd);
+        return;
+    }
+
     // --show-console: on Windows, allocate a console window for debugging.
     #[cfg(target_os = "windows")]
     if std::env::args().any(|a| a == "--show-console") {
@@ -487,4 +504,79 @@ pub(crate) fn check_host(headers: &axum::http::HeaderMap) -> Result<(), error::A
     } else {
         Err(error::AppError::forbidden("非法 Host 头"))
     }
+}
+
+// ---- Internal subcommands for interactive rebase editor injection ----
+
+enum InternalSubcommand {
+    /// `heimdall _heimdall-seq-editor <source-todo> <git-todo-file>`
+    /// Copy the prepared todo source onto the path git passes as $1.
+    SeqEditor { source: PathBuf, todo_file: PathBuf },
+    /// `heimdall _heimdall-msg-editor <queue-file> <target-file>`
+    /// Pop one NUL-terminated message from the queue and write it to $1.
+    MsgEditor { queue_file: PathBuf, target: PathBuf },
+}
+
+fn parse_internal_subcommand() -> Option<InternalSubcommand> {
+    let mut args = std::env::args().skip(1);
+    let kind = args.next()?;
+    match kind.as_str() {
+        "_heimdall-seq-editor" => {
+            let source = PathBuf::from(args.next()?);
+            let todo_file = PathBuf::from(args.next()?);
+            Some(InternalSubcommand::SeqEditor { source, todo_file })
+        }
+        "_heimdall-msg-editor" => {
+            let queue_file = PathBuf::from(args.next()?);
+            let target = PathBuf::from(args.next()?);
+            Some(InternalSubcommand::MsgEditor { queue_file, target })
+        }
+        _ => None,
+    }
+}
+
+fn run_internal_subcommand(cmd: InternalSubcommand) {
+    use std::io::Write;
+    let exit = match cmd {
+        InternalSubcommand::SeqEditor { todo_file, source } => {
+            match std::fs::read(&source) {
+                Ok(bytes) => match std::fs::write(&todo_file, &bytes) {
+                    Ok(_) => 0,
+                    Err(e) => {
+                        eprintln!("heimdall seq-editor write failed: {e}");
+                        1
+                    }
+                },
+                Err(e) => {
+                    eprintln!("heimdall seq-editor read failed: {e}");
+                    1
+                }
+            }
+        }
+        InternalSubcommand::MsgEditor { queue_file, target } => {
+            // Read the queue: first NUL-terminated message + remainder.
+            let data = match std::fs::read(&queue_file) {
+                Ok(d) if !d.is_empty() => d,
+                // No queue or empty queue => keep original message (exit 0).
+                _ => std::process::exit(0),
+            };
+            let (msg, rest) = match data.iter().position(|&b| b == 0) {
+                Some(i) => (&data[..i], &data[i + 1..]),
+                None => (data.as_slice(), &b""[..]),
+            };
+            // Write the popped message to the target file.
+            match std::fs::File::create(&target).and_then(|mut f| f.write_all(msg)) {
+                Ok(_) => {
+                    // Write the remainder back to the queue.
+                    let _ = std::fs::write(&queue_file, rest);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("heimdall msg-editor write failed: {e}");
+                    1
+                }
+            }
+        }
+    };
+    std::process::exit(exit);
 }

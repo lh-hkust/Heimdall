@@ -31,6 +31,7 @@ export const discardFiles = (id, files, confirm = false) => client.post(`/repos/
 export const repoLog = (id, page = 1, per_page = 50) => client.get(`/repos/${id}/log`, { params: { page, per_page } })
 export const repoHead = (id) => client.get(`/repos/${id}/head`)
 export const fileContent = (id, path, ref = 'HEAD') => client.get(`/repos/${id}/file`, { params: { path, ref } })
+export const fileRaw = (id, path, ref = 'HEAD') => client.get(`/repos/${id}/file/raw`, { params: { path, ref }, responseType: 'blob' })
 export const listRemotes = (id) => client.get(`/repos/${id}/remotes`)
 export const fetchRemote = (id, remote = 'origin') => client.post(`/repos/${id}/fetch`, { remote })
 export const pullRemote = (id, remote = 'origin', branch = 'HEAD', strategy = undefined) =>
@@ -71,3 +72,39 @@ export const putViewState = (id, state) => client.put(`/projects/${id}/view-stat
 
 // ---- credentials ----
 export const getCredentials = () => client.get('/git/credentials')
+
+// ---- Phase 3 ----
+export const cherryPick = (id, commits) => client.post(`/repos/${id}/cherry-pick`, { commits }, { timeout: 120000 })
+export const cherryPickAbort = (id) => client.post(`/repos/${id}/cherry-pick/abort`)
+export const cherryPickContinue = (id) => client.post(`/repos/${id}/cherry-pick/continue`)
+export const cherryPickSkip = (id) => client.post(`/repos/${id}/cherry-pick/skip`)
+export const revertCommits = (id, commits) => client.post(`/repos/${id}/revert`, { commits })
+export const revertAbort = (id) => client.post(`/repos/${id}/revert/abort`)
+export const revertContinue = (id) => client.post(`/repos/${id}/revert/continue`)
+export const revertSkip = (id) => client.post(`/repos/${id}/revert/skip`)
+export const rebaseTodo = (id, upstream) => client.get(`/repos/${id}/rebase/todo`, { params: { upstream } })
+export const rebaseInteractive = (id, upstream, entries) =>
+  client.post(`/repos/${id}/rebase`, { upstream, entries }, { timeout: 120000 })
+export const listWorktrees = (id) => client.get(`/repos/${id}/worktrees`)
+export const createWorktree = (id, path, ref, new_branch = false, branch_name = null) =>
+  client.post(`/repos/${id}/worktrees`, { path, ref, new_branch, branch_name }, { timeout: 120000 })
+export const deleteWorktree = (id, path, force = false) =>
+  client.delete(`/repos/${id}/worktrees`, { params: { path }, data: { force } })
+export const lockWorktree = (id, path) => client.post(`/repos/${id}/worktrees/lock`, { path })
+export const unlockWorktree = (id, path) => client.post(`/repos/${id}/worktrees/unlock`, { path })
+export const listSubmodules = (id) => client.get(`/repos/${id}/submodules`)
+export const updateSubmodules = (id) => client.post(`/repos/${id}/submodules/update`, {}, { timeout: 120000 })
+export const addSubmodule = (id, url, path) =>
+  client.post(`/repos/${id}/submodules`, { url, path }, { timeout: 120000 })
+export const addRemote = (id, name, url) => client.post(`/repos/${id}/remotes`, { name, url })
+export const patchRemote = (id, name, new_name = null, url = null) =>
+  client.patch(`/repos/${id}/remotes/${name}`, { new_name, url })
+export const removeRemote = (id, name) => client.delete(`/repos/${id}/remotes/${name}`)
+export const deleteRemoteTag = (id, name, remote = 'origin') =>
+  client.post(`/repos/${id}/tags/${name}/delete-remote`, { remote }, { timeout: 120000 })
+export const getGitignore = (id, target = '') => client.get(`/repos/${id}/gitignore`, { params: { target } })
+export const putGitignore = (id, content, target = '') =>
+  client.put(`/repos/${id}/gitignore`, { content }, { params: { target } })
+export const addGitignoreRules = (id, rules) => client.post(`/repos/${id}/gitignore/add`, { rules })
+export const searchCommits = (id, q, type = 'message', page = 1, per_page = 50) =>
+  client.get(`/repos/${id}/search`, { params: { q, type, page, per_page } })

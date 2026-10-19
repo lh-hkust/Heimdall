@@ -63,6 +63,14 @@
               {{ f.path }}
             </span>
           </el-checkbox>
+          <el-button
+            size="small"
+            text
+            type="primary"
+            class="ignore-btn"
+            title="追加到 .gitignore"
+            @click.stop="$emit('ignore', f.path)"
+          >忽略</el-button>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!untracked.length" description="无未跟踪文件" :image-size="40" />
@@ -95,7 +103,7 @@ const props = defineProps({
   untracked: { type: Array, default: () => [] },
   conflicted: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['open-file', 'selection', 'stage-all', 'unstage-all'])
+const emit = defineEmits(['open-file', 'selection', 'stage-all', 'unstage-all', 'ignore'])
 
 const pageSize = 100
 
@@ -159,7 +167,8 @@ function statusClass(f) {
 <style scoped>
 .group { margin-bottom: 8px; }
 .group-title { display: flex; justify-content: space-between; align-items: center; font-weight: 600; padding: 4px 8px; background: var(--el-fill-color-light); }
-.file-row { padding: 2px 8px; cursor: pointer; border-radius: 4px; }
+.file-row { padding: 2px 8px; cursor: pointer; border-radius: 4px; display: flex; align-items: center; justify-content: space-between; }
+.ignore-btn { flex-shrink: 0; }
 .file-row:hover { background: var(--el-fill-color-lighter); }
 .untracked { color: var(--el-text-color-secondary); }
 .added { color: var(--el-color-success); }

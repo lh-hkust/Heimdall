@@ -17,6 +17,10 @@ pub struct StatusResponse {
     pub detached: bool,
     pub merge_in_progress: bool,
     pub rebase_in_progress: bool,
+    /// Unified operation-in-progress discriminator: merge | rebase |
+    /// cherry-pick | revert | null. Superset of merge_in_progress /
+    /// rebase_in_progress; precedence rebase > revert > cherry-pick > merge.
+    pub op_in_progress: Option<String>,
     pub staged: Vec<ChangeEntry>,
     pub unstaged: Vec<ChangeEntry>,
     pub untracked: Vec<ChangeEntry>,
@@ -38,6 +42,7 @@ pub struct BranchInfo {
 pub struct CommitEntry {
     pub hash: String,
     pub short_hash: String,
+    pub parents: Vec<String>,
     pub author: String,
     pub date: String,
     pub relative_date: String,
@@ -268,4 +273,116 @@ pub struct StashFileEntry {
     pub status: String,
     pub additions: u32,
     pub deletions: u32,
+}
+
+// ---- Phase 3 DTOs ----
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CherryPickReq {
+    pub commits: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RevertReq {
+    pub commits: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebaseTodoEntry {
+    pub action: String, // pick | reword | fixup | squash | drop
+    pub hash: String,
+    pub message: Option<String>, // new message for reword
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RebaseReq {
+    pub upstream: String,
+    pub entries: Vec<RebaseTodoEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeEntry {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub detached: bool,
+    pub locked: bool,
+    pub prunable: bool,
+    pub main: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WorktreeCreateReq {
+    pub path: String,
+    pub r#ref: Option<String>,
+    pub new_branch: Option<bool>,
+    pub branch_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WorktreePathReq {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WorktreeDeleteReq {
+    pub force: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmoduleEntry {
+    pub path: String,
+    pub url: Option<String>,
+    pub head: Option<String>,
+    pub status: String, // normal | uninitialized | out-of-date | conflict
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubmoduleAddReq {
+    pub url: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoteAddReq {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemotePatchReq {
+    pub new_name: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoteTagDeleteReq {
+    pub remote: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitignoreWriteReq {
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitignoreAddReq {
+    pub rules: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchEntry {
+    pub hash: String,
+    pub short_hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub relative_date: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub results: Vec<SearchEntry>,
+    pub has_more: bool,
 }

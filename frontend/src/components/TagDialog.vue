@@ -37,8 +37,9 @@ import { handleError } from '../api'
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   tags: { type: Array, default: () => [] },
+  hasRemote: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:modelValue', 'create', 'push', 'delete'])
+const emit = defineEmits(['update:modelValue', 'create', 'push', 'delete', 'delete-remote'])
 
 const name = ref('')
 const refInput = ref('HEAD')
@@ -69,6 +70,41 @@ async function doPush(tag) {
 }
 
 async function doDelete(tag) {
+  // For a pushed tag with a configured remote, offer to also delete the
+  // remote tag (Phase 3 remote management). The parent handler deletes the
+  // remote FIRST, then the local tag (remote failure aborts local deletion).
+  if (tag.pushed && props.hasRemote) {
+    try {
+      await ElMessageBox.confirm(
+        `确定删除 Tag ${tag.name}？将同时删除本地与远程的该 Tag。`,
+        '删除 Tag（含远程）',
+        {
+          type: 'warning',
+          confirmButtonText: '删除本地与远程',
+          cancelButtonText: '仅删除本地',
+          distinguishCancelAndClose: true,
+        },
+      )
+      await emit('delete-remote', tag)
+      ElMessage.success('本地与远程 Tag 已删除')
+      return
+    } catch (e) {
+      if (e === 'cancel') {
+        // User chose "仅删除本地" — fall through to local-only delete.
+        try {
+          await ElMessageBox.confirm(`确定仅删除本地 Tag ${tag.name}？（远程仍存在）`, '删除 Tag', { type: 'warning' })
+          await emit('delete', tag)
+          ElMessage.success('本地 Tag 已删除')
+        } catch (e2) {
+          if (e2 !== 'cancel' && e2 !== 'close') ElMessage.error(handleError(e2, '删除失败'))
+        }
+        return
+      }
+      if (e !== 'close') ElMessage.error(handleError(e, '删除失败'))
+      return
+    }
+  }
+  // Local-only path (unpushed tag or no remote).
   const suffix = tag.pushed ? '（该 Tag 已推送，删除仅作用于本地，远程仍存在）' : ''
   try {
     await ElMessageBox.confirm(`确定删除 Tag ${tag.name}？${suffix}`, '删除 Tag', { type: 'warning' })

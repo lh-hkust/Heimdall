@@ -1,0 +1,219 @@
+schema: comet.capability-association.v1
+status: suggested
+workflow: native
+capability: heimdall
+current_spec: docs/comet/specs/heimdall/spec.md
+current_hash: 908015bfcb6024ba73d56cde5e728835661edf6142d0e4a221e6178d3dd220f0
+confidence: high
+query: Phase 3：远程操作(fetch/push/pull)、Cherry-pick、交互式 Rebase、Worktree 支持、子模块支持、Clone 操作
+reason: 当前总 Spec 已命中，并找到 4 个历史来源；已核对当前能力文件，匹配 18 个查询词（high）
+historical_sources:
+  - docs/comet/archive/2026-10-13-rebased-web-git-tool/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-15-heimdall-phase2/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-16-build-install-wizard/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-17-background-tray-autostart/specs/heimdall/spec.md
+evidence:
+  - source: docs/comet/specs/heimdall/spec.md
+    kind: native-spec
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "# Heimdall（海姆达尔）完整目标规格\r
+
+      \r
+
+      ## 概述\r
+
+      \r
+
+      Heimdall 是一个极低内存占用的 Web 架构可视化 Git 管理工具。它从 JetBrains IDE 内置 Git 管理功能（参考
+      `DetachHead/rebased` 项目）中汲取灵感，以 Rust 后端 + Vue 3 前端 + Git CLI
+      的技术栈，在浏览器中提供完整的 Git 管理体验。\r
+
+      \r
+
+      ## 架构\r
+
+      \r
+
+      ### 技术栈\r
+
+      \r
+
+      | 层 | 技术 | 说明 |\r
+
+      |----|------|------|\r
+
+      | 后端 | Rust | 极低内存（<50MB，基线 <10MB），单线程 Tokio（`#[tokio::main(flavor =
+      \"current_thread\")]`），`opt-level=\"z\"`, `panic=\"abort\"` |\r
+
+      | HTTP 框架 | Axum | 0.7+，Tower 中间件生态 |\r
+
+      | 静态资源内嵌 | rust-embed | 前端构建产物嵌入二进制，单文件分发 |\r
+
+      | 路径处理 | dunce | 处理 Windows UNC 路径 |\r
+
+      | 前端 | Vue 3 + Element Plus | Composition API，按需引入（unplugin-auto-import）
+      |\r
+
+      | 状态管理 | Pinia | 4 个 "
+  - source: docs/comet/archive/2026-10-13-rebased-web-git-tool/specs/heimdall/spec.md
+    kind: native-archive
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "# Heimdall（海姆达尔）完整目标规格\r
+
+      \r
+
+      ## 概述\r
+
+      \r
+
+      Heimdall 是一个极低内存占用的 Web 架构可视化 Git 管理工具。它从 JetBrains IDE 内置 Git 管理功能（参考
+      `DetachHead/rebased` 项目）中汲取灵感，以 Rust 后端 + Vue 3 前端 + Git CLI
+      的技术栈，在浏览器中提供完整的 Git 管理体验。\r
+
+      \r
+
+      ## 架构\r
+
+      \r
+
+      ### 技术栈\r
+
+      \r
+
+      | 层 | 技术 | 说明 |\r
+
+      |----|------|------|\r
+
+      | 后端 | Rust | 极低内存（<50MB，基线 <10MB），单线程 Tokio（`#[tokio::main(flavor =
+      \"current_thread\")]`），`opt-level=\"z\"`, `panic=\"abort\"` |\r
+
+      | HTTP 框架 | Axum | 0.7+，Tower 中间件生态 |\r
+
+      | 静态资源内嵌 | rust-embed | 前端构建产物嵌入二进制，单文件分发 |\r
+
+      | 路径处理 | dunce | 处理 Windows UNC 路径 |\r
+
+      | 前端 | Vue 3 + Element Plus | Composition API，按需引入（unplugin-auto-import）
+      |\r
+
+      | 状态管理 | Pinia | 4 个 "
+  - source: docs/comet/archive/2026-10-15-heimdall-phase2/specs/heimdall/spec.md
+    kind: native-archive
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "# Heimdall（海姆达尔）完整目标规格\r
+
+      \r
+
+      ## 概述\r
+
+      \r
+
+      Heimdall 是一个极低内存占用的 Web 架构可视化 Git 管理工具。它从 JetBrains IDE 内置 Git 管理功能（参考
+      `DetachHead/rebased` 项目）中汲取灵感，以 Rust 后端 + Vue 3 前端 + Git CLI
+      的技术栈，在浏览器中提供完整的 Git 管理体验。\r
+
+      \r
+
+      ## 架构\r
+
+      \r
+
+      ### 技术栈\r
+
+      \r
+
+      | 层 | 技术 | 说明 |\r
+
+      |----|------|------|\r
+
+      | 后端 | Rust | 极低内存（<50MB，基线 <10MB），单线程 Tokio（`#[tokio::main(flavor =
+      \"current_thread\")]`），`opt-level=\"z\"`, `panic=\"abort\"` |\r
+
+      | HTTP 框架 | Axum | 0.7+，Tower 中间件生态 |\r
+
+      | 静态资源内嵌 | rust-embed | 前端构建产物嵌入二进制，单文件分发 |\r
+
+      | 路径处理 | dunce | 处理 Windows UNC 路径 |\r
+
+      | 前端 | Vue 3 + Element Plus | Composition API，按需引入（unplugin-auto-import）
+      |\r
+
+      | 状态管理 | Pinia | 4 个 "
+  - source: docs/comet/archive/2026-10-16-build-install-wizard/specs/heimdall/spec.md
+    kind: native-archive
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "# Heimdall（海姆达尔）完整目标规格\r
+
+      \r
+
+      ## 概述\r
+
+      \r
+
+      Heimdall 是一个极低内存占用的 Web 架构可视化 Git 管理工具。它从 JetBrains IDE 内置 Git 管理功能（参考
+      `DetachHead/rebased` 项目）中汲取灵感，以 Rust 后端 + Vue 3 前端 + Git CLI
+      的技术栈，在浏览器中提供完整的 Git 管理体验。\r
+
+      \r
+
+      ## 架构\r
+
+      \r
+
+      ### 技术栈\r
+
+      \r
+
+      | 层 | 技术 | 说明 |\r
+
+      |----|------|------|\r
+
+      | 后端 | Rust | 极低内存（<50MB，基线 <10MB），单线程 Tokio（`#[tokio::main(flavor =
+      \"current_thread\")]`），`opt-level=\"z\"`, `panic=\"abort\"` |\r
+
+      | HTTP 框架 | Axum | 0.7+，Tower 中间件生态 |\r
+
+      | 静态资源内嵌 | rust-embed | 前端构建产物嵌入二进制，单文件分发 |\r
+
+      | 路径处理 | dunce | 处理 Windows UNC 路径 |\r
+
+      | 前端 | Vue 3 + Element Plus | Composition API，按需引入（unplugin-auto-import）
+      |\r
+
+      | 状态管理 | Pinia | 4 个 "
+  - source: docs/comet/archive/2026-10-17-background-tray-autostart/specs/heimdall/spec.md
+    kind: native-archive
+    title: Heimdall 规格增量：后台运行 + 系统托盘 + 开机自启
+    snippet: "# Heimdall 规格增量：后台运行 + 系统托盘 + 开机自启\r
+
+      \r
+
+      ## Requirement: background-tray-autostart\r
+
+      \r
+
+      ### 概述\r
+
+      \r
+
+      将 Heimdall 从「CMD 窗口前台运行、关闭即终止服务」升级为「后台运行（无 CMD 窗口）+ 系统托盘图标（打开页面/退出）+
+      开机自动启动」。同时重新设计默认端口号 2652（赋予含义），实现端口冲突检测与自动回退。\r
+
+      \r
+
+      ### 架构变更\r
+
+      \r
+
+      | 层 | 变更 | 说明 |\r
+
+      |----|------|------|\r
+
+      | 后端入口 | `#![cfg_attr(all(target_os=\"windows\", not(debug_assertions)),
+      windows_subsystem=\"windows\")]` | release 构建切换为 Windows GUI 子系统（无 CMD
+      窗口），debug 构建保留控制台 |\r
+
+      | 默认端口 | `const DEFAULT_PORT: u16 = 2652` | 含义化默认端口（Heimdall 守护 Bifröst）；无
+      `HEIMDALL_PORT` 环境变量时使用，冲突时回退随机端口 |\r
+
+      | 端口冲突检测 | `bind_port(port, allow_fallback)` | 默认端口冲突→回退随机端口；`HEI"

@@ -1,7 +1,7 @@
 <template>
   <div class="branch-selector">
     <el-dropdown trigger="click" @command="handleCommand">
-      <el-button>
+      <el-button :disabled="disabled">
         {{ currentBranch || '选择分支' }} <el-icon><ArrowDown /></el-icon>
       </el-button>
       <template #dropdown>
@@ -53,6 +53,7 @@ const props = defineProps({
   branches: { type: Array, default: () => [] },
   currentBranch: { type: String, default: '' },
   hasChanges: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
 })
 const emit = defineEmits(['checkout', 'create', 'delete-branch'])
 
@@ -66,6 +67,7 @@ const createAndCheckout = ref(true)
 const creating = ref(false)
 
 function handleCommand(cmd) {
+  if (props.disabled) return
   if (cmd === '__create__') {
     createDialog.value = true
     return
