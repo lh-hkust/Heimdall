@@ -1,9 +1,9 @@
 schema: comet.native.v4
 name: heimdall-phase3
 language: zh-CN
-phase: verify
+phase: build
 status: active
-state_version: 22
+state_version: 23
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: c1bf064eef4651f6f6b0732e8f1d6e1154d7255becf8aa2c92f7e3b01a34f1a0
@@ -19,9 +19,9 @@ workspace:
   target_branch: feature/heimdall-phase3
   finish: null
 loop:
-  stage: verify-ready
+  stage: repairing
   goal_cycle: 2
-  iteration: 8
+  iteration: 9
   attempt: 0
   retry_epoch: 0
   failed_iteration_count: 5
@@ -33,7 +33,7 @@ loop:
     - A23
     - A39
     - A58
-  next_action: run-required-checks-and-dispatch-verifier
+  next_action: submit-builder-candidate
 acceptance:
   - id: A1
     source: specs/heimdall/spec.md
@@ -657,6 +657,16 @@ history:
         candidate is required before checks can run again.
       truncated: false
     completed_at: 2026-10-20T06:08:28.040Z
+  - goal_cycle: 2
+    iteration: 8
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native check input changed after the candidate was built; a new Builder
+        candidate is required before checks can run again.
+      truncated: false
+    completed_at: 2026-10-20T06:09:40.030Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null
