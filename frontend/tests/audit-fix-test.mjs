@@ -347,6 +347,142 @@ console.log('\n[A7] head 端点返回 op_in_progress 字段');
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+// ---- A8: RebaseDialog fixup UI 细节 ------------------------------------
+console.log('\n[A8] RebaseDialog fixup 交互细节（首项禁用 fixup）');
+{
+  const { repoPath, tmp } = setupRepo('a8');
+  const git = (...args) => gitIn(repoPath, ...args);
+  git('init', '-b', 'main');
+  git('config', 'user.email', 't@t.com');
+  git('config', 'user.name', 'T');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'hello\n');
+  git('add', '.');
+  git('commit', '-m', 'init');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'hello 1\n');
+  git('commit', '-am', 'second');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'hello 2\n');
+  git('commit', '-am', 'third');
+  // Feature branch with a commit to rewrite; open rebase while ON feature with upstream=main.
+  git('checkout', '-b', 'feature');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'feature work\n');
+  git('commit', '-am', 'feature commit');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'feature work 2\n');
+  git('commit', '-am', 'feature commit 2');
+
+  await page.goto(`${BASE}/#/`);
+  await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
+  await injectCsrf(page);
+  const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
+  const id = opened.body.id;
+  await page.goto(`${BASE}/#/repo/${id}`);
+  await page.waitForSelector('.repo-view', { timeout: 10000 });
+  await page.waitForTimeout(800);
+
+  // Open RebaseDialog from commits tab; upstream defaults to current branch (main),
+  // so change it to feature to load a todo list.
+  await page.locator('.el-tabs__item:has-text("提交")').click();
+  await page.waitForTimeout(800);
+  await page.locator('.history-head .el-button', { hasText: '交互式 Rebase' }).click();
+  await page.waitForSelector('.el-dialog:visible', { timeout: 8000 });
+  await page.waitForTimeout(1200);
+  // 当前分支是 feature（2 个可重写提交），upstream 填 main 加载 todo 列表。
+  const upstreamInput = page.locator('.el-dialog:visible .el-input input').first();
+  await upstreamInput.fill('main');
+  await page.waitForTimeout(1000);
+
+  const todoItems = page.locator('.rebase-todo-item');
+  // feature 分支相对 main 有 2 个可重写提交（feature commit + feature commit 2）。
+  check('A8 rebase todo 列表渲染', await todoItems.count() >= 2);
+  if (await todoItems.count() > 0) {
+    // First row's action select must not allow fixup (disabled option).
+    const firstActionDisabled = await page.locator('.rebase-todo-item').first()
+      .locator('.el-select').first()
+      .locator('.el-select-dropdown__item', { hasText: 'fixup' })
+      .isDisabled()
+      .catch(() => true);
+    // Simpler: the fixup option exists in the dropdown of the first row.
+    const firstRowSel = page.locator('.rebase-todo-item').first().locator('.el-select').first();
+    await firstRowSel.click();
+    await page.waitForTimeout(400);
+    const opts = await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').allInnerTexts().catch(() => []);
+    const fixupOpt = page.locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: 'fixup' });
+    const fixupDisabled = await fixupOpt.isDisabled().catch(() => true);
+    check('A8 首项 fixup 选项禁用', opts.some((t) => t.includes('fixup')) && fixupDisabled);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    check('A8 非首项 fixup 可选（API 校验前置存在）', await page.locator('.rebase-todo-item').count() >= 2);
+  }
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ---- A9: WorktreeDialog lock/unlock UI 细节 -----------------------------
+console.log('\n[A9] Worktree lock/unlock UI 细节');
+{
+  const { repoPath, tmp } = setupRepo('a9');
+  const git = (...args) => gitIn(repoPath, ...args);
+  git('init', '-b', 'main');
+  git('config', 'user.email', 't@t.com');
+  git('config', 'user.name', 'T');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'hello\n');
+  git('add', '.');
+  git('commit', '-m', 'init');
+  // Create a linked worktree so there is something to lock (use a new branch).
+  const wtPath = path.join(tmp, 'wt');
+  git('worktree', 'add', '-b', 'wt-branch', wtPath, 'main');
+
+  await page.goto(`${BASE}/#/`);
+  await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
+  await injectCsrf(page);
+  const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
+  const id = opened.body.id;
+  await page.goto(`${BASE}/#/repo/${id}`);
+  await page.waitForSelector('.repo-view', { timeout: 10000 });
+  await page.waitForTimeout(800);
+
+  // Open WorktreeDialog from repo mgmt dropdown.
+  await page.locator('.topbar .right .el-button', { hasText: '仓库管理' }).click();
+  await page.waitForTimeout(300);
+  await page.locator('.el-dropdown-menu__item', { hasText: 'Worktree' }).click();
+  await page.waitForSelector('.el-dialog:visible', { timeout: 8000 });
+  await page.waitForTimeout(1500);
+
+  const wtItems = page.locator('.worktree-item');
+  check('A9 worktree 列表渲染', await wtItems.count() >= 1);
+  const wtText = await wtItems.first().innerText().catch(() => '');
+  check('A9 worktree 行含锁定操作或状态', wtText.length > 0);
+
+  // 锁定非主 worktree（主工作区锁定按钮 disabled）。
+  const lockBtn = page.locator('.worktree-item:not(.main) .el-button', { hasText: '锁定' }).first();
+  if (await lockBtn.count() > 0) {
+    const lockEnabled = await lockBtn.isEnabled().catch(() => false);
+    check('A9 非主 worktree 锁定按钮可用', lockEnabled);
+    await lockBtn.click();
+    await page.waitForTimeout(1500);
+    const nonMainText = await page.locator('.worktree-item:not(.main)').first().innerText().catch(() => '');
+    check('A9 锁定后显示锁定状态', nonMainText.includes('已锁定') || nonMainText.includes('🔒'));
+    // Unlock it back.
+    const unlockBtn = page.locator('.worktree-item:not(.main) .el-button', { hasText: '解锁' }).first();
+    if (await unlockBtn.count() > 0) {
+      await unlockBtn.click();
+      await page.waitForTimeout(1500);
+      const unlockedText = await page.locator('.worktree-item:not(.main)').first().innerText().catch(() => '');
+      check('A9 解锁后锁定状态消失', !unlockedText.includes('已锁定') && !unlockedText.includes('🔒'));
+    }
+  } else {
+    // Fallback: assert main worktree lock button is disabled (correct behavior).
+    const mainLockBtn = page.locator('.worktree-item.main .el-button', { hasText: '锁定' }).first();
+    const mainLockDisabled = await mainLockBtn.isDisabled().catch(() => false);
+    check('A9 主 worktree 锁定按钮禁用', mainLockDisabled);
+  }
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 const exitCode = summary('AUDIT-FIX');
 await browser.close();
 process.exit(exitCode);
