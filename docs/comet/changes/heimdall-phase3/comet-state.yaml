@@ -3,7 +3,7 @@ name: heimdall-phase3
 language: zh-CN
 phase: build
 status: active
-state_version: 19
+state_version: 21
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: c1bf064eef4651f6f6b0732e8f1d6e1154d7255becf8aa2c92f7e3b01a34f1a0
@@ -21,7 +21,7 @@ workspace:
 loop:
   stage: repairing
   goal_cycle: 2
-  iteration: 7
+  iteration: 8
   attempt: 0
   retry_epoch: 0
   failed_iteration_count: 5
@@ -485,13 +485,13 @@ acceptance:
     result: pending
     reason: null
 builder_handoff:
-  candidate_id: 873623ed-12f2-4a50-a6d7-5a82a3692821
+  candidate_id: c67988e3-afff-436a-9d23-9ad0e1ff52aa
   identity_provider: skill-coordinated
-  builder_execution_ref: skill-coordinated:builder:2f8ed9d6-65b5-4801-ae40-472457643f98
-  iteration: 6
+  builder_execution_ref: skill-coordinated:builder:484e1836-10ff-41e4-8b33-6bb9b9ff1f49
+  iteration: 7
   summary:
-    text: 审计修复轮完成（iteration 6）：5 项原失败验收（A6/A18/A23/A39/A58）已全部修复并验证。Phase 1
-      遗留（ProjectList storeToRefs P0、DiffViewer/LogGraph/BlameView 虚拟滚动
+    text: 审计修复轮完成（iteration 6，重新 handoff）：5 项原失败验收（A6/A18/A23/A39/A58）已全部修复并验证。Phase
+      1 遗留（ProjectList storeToRefs P0、DiffViewer/LogGraph/BlameView 虚拟滚动
       spacer、长行溢出）与 Phase 3 范围缩水（head 端点 op_in_progress、LogGraph
       Cherry-pick/Revert/右键菜单、CommitDetailDrawer 实现、.gitignore 入口移至变更 tab ops
       行、search hash 前端即时报错）全部修复。RebaseDialog 起始 ref 变更自动重载 todo（交互增强）。全部修复已
@@ -546,14 +546,14 @@ builder_handoff:
   known_limits:
     - text: head 端点的 op_in_progress 字段在无操作时为 null，进行中时返回
         rebase/revert/cherry-pick/merge 字符串（与 status 端点共用 git.op_in_progress
-        判别器，该函数已被 status 端点测试覆盖）
+        判别器）
       truncated: false
     - text: CommitDetailDrawer 的 Cherry-pick/Revert 按钮在 busy 或 merge commit 时禁用，冲突场景由
         RepoView 统一处理
       truncated: false
   known_limits_truncated: false
   review: null
-  submitted_at: 2026-10-20T06:06:35.369Z
+  submitted_at: 2026-10-20T06:08:07.463Z
 blockers: []
 verification: null
 history:
@@ -647,6 +647,16 @@ history:
         candidate is required before checks can run again.
       truncated: false
     completed_at: 2026-10-20T06:07:06.178Z
+  - goal_cycle: 2
+    iteration: 7
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native check input changed after the candidate was built; a new Builder
+        candidate is required before checks can run again.
+      truncated: false
+    completed_at: 2026-10-20T06:08:28.040Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null
