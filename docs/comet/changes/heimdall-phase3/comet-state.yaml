@@ -1,9 +1,9 @@
 schema: comet.native.v4
 name: heimdall-phase3
 language: zh-CN
-phase: build
+phase: verify
 status: active
-state_version: 21
+state_version: 22
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: c1bf064eef4651f6f6b0732e8f1d6e1154d7255becf8aa2c92f7e3b01a34f1a0
@@ -19,7 +19,7 @@ workspace:
   target_branch: feature/heimdall-phase3
   finish: null
 loop:
-  stage: repairing
+  stage: verify-ready
   goal_cycle: 2
   iteration: 8
   attempt: 0
@@ -33,7 +33,7 @@ loop:
     - A23
     - A39
     - A58
-  next_action: submit-builder-candidate
+  next_action: run-required-checks-and-dispatch-verifier
 acceptance:
   - id: A1
     source: specs/heimdall/spec.md
@@ -485,10 +485,10 @@ acceptance:
     result: pending
     reason: null
 builder_handoff:
-  candidate_id: c67988e3-afff-436a-9d23-9ad0e1ff52aa
+  candidate_id: 50f57478-0c26-4d9c-bcf9-112682bbb84a
   identity_provider: skill-coordinated
-  builder_execution_ref: skill-coordinated:builder:484e1836-10ff-41e4-8b33-6bb9b9ff1f49
-  iteration: 7
+  builder_execution_ref: skill-coordinated:builder:ed855349-7093-4a8d-8eb9-4e896450be87
+  iteration: 8
   summary:
     text: 审计修复轮完成（iteration 6，重新 handoff）：5 项原失败验收（A6/A18/A23/A39/A58）已全部修复并验证。Phase
       1 遗留（ProjectList storeToRefs P0、DiffViewer/LogGraph/BlameView 虚拟滚动
@@ -553,7 +553,7 @@ builder_handoff:
       truncated: false
   known_limits_truncated: false
   review: null
-  submitted_at: 2026-10-20T06:08:07.463Z
+  submitted_at: 2026-10-20T06:09:14.058Z
 blockers: []
 verification: null
 history:
