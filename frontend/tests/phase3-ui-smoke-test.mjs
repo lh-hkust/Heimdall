@@ -82,7 +82,13 @@ check('U1 repo mgmt button', await mgmtBtn.count() > 0);
 await mgmtBtn.first().click();
 await page.waitForTimeout(500);
 const mgmtItems = await page.locator('.el-dropdown-menu__item').allInnerTexts();
-check('U1 mgmt dropdown items', mgmtItems.some(t => t.includes('Worktree')) && mgmtItems.some(t => t.includes('子模块')) && mgmtItems.some(t => t.includes('.gitignore')));
+check('U1 mgmt dropdown items', mgmtItems.some(t => t.includes('Worktree')) && mgmtItems.some(t => t.includes('子模块')) && !mgmtItems.some(t => t.includes('.gitignore')));
+
+// U1b: .gitignore 入口移至变更 tab ops 行
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+const giBtn = page.locator('.sidebar .ops .el-button', { hasText: '.gitignore' });
+check('U1b gitignore in changes ops', await giBtn.count() > 0);
 
 // U2: 提交 tab 交互式 Rebase 按钮
 await page.click('.el-tabs__item:has-text("提交")');

@@ -15,58 +15,86 @@
       <el-empty description="仓库无提交" />
     </div>
     <div v-else class="graph-body" ref="scrollContainer" @scroll.passive="onScroll">
+      <!-- Virtual scroll window: spacer 占位总行高，确保 scrollHeight 正确 -->
       <div
-        class="graph-row"
-        :class="{ current: node.is_current }"
-        v-for="node in visibleNodes"
-        :key="node.hash"
-        @click="onRowClick(node)"
+        class="graph-spacer"
+        :style="{ paddingTop: startIdx * ROW_H + 'px', paddingBottom: (nodes.length - endIdx) * ROW_H + 'px' }"
       >
-        <div class="graph-col">
-          <svg :width="GRAPH_W" :height="ROW_H" class="graph-svg">
-            <!-- Edges from %P parents -->
-            <line
-              v-for="e in edgesFor(node)"
-              :key="e.key"
-              :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
-              class="edge" :class="{ 'edge-merge': e.merge }"
-            />
-            <circle :cx="NODE_X" :cy="ROW_H / 2" r="4" class="node" :class="{ 'node-current': node.is_current }" />
-          </svg>
+        <div
+          class="graph-row"
+          :class="{ current: node.is_current }"
+          v-for="node in visibleNodes"
+          :key="node.hash"
+          @click="onRowClick(node)"
+          @contextmenu.prevent="openMenu($event, node)"
+        >
+          <div class="graph-col">
+            <svg :width="GRAPH_W" :height="ROW_H" class="graph-svg">
+              <!-- Edges from %P parents -->
+              <line
+                v-for="e in edgesFor(node)"
+                :key="e.key"
+                :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
+                class="edge" :class="{ 'edge-merge': e.merge }"
+              />
+              <circle :cx="NODE_X" :cy="ROW_H / 2" r="4" class="node" :class="{ 'node-current': node.is_current }" />
+            </svg>
+          </div>
+          <div class="info-col">
+            <span class="hash">{{ node.short_hash }}</span>
+            <span class="msg">{{ node.message }}</span>
+            <span class="meta">{{ node.author }} · {{ node.relative_date }}</span>
+            <el-tag v-if="node.is_current" size="small" type="success" class="current-chip">当前</el-tag>
+            <span class="row-actions">
+              <el-dropdown trigger="click" size="small" @command="(cmd) => onNodeCommand(cmd, node)">
+                <el-button size="small" text @click.stop>⋯</el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item :disabled="busy || isMerge(node)" command="cherry-pick">Cherry-pick</el-dropdown-item>
+                    <el-dropdown-item :disabled="busy || isMerge(node)" command="revert">Revert</el-dropdown-item>
+                    <el-dropdown-item command="detail">查看详情</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </span>
+          </div>
         </div>
-        <div class="info-col">
-          <span class="hash">{{ node.short_hash }}</span>
-          <span class="msg">{{ node.message }}</span>
-          <span class="meta">{{ node.author }} · {{ node.relative_date }}</span>
-          <el-tag v-if="node.is_current" size="small" type="success" class="current-chip">当前</el-tag>
-        </div>
+        <div v-if="hasMore" class="sentinel" ref="sentinel"></div>
       </div>
-      <div v-if="hasMore" class="sentinel" ref="sentinel"></div>
     </div>
 
-    <el-drawer v-model="detailVisible" size="420px" :title="selected?.short_hash">
-      <template v-if="selected">
-        <p><b>提交:</b> {{ selected.hash }}</p>
-        <p><b>作者:</b> {{ selected.author }}</p>
-        <p><b>时间:</b> {{ selected.relative_date }}</p>
-        <p><b>父提交:</b> {{ selected.parents.join(', ') || '（无）' }}</p>
-        <el-divider />
-        <p class="detail-msg">{{ selected.message }}</p>
-      </template>
-    </el-drawer>
+    <!-- Context menu for right-click -->
+    <div
+      v-if="menuVisible"
+      class="ctx-menu"
+      :style="{ left: menuPos.x + 'px', top: menuPos.y + 'px' }"
+    >
+      <div
+        class="ctx-item"
+        :class="{ disabled: busy || isMerge(menuNode) }"
+        @click="onNodeCommand('cherry-pick', menuNode)"
+      >Cherry-pick</div>
+      <div
+        class="ctx-item"
+        :class="{ disabled: busy || isMerge(menuNode) }"
+        @click="onNodeCommand('revert', menuNode)"
+      >Revert</div>
+      <div class="ctx-item" @click="onNodeCommand('detail', menuNode)">查看详情</div>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import MainAreaHeader from './MainAreaHeader.vue'
 
 const props = defineProps({
   nodes: { type: Array, default: () => [] },
   hasMore: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
+  busy: { type: Boolean, default: false },
 })
-const emit = defineEmits(['load-more', 'back-list'])
+const emit = defineEmits(['load-more', 'back-list', 'cherry-pick', 'revert', 'select'])
 
 const GRAPH_W = 160
 const ROW_H = 26
@@ -75,14 +103,14 @@ const NODE_X = 30
 const scrollContainer = ref(null)
 const sentinel = ref(null)
 const scrollTop = ref(0)
-const detailVisible = ref(false)
-const selected = ref(null)
+const menuVisible = ref(false)
+const menuPos = ref({ x: 0, y: 0 })
+const menuNode = ref(null)
 
-const visibleNodes = computed(() => {
-  const start = Math.max(0, Math.floor(scrollTop.value / ROW_H) - 20)
-  const end = Math.min(props.nodes.length, start + 40 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_H) + 20)
-  return props.nodes.slice(start, end)
-})
+// 提取 start/end 为独立 computed，供模板 spacer 占位使用
+const startIdx = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - 20))
+const endIdx = computed(() => Math.min(props.nodes.length, startIdx.value + 40 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_H) + 20))
+const visibleNodes = computed(() => props.nodes.slice(startIdx.value, endIdx.value))
 
 function onScroll() {
   scrollTop.value = scrollContainer.value?.scrollTop || 0
@@ -114,14 +142,39 @@ function loadMore() {
   emit('load-more')
 }
 
-// 点击节点：内部打开详情抽屉（不向上冒泡 select-node，避免与抽屉产生双重弹窗）
+// 点击节点：向上 emit select，由父组件打开 CommitDetailDrawer（统一交互）
 function onRowClick(node) {
-  selected.value = node
-  detailVisible.value = true
+  emit('select', node)
+}
+
+function isMerge(node) {
+  return (node?.parents?.length || 0) > 1
+}
+
+function openMenu(e, node) {
+  menuNode.value = node
+  menuPos.value = { x: e.clientX, y: e.clientY }
+  menuVisible.value = true
+}
+
+function closeMenu() {
+  menuVisible.value = false
+}
+
+function onNodeCommand(cmd, node) {
+  menuVisible.value = false
+  if (cmd === 'cherry-pick') {
+    if (!props.busy && !isMerge(node)) emit('cherry-pick', node)
+  } else if (cmd === 'revert') {
+    if (!props.busy && !isMerge(node)) emit('revert', node)
+  } else if (cmd === 'detail') {
+    emit('select', node)
+  }
 }
 
 // IntersectionObserver for auto-loading more on scroll to bottom.
 onMounted(() => {
+  document.addEventListener('click', closeMenu)
   if (typeof IntersectionObserver === 'undefined') return
   const obs = new IntersectionObserver((entries) => {
     if (entries[0]?.isIntersecting && props.hasMore && !props.loading) {
@@ -130,13 +183,18 @@ onMounted(() => {
   })
   if (sentinel.value) obs.observe(sentinel.value)
 })
+
+onBeforeUnmount(() => {
+  document.removeEventListener('click', closeMenu)
+})
 </script>
 
 <style scoped>
 .log-graph { height: 100%; display: flex; flex-direction: column; }
 .empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
 .graph-body { flex: 1; overflow-y: auto; }
-.graph-row { display: flex; height: 26px; line-height: 26px; cursor: pointer; }
+.graph-spacer { min-width: max-content; }
+.graph-row { display: flex; height: 26px; line-height: 26px; cursor: pointer; min-width: max-content; }
 .graph-row:hover { background: var(--el-fill-color-light); }
 .graph-row.current { box-shadow: inset 3px 0 0 var(--el-color-success); background: var(--el-color-success-light-9); }
 .graph-col { width: 160px; flex-shrink: 0; position: relative; }
@@ -150,6 +208,19 @@ onMounted(() => {
 .msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }
 .current-chip { flex-shrink: 0; }
+.row-actions { flex-shrink: 0; }
 .sentinel { height: 1px; }
-.detail-msg { white-space: pre-wrap; }
+.ctx-menu {
+  position: fixed;
+  z-index: 3000;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  box-shadow: var(--el-box-shadow-light);
+  padding: 4px 0;
+  min-width: 120px;
+}
+.ctx-item { padding: 6px 12px; font-size: 13px; cursor: pointer; }
+.ctx-item:hover { background: var(--el-fill-color-light); }
+.ctx-item.disabled { color: var(--el-text-color-disabled); cursor: not-allowed; }
 </style>

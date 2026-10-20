@@ -69,7 +69,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 
@@ -82,6 +82,8 @@ const entries = ref([])
 const state = ref('loading') // loading | ready | empty | error
 const errorMsg = ref('')
 const rebasing = ref(false)
+
+let upstreamTimer = null
 
 async function loadTodo() {
   state.value = 'loading'
@@ -137,6 +139,20 @@ watch(() => props.modelValue, (v) => {
     upstream.value = repo.status?.branch || 'main'
     loadTodo()
   }
+})
+
+// 起始 ref 变更后自动重新加载 todo（防抖 300ms），
+// 避免用户输入新起点后列表仍是旧起点数据、误操作开始 Rebase。
+watch(upstream, (v) => {
+  if (!props.modelValue) return
+  clearTimeout(upstreamTimer)
+  const trimmed = (v || '').trim()
+  if (!trimmed) return
+  upstreamTimer = setTimeout(loadTodo, 300)
+})
+
+onBeforeUnmount(() => {
+  clearTimeout(upstreamTimer)
 })
 </script>
 

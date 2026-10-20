@@ -15,17 +15,23 @@
       <el-empty :description="disabledReason" />
     </div>
     <div v-else class="blame-body" ref="scrollContainer" @scroll.passive="onScroll">
-      <div class="blame-row" v-for="line in visibleLines" :key="line.line_number">
-        <span class="blame-meta" :style="{ color: colorFor(line.short_hash) }">{{ line.short_hash }}</span>
-        <span class="blame-author">{{ line.author }}</span>
-        <span class="blame-date">{{ line.relative_date }}</span>
-        <span class="blame-num">{{ line.line_number }}</span>
-        <span class="blame-content">{{ line.content }}</span>
+      <!-- Virtual scroll window: spacer 占位总行高，确保 scrollHeight 正确 -->
+      <div
+        class="blame-spacer"
+        :style="{ paddingTop: startIdx * ROW_H + 'px', paddingBottom: (lines.length - endIdx) * ROW_H + 'px' }"
+      >
+        <div class="blame-row" v-for="line in visibleLines" :key="line.line_number">
+          <span class="blame-meta" :style="{ color: colorFor(line.short_hash) }">{{ line.short_hash }}</span>
+          <span class="blame-author">{{ line.author }}</span>
+          <span class="blame-date">{{ line.relative_date }}</span>
+          <span class="blame-num">{{ line.line_number }}</span>
+          <span class="blame-content" :title="line.content">{{ line.content }}</span>
+        </div>
+        <div v-if="loading" class="loading-hint">
+          <el-skeleton :rows="3" animated />
+        </div>
+        <div v-if="hasMore" class="sentinel" ref="sentinel"></div>
       </div>
-      <div v-if="loading" class="loading-hint">
-        <el-skeleton :rows="3" animated />
-      </div>
-      <div v-if="hasMore" class="sentinel" ref="sentinel"></div>
     </div>
   </div>
 </template>
@@ -51,11 +57,10 @@ const scrollContainer = ref(null)
 const sentinel = ref(null)
 const scrollTop = ref(0)
 
-const visibleLines = computed(() => {
-  const start = Math.max(0, Math.floor(scrollTop.value / ROW_H) - 30)
-  const end = Math.min(props.lines.length, start + 60 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_H) + 30)
-  return props.lines.slice(start, end)
-})
+// 提取 start/end 为独立 computed，供模板 spacer 占位使用
+const startIdx = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - 30))
+const endIdx = computed(() => Math.min(props.lines.length, startIdx.value + 60 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_H) + 30))
+const visibleLines = computed(() => props.lines.slice(startIdx.value, endIdx.value))
 
 function onScroll() {
   scrollTop.value = scrollContainer.value?.scrollTop || 0
@@ -105,7 +110,8 @@ onMounted(() => {
 .blame-view { height: 100%; display: flex; flex-direction: column; }
 .empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
 .blame-body { flex: 1; overflow-y: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
-.blame-row { display: flex; height: 22px; line-height: 22px; }
+.blame-spacer { min-width: max-content; }
+.blame-row { display: flex; height: 22px; line-height: 22px; min-width: max-content; }
 .blame-meta { width: 70px; flex-shrink: 0; text-align: right; padding-right: 8px; font-family: monospace; }
 .blame-author { width: 90px; flex-shrink: 0; color: var(--el-text-color-regular); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .blame-date { width: 70px; flex-shrink: 0; color: var(--el-text-color-secondary); font-size: 11px; }
