@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
+use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
-use crate::git::{is_allowed_clone_url, GitExecutor};
+use crate::git::{is_allowed_clone_url, GitExecutor, CONFLICT_SIGNALS};
 use crate::locks;
 use crate::model::*;
 use crate::state::AppState;
@@ -46,6 +47,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/log", get(log))
         .route("/repos/:id/head", get(head))
         .route("/repos/:id/file", get(file_content))
+        .route("/repos/:id/file/raw", get(file_raw))
         .route("/repos/:id/remotes", get(list_remotes))
         .route("/repos/:id/fetch", post(fetch))
         .route("/repos/:id/pull", post(pull))
@@ -74,6 +76,33 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/rebase/abort", post(rebase_abort))
         .route("/repos/:id/rebase/continue", post(rebase_continue))
         .route("/repos/:id/branches/delete", post(delete_branch))
+        .route("/repos/:id/rebase/todo", get(rebase_todo))
+        .route("/repos/:id/rebase", post(rebase_interactive))
+        .route("/repos/:id/cherry-pick", post(cherry_pick))
+        .route("/repos/:id/cherry-pick/abort", post(cherry_pick_abort))
+        .route("/repos/:id/cherry-pick/continue", post(cherry_pick_continue))
+        .route("/repos/:id/cherry-pick/skip", post(cherry_pick_skip))
+        .route("/repos/:id/revert", post(revert))
+        .route("/repos/:id/revert/abort", post(revert_abort))
+        .route("/repos/:id/revert/continue", post(revert_continue))
+        .route("/repos/:id/revert/skip", post(revert_skip))
+        .route(
+            "/repos/:id/worktrees",
+            get(list_worktrees).post(create_worktree).delete(delete_worktree),
+        )
+        .route("/repos/:id/worktrees/lock", post(lock_worktree))
+        .route("/repos/:id/worktrees/unlock", post(unlock_worktree))
+        .route("/repos/:id/submodules", get(list_submodules).post(add_submodule))
+        .route("/repos/:id/submodules/update", post(update_submodules))
+        .route("/repos/:id/remotes", post(add_remote))
+        .route(
+            "/repos/:id/remotes/:name",
+            delete(delete_remote).patch(patch_remote),
+        )
+        .route("/repos/:id/tags/:name/delete-remote", post(delete_remote_tag))
+        .route("/repos/:id/gitignore", get(get_gitignore).put(put_gitignore))
+        .route("/repos/:id/gitignore/add", post(add_gitignore))
+        .route("/repos/:id/search", get(search_commits))
         .route("/repos/clone", post(clone_repo))
         .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
@@ -431,12 +460,12 @@ async fn checkout_branch(
         }
     }
 
-    // Check for in-progress merge or rebase.
-    if crate::git::is_merge_or_rebase_in_progress(&root) {
+    // Check for any in-progress operation (merge/rebase/cherry-pick/revert).
+    if let Some(op) = git.op_in_progress(&root).await {
         ip_lock.release().await;
-        return Err(AppError::merge_in_progress(
-            "merge/rebase 进行中，请先完成或中止",
-        ));
+        return Err(AppError::merge_in_progress(format!(
+            "{op} 进行中，请先完成或中止"
+        )));
     }
 
     let strategy = req.strategy.as_deref().unwrap_or("smart");
@@ -879,12 +908,14 @@ async fn head(
     let hash = hash_out
         .map(|o| o.stdout.trim().to_string())
         .unwrap_or_default();
+    let op_in_progress = git.op_in_progress(&root).await;
     Ok(Json(serde_json::json!({
         "branch": if detached { None } else { Some(branch) },
         "hash": hash,
         "detached": detached,
         "merge_in_progress": crate::git::is_merge_or_rebase_in_progress(&root),
         "rebase_in_progress": crate::git::is_rebase_in_progress(&root),
+        "op_in_progress": op_in_progress,
     })))
 }
 
@@ -926,6 +957,53 @@ async fn file_content(
         "content": content,
         "binary": binary,
     })))
+}
+
+/// GET /repos/:id/file/raw — 以原始字节返回 `<ref>:<path>` 的 blob 内容。
+///
+/// 与 `GET /repos/:id/file`（JSON 包裹、二进制截断）不同，本端点：
+/// - 字节级精确（`git cat-file blob` + `-c core.autocrlf=false`），二进制文件
+///   可无损往返（下载/对比哈希）；
+/// - 响应体直接是文件字节（`application/octet-stream`），不经过 JSON 编码；
+/// - 路径/引用不存在时返回 404（JSON 错误体，`{"error": {...}}`）。
+///
+/// 参数与既有 `file_content` 一致：`?path=<path>&ref=<ref>`（ref 默认 HEAD）。
+/// 由于 Axum 0.7 的 `:path` 只匹配单段路径，子目录文件仍走 query 参数，
+/// 与冲突端点同一设计决策（见 router() 注释）。
+async fn file_raw(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<axum::response::Response, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let path = params.get("path").cloned().unwrap_or_default();
+    let reference = params
+        .get("ref")
+        .cloned()
+        .unwrap_or_else(|| "HEAD".to_string());
+    if path.is_empty() {
+        return Err(AppError::bad_request("缺少 path 参数"));
+    }
+    // Path traversal protection: reject ".." segments. `git cat-file blob
+    // <ref>:<path>` never touches the filesystem, so a traversal attempt
+    // cannot escape the repo, but we still reject it as ambiguous input.
+    let _ = crate::sanitize_path(&path)?;
+    let full_path = root.join(&path);
+    if full_path.exists() {
+        crate::ensure_within(&root, &full_path)?;
+    }
+    let git = GitExecutor::new(state.clone());
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let bytes = git
+        .raw_blob(&root, &reference, &path)
+        .await?
+        .ok_or_else(|| AppError::not_found("文件不存在"))?;
+    let headers = [(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/octet-stream"),
+    )];
+    Ok((headers, bytes).into_response())
 }
 
 async fn list_remotes(
@@ -1109,15 +1187,15 @@ async fn reset(
             req.mode
         )));
     }
-    // Hard reset is destructive: refuse while a merge or rebase is in progress
-    // (spec: merge/rebase in-progress 时拒绝或强确认，后端直接拒绝保护).
-    if req.mode == "hard"
-        && crate::git::is_merge_or_rebase_in_progress(&root)
-    {
-        ip_lock.release().await;
-        return Err(AppError::merge_in_progress(
-            "merge/rebase 进行中禁止 Reset --hard，请先中止或解决冲突",
-        ));
+    // Hard reset is destructive: refuse while any operation is in progress
+    // (merge/rebase/cherry-pick/revert — spec: 进行中时拒绝或强确认，后端直接拒绝).
+    if req.mode == "hard" {
+        if let Some(op) = git.op_in_progress(&root).await {
+            ip_lock.release().await;
+            return Err(AppError::merge_in_progress(format!(
+                "{op} 进行中禁止 Reset --hard，请先中止或解决冲突"
+            )));
+        }
     }
     // Pre-check: reject reset on empty repos (no HEAD to reset to).
     let has_head = git
@@ -1700,11 +1778,24 @@ async fn rebase_continue(
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
     let git = GitExecutor::new(state.clone());
-    let result = git.rebase_continue(&root).await;
+    let git_dir = git
+        .git_dir(&root)
+        .await
+        .unwrap_or_else(|| root.join(".git").to_string_lossy().to_string());
+    let result = git.rebase_continue_with_queue(&root, Path::new(&git_dir)).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
-    result?;
-    Ok(Json(serde_json::json!({ "continued": true })))
+    let out = result?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "continued": true })))
+    } else {
+        let stderr = out.stderr;
+        if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            Err(AppError::conflict("rebase 继续后再次产生冲突"))
+        } else {
+            Err(AppError::git_error(format!("git rebase --continue 失败: {}", stderr.trim())))
+        }
+    }
 }
 
 // ---- Phase 2: branch delete ----
@@ -1760,4 +1851,949 @@ fn now_unix() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+// ======================= Phase 3 handlers =======================
+
+// ---- cherry-pick ----
+
+async fn cherry_pick(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CherryPickReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+
+    // Pre-checks: op in progress, empty repo, commits exist, no merge commits.
+    if let Some(op) = git.op_in_progress(&root).await {
+        ip_lock.release().await;
+        return Err(AppError::merge_in_progress(format!("{op} 操作进行中，不能执行 cherry-pick")));
+    }
+    let head_ok = git
+        .run_utf8(&root, &["rev-parse", "--verify", "HEAD"], false)
+        .await
+        .map(|o| o.success)
+        .unwrap_or(false);
+    if !head_ok {
+        ip_lock.release().await;
+        return Err(AppError::empty_repo("仓库无提交，不能 cherry-pick"));
+    }
+    if req.commits.is_empty() {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("commits 不能为空"));
+    }
+    let counts = match git.commit_parent_counts(&root, &req.commits).await {
+        Ok(c) => c,
+        Err(e) => {
+            ip_lock.release().await;
+            return Err(e);
+        }
+    };
+    for (h, n) in &counts {
+        if *n > 1 {
+            ip_lock.release().await;
+            return Err(AppError::cherry_pick_merge_commit(format!(
+                "提交 {h} 是 merge commit，cherry-pick 需要 -m 参数，不支持"
+            )));
+        }
+    }
+
+    let result = git.cherry_pick(&root, &req.commits).await;
+    let out = match result {
+        Ok(o) => o,
+        Err(e) => {
+            ip_lock.release().await;
+            locks::mark_dirty(&state.locks, &id).await;
+            return Err(e);
+        }
+    };
+    if out.success {
+        ip_lock.release().await;
+        locks::mark_dirty(&state.locks, &id).await;
+        Ok(Json(serde_json::json!({ "cherry_picked": true })))
+    } else {
+        let stderr = out.stderr.clone();
+        ip_lock.release().await;
+        locks::mark_dirty(&state.locks, &id).await;
+        // Empty-commit signals must be checked BEFORE conflict signals: git's
+        // empty cherry-pick message contains "possibly due to conflict
+        // resolution" which would otherwise be misclassified as CONFLICT.
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+            Err(AppError::empty_commit("cherry-pick 产生空提交，可跳过"))
+        } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            Err(AppError::conflict("cherry-pick 产生冲突"))
+        } else {
+            Err(AppError::git_error(format!("git cherry-pick 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+async fn cherry_pick_abort(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    if git.op_in_progress(&root).await.as_deref() != Some("cherry-pick") {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("没有进行中的 cherry-pick"));
+    }
+    let result = git.cherry_pick_abort(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "aborted": true })))
+}
+
+async fn cherry_pick_continue(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    if git.op_in_progress(&root).await.as_deref() != Some("cherry-pick") {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("没有进行中的 cherry-pick"));
+    }
+    // Run with GIT_EDITOR=true to skip the message editor.
+    let out = git
+        .run_utf8_with_stdin_editor(&root, &["cherry-pick", "--continue"], false)
+        .await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = out?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "continued": true })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+            Err(AppError::empty_commit("cherry-pick 继续后为空提交，可跳过"))
+        } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            Err(AppError::conflict("cherry-pick 继续后再次产生冲突"))
+        } else {
+            Err(AppError::git_error(format!("git cherry-pick --continue 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+async fn cherry_pick_skip(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    if git.op_in_progress(&root).await.as_deref() != Some("cherry-pick") {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("没有进行中的 cherry-pick"));
+    }
+    let out = git.cherry_pick_skip(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = out?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "skipped": true })))
+    } else {
+        Err(AppError::git_error(format!("git cherry-pick --skip 失败: {}", out.stderr.trim())))
+    }
+}
+
+// ---- revert ----
+
+async fn revert(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RevertReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+
+    if let Some(op) = git.op_in_progress(&root).await {
+        ip_lock.release().await;
+        return Err(AppError::merge_in_progress(format!("{op} 操作进行中，不能执行 revert")));
+    }
+    let head_ok = git
+        .run_utf8(&root, &["rev-parse", "--verify", "HEAD"], false)
+        .await
+        .map(|o| o.success)
+        .unwrap_or(false);
+    if !head_ok {
+        ip_lock.release().await;
+        return Err(AppError::empty_repo("仓库无提交，不能 revert"));
+    }
+    if req.commits.is_empty() {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("commits 不能为空"));
+    }
+    let counts = match git.commit_parent_counts(&root, &req.commits).await {
+        Ok(c) => c,
+        Err(e) => {
+            ip_lock.release().await;
+            return Err(e);
+        }
+    };
+    for (h, n) in &counts {
+        if *n > 1 {
+            ip_lock.release().await;
+            return Err(AppError::revert_merge_commit(format!(
+                "提交 {h} 是 merge commit，不可直接 Revert"
+            )));
+        }
+        if *n == 0 {
+            ip_lock.release().await;
+            return Err(AppError::root_commit(format!("提交 {h} 是 root commit，不可 Revert")));
+        }
+    }
+
+    let result = git.revert(&root, &req.commits).await;
+    let out = match result {
+        Ok(o) => o,
+        Err(e) => {
+            ip_lock.release().await;
+            locks::mark_dirty(&state.locks, &id).await;
+            return Err(e);
+        }
+    };
+    if out.success {
+        ip_lock.release().await;
+        locks::mark_dirty(&state.locks, &id).await;
+        Ok(Json(serde_json::json!({ "reverted": true })))
+    } else {
+        let stderr = out.stderr.clone();
+        ip_lock.release().await;
+        locks::mark_dirty(&state.locks, &id).await;
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+            Err(AppError::empty_commit("revert 产生空提交，可跳过"))
+        } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            Err(AppError::conflict("revert 产生冲突"))
+        } else {
+            Err(AppError::git_error(format!("git revert 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+async fn revert_abort(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    if git.op_in_progress(&root).await.as_deref() != Some("revert") {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("没有进行中的 revert"));
+    }
+    let result = git.revert_abort(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "aborted": true })))
+}
+
+async fn revert_continue(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    if git.op_in_progress(&root).await.as_deref() != Some("revert") {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("没有进行中的 revert"));
+    }
+    let out = git
+        .run_utf8_with_stdin_editor(&root, &["revert", "--continue"], false)
+        .await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = out?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "continued": true })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+            Err(AppError::empty_commit("revert 继续后为空提交，可跳过"))
+        } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            Err(AppError::conflict("revert 继续后再次产生冲突"))
+        } else {
+            Err(AppError::git_error(format!("git revert --continue 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+async fn revert_skip(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    if git.op_in_progress(&root).await.as_deref() != Some("revert") {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("没有进行中的 revert"));
+    }
+    let out = git.revert_skip(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = out?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "skipped": true })))
+    } else {
+        Err(AppError::git_error(format!("git revert --skip 失败: {}", out.stderr.trim())))
+    }
+}
+
+// ---- interactive rebase ----
+
+async fn rebase_todo(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    // Read-only: host check only (no CSRF required for GET is acceptable per
+    // existing GET handlers, but keep host check).
+    check_host(&headers)?;
+    let upstream = params.get("upstream").map(|s| s.as_str()).unwrap_or("HEAD");
+    if upstream == "HEAD" {
+        return Err(AppError::bad_request("upstream 不能为 HEAD 自身"));
+    }
+    let git = GitExecutor::new(state.clone());
+    let entries = git.rebase_todo(&root, upstream).await?;
+    Ok(Json(serde_json::json!({ "entries": entries, "upstream": upstream })))
+}
+
+async fn rebase_interactive(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RebaseReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+
+    if req.upstream == "HEAD" {
+        ip_lock.release().await;
+        return Err(AppError::bad_request("upstream 不能为 HEAD 自身"));
+    }
+    if let Some(op) = git.op_in_progress(&root).await {
+        ip_lock.release().await;
+        return Err(AppError::merge_in_progress(format!("{op} 操作进行中，不能发起 rebase")));
+    }
+    // Validate entries against actual todo set.
+    let todo = match git.rebase_todo(&root, &req.upstream).await {
+        Ok(t) => t,
+        Err(e) => {
+            ip_lock.release().await;
+            return Err(e);
+        }
+    };
+    if let Err(e) = git.validate_rebase_entries(&req.entries, &todo) {
+        ip_lock.release().await;
+        return Err(e);
+    }
+    // Work dir for temp scripts: use the repo's git dir.
+    let git_dir = git.git_dir(&root).await;
+    let work_dir = git_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join(".git"));
+    let out = git
+        .rebase_interactive(&root, &req.upstream, &req.entries, &work_dir)
+        .await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return Err(e),
+    };
+    if out.success {
+        Ok(Json(serde_json::json!({ "rebased": true })))
+    } else {
+        let stderr = out.stderr;
+        if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            Err(AppError::conflict("rebase 产生冲突"))
+        } else if stderr.contains("cannot 'squash'") || stderr.contains("without a previous commit") {
+            Err(AppError::bad_request("squash/fixup 前驱必须是 pick/reword"))
+        } else {
+            Err(AppError::git_error(format!("git rebase -i 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+// ---- worktree ----
+
+async fn list_worktrees(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<crate::model::WorktreeEntry>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = GitExecutor::new(state.clone());
+    Ok(Json(git.worktrees(&root).await?))
+}
+
+async fn create_worktree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<WorktreeCreateReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+
+    // Path validation: absolute, non-empty, not the repo root.
+    let target = PathBuf::from(&req.path);
+    if req.path.trim().is_empty() || !target.is_absolute() {
+        ip_lock.release().await;
+        return Err(AppError::invalid_path("worktree 路径必须为绝对路径"));
+    }
+    if crate::fsutil::canonicalize_quiet(&target) == crate::fsutil::canonicalize_quiet(&root) {
+        ip_lock.release().await;
+        return Err(AppError::invalid_path("worktree 路径不能等于仓库根目录"));
+    }
+    let reference = req.r#ref.as_deref().unwrap_or("HEAD");
+    let new_branch = req.new_branch.unwrap_or(false);
+    if new_branch {
+        let bn = req.branch_name.as_deref().unwrap_or("");
+        if bn.is_empty() {
+            ip_lock.release().await;
+            return Err(AppError::bad_request("new_branch 时 branch_name 必填"));
+        }
+        if bn.starts_with('-') {
+            ip_lock.release().await;
+            return Err(AppError::bad_request("分支名不能以 - 开头"));
+        }
+    }
+    let result = git
+        .worktree_add(&root, &target, reference, new_branch, req.branch_name.as_deref())
+        .await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = match result {
+        Ok(o) => o,
+        Err(e) => return Err(e),
+    };
+    if out.success {
+        Ok(Json(serde_json::json!({ "created": true, "path": req.path })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("already checked out") || stderr.contains("is already used by") {
+            Err(AppError::branch_in_use("分支已在其他 worktree 检出"))
+        } else {
+            Err(AppError::git_error(format!("git worktree add 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+async fn delete_worktree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+    body: Option<Json<WorktreeDeleteReq>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let path_str = params.get("path").ok_or_else(|| AppError::bad_request("path 参数必填"))?;
+    let target = PathBuf::from(path_str);
+    // Never allow deleting the main worktree (path == repo root).
+    if crate::fsutil::canonicalize_quiet(&target) == crate::fsutil::canonicalize_quiet(&root) {
+        return Err(AppError::bad_request("不能删除主工作区"));
+    }
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let force = body
+        .as_ref()
+        .and_then(|b| b.force)
+        .or_else(|| params.get("force").map(|v| v == "true"))
+        .unwrap_or(false);
+    let result = git.worktree_remove(&root, &target, force).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = match result {
+        Ok(o) => o,
+        Err(e) => return Err(e),
+    };
+    if out.success {
+        Ok(Json(serde_json::json!({ "removed": true })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("modified or untracked files") || stderr.contains("contains modified") {
+            Err(AppError::workspace_dirty("该 worktree 有未提交变更"))
+        } else if stderr.contains("locked") {
+            Err(AppError::worktree_locked("该 worktree 已锁定，请先解锁或强制删除"))
+        } else if stderr.contains("Permission denied") || stderr.contains("unable to remove") {
+            Err(AppError::conflict("删除失败，目录可能被其他程序占用"))
+        } else {
+            Err(AppError::git_error(format!("git worktree remove 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+/// Validate a worktree path for lock/unlock: absolute and not the main worktree.
+fn validate_worktree_path(root: &Path, path_str: &str) -> AppResult<PathBuf> {
+    let target = PathBuf::from(path_str);
+    if path_str.trim().is_empty() || !target.is_absolute() {
+        return Err(AppError::invalid_path("worktree 路径必须为绝对路径"));
+    }
+    if crate::fsutil::canonicalize_quiet(&target) == crate::fsutil::canonicalize_quiet(root) {
+        return Err(AppError::bad_request("不能对主工作区执行该操作"));
+    }
+    Ok(target)
+}
+
+async fn lock_worktree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<WorktreePathReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let target = validate_worktree_path(&root, &req.path)?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let out = git.worktree_lock(&root, &target).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = out?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "locked": true })))
+    } else {
+        Err(AppError::git_error(format!("git worktree lock 失败: {}", out.stderr.trim())))
+    }
+}
+
+async fn unlock_worktree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<WorktreePathReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let target = validate_worktree_path(&root, &req.path)?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let out = git.worktree_unlock(&root, &target).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = out?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "unlocked": true })))
+    } else {
+        Err(AppError::git_error(format!("git worktree unlock 失败: {}", out.stderr.trim())))
+    }
+}
+
+// ---- submodule ----
+
+async fn list_submodules(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<crate::model::SubmoduleEntry>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = GitExecutor::new(state.clone());
+    Ok(Json(git.submodules(&root).await?))
+}
+
+async fn update_submodules(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let out = git.submodule_update(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = out?;
+    if out.success {
+        Ok(Json(serde_json::json!({ "updated": true })))
+    } else {
+        Err(AppError::git_error(format!("git submodule update 失败: {}", out.stderr.trim())))
+    }
+}
+
+async fn add_submodule(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SubmoduleAddReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    // URL protocol whitelist (ext:: etc.) — allow relative URLs for submodules.
+    if !is_allowed_clone_url(&req.url) && !req.url.starts_with("./") && !req.url.starts_with("../") {
+        return Err(AppError::bad_request("子模块 URL 不被允许的协议"));
+    }
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let out = git.submodule_add(&root, &req.url, &req.path).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return Err(e),
+    };
+    if out.success {
+        Ok(Json(serde_json::json!({ "added": true, "path": req.path })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("already exists in the index") || stderr.contains("already exists") {
+            Err(AppError::invalid_path("子模块路径已存在"))
+        } else {
+            Err(AppError::git_error(format!("git submodule add 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+// ---- remote management ----
+
+async fn add_remote(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RemoteAddReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    // Name validation: non-empty, no whitespace, no '/', no leading '-'.
+    let name = req.name.trim();
+    if name.is_empty()
+        || name.chars().any(|c| c.is_whitespace())
+        || name.contains('/')
+        || name.starts_with('-')
+    {
+        return Err(AppError::bad_request("远程名不合法（非空、无空格、不含 /、不以 - 开头）"));
+    }
+    if !is_allowed_clone_url(&req.url) {
+        return Err(AppError::bad_request("远程 URL 不被允许的协议"));
+    }
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let out = git.remote_add(&root, name, &req.url).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return Err(e),
+    };
+    if out.success {
+        Ok(Json(serde_json::json!({ "added": true, "name": name })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("already exists") {
+            Err(AppError::remote_exists(format!("远程 {name} 已存在")))
+        } else {
+            Err(AppError::git_error(format!("git remote add 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+async fn patch_remote(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+    Json(req): Json<RemotePatchReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    if req.new_name.is_none() && req.url.is_none() {
+        return Err(AppError::bad_request("new_name 与 url 至少提供一个"));
+    }
+    if let Some(new_name) = &req.new_name {
+        let nn = new_name.trim();
+        if nn.is_empty()
+            || nn.chars().any(|c| c.is_whitespace())
+            || nn.contains('/')
+            || nn.starts_with('-')
+        {
+            return Err(AppError::bad_request("新远程名不合法"));
+        }
+    }
+    if let Some(url) = &req.url {
+        if !is_allowed_clone_url(url) {
+            return Err(AppError::bad_request("远程 URL 不被允许的协议"));
+        }
+    }
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    // Apply set-url first (on the OLD name), then rename (minimizes the
+    // intermediate "new name + old url" window).
+    if let Some(url) = &req.url {
+        let out = git.remote_set_url(&root, &name, url).await?;
+        if !out.success {
+            ip_lock.release().await;
+            return Err(AppError::git_error(format!("git remote set-url 失败: {}", out.stderr.trim())));
+        }
+    }
+    if let Some(new_name) = &req.new_name {
+        let out = git.remote_rename(&root, &name, new_name).await?;
+        if !out.success {
+            ip_lock.release().await;
+            let stderr = out.stderr;
+            return Err(if stderr.contains("already exists") {
+                AppError::remote_exists(format!("远程 {new_name} 已存在"))
+            } else if stderr.contains("does not exist") {
+                AppError::not_found(format!("远程 {name} 不存在"))
+            } else {
+                AppError::git_error(format!("git remote rename 失败: {}", stderr.trim()))
+            });
+        }
+    }
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    Ok(Json(serde_json::json!({ "patched": true })))
+}
+
+async fn delete_remote(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let out = git.remote_remove(&root, &name).await;
+    let _ = git.cleanup_branch_remote_refs(&root, &name).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return Err(e),
+    };
+    if out.success {
+        Ok(Json(serde_json::json!({ "removed": true, "name": name })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("does not exist") {
+            Err(AppError::not_found(format!("远程 {name} 不存在")))
+        } else {
+            Err(AppError::git_error(format!("git remote remove 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+async fn delete_remote_tag(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+    Json(req): Json<RemoteTagDeleteReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let remote = req.remote.as_deref().unwrap_or("origin");
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = GitExecutor::new(state.clone());
+    let out = git.delete_remote_tag(&root, remote, &name).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return Err(e),
+    };
+    if out.success {
+        Ok(Json(serde_json::json!({ "deleted": true, "tag": name })))
+    } else {
+        let stderr = out.stderr;
+        if stderr.contains("remote ref does not exist") || stderr.contains("does not appear") {
+            Err(AppError::not_found(format!("远程 tag {name} 不存在")))
+        } else {
+            Err(AppError::git_error(format!("git push 删除远程 tag 失败: {}", stderr.trim())))
+        }
+    }
+}
+
+// ---- gitignore ----
+
+async fn get_gitignore(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let target = params.get("target").map(|s| s.as_str()).unwrap_or("");
+    let path = if target == "info-exclude" {
+        root.join(".git").join("info").join("exclude")
+    } else if target.is_empty() {
+        root.join(".gitignore")
+    } else {
+        return Err(AppError::bad_request("target 仅允许 info-exclude"));
+    };
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    Ok(Json(serde_json::json!({ "content": content, "target": if target.is_empty() { "gitignore" } else { target } })))
+}
+
+async fn put_gitignore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+    Json(req): Json<GitignoreWriteReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let target = params.get("target").map(|s| s.as_str()).unwrap_or("");
+    let path = if target == "info-exclude" {
+        root.join(".git").join("info").join("exclude")
+    } else if target.is_empty() {
+        root.join(".gitignore")
+    } else {
+        return Err(AppError::bad_request("target 仅允许 info-exclude"));
+    };
+    // Atomic write: temp file + rename.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &req.content)
+        .map_err(|e| AppError::internal(format!("写入失败: {e}")))?;
+    std::fs::rename(&tmp, &path).map_err(|e| AppError::internal(format!("替换失败: {e}")))?;
+    locks::mark_dirty(&state.locks, &id).await;
+    Ok(Json(serde_json::json!({ "written": true })))
+}
+
+async fn add_gitignore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<GitignoreAddReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    // Reject rules containing newlines.
+    for rule in &req.rules {
+        if rule.contains('\n') || rule.contains('\r') {
+            return Err(AppError::bad_request("规则不能包含换行"));
+        }
+    }
+    let path = root.join(".gitignore");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    // Detect existing line ending style.
+    let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::new();
+    if !existing.is_empty() && !existing.ends_with('\n') && !existing.ends_with('\r') {
+        out.push_str(&existing);
+        out.push_str(eol);
+    } else {
+        out.push_str(&existing);
+    }
+    for rule in &req.rules {
+        out.push_str(rule.trim_end());
+        out.push_str(eol);
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &out).map_err(|e| AppError::internal(format!("写入失败: {e}")))?;
+    std::fs::rename(&tmp, &path).map_err(|e| AppError::internal(format!("替换失败: {e}")))?;
+    locks::mark_dirty(&state.locks, &id).await;
+    Ok(Json(serde_json::json!({ "added": true, "rules": req.rules.len() })))
+}
+
+// ---- commit search ----
+
+async fn search_commits(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<crate::model::SearchResponse>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let q = params.get("q").cloned().unwrap_or_default();
+    if q.is_empty() {
+        return Err(AppError::bad_request("q 参数必填"));
+    }
+    if q.chars().count() > 256 || q.chars().any(|c| c.is_control()) {
+        return Err(AppError::bad_request("关键词过长或含控制字符"));
+    }
+    let search_type = params.get("type").cloned().unwrap_or_else(|| "message".to_string());
+    let page: u32 = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let per_page: u32 = params
+        .get("per_page")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50)
+        .max(1);
+    let git = GitExecutor::new(state.clone());
+    Ok(Json(git.search(&root, &q, &search_type, page, per_page).await?))
 }

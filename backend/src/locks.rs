@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use crate::error::{AppError, AppResult};
 use crate::model::StatusResponse;
 
-const STALE_LOCK_THRESHOLD: Duration = Duration::from_secs(120);
+const STALE_LOCK_THRESHOLD: Duration = Duration::from_secs(240);
 const LOCK_RETRY_LIMIT: u32 = 5;
 /// Base backoff (ms) for stale-lock cleanup retries: 50, 100, 150, ...
 const LOCK_RETRY_BASE_MS: u64 = 50;

@@ -87,6 +87,13 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # Blame/DiffViewer 行选择/暗色模式/Reset hard）。
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/phase2-ui-test.mjs
 
+# ---- Phase 3 套件（cherry-pick/rebase/worktree/submodule/remote/revert/gitignore/search）----
+# phase3-e2e-test.mjs：69 项 API 验收（operation-state + 8 功能核心场景）。
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 300s node tests/phase3-e2e-test.mjs
+# phase3-ui-smoke-test.mjs：Playwright DOM 断言（仓库管理下拉/交互式 Rebase 入口/
+# 管理远程/搜索框右键菜单/WorktreeDialog/冲突横幅 op_in_progress）。
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 150s node tests/phase3-ui-smoke-test.mjs
+
 # ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
 # 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），
 # 不能与第 39 行的共享后端实例（HEIMDALL_PORT=2652）竞争端口。

@@ -14,13 +14,22 @@ use crate::model::{
 };
 use crate::state::AppState;
 
+/// Raw (byte-exact) git invocation result. Unlike [`GitOutput`], stdout is kept
+/// as raw bytes so binary blob content (e.g. for the `file/raw` endpoint) is
+/// never mangled by a lossy UTF-8 conversion.
+pub struct GitRawOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    pub success: bool,
+}
+
 const SIMPLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
 const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
 /// Prefix length sniffed to detect binary files (NUL byte presence).
 const BINARY_SNIFF_SIZE: usize = 8192;
 /// Substrings that indicate a merge/stash/apply conflict in git stderr.
 /// Union of the signals historically checked in stash_pop / pull / merge.
-const CONFLICT_SIGNALS: &[&str] = &[
+pub(crate) const CONFLICT_SIGNALS: &[&str] = &[
     "CONFLICT",
     "conflict",
     "fix conflicts",
@@ -73,6 +82,25 @@ impl GitExecutor {
         stdin_data: Option<&[u8]>,
         budget: Duration,
     ) -> AppResult<GitOutput> {
+        let out = self.run_raw(repo_root, args, stdin_data, budget).await?;
+        Ok(GitOutput {
+            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+            stderr: out.stderr,
+            success: out.success,
+        })
+    }
+
+    /// Run git keeping stdout as raw bytes (byte-exact, no lossy UTF-8
+    /// conversion). Used by blob-reading endpoints such as `file/raw` where
+    /// binary content must round-trip unchanged. stdout is drained to a byte
+    /// vector instead of a String.
+    pub async fn run_raw(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        budget: Duration,
+    ) -> AppResult<GitRawOutput> {
         // Acquire a concurrency permit so we never spawn more than the
         // configured number of git processes at once.
         let _permit = self
@@ -92,6 +120,12 @@ impl GitExecutor {
                 "GIT_SSH_COMMAND",
                 "ssh -o BatchMode=yes -o ConnectTimeout=5",
             )
+            // Clear inherited git env vars: if Heimdall is started from inside
+            // a git work tree, GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE would leak
+            // into every child and make it operate on the wrong repository.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .stdin(if stdin_data.is_some() {
                 Stdio::piped()
             } else {
@@ -137,8 +171,8 @@ impl GitExecutor {
         // the timeout branch can still kill and reap the process.
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
-        let mut stdout_buf = Vec::new();
-        let mut stderr_buf = Vec::new();
+        let mut stdout_buf: Vec<u8> = Vec::new();
+        let mut stderr_buf: Vec<u8> = Vec::new();
 
         let drain_and_wait = async {
             let read_stdout = async {
@@ -171,8 +205,8 @@ impl GitExecutor {
         let status =
             status_res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?;
 
-        Ok(GitOutput {
-            stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
+        Ok(GitRawOutput {
+            stdout: stdout_buf,
             stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
             success: status.success(),
         })
@@ -217,6 +251,28 @@ impl GitExecutor {
             .await
     }
 
+    /// Run a continuation-style command with `core.editor=true` so the commit
+    /// message editor never blocks (cherry-pick --continue, revert --continue).
+    pub async fn run_utf8_with_stdin_editor(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        complex: bool,
+    ) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = [
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.editor=true",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+        self.run(repo_root, &prefixed, complex).await
+    }
+
     // ---- status ----
 
     /// `git status --porcelain=v1 -M` with UTF-8 paths.
@@ -243,6 +299,8 @@ impl GitExecutor {
         // Merge/rebase in progress: check MERGE_HEAD / rebase-merge dirs.
         resp.merge_in_progress = is_merge_or_rebase_in_progress(repo_root);
         resp.rebase_in_progress = is_rebase_in_progress(repo_root);
+        // Unified op-in-progress discriminator (rebase > revert > cherry-pick > merge).
+        resp.op_in_progress = self.op_in_progress(repo_root).await;
         // Current branch.
         if let Ok(head) = self
             .run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false)
@@ -261,6 +319,55 @@ impl GitExecutor {
             && resp.untracked.is_empty()
             && resp.conflicted.is_empty();
         Ok(resp)
+    }
+
+    /// Detect which Git operation is currently in progress for this repo.
+    /// Precedence: rebase > revert > cherry-pick > merge.
+    ///
+    /// Uses `git rev-parse --git-path` so linked worktrees (where `.git` is a
+    /// file pointing at the real gitdir) resolve the correct state files.
+    pub async fn op_in_progress(&self, repo_root: &Path) -> Option<String> {
+        // Resolve the real git dir once (handles linked worktrees where `.git`
+        // is a file); state files live under it. This keeps the probe at ONE
+        // git invocation per status call (the status endpoint is on the hot
+        // path and must stay well under the 500ms refresh budget).
+        let gitdir = self.git_dir(repo_root).await?;
+        let gitdir = Path::new(&gitdir);
+        // rebase: rebase-merge or rebase-apply directory
+        if gitdir.join("rebase-merge").is_dir() || gitdir.join("rebase-apply").is_dir() {
+            return Some("rebase".to_string());
+        }
+        // revert: REVERT_HEAD — must be checked BEFORE CHERRY_PICK_HEAD
+        // (git revert and cherry-pick share the sequencer but the HEAD files
+        // are mutually exclusive; checking REVERT_HEAD first prevents a revert
+        // conflict from being misreported as cherry-pick).
+        if gitdir.join("REVERT_HEAD").exists() {
+            return Some("revert".to_string());
+        }
+        // cherry-pick: CHERRY_PICK_HEAD
+        if gitdir.join("CHERRY_PICK_HEAD").exists() {
+            return Some("cherry-pick".to_string());
+        }
+        // merge: MERGE_HEAD
+        if gitdir.join("MERGE_HEAD").exists() {
+            return Some("merge".to_string());
+        }
+        None
+    }
+
+    /// Resolve the real git directory (`.git` file or directory) for a repo.
+    pub async fn git_dir(&self, repo_root: &Path) -> Option<String> {
+        let out = self
+            .run_utf8(repo_root, &["rev-parse", "--absolute-git-dir"], false)
+            .await
+            .ok()?;
+        if out.success {
+            let p = out.stdout.trim();
+            if !p.is_empty() {
+                return Some(p.to_string());
+            }
+        }
+        None
     }
 
     // ---- branches ----
@@ -309,6 +416,34 @@ impl GitExecutor {
             .run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false)
             .await?;
         Ok(out.stdout.trim().to_string())
+    }
+
+    // ---- raw blob read (Phase 3: file/raw) ----
+
+    /// Read the blob at `<ref>:<path>` as raw bytes (byte-exact, binary-safe).
+    ///
+    /// Uses `git cat-file blob` instead of `git show`: `show` applies smudge
+    /// filters and (on some configs) line-ending conversions, while `cat-file`
+    /// returns the stored object bytes untouched. Combined with
+    /// `-c core.autocrlf=false`, the returned bytes are identical to the
+    /// committed blob.
+    ///
+    /// Returns `Ok(None)` when the ref or path does not resolve to a blob
+    /// (caller decides the HTTP mapping, typically 404).
+    pub async fn raw_blob(
+        &self,
+        repo_root: &Path,
+        reference: &str,
+        path: &str,
+    ) -> AppResult<Option<Vec<u8>>> {
+        let spec = format!("{reference}:{path}");
+        let out = self
+            .run_raw(repo_root, &["cat-file", "blob", &spec], None, Duration::from_secs(15))
+            .await?;
+        if !out.success {
+            return Ok(None);
+        }
+        Ok(Some(out.stdout))
     }
 
     // ---- staging / commit ----
@@ -1264,7 +1399,7 @@ impl GitExecutor {
         let skip = (page.saturating_sub(1)) * per_page;
         let args = [
             "log",
-            "--pretty=format:%H%x09%an%x09%ar%x09%s",
+            "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s",
             "--skip",
             &skip.to_string(),
             "--max-count",
@@ -1275,6 +1410,12 @@ impl GitExecutor {
         for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
             let mut parts = line.split('\t');
             let hash = parts.next().unwrap_or("").to_string();
+            let parents = parts
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect();
             let author = parts.next().unwrap_or("").to_string();
             let relative = parts.next().unwrap_or("").to_string();
             let message = parts.next().unwrap_or("").to_string();
@@ -1284,6 +1425,7 @@ impl GitExecutor {
             commits.push(CommitEntry {
                 hash: hash.clone(),
                 short_hash: hash.chars().take(7).collect(),
+                parents,
                 author,
                 date: relative.clone(),
                 relative_date: relative,
@@ -1874,6 +2016,7 @@ async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> 
         detached: false,
         merge_in_progress: false,
         rebase_in_progress: false,
+        op_in_progress: None,
         staged,
         unstaged,
         untracked,
@@ -2047,4 +2190,802 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
 fn parse_count(part: &str) -> u32 {
     let p = part.trim_start_matches(['-', '+']);
     p.split(',').next().unwrap_or("0").parse().unwrap_or(0)
+}
+
+// ======================= Phase 3 commands =======================
+
+impl GitExecutor {
+    /// Pre-check a list of commits: all must resolve to commit objects, and
+    /// none may be merge commits (parents > 1) — unless allow_merge is set.
+    /// Returns the parent count for each commit (0 for root commits).
+    pub async fn commit_parent_counts(
+        &self,
+        repo_root: &Path,
+        hashes: &[String],
+    ) -> AppResult<Vec<(String, usize)>> {
+        let mut counts = Vec::with_capacity(hashes.len());
+        for h in hashes {
+            // Verify it resolves to a commit object.
+            let verify = self
+                .run_utf8(repo_root, &["rev-parse", "--verify", &format!("{h}^{{commit}}")], false)
+                .await?;
+            if !verify.success {
+                return Err(AppError::not_found(format!("提交不存在: {h}")));
+            }
+            // Count parents.
+            let out = self
+                .run_utf8(
+                    repo_root,
+                    &["rev-list", "--parents", "-n", "1", h],
+                    false,
+                )
+                .await?;
+            let mut fields = out.stdout.split_whitespace();
+            let _commit = fields.next();
+            let parent_count = fields.count();
+            counts.push((h.clone(), parent_count));
+        }
+        Ok(counts)
+    }
+
+    /// `git cherry-pick <hash>...` — apply one or more commits onto HEAD.
+    /// Returns a classification of the failure via stderr signals.
+    pub async fn cherry_pick(&self, repo_root: &Path, commits: &[String]) -> AppResult<GitOutput> {
+        let mut args = vec!["cherry-pick"];
+        args.extend(commits.iter().map(|s| s.as_str()));
+        self.run_utf8(repo_root, &args, true).await
+    }
+
+    pub async fn cherry_pick_abort(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self.run_utf8(repo_root, &["cherry-pick", "--abort"], false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git cherry-pick --abort 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn cherry_pick_skip(&self, repo_root: &Path) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["cherry-pick", "--skip"], false).await
+    }
+
+    /// `git revert <hash>...` — reverse commits onto HEAD.
+    pub async fn revert(&self, repo_root: &Path, commits: &[String]) -> AppResult<GitOutput> {
+        let mut args = vec!["revert"];
+        args.extend(commits.iter().map(|s| s.as_str()));
+        self.run_utf8(repo_root, &args, false).await
+    }
+
+    pub async fn revert_abort(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self.run_utf8(repo_root, &["revert", "--abort"], false).await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git revert --abort 失败: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    pub async fn revert_skip(&self, repo_root: &Path) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["revert", "--skip"], false).await
+    }
+
+    /// Read-only rebase todo preview: `git rev-list --reverse --topo-order
+    /// --no-merges <upstream>..HEAD` with `%H%x09%s`. Does NOT start a rebase.
+    pub async fn rebase_todo(
+        &self,
+        repo_root: &Path,
+        upstream: &str,
+    ) -> AppResult<Vec<crate::model::RebaseTodoEntry>> {
+        // Validate upstream resolves to a commit.
+        let verify = self
+            .run_utf8(repo_root, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")], false)
+            .await?;
+        if !verify.success {
+            return Err(AppError::branch_not_found(format!("起点引用不存在: {upstream}")));
+        }
+        let range = format!("{upstream}..HEAD");
+        let out = self
+            .run_utf8(
+                repo_root,
+                &[
+                    "rev-list",
+                    "--reverse",
+                    "--topo-order",
+                    "--no-merges",
+                    &range,
+                    "--pretty=format:%H%x09%s",
+                ],
+                false,
+            )
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git rev-list 失败: {}", out.stderr.trim())));
+        }
+        let mut entries = Vec::new();
+        // rev-list --pretty emits "commit <hash>" header lines interleaved with
+        // the formatted line; filter to lines containing the tab separator.
+        for line in out.stdout.lines() {
+            if let Some((hash, subject)) = line.split_once('\t') {
+                if hash.len() >= 7 {
+                    entries.push(crate::model::RebaseTodoEntry {
+                        action: "pick".to_string(),
+                        hash: hash.to_string(),
+                        message: None,
+                        subject: subject.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Validate rebase entries against the actual `rev-list` todo set.
+    pub fn validate_rebase_entries(
+        &self,
+        entries: &[crate::model::RebaseTodoEntry],
+        todo: &[crate::model::RebaseTodoEntry],
+    ) -> AppResult<()> {
+        // Hash sets must match exactly (drop rows keep the hash).
+        let actual: std::collections::HashSet<&str> =
+            todo.iter().map(|e| e.hash.as_str()).collect();
+        let provided: std::collections::HashSet<&str> =
+            entries.iter().map(|e| e.hash.as_str()).collect();
+        if actual != provided {
+            return Err(AppError::bad_request(
+                "entries 提交集合与原始 todo 不一致（缺失或多余 hash）",
+            ));
+        }
+        if entries.is_empty() {
+            return Err(AppError::bad_request("entries 不能为空"));
+        }
+        // First entry must not be squash/fixup.
+        if let Some(first) = entries.first() {
+            if first.action == "squash" || first.action == "fixup" {
+                return Err(AppError::bad_request(
+                    "首项不得为 squash/fixup（git rebase -i 语义）",
+                ));
+            }
+        }
+        // Every squash/fixup must follow a pick/reword (allow chained squash).
+        let mut prev_ok = false;
+        for e in entries {
+            match e.action.as_str() {
+                "squash" | "fixup" => {
+                    if !prev_ok {
+                        return Err(AppError::bad_request(
+                            "squash/fixup 的前驱必须是 pick/reword",
+                        ));
+                    }
+                    prev_ok = true;
+                }
+                "pick" | "reword" => prev_ok = true,
+                "drop" => prev_ok = false,
+                other => {
+                    return Err(AppError::bad_request(format!("未知 action: {other}")));
+                }
+            }
+        }
+        // At least one non-drop entry.
+        if !entries.iter().any(|e| e.action != "drop") {
+            return Err(AppError::bad_request("至少保留一个非 drop 项"));
+        }
+        Ok(())
+    }
+
+    /// Perform an interactive rebase with a pre-generated todo list and
+    /// optional reword/squash message queue.
+    ///
+    /// Strategy: write the desired todo to a temp file; set GIT_SEQUENCE_EDITOR
+    /// to a tiny script that copies it onto the file git passes as $1, and
+    /// GIT_EDITOR to a script that feeds queued messages. Env injection only,
+    /// no shell string interpolation.
+    pub async fn rebase_interactive(
+        &self,
+        repo_root: &Path,
+        upstream: &str,
+        entries: &[crate::model::RebaseTodoEntry],
+        work_dir: &Path,
+    ) -> AppResult<GitOutput> {
+        // Build todo text: `action <hash> <subject>` per line.
+        let mut todo_text = String::new();
+        for e in entries {
+            let action = e.action.as_str();
+            let subject = if e.subject.trim().is_empty() {
+                "commit"
+            } else {
+                e.subject.trim()
+            };
+            todo_text.push_str(&format!("{action} {} {subject}\n", e.hash));
+        }
+
+        // Message queue for reword (one message per reword row, in order).
+        let mut queue_text = String::new();
+        for e in entries {
+            if e.action == "reword" {
+                if let Some(msg) = &e.message {
+                    queue_text.push_str(msg);
+                    queue_text.push('\0');
+                } else {
+                    // No new message supplied: keep the original subject by
+                    // emitting an empty message (git keeps the existing one).
+                    queue_text.push('\0');
+                }
+            }
+        }
+
+        let todo_file = work_dir.join("heimdall-todo.txt");
+        let queue_file = work_dir.join("heimdall-msgq");
+        std::fs::write(&todo_file, todo_text)
+            .map_err(|e| AppError::internal(format!("写入 todo 临时文件失败: {e}")))?;
+        std::fs::write(&queue_file, queue_text)
+            .map_err(|e| AppError::internal(format!("写入消息队列临时文件失败: {e}")))?;
+
+        // Editor injection: point GIT_SEQUENCE_EDITOR / GIT_EDITOR at our own
+        // binary (current_exe) + internal subcommands. This is zero-dependency
+        // (no python / sh script), cross-platform, and git invokes the editor
+        // value as a command line with the target file appended as $1.
+        let exe = std::env::current_exe()
+            .map_err(|e| AppError::internal(format!("无法解析当前可执行文件路径: {e}")))?;
+        let exe_str = exe.to_string_lossy().replace('\\', "/");
+        // GIT_SEQUENCE_EDITOR: `<exe> _heimdall-seq-editor <source>`.
+        // git appends the target todo path as $1 → args become:
+        //   <exe> _heimdall-seq-editor <source> <git-todo>
+        let seq_env = format!("\"{}\" _heimdall-seq-editor \"{}\"", exe_str, todo_file.to_string_lossy().replace('\\', "/"));
+        // GIT_EDITOR: `<exe> _heimdall-msg-editor <queue>`.
+        // git appends the COMMIT_EDITMSG path as $1 → args become:
+        //   <exe> _heimdall-msg-editor <queue> <git-target>
+        let msg_env = format!("\"{}\" _heimdall-msg-editor \"{}\"", exe_str, queue_file.to_string_lossy().replace('\\', "/"));
+        let out = self
+            .run_with_env(
+                repo_root,
+                &["rebase", "-i", upstream],
+                COMPLEX_OP_TIMEOUT,
+                &[
+                    ("GIT_SEQUENCE_EDITOR", seq_env),
+                    ("GIT_EDITOR", msg_env),
+                    ("GIT_TERMINAL_PROMPT", "0".to_string()),
+                ],
+            )
+            .await;
+
+        // Always clean up the temp todo; keep the message queue when the rebase
+        // is suspended by a conflict so `rebase --continue` can consume the
+        // remaining reword/squash messages (spec: queue file bound to the
+        // rebase state, survives across continue).
+        let _ = std::fs::remove_file(&todo_file);
+        match &out {
+            Ok(o) if o.success => {
+                let _ = std::fs::remove_file(&queue_file);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// `git rebase --continue`, consuming the leftover reword/squash message
+    /// queue if one exists from an interactive rebase that hit a conflict.
+    /// Phase 3: unlike the Phase 2 continue (core.editor=true which would drop
+    /// queued reword messages), this injects GIT_EDITOR to feed the queue.
+    pub async fn rebase_continue_with_queue(
+        &self,
+        repo_root: &Path,
+        git_dir: &Path,
+    ) -> AppResult<GitOutput> {
+        let queue_file = git_dir.join("heimdall-msgq");
+        if queue_file.exists() {
+            // Editor injection: point GIT_EDITOR at our own binary + the
+            // `_heimdall-msg-editor` subcommand so continue consumes the
+            // leftover reword/squash messages with zero external dependency.
+            let exe = std::env::current_exe()
+                .map_err(|e| AppError::internal(format!("无法解析当前可执行文件路径: {e}")))?;
+            let exe_str = exe.to_string_lossy().replace('\\', "/");
+            let msg_env = format!("\"{}\" _heimdall-msg-editor \"{}\"", exe_str, queue_file.to_string_lossy().replace('\\', "/"));
+            let out = self
+                .run_with_env(
+                    repo_root,
+                    &["-c", "sequence.editor=true", "rebase", "--continue"],
+                    SIMPLE_OP_TIMEOUT,
+                    &[("GIT_EDITOR", msg_env), ("GIT_TERMINAL_PROMPT", "0".to_string())],
+                )
+                .await;
+            // Consumed fully? Drop the queue when empty so a later continue
+            // falls back to the plain editor skip.
+            if out.as_ref().map(|o| o.success).unwrap_or(false) && queue_file.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+                let _ = std::fs::remove_file(&queue_file);
+            }
+            out
+        } else {
+            // No leftover queue: plain continue with editors skipped.
+            self.rebase_continue(repo_root).await.map(|_| GitOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                success: true,
+            })
+        }
+    }
+
+    /// Run git with a custom env map (for GIT_SEQUENCE_EDITOR/GIT_EDITOR).
+    async fn run_with_env(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: Duration,
+        envs: &[(&str, String)],
+    ) -> AppResult<GitOutput> {
+        let _permit = self
+            .state
+            .locks
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| AppError::internal("信号量已关闭"))?;
+
+        let mut cmd = Command::new("git");
+        cmd.args(args)
+            .current_dir(repo_root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=5")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| AppError::git_error(format!("git 进程启动失败: {e}")))?;
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let mut stdout_buf: Vec<u8> = Vec::new();
+        let mut stderr_buf: Vec<u8> = Vec::new();
+
+        let drain_and_wait = async {
+            let read_stdout = async {
+                if let Some(mut so) = stdout {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match so.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => stdout_buf.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                }
+            };
+            let read_stderr = async {
+                if let Some(mut se) = stderr {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match se.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => stderr_buf.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                }
+            };
+            let (_, _) = tokio::join!(read_stdout, read_stderr);
+            child.wait().await
+        };
+
+        let status = match timeout(budget, drain_and_wait).await {
+            Ok(res) => res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?,
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
+            }
+        };
+
+        Ok(GitOutput {
+            stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
+            stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
+            success: status.success(),
+        })
+    }
+
+    /// `git worktree list --porcelain` → parsed entries.
+    pub async fn worktrees(&self, repo_root: &Path) -> AppResult<Vec<crate::model::WorktreeEntry>> {
+        let out = self
+            .run_utf8(repo_root, &["worktree", "list", "--porcelain"], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!("git worktree list 失败: {}", out.stderr.trim())));
+        }
+        let mut entries = Vec::new();
+        let mut cur: Option<crate::model::WorktreeEntry> = None;
+        for raw in out.stdout.lines() {
+            let line = raw.trim_end();
+            if line.is_empty() {
+                if let Some(e) = cur.take() {
+                    entries.push(e);
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("worktree ") {
+                let e = cur.get_or_insert(crate::model::WorktreeEntry {
+                    path: rest.to_string(),
+                    branch: None,
+                    head: None,
+                    detached: false,
+                    locked: false,
+                    prunable: false,
+                    main: false,
+                });
+                e.path = rest.to_string();
+            } else if let Some(rest) = line.strip_prefix("HEAD ") {
+                if let Some(e) = cur.as_mut() {
+                    e.head = Some(rest.to_string());
+                }
+            } else if let Some(rest) = line.strip_prefix("branch ") {
+                if let Some(e) = cur.as_mut() {
+                    e.branch = Some(rest.trim_start_matches("refs/heads/").to_string());
+                }
+            } else if line == "detached" {
+                if let Some(e) = cur.as_mut() {
+                    e.detached = true;
+                }
+            } else if line == "locked" || line.starts_with("locked ") {
+                if let Some(e) = cur.as_mut() {
+                    e.locked = true;
+                }
+            } else if line == "prunable" {
+                if let Some(e) = cur.as_mut() {
+                    e.prunable = true;
+                }
+            }
+        }
+        if let Some(e) = cur.take() {
+            entries.push(e);
+        }
+        // Mark the main worktree: path equals the repo root (canonicalized).
+        let root_canon = crate::fsutil::canonicalize_quiet(repo_root);
+        for e in &mut entries {
+            if let Some(rc) = &root_canon {
+                if crate::fsutil::canonicalize_quiet(Path::new(&e.path)).as_deref() == Some(rc.as_str()) {
+                    e.main = true;
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// `git worktree add [-b <branch>] <path> <ref>`
+    pub async fn worktree_add(
+        &self,
+        repo_root: &Path,
+        path: &Path,
+        reference: &str,
+        new_branch: bool,
+        branch_name: Option<&str>,
+    ) -> AppResult<GitOutput> {
+        let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
+        if new_branch {
+            let bn = branch_name.unwrap_or(reference);
+            args.push("-b".into());
+            args.push(bn.to_string());
+        }
+        args.push(path.to_string_lossy().to_string());
+        args.push(reference.to_string());
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_utf8(repo_root, &arg_refs, true).await
+    }
+
+    /// `git worktree remove [--force] <path>`
+    pub async fn worktree_remove(&self, repo_root: &Path, path: &Path, force: bool) -> AppResult<GitOutput> {
+        let mut args: Vec<String> = vec!["worktree".into(), "remove".into()];
+        if force {
+            args.push("--force".into());
+        }
+        args.push(path.to_string_lossy().to_string());
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_utf8(repo_root, &arg_refs, false).await
+    }
+
+    pub async fn worktree_lock(&self, repo_root: &Path, path: &Path) -> AppResult<GitOutput> {
+        let p = path.to_string_lossy();
+        self.run_utf8(repo_root, &["worktree", "lock", p.as_ref()], false).await
+    }
+
+    pub async fn worktree_unlock(&self, repo_root: &Path, path: &Path) -> AppResult<GitOutput> {
+        let p = path.to_string_lossy();
+        self.run_utf8(repo_root, &["worktree", "unlock", p.as_ref()], false).await
+    }
+
+    /// List submodules: parse .gitmodules (if present) + `git submodule status`.
+    pub async fn submodules(&self, repo_root: &Path) -> AppResult<Vec<crate::model::SubmoduleEntry>> {
+        // No .gitmodules => no submodules (the common case; must not 500).
+        if !repo_root.join(".gitmodules").exists() {
+            return Ok(Vec::new());
+        }
+        // Parse .gitmodules: path -> url.
+        let cfg = self
+            .run_utf8(
+                repo_root,
+                &["config", "-f", ".gitmodules", "--list", "--null"],
+                false,
+            )
+            .await?;
+        if !cfg.success {
+            // Bad config line.
+            let msg = cfg.stderr.trim();
+            if msg.contains("bad config") {
+                return Err(AppError::bad_request(format!(".gitmodules 格式错误: {msg}")));
+            }
+            return Err(AppError::git_error(format!("解析 .gitmodules 失败: {msg}")));
+        }
+        // Parse `submodule.<name>.path` / `submodule.<name>.url` entries into a
+        // per-name map, then build path -> url. Keys are stable across the two
+        // field kinds for the same submodule, so no ordering assumption.
+        let mut by_name: std::collections::HashMap<String, (Option<String>, Option<String>)> =
+            std::collections::HashMap::new();
+        for field in cfg.stdout.split('\0').filter(|s| !s.is_empty()) {
+            if let Some((k, v)) = field.split_once('=') {
+                // Keys look like submodule.<name>.path / .url
+                let rest = k.strip_prefix("submodule.").unwrap_or(k);
+                if let Some(name) = rest.strip_suffix(".path") {
+                    by_name
+                        .entry(name.to_string())
+                        .or_insert((None, None))
+                        .0 = Some(v.to_string());
+                } else if let Some(name) = rest.strip_suffix(".url") {
+                    by_name
+                        .entry(name.to_string())
+                        .or_insert((None, None))
+                        .1 = Some(v.to_string());
+                }
+            }
+        }
+        let mut urls = std::collections::HashMap::new();
+        for (_name, (path, url)) in by_name {
+            if let (Some(p), Some(u)) = (path, url) {
+                urls.insert(p, u);
+            }
+        }
+        // git submodule status for current commits/init state.
+        let status = self
+            .run_utf8(repo_root, &["submodule", "status"], false)
+            .await;
+        let mut entries: Vec<crate::model::SubmoduleEntry> = Vec::new();
+        if let Ok(out) = status {
+            if out.success {
+                for line in out.stdout.lines() {
+                    let (flag, rest) = line.split_at(1.min(line.len()));
+                    let rest = rest.trim_start();
+                    let mut parts = rest.splitn(2, char::is_whitespace);
+                    let sha = parts.next().unwrap_or("").trim();
+                    // `git submodule status` line: <sha> <path> (<branch>).
+                    // Strip the trailing " (branch)" annotation; the path is
+                    // everything before " (" (or the whole remainder).
+                    let path_raw = parts.next().unwrap_or("").trim();
+                    let path = path_raw
+                        .split(" (")
+                        .next()
+                        .unwrap_or(path_raw)
+                        .trim();
+                    let status_flag = match flag {
+                        "-" => "uninitialized",
+                        "+" => "out-of-date",
+                        "U" => "conflict",
+                        _ => "normal",
+                    };
+                    entries.push(crate::model::SubmoduleEntry {
+                        path: path.to_string(),
+                        url: urls.get(path).cloned(),
+                        head: if sha.is_empty() { None } else { Some(sha.to_string()) },
+                        status: status_flag.to_string(),
+                    });
+                }
+            }
+        }
+        // Include declared-but-not-cloned submodules.
+        for (p, u) in &urls {
+            if !entries.iter().any(|e| &e.path == p) {
+                entries.push(crate::model::SubmoduleEntry {
+                    path: p.clone(),
+                    url: Some(u.clone()),
+                    head: None,
+                    status: "uninitialized".to_string(),
+                });
+            }
+        }
+        Ok(entries)
+    }
+
+    /// `git submodule update --init --recursive`
+    pub async fn submodule_update(&self, repo_root: &Path) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["submodule", "update", "--init", "--recursive"], true).await
+    }
+
+    /// `git submodule add <url> <path>`
+    pub async fn submodule_add(&self, repo_root: &Path, url: &str, path: &str) -> AppResult<GitOutput> {
+        // `protocol.file.allow=always`: git blocks file:// submodule clones by
+        // default (CVE-2022-39253 hardening). The URL has already passed the
+        // protocol whitelist; local file:// submodules are a valid workflow.
+        self.run_utf8(
+            repo_root,
+            &["-c", "protocol.file.allow=always", "submodule", "add", url, path],
+            true,
+        )
+        .await
+    }
+
+    /// `git remote add <name> <url>`
+    pub async fn remote_add(&self, repo_root: &Path, name: &str, url: &str) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["remote", "add", name, url], false).await
+    }
+
+    /// `git remote rename <old> <new>`
+    pub async fn remote_rename(&self, repo_root: &Path, old: &str, new: &str) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["remote", "rename", old, new], false).await
+    }
+
+    /// `git remote set-url <name> <url>`
+    pub async fn remote_set_url(&self, repo_root: &Path, name: &str, url: &str) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["remote", "set-url", name, url], false).await
+    }
+
+    /// `git remote remove <name>`
+    pub async fn remote_remove(&self, repo_root: &Path, name: &str) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["remote", "remove", name], false).await
+    }
+
+    /// Clean branch.<name>.remote entries pointing at a removed remote.
+    pub async fn cleanup_branch_remote_refs(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
+        let out = self
+            .run_utf8(
+                repo_root,
+                &["config", "--get-regexp", r"^branch\..*\.remote$"],
+                false,
+            )
+            .await
+            .ok();
+        if let Some(out) = out {
+            if out.success {
+                for line in out.stdout.lines() {
+                    let mut parts = line.splitn(2, ' ');
+                    let key = parts.next().unwrap_or("").trim();
+                    let val = parts.next().unwrap_or("").trim();
+                    if val == remote && !key.is_empty() {
+                        let _ = self
+                            .run_utf8(repo_root, &["config", "--unset", key], false)
+                            .await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete a remote tag: `git push <remote> :refs/tags/<name>`
+    pub async fn delete_remote_tag(&self, repo_root: &Path, remote: &str, tag: &str) -> AppResult<GitOutput> {
+        let refspec = format!(":refs/tags/{tag}");
+        self.run_utf8(repo_root, &["push", remote, &refspec], true).await
+    }
+
+    /// Commit search: message/author via --grep/--author (--fixed-strings),
+    /// hash via `<prefix> -1`. Returns entries plus has_more.
+    pub async fn search(
+        &self,
+        repo_root: &Path,
+        query: &str,
+        search_type: &str,
+        page: u32,
+        per_page: u32,
+    ) -> AppResult<crate::model::SearchResponse> {
+        // Empty repo (no HEAD): empty result, not an error.
+        let head_ok = self
+            .run_utf8(repo_root, &["rev-parse", "--verify", "HEAD"], false)
+            .await
+            .map(|o| o.success)
+            .unwrap_or(false);
+        if !head_ok {
+            return Ok(crate::model::SearchResponse {
+                results: Vec::new(),
+                has_more: false,
+            });
+        }
+        let skip = (page.saturating_sub(1)) * per_page;
+        let take = per_page + 1; // fetch one extra to compute has_more
+        let mut args: Vec<String> = vec![];
+        match search_type {
+            "hash" => {
+                // Validate hex prefix 7..40.
+                if query.len() < 7 || query.len() > 40 || !query.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(AppError::bad_request("hash 搜索需为 7-40 位 hex 字符"));
+                }
+                // Hash search returns exactly one commit: `git log <prefix> -1`.
+                // Do NOT combine with --max-count (it would override -1 and
+                // list the whole reachable history).
+                args.extend([
+                    "log".into(),
+                    query.to_string(),
+                    "-1".into(),
+                    "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s".into(),
+                ]);
+            }
+            "author" => {
+                if query.chars().count() < 3 {
+                    return Err(AppError::bad_request("关键词至少 3 字符"));
+                }
+                args.extend([
+                    "log".into(),
+                    "--date-order".into(),
+                    "--author".into(),
+                    query.to_string(),
+                    "--fixed-strings".into(),
+                    "--regexp-ignore-case".into(),
+                    format!("--skip={skip}"),
+                    format!("--max-count={take}"),
+                    "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s".into(),
+                ]);
+            }
+            _ => {
+                // message (default)
+                if query.chars().count() < 3 {
+                    return Err(AppError::bad_request("关键词至少 3 字符"));
+                }
+                args.extend([
+                    "log".into(),
+                    "--date-order".into(),
+                    "--grep".into(),
+                    query.to_string(),
+                    "--fixed-strings".into(),
+                    "--regexp-ignore-case".into(),
+                    format!("--skip={skip}"),
+                    format!("--max-count={take}"),
+                    "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s".into(),
+                ]);
+            }
+        }
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let out = self.run_utf8(repo_root, &arg_refs, false).await?;
+        if !out.success {
+            let msg = out.stderr.trim();
+            if msg.contains("ambiguous") {
+                return Err(AppError::not_found("short object ID 有歧义"));
+            }
+            if msg.contains("unknown revision") {
+                return Err(AppError::not_found("提交不存在"));
+            }
+            return Err(AppError::git_error(format!("git log 搜索失败: {msg}")));
+        }
+        let mut results = Vec::new();
+        for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
+            let mut parts = line.split('\t');
+            let hash = parts.next().unwrap_or("").to_string();
+            let parents = parts
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect();
+            let author = parts.next().unwrap_or("").to_string();
+            let rel = parts.next().unwrap_or("").to_string();
+            let message = parts.next().unwrap_or("").to_string();
+            if hash.is_empty() {
+                continue;
+            }
+            results.push(crate::model::SearchEntry {
+                hash: hash.clone(),
+                short_hash: hash.chars().take(7).collect(),
+                parents,
+                author,
+                relative_date: rel,
+                message,
+            });
+            if results.len() as u32 >= per_page {
+                break;
+            }
+        }
+        let has_more = results.len() as u32 == per_page;
+        Ok(crate::model::SearchResponse { results, has_more })
+    }
 }

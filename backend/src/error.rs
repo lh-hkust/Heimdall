@@ -84,6 +84,24 @@ impl AppError {
     pub fn forbidden(msg: impl Into<String>) -> Self {
         Self::new("FORBIDDEN", msg, StatusCode::FORBIDDEN)
     }
+    pub fn remote_exists(msg: impl Into<String>) -> Self {
+        Self::new("REMOTE_EXISTS", msg, StatusCode::CONFLICT)
+    }
+    pub fn revert_merge_commit(msg: impl Into<String>) -> Self {
+        Self::new("REVERT_MERGE_COMMIT", msg, StatusCode::BAD_REQUEST)
+    }
+    pub fn root_commit(msg: impl Into<String>) -> Self {
+        Self::new("ROOT_COMMIT", msg, StatusCode::BAD_REQUEST)
+    }
+    pub fn cherry_pick_merge_commit(msg: impl Into<String>) -> Self {
+        Self::new("CHERRY_PICK_MERGE_COMMIT", msg, StatusCode::BAD_REQUEST)
+    }
+    pub fn empty_commit(msg: impl Into<String>) -> Self {
+        Self::new("EMPTY_COMMIT", msg, StatusCode::CONFLICT)
+    }
+    pub fn worktree_locked(msg: impl Into<String>) -> Self {
+        Self::new("WORKTREE_LOCKED", msg, StatusCode::CONFLICT)
+    }
 
     pub fn code(&self) -> &'static str {
         self.code

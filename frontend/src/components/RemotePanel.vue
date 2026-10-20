@@ -1,13 +1,17 @@
 <template>
   <div class="remote-panel">
     <div class="toolbar">
-      <el-select v-model="remote" size="small" style="width: 120px">
+      <el-select v-model="remote" size="small" style="width: 120px" :disabled="!remotes.length">
         <el-option v-for="r in remotes" :key="r.name" :label="r.name" :value="r.name" />
       </el-select>
-      <el-button size="small" :loading="operating" @click="doFetch">Fetch</el-button>
-      <el-popover placement="bottom" width="260" trigger="click">
+      <el-tooltip :disabled="remotes.length > 0" content="请先添加远程" placement="top">
+        <span style="display: inline-block;">
+          <el-button size="small" :loading="operating" :disabled="!remotes.length" @click="doFetch">Fetch</el-button>
+        </span>
+      </el-tooltip>
+      <el-popover placement="bottom" width="260" trigger="click" :disabled="!remotes.length">
         <template #reference>
-          <el-button size="small" :loading="operating">Pull ▾</el-button>
+          <el-button size="small" :loading="operating" :disabled="!remotes.length">Pull ▾</el-button>
         </template>
         <el-radio-group v-model="pullStrategy">
           <el-radio value="merge">Merge 合并</el-radio>
@@ -18,9 +22,9 @@
           <el-button size="small" type="primary" @click="doPull">执行 Pull</el-button>
         </div>
       </el-popover>
-      <el-popover placement="bottom" width="280" trigger="click">
+      <el-popover placement="bottom" width="280" trigger="click" :disabled="!remotes.length">
         <template #reference>
-          <el-button size="small" :loading="operating">Push ▾</el-button>
+          <el-button size="small" :loading="operating" :disabled="!remotes.length">Push ▾</el-button>
         </template>
         <el-checkbox v-model="force">强制推送 (--force)</el-checkbox>
         <el-checkbox v-model="forceWithLease" style="margin-left: 8px">--force-with-lease</el-checkbox>
@@ -28,6 +32,7 @@
           <el-button size="small" type="primary" @click="doPush">执行 Push</el-button>
         </div>
       </el-popover>
+      <el-button size="small" text @click="$emit('manage')">管理远程</el-button>
     </div>
     <el-alert
       v-if="credentials && !credentials.configured"
@@ -55,14 +60,14 @@
 
 <script setup>
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const props = defineProps({
   remotes: { type: Array, default: () => [] },
   credentials: { type: Object, default: null },
   operating: { type: Boolean, default: false },
 })
-const emit = defineEmits(['fetch', 'pull', 'push'])
+const emit = defineEmits(['fetch', 'pull', 'push', 'manage'])
 
 const remote = ref('origin')
 const pullStrategy = ref('merge')
@@ -75,12 +80,27 @@ function doFetch() {
 function doPull() {
   emit('pull', { remote: remote.value, strategy: pullStrategy.value })
 }
-function doPush() {
+async function doPush() {
   if (force.value && forceWithLease.value) {
     ElMessage.warning('force 与 force-with-lease 不能同时启用')
     return
   }
+  // Force push is destructive: require a second strong confirmation.
+  if (force.value) {
+    try {
+      await ElMessageBox.confirm(
+        '强制推送将覆盖远程历史，此操作不可恢复！确认继续？',
+        '确认强制推送',
+        { type: 'warning', confirmButtonText: '强制推送', cancelButtonText: '取消' },
+      )
+    } catch {
+      force.value = false
+      return
+    }
+  }
   emit('push', { remote: remote.value, force: force.value, force_with_lease: forceWithLease.value })
+  force.value = false
+  forceWithLease.value = false
 }
 </script>
 

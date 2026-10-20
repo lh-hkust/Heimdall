@@ -5,21 +5,47 @@
         <el-button text @click="leaveRepo">← 返回</el-button>
         <span class="repo-name">{{ repo.status?.branch || repo.id }}</span>
         <el-tag :type="statusTagType" size="small">{{ statusLabel }}</el-tag>
-        <el-tag v-if="repo.status?.merge_in_progress" type="danger" size="small">Merge in progress</el-tag>
-        <el-tag v-if="repo.head?.rebase_in_progress" type="danger" size="small">Rebase in progress</el-tag>
+        <el-tag
+          v-if="opInProgress"
+          :type="opTagType"
+          size="small"
+          class="op-tag"
+        >
+          操作中：{{ opLabel }}
+        </el-tag>
       </div>
       <div class="right">
-        <BranchSelector
-          :branches="repo.branches"
-          :current-branch="repo.current"
-          :has-changes="hasChanges"
-          @checkout="handleCheckout"
-          @create="handleCreateBranch"
-          @delete-branch="deleteBranchVisible = true"
-        />
-        <el-button size="small" text @click="stashVisible = true">
-          <el-icon><Coin /></el-icon>&nbsp;Stash ({{ repo.stash.length }})
-        </el-button>
+        <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="bottom">
+          <span style="display: inline-block;">
+            <BranchSelector
+              :branches="repo.branches"
+              :current-branch="repo.current"
+              :has-changes="hasChanges"
+              :disabled="!!opInProgress"
+              @checkout="handleCheckout"
+              @create="handleCreateBranch"
+              @delete-branch="deleteBranchVisible = true"
+            />
+          </span>
+        </el-tooltip>
+        <el-dropdown trigger="click" size="small" @command="onRepoMgmt">
+          <el-button size="small">
+            仓库管理
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="worktree">Worktree</el-dropdown-item>
+              <el-dropdown-item command="submodule">子模块</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="bottom">
+          <span style="display: inline-block;">
+            <el-button size="small" text :disabled="!!opInProgress" @click="stashVisible = true">
+              <el-icon><Coin /></el-icon>&nbsp;Stash ({{ repo.stash.length }})
+            </el-button>
+          </span>
+        </el-tooltip>
         <el-button size="small" text @click="tagVisible = true">
           <el-icon><PriceTag /></el-icon>&nbsp;Tags ({{ repo.tags.length }})
         </el-button>
@@ -33,36 +59,14 @@
       <el-aside width="300px" class="sidebar">
         <el-tabs v-model="leftTab">
           <el-tab-pane label="变更" name="changes">
-            <div v-if="repo.status?.merge_in_progress || repo.head?.rebase_in_progress" class="conflict-banner">
-              <el-alert
-                :type="repo.status?.merge_in_progress ? 'warning' : 'error'"
-                :closable="false"
-                :title="repo.status?.merge_in_progress ? '合并冲突：请解决后提交或中止' : '变基冲突：请解决后继续或中止'"
-              >
-                <template #default>
-                  <div class="banner-actions">
-                    <el-button
-                      v-if="repo.status?.merge_in_progress"
-                      size="small"
-                      type="danger"
-                      @click="handleMergeAbort"
-                    >中止合并</el-button>
-                    <el-button
-                      v-if="repo.head?.rebase_in_progress"
-                      size="small"
-                      type="danger"
-                      @click="handleRebaseAbort"
-                    >中止变基</el-button>
-                    <el-button
-                      v-if="repo.head?.rebase_in_progress && !repo.status?.conflicted?.length"
-                      size="small"
-                      type="primary"
-                      @click="handleRebaseContinue"
-                    >继续变基</el-button>
-                  </div>
-                </template>
-              </el-alert>
-            </div>
+            <OperationBanner
+              :op="opInProgress"
+              :conflicted-count="(repo.status?.conflicted || []).length"
+              :loading="opActionLoading"
+              @abort="handleOpAbort"
+              @continue="handleOpContinue"
+              @skip="handleOpSkip"
+            />
             <ChangeFileList
               :staged="repo.status?.staged || []"
               :unstaged="repo.status?.unstaged || []"
@@ -72,6 +76,7 @@
               @selection="onSelection"
               @stage-all="stageAll"
               @unstage-all="unstageAll"
+              @ignore="handleIgnoreFile"
             />
             <div class="ops">
               <el-button size="small" :disabled="!selectedFiles.length" @click="stageSelected">暂存选中</el-button>
@@ -86,6 +91,9 @@
                   >回滚选中</el-button>
                 </span>
               </el-tooltip>
+              <el-button size="small" text @click="gitignoreVisible = true">
+                .gitignore
+              </el-button>
             </div>
           </el-tab-pane>
           <el-tab-pane label="提交" name="commits">
@@ -99,6 +107,14 @@
             <el-divider />
             <div class="history-head">
               <span>提交历史</span>
+              <el-button
+                size="small"
+                text
+                :disabled="repo.head?.detached || !!opInProgress"
+                @click="rebaseVisible = true"
+              >
+                <el-icon><EditPen /></el-icon>&nbsp;交互式 Rebase
+              </el-button>
               <el-button size="small" text @click="showGraph">
                 <el-icon><MapLocation /></el-icon>&nbsp;日志图
               </el-button>
@@ -106,7 +122,11 @@
             <CommitHistory
               :commits="repo.log"
               :has-more="hasMoreLog"
+              :busy="!!opInProgress"
               @load-more="loadMoreLog"
+              @cherry-pick="handleCommitCherryPick"
+              @revert="handleCommitRevert"
+              @select="handleCommitSelect"
             />
           </el-tab-pane>
           <el-tab-pane label="远程" name="remote">
@@ -117,12 +137,21 @@
               @fetch="handleFetch"
               @pull="handlePull"
               @push="handlePush"
+              @manage="remoteManageVisible = true"
             />
             <el-divider />
-            <el-button size="small" @click="mergeVisible = true">合并分支...</el-button>
-            <el-button size="small" type="danger" v-if="repo.status?.merge_in_progress" @click="handleMergeAbort">中止合并</el-button>
+            <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="top">
+              <span style="display: inline-block;">
+                <el-button size="small" :disabled="!!opInProgress" @click="mergeVisible = true">合并分支...</el-button>
+              </span>
+            </el-tooltip>
+            <el-button size="small" type="danger" v-if="opInProgress === 'merge'" @click="handleOpAbort">中止合并</el-button>
             <el-divider />
-            <el-button size="small" type="danger" @click="resetVisible = true">Reset...</el-button>
+            <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="top">
+              <span style="display: inline-block;">
+                <el-button size="small" type="danger" :disabled="!!opInProgress" @click="resetVisible = true">Reset...</el-button>
+              </span>
+            </el-tooltip>
           </el-tab-pane>
         </el-tabs>
       </el-aside>
@@ -140,8 +169,12 @@
             :nodes="repo.graph"
             :has-more="repo.graphHasMore"
             :loading="graphLoading"
+            :busy="!!opInProgress"
             @load-more="loadMoreGraph"
             @back-list="mainView = 'diff'"
+            @cherry-pick="handleCommitCherryPick"
+            @revert="handleCommitRevert"
+            @select="handleCommitSelect"
           />
         </template>
         <template v-else-if="mainView === 'blame'">
@@ -201,6 +234,18 @@
 
     <MergeDialog v-model="mergeVisible" :branches="repo.branches" @merge="handleMerge" />
     <ResetDialog v-model="resetVisible" @reset="handleReset" />
+    <RebaseDialog v-model="rebaseVisible" @done="afterOp" />
+    <WorktreeDialog v-model="worktreeVisible" />
+    <SubmoduleDialog v-model="submoduleVisible" />
+    <RemoteManageDialog v-model="remoteManageVisible" />
+    <GitignoreDialog v-model="gitignoreVisible" />
+    <CommitDetailDrawer
+      v-model="commitDetailVisible"
+      :commit="commitDetailData"
+      :busy="!!opInProgress"
+      @cherry-pick="handleCommitCherryPick"
+      @revert="handleCommitRevert"
+    />
     <StashDialog
       v-model="stashVisible"
       :stash="repo.stash"
@@ -213,9 +258,11 @@
     <TagDialog
       v-model="tagVisible"
       :tags="repo.tags"
+      :has-remote="(repo.remotes || []).length > 0"
       @create="handleCreateTag"
       @push="handlePushTag"
       @delete="handleDeleteTag"
+      @delete-remote="handleDeleteRemoteTag"
     />
     <BranchDeleteDialog
       v-model="deleteBranchVisible"
@@ -229,7 +276,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Coin, MapLocation, PriceTag, Refresh } from '@element-plus/icons-vue'
+import { Coin, EditPen, MapLocation, PriceTag, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { handleError, getViewState, putViewState } from '../api'
 import { useRepoStore } from '../stores/repo'
@@ -250,6 +297,13 @@ import BlameView from '../components/BlameView.vue'
 import StashDialog from '../components/StashDialog.vue'
 import TagDialog from '../components/TagDialog.vue'
 import BranchDeleteDialog from '../components/BranchDeleteDialog.vue'
+import OperationBanner from '../components/OperationBanner.vue'
+import RebaseDialog from '../components/RebaseDialog.vue'
+import WorktreeDialog from '../components/WorktreeDialog.vue'
+import SubmoduleDialog from '../components/SubmoduleDialog.vue'
+import RemoteManageDialog from '../components/RemoteManageDialog.vue'
+import GitignoreDialog from '../components/GitignoreDialog.vue'
+import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -263,6 +317,15 @@ const resetVisible = ref(false)
 const stashVisible = ref(false)
 const tagVisible = ref(false)
 const deleteBranchVisible = ref(false)
+// Phase 3 dialogs / state.
+const rebaseVisible = ref(false)
+const worktreeVisible = ref(false)
+const submoduleVisible = ref(false)
+const remoteManageVisible = ref(false)
+const gitignoreVisible = ref(false)
+const commitDetailVisible = ref(false)
+const commitDetailData = ref(null)
+const opActionLoading = ref(false)
 const selectedFiles = ref([])
 const selectedStaged = ref([])
 const selectedUnstaged = ref([])
@@ -298,9 +361,154 @@ const statusTagType = computed(() => {
 })
 
 const canCommit = computed(() => {
-  if (repo.status?.merge_in_progress) return false
+  if (opInProgress.value) return false
   return (repo.status?.staged?.length || 0) > 0
 })
+
+// Phase 3: unified operation-in-progress discriminator.
+const opInProgress = computed(() => repo.status?.op_in_progress || repo.head?.op_in_progress || null)
+const OP_LABELS = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert' }
+const opLabel = computed(() => OP_LABELS[opInProgress.value] || '操作')
+const opTagType = computed(() => {
+  if (opInProgress.value === 'merge' || opInProgress.value === 'rebase') return 'warning'
+  return 'danger'
+})
+
+function onRepoMgmt(cmd) {
+  if (cmd === 'worktree') worktreeVisible.value = true
+  else if (cmd === 'submodule') submoduleVisible.value = true
+  else if (cmd === 'gitignore') gitignoreVisible.value = true
+}
+
+async function handleOpAbort() {
+  opActionLoading.value = true
+  try {
+    const op = opInProgress.value
+    if (op === 'cherry-pick') { await repo.doCherryPickAbort(); ElMessage.success('已中止 Cherry-pick') }
+    else if (op === 'revert') { await repo.doRevertAbort(); ElMessage.success('已中止 Revert') }
+    else if (op === 'rebase') { await repo.rebaseAbort(); ElMessage.success('已中止变基') }
+    else if (op === 'merge') { await repo.mergeAbort(); ElMessage.success('已中止合并') }
+    await repo.refreshStatus(true)
+  } catch (e) {
+    ElMessage.error(handleError(e, '中止失败'))
+  } finally {
+    opActionLoading.value = false
+  }
+}
+
+async function handleOpContinue() {
+  opActionLoading.value = true
+  try {
+    const op = opInProgress.value
+    if (op === 'cherry-pick') { await repo.doCherryPickContinue(); ElMessage.success('Cherry-pick 已继续') }
+    else if (op === 'revert') { await repo.doRevertContinue(); ElMessage.success('Revert 已继续') }
+    else if (op === 'rebase') { await repo.rebaseContinue(); ElMessage.success('变基已继续') }
+    await repo.refreshStatus(true)
+  } catch (e) {
+    const code = e?.response?.data?.error?.code
+    if (code === 'EMPTY_COMMIT') {
+      ElMessageBox.confirm('操作产生空提交，是否跳过？', '空提交', {
+        type: 'warning',
+        confirmButtonText: '跳过',
+        cancelButtonText: '取消',
+      }).then(async () => {
+        await handleOpSkip()
+      }).catch(() => {})
+      return
+    }
+    ElMessage.error(handleError(e, '继续失败'))
+  } finally {
+    opActionLoading.value = false
+  }
+}
+
+async function handleOpSkip() {
+  opActionLoading.value = true
+  try {
+    const op = opInProgress.value
+    if (op === 'cherry-pick') { await repo.doCherryPickSkip(); ElMessage.success('已跳过') }
+    else if (op === 'revert') { await repo.doRevertSkip(); ElMessage.success('已跳过') }
+    await repo.refreshStatus(true)
+  } catch (e) {
+    ElMessage.error(handleError(e, '跳过失败'))
+  } finally {
+    opActionLoading.value = false
+  }
+}
+
+async function afterOp() {
+  await repo.refreshStatus(true)
+}
+
+async function handleCommitCherryPick(commit) {
+  if (opInProgress.value) { ElMessage.warning('有其他操作进行中'); return }
+  try {
+    await repo.doCherryPick([commit.hash])
+    ElMessage.success('Cherry-pick 完成')
+  } catch (e) {
+    const code = e?.response?.data?.error?.code
+    if (code === 'CONFLICT') {
+      ElMessageBox.alert('Cherry-pick 产生冲突，请在变更面板处理', '冲突', { type: 'warning' })
+      leftTab.value = 'changes'
+      await repo.refreshStatus(true)
+    } else if (code === 'EMPTY_COMMIT') {
+      ElMessageBox.confirm('该提交为空，是否跳过？', '空提交', {
+        type: 'warning',
+        confirmButtonText: '跳过',
+        cancelButtonText: '中止',
+      }).then(async () => {
+        await handleOpSkip()
+      }).catch(async () => {
+        await handleOpAbort()
+      })
+    } else {
+      ElMessage.error(handleError(e, 'Cherry-pick 失败'))
+    }
+  }
+}
+
+async function handleCommitRevert(commit) {
+  if (opInProgress.value) { ElMessage.warning('有其他操作进行中'); return }
+  try {
+    await repo.doRevert([commit.hash])
+    ElMessage.success('Revert 完成')
+  } catch (e) {
+    const code = e?.response?.data?.error?.code
+    if (code === 'CONFLICT') {
+      ElMessageBox.alert('Revert 产生冲突，请在变更面板处理', '冲突', { type: 'warning' })
+      leftTab.value = 'changes'
+      await repo.refreshStatus(true)
+    } else if (code === 'EMPTY_COMMIT') {
+      ElMessageBox.confirm('该提交为空，是否跳过？', '空提交', {
+        type: 'warning',
+        confirmButtonText: '跳过',
+        cancelButtonText: '中止',
+      }).then(async () => {
+        await handleOpSkip()
+      }).catch(async () => {
+        await handleOpAbort()
+      })
+    } else {
+      ElMessage.error(handleError(e, 'Revert 失败'))
+    }
+  }
+}
+
+function handleCommitSelect(commit) {
+  // 展示提交详情：用 CommitDetailDrawer 替代 ElMessageBox 降级方案，
+  // 支持查看详情 + 直接发起 Cherry-pick/Revert。
+  commitDetailData.value = commit
+  commitDetailVisible.value = true
+}
+
+async function handleIgnoreFile(filePath) {
+  try {
+    await repo.doAddGitignoreRules([filePath])
+    ElMessage.success(`${filePath} 已加入 .gitignore`)
+  } catch (e) {
+    ElMessage.error(handleError(e, '添加 .gitignore 失败'))
+  }
+}
 
 const diffView = computed(() => {
   // F-02: 未跟踪文件无 diff，交给 DiffViewer 显示"新文件"空态
@@ -622,6 +830,18 @@ async function handleDeleteTag(tag) {
     ElMessage.success(`Tag ${tag.name} 已删除`)
   } catch (e) {
     ElMessage.error(handleError(e, 'Tag 删除失败'))
+  }
+}
+
+async function handleDeleteRemoteTag(tag) {
+  // Delete remote first, then local: remote failure aborts local deletion
+  // (spec: 远程 tag 删除先删远程后删本地).
+  try {
+    await repo.doDeleteRemoteTag(tag.name, 'origin')
+    await repo.deleteTag(tag.name)
+    ElMessage.success(`Tag ${tag.name} 本地与远程已删除`)
+  } catch (e) {
+    ElMessage.error(handleError(e, '远程 Tag 删除失败'))
   }
 }
 
