@@ -3,7 +3,7 @@ name: heimdall-phase3
 language: zh-CN
 phase: build
 status: active
-state_version: 26
+state_version: 28
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: c1bf064eef4651f6f6b0732e8f1d6e1154d7255becf8aa2c92f7e3b01a34f1a0
@@ -21,7 +21,7 @@ workspace:
 loop:
   stage: repairing
   goal_cycle: 2
-  iteration: 10
+  iteration: 11
   attempt: 0
   retry_epoch: 0
   failed_iteration_count: 5
@@ -485,25 +485,27 @@ acceptance:
     result: pending
     reason: null
 builder_handoff:
-  candidate_id: 0aa49ebc-d023-47f1-9978-b7ba914f8c30
+  candidate_id: b522b0b3-29f6-4b13-8269-1b7dc9cc3b50
   identity_provider: skill-coordinated
-  builder_execution_ref: skill-coordinated:builder:a1a67e1b-c7da-48c6-b8e3-05c822a4f340
-  iteration: 9
+  builder_execution_ref: skill-coordinated:builder:327ab46b-ee5e-480d-8f9f-e0e4a038b44c
+  iteration: 10
   summary:
-    text: 审计修复轮完成（iteration 6，重新 handoff）：5 项原失败验收（A6/A18/A23/A39/A58）已全部修复并验证。Phase
-      1 遗留（ProjectList storeToRefs P0、DiffViewer/LogGraph/BlameView 虚拟滚动
-      spacer、长行溢出）与 Phase 3 范围缩水（head 端点 op_in_progress、LogGraph
-      Cherry-pick/Revert/右键菜单、CommitDetailDrawer 实现、.gitignore 入口移至变更 tab ops
-      行、search hash 前端即时报错）全部修复。RebaseDialog 起始 ref 变更自动重载 todo（交互增强）。全部修复已
-      squash 合入公共分支 feature/heimdall-phase3（8440b96）并推送。回归验证：phase3-e2e
-      69/69、phase3-ui-smoke 17/17、audit-fix 32/32、phase2 各套件 445+ 断言全绿，约 770 断言
-      0 失败。
+    text: 审计修复轮完成（iteration 10，含 A57 修复）：5 项原失败验收（A6/A18/A23/A39/A58）已修复并验证。Verifier
+      深度调查发现 A57 真实 bug——git 空 revert（--allow-empty）时 'nothing to commit,
+      working tree clean' 输出在 stdout（stderr 空，exit=1），后端仅检查 stderr 返回 500
+      GIT_ERROR 而非 409 EMPTY_COMMIT。已修复 4 处空提交检测（cherry-pick 首执/continue、revert
+      首执/continue）为 stdout+stderr 双流检查，新增 S26b 断言（revert 空提交→EMPTY_COMMIT +
+      op_in_progress null）。Phase 1 遗留（ProjectList storeToRefs P0、虚拟滚动
+      spacer、长行溢出）与 Phase 3 范围缩水（head op_in_progress、LogGraph
+      右键、CommitDetailDrawer、.gitignore 入口、search hash 报错）全部修复，已 squash 合入公共分支
+      8440b96 并推送。phase3-e2e 现 71/71 全绿（含 S26b）。
     truncated: false
   addressed_acceptance_ids:
     - A6
     - A18
     - A23
     - A39
+    - A57
     - A58
   checks:
     - name:
@@ -511,7 +513,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 69 passed, 0 failed — HEIMDALL_PORT=2652, NO_PROXY=localhost,127.0.0.1
+        text: 71 passed, 0 failed（含新增 S26b revert 空提交 EMPTY_COMMIT）
         truncated: false
     - name:
         text: phase3-ui-smoke
@@ -540,20 +542,20 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: frontend npm run build（vite）1814 modules transformed 成功
+        text: frontend npm run build（vite）成功
         truncated: false
   checks_truncated: false
   known_limits:
-    - text: head 端点的 op_in_progress 字段在无操作时为 null，进行中时返回
-        rebase/revert/cherry-pick/merge 字符串（与 status 端点共用 git.op_in_progress
-        判别器）
+    - text: A57 修复覆盖 4 处空提交检测；git 版本差异（新版本可能把消息写 stderr）不影响（双流检查兼容）
       truncated: false
-    - text: CommitDetailDrawer 的 Cherry-pick/Revert 按钮在 busy 或 merge commit 时禁用，冲突场景由
-        RepoView 统一处理
+    - text: head 端点的 op_in_progress 字段在无操作时为 null，进行中时返回
+        rebase/revert/cherry-pick/merge 字符串
+      truncated: false
+    - text: CommitDetailDrawer 的 Cherry-pick/Revert 按钮在 busy 或 merge commit 时禁用
       truncated: false
   known_limits_truncated: false
   review: null
-  submitted_at: 2026-10-20T06:11:02.309Z
+  submitted_at: 2026-10-20T06:52:26.799Z
 blockers: []
 verification: null
 history:
@@ -678,6 +680,16 @@ history:
         双流检查，新增 S26b 断言，phase3-e2e 71/71 通过。Verifier 其余验收在核实中，暂未提交 final-result。
       truncated: false
     completed_at: 2026-10-20T06:51:34.842Z
+  - goal_cycle: 2
+    iteration: 10
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native check input changed after the candidate was built; a new Builder
+        candidate is required before checks can run again.
+      truncated: false
+    completed_at: 2026-10-20T06:52:53.313Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null
