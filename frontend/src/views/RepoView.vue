@@ -686,14 +686,22 @@ async function openFile(path, mode) {
   }
 }
 
-async function handleConflictSave({ choice }) {
+async function handleConflictSave(payload) {
   const conflictPath = repo.conflict?.path || diffStore.currentPath
   if (!conflictPath) {
     ElMessage.error('未找到冲突文件路径')
     return
   }
   try {
-    await repo.resolveConflict(conflictPath, { choices: [{ choice }] })
+    // 支持两种 payload：{ choices: [...] }（per-block 行级采纳）或 { choice }（整文件）。
+    if (payload && Array.isArray(payload.choices) && payload.choices.length) {
+      await repo.resolveConflict(conflictPath, { choices: payload.choices })
+    } else if (payload && payload.choice) {
+      await repo.resolveConflict(conflictPath, { choices: [{ choice: payload.choice }] })
+    } else {
+      ElMessage.error('缺少冲突解决选择')
+      return
+    }
     ElMessage.success('冲突已解决并标记')
     mainView.value = 'diff'
   } catch (e) {
