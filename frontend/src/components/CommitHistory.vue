@@ -89,6 +89,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { Search } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 
 const props = defineProps({
@@ -143,8 +144,9 @@ async function doSearch(page, append) {
     searchActive.value = true
   } catch (e) {
     if (mySeq !== seq) return
-    // surface error via store caller; keep simple
     searchActive.value = true
+    const msg = e?.response?.data?.error?.message || e?.message || '搜索失败'
+    ElMessage.error(msg)
   } finally {
     if (mySeq === seq) searching.value = false
   }

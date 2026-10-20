@@ -908,12 +908,14 @@ async fn head(
     let hash = hash_out
         .map(|o| o.stdout.trim().to_string())
         .unwrap_or_default();
+    let op_in_progress = git.op_in_progress(&root).await;
     Ok(Json(serde_json::json!({
         "branch": if detached { None } else { Some(branch) },
         "hash": hash,
         "detached": detached,
         "merge_in_progress": crate::git::is_merge_or_rebase_in_progress(&root),
         "rebase_in_progress": crate::git::is_rebase_in_progress(&root),
+        "op_in_progress": op_in_progress,
     })))
 }
 
