@@ -236,6 +236,28 @@ pub struct ConflictContent {
     pub ours: Option<String>,
     pub theirs: Option<String>,
     pub binary: bool,
+    /// 行级三路对齐块（binary 或读取失败时为空）。前端按块渲染对齐视图 + 行级采纳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<ConflictBlock>>,
+}
+
+/// 三路合并的对齐块。type=context 时三侧行内容一致；
+/// type=conflict 时三侧各异，前端提供 ours/theirs/manual 采纳。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictBlock {
+    /// "context" | "conflict"
+    #[serde(rename = "type")]
+    pub block_type: String,
+    /// 该块在 ours 中的起始行号（1-based，0 表示该侧无此块）
+    pub ours_start: u32,
+    pub ours_end: u32,
+    pub theirs_start: u32,
+    pub theirs_end: u32,
+    pub base_start: u32,
+    pub base_end: u32,
+    pub ours: Vec<String>,
+    pub theirs: Vec<String>,
+    pub base: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1136,6 +1136,15 @@ impl GitExecutor {
         let binary = base.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false)
             || ours.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false)
             || theirs.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false);
+        // Compute line-level three-way alignment blocks for non-binary conflicts.
+        let blocks = if !binary {
+            let b = base.as_deref().unwrap_or("");
+            let o = ours.as_deref().unwrap_or("");
+            let t = theirs.as_deref().unwrap_or("");
+            Some(diff3_blocks(b, o, t))
+        } else {
+            None
+        };
         Ok(crate::model::ConflictContent {
             path: path.to_string(),
             kind,
@@ -1143,6 +1152,7 @@ impl GitExecutor {
             ours,
             theirs,
             binary,
+            blocks,
         })
     }
 
@@ -2988,4 +2998,220 @@ impl GitExecutor {
         let has_more = results.len() as u32 == per_page;
         Ok(crate::model::SearchResponse { results, has_more })
     }
+}
+
+/// Split text into lines (preserving order; trailing newline does not produce
+/// an extra empty line). Empty input yields zero lines.
+fn split_lines(s: &str) -> Vec<String> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut v: Vec<String> = s.split('\n').map(|l| l.to_string()).collect();
+    // split('\n') on "a\n" produces ["a", ""] — drop the trailing empty.
+    if s.ends_with('\n') {
+        v.pop();
+    }
+    v
+}
+
+/// Compute LCS-based longest common subsequence indices between two line slices.
+/// Returns a vector of (a_idx, b_idx) pairs for matched lines.
+fn lcs_matches(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let m = a.len();
+    let n = b.len();
+    if m == 0 || n == 0 {
+        return Vec::new();
+    }
+    // dp[i][j] = LCS length of a[..i] and b[..j]
+    let mut dp = vec![vec![0u32; n + 1]; m + 1];
+    for i in 1..=m {
+        for j in 1..=n {
+            if a[i - 1] == b[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1] + 1;
+            } else {
+                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
+            }
+        }
+    }
+    let mut matches = Vec::new();
+    let mut i = m;
+    let mut j = n;
+    while i > 0 && j > 0 {
+        if a[i - 1] == b[j - 1] {
+            matches.push((i - 1, j - 1));
+            i -= 1;
+            j -= 1;
+        } else if dp[i - 1][j] >= dp[i][j - 1] {
+            i -= 1;
+        } else {
+            j -= 1;
+        }
+    }
+    matches.reverse();
+    matches
+}
+
+/// Three-way diff producing alignment blocks. Each block is either "context"
+/// (all three sides equal) or "conflict" (any side differs). Line numbers are
+/// 1-based; 0 means that side has no lines in the block (used for pure
+/// insertions/deletions). This is a simplified diff3: it aligns ours vs base
+/// and theirs vs base, then walks all three in lockstep over common matches.
+pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::model::ConflictBlock> {
+    let base_lines = split_lines(base);
+    let ours_lines = split_lines(ours);
+    let theirs_lines = split_lines(theirs);
+
+    // Find matches base↔ours and base↔theirs.
+    let m_ours = lcs_matches(&base_lines, &ours_lines);
+    let m_theirs = lcs_matches(&base_lines, &theirs_lines);
+
+    // Build sets of base indices matched in each side.
+    use std::collections::HashSet;
+    let base_ours: HashSet<usize> = m_ours.iter().map(|(b, _)| *b).collect();
+    let base_theirs: HashSet<usize> = m_theirs.iter().map(|(b, _)| *b).collect();
+    // Common base indices matched in BOTH sides are anchor points.
+    let mut anchors: Vec<usize> = base_ours
+        .intersection(&base_theirs)
+        .copied()
+        .collect();
+    anchors.sort();
+
+    let mut blocks = Vec::new();
+    let mut b_idx = 0usize; // next unconsumed base line
+    let mut o_idx = 0usize;
+    let mut t_idx = 0usize;
+
+    // Helper to flush a region between two anchor positions (or to end).
+    let flush_region = |b_start: usize,
+                        b_end: usize,
+                        o_start: usize,
+                        o_end: usize,
+                        t_start: usize,
+                        t_end: usize,
+                        blocks: &mut Vec<crate::model::ConflictBlock>| {
+        let b_slice: Vec<String> = base_lines[b_start..b_end].to_vec();
+        let o_slice: Vec<String> = ours_lines[o_start..o_end].to_vec();
+        let t_slice: Vec<String> = theirs_lines[t_start..t_end].to_vec();
+        if b_slice.is_empty() && o_slice.is_empty() && t_slice.is_empty() {
+            return;
+        }
+        // If all three are equal → context; otherwise conflict.
+        let is_context = b_slice == o_slice && o_slice == t_slice;
+        let block_type = if is_context { "context" } else { "conflict" };
+        blocks.push(crate::model::ConflictBlock {
+            block_type: block_type.to_string(),
+            ours_start: if o_slice.is_empty() { 0 } else { (o_start + 1) as u32 },
+            ours_end: (o_start + o_slice.len()) as u32,
+            theirs_start: if t_slice.is_empty() { 0 } else { (t_start + 1) as u32 },
+            theirs_end: (t_start + t_slice.len()) as u32,
+            base_start: if b_slice.is_empty() { 0 } else { (b_start + 1) as u32 },
+            base_end: (b_start + b_slice.len()) as u32,
+            ours: o_slice,
+            theirs: t_slice,
+            base: b_slice,
+        });
+    };
+
+    for &anchor in &anchors {
+        // anchor is a base index. Find the corresponding ours/theirs indices.
+        let o_anchor = m_ours.iter().find(|(b, _)| *b == anchor).map(|(_, o)| *o);
+        let t_anchor = m_theirs.iter().find(|(b, _)| *b == anchor).map(|(_, t)| *t);
+        let (Some(o_anchor), Some(t_anchor)) = (o_anchor, t_anchor) else { continue };
+
+        // Flush the region before this anchor.
+        flush_region(b_idx, anchor, o_idx, o_anchor, t_idx, t_anchor, &mut blocks);
+
+        // The anchor line itself: emit as a single-line context block.
+        blocks.push(crate::model::ConflictBlock {
+            block_type: "context".to_string(),
+            ours_start: (o_anchor + 1) as u32,
+            ours_end: (o_anchor + 1) as u32,
+            theirs_start: (t_anchor + 1) as u32,
+            theirs_end: (t_anchor + 1) as u32,
+            base_start: (anchor + 1) as u32,
+            base_end: (anchor + 1) as u32,
+            ours: vec![ours_lines[o_anchor].clone()],
+            theirs: vec![theirs_lines[t_anchor].clone()],
+            base: vec![base_lines[anchor].clone()],
+        });
+
+        b_idx = anchor + 1;
+        o_idx = o_anchor + 1;
+        t_idx = t_anchor + 1;
+    }
+
+    // Flush trailing region after the last anchor.
+    flush_region(
+        b_idx,
+        base_lines.len(),
+        o_idx,
+        ours_lines.len(),
+        t_idx,
+        theirs_lines.len(),
+        &mut blocks,
+    );
+
+    // Merge adjacent context blocks to reduce noise.
+    let mut merged: Vec<crate::model::ConflictBlock> = Vec::new();
+    for block in blocks {
+        if let Some(last) = merged.last_mut() {
+            if last.block_type == "context" && block.block_type == "context" {
+                last.ours.extend(block.ours.clone());
+                last.theirs.extend(block.theirs.clone());
+                last.base.extend(block.base.clone());
+                last.ours_end = block.ours_end;
+                last.theirs_end = block.theirs_end;
+                last.base_end = block.base_end;
+                continue;
+            }
+        }
+        merged.push(block);
+    }
+    merged
+}
+
+/// Reconstruct file content from base/ours/theirs line arrays and per-block
+/// choices. Each choice is (block_index, "ours"|"theirs"|"base"|"manual").
+/// Blocks without an explicit choice default to keeping all three sides
+/// concatenated in conflict-marker style (<<<<<<< / ======= / >>>>>>>) so the
+/// user can still edit manually; for context blocks the content is taken from
+/// ours (== theirs == base).
+pub(crate) fn reconstruct_from_choices(
+    blocks: &[crate::model::ConflictBlock],
+    choices: &[(usize, String, Option<String>)],
+) -> String {
+    // Build a lookup: block_index -> ("ours"|"theirs"|"base"|"manual", manual_text)
+    use std::collections::HashMap;
+    let mut choice_map: HashMap<usize, (String, Option<String>)> = HashMap::new();
+    for (idx, choice, manual) in choices {
+        choice_map.insert(*idx, (choice.clone(), manual.clone()));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if block.block_type == "context" {
+            // Context: take from ours (all three equal).
+            out.extend(block.ours.clone());
+            continue;
+        }
+        match choice_map.get(&i) {
+            Some((c, _)) if c == "ours" => out.extend(block.ours.clone()),
+            Some((c, _)) if c == "theirs" => out.extend(block.theirs.clone()),
+            Some((c, _)) if c == "base" => out.extend(block.base.clone()),
+            Some((c, Some(m))) if c == "manual" => {
+                for line in m.split('\n') {
+                    out.push(line.to_string());
+                }
+            }
+            _ => {
+                // No choice: emit git conflict markers so the file remains
+                // resolvable by a manual edit pass.
+                out.push("<<<<<<< ours".to_string());
+                out.extend(block.ours.clone());
+                out.push("=======".to_string());
+                out.extend(block.theirs.clone());
+                out.push(">>>>>>> theirs".to_string());
+            }
+        }
+    }
+    out.join("\n")
 }

@@ -1693,41 +1693,79 @@ async fn resolve_conflict(
     // swaps the display (ours = rebased branch), so resolve must read the
     // matching stage: "ours" -> stage 3, "theirs" -> stage 2.
     let rebase_reversed = crate::git::is_rebase_in_progress(&root);
-    // If a manual merged content is provided, write it; otherwise if choices
-    // are provided, reconstruct the file from conflict blocks (simplified:
-    // apply the "ours"/"theirs" choice per block). For the automated path we
-    // currently support whole-file ours/theirs choice via `choices[0].choice`.
+
+    // Resolution paths (in priority order):
+    // 1. `content` — full manual merge text, written as-is.
+    // 2. `choices` with per-block entries `[{block, choice, manual?}]` —
+    //    reconstruct the file from the conflict blocks + per-block choices.
+    //    Block indices refer to the `blocks` array of the conflict_versions
+    //    response (post rebase-swap).
+    // 3. `choices` with a single `[{choice}]` (no `block` field) — legacy
+    //    whole-file ours/theirs resolution.
     let content: String = if let Some(c) = req.content {
         c
     } else if let Some(choices) = req.choices {
         if choices.is_empty() {
             return Err(AppError::bad_request("缺少解决选择"));
         }
-        // Simplification: first choice determines whole-file resolution.
-        let first = &choices[0];
-        let choice = first.get("choice").and_then(|v| v.as_str()).unwrap_or("");
-        match choice {
-            "ours" => {
-                let stage = if rebase_reversed { 3 } else { 2 };
-                let v = git
-                    .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
-                    .await?;
-                if !v.success {
-                    return Err(AppError::conflict("无法读取 ours 版本"));
-                }
-                v.stdout
+        // Detect per-block choices: entries contain a numeric `block` field.
+        let has_block = choices.iter().any(|c| c.get("block").and_then(|v| v.as_u64()).is_some());
+        if has_block {
+            // Per-block reconstruction. Read the current conflict versions
+            // (with rebase swap applied) to obtain the blocks, then rebuild
+            // the file by walking the blocks and applying each choice.
+            let mut cv = git.conflict_versions(&root, &path).await
+                .map_err(|e| AppError::git_error(format!("读取冲突版本失败: {:?}", e)))?;
+            if rebase_reversed {
+                std::mem::swap(&mut cv.ours, &mut cv.theirs);
+                cv.kind = format!("{}-rebase", cv.kind);
             }
-            "theirs" => {
-                let stage = if rebase_reversed { 2 } else { 3 };
-                let v = git
-                    .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
-                    .await?;
-                if !v.success {
-                    return Err(AppError::conflict("无法读取 theirs 版本"));
-                }
-                v.stdout
+            let blocks = cv.blocks.as_ref()
+                .ok_or_else(|| AppError::conflict("冲突文件无行级块结构（可能为二进制）"))?;
+            // Collect (block_index, choice, manual_text) tuples.
+            let mut parsed: Vec<(usize, String, Option<String>)> = Vec::new();
+            for entry in &choices {
+                let block_idx = entry.get("block")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| AppError::bad_request("choices 缺少 block 字段"))?
+                    as usize;
+                let choice = entry.get("choice")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let manual = entry.get("manual")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                parsed.push((block_idx, choice, manual));
             }
-            _ => return Err(AppError::bad_request("未知的解决选择")),
+            crate::git::reconstruct_from_choices(blocks, &parsed)
+        } else {
+            // Legacy whole-file choice: first entry's `choice` field.
+            let first = &choices[0];
+            let choice = first.get("choice").and_then(|v| v.as_str()).unwrap_or("");
+            match choice {
+                "ours" => {
+                    let stage = if rebase_reversed { 3 } else { 2 };
+                    let v = git
+                        .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
+                        .await?;
+                    if !v.success {
+                        return Err(AppError::conflict("无法读取 ours 版本"));
+                    }
+                    v.stdout
+                }
+                "theirs" => {
+                    let stage = if rebase_reversed { 2 } else { 3 };
+                    let v = git
+                        .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
+                        .await?;
+                    if !v.success {
+                        return Err(AppError::conflict("无法读取 theirs 版本"));
+                    }
+                    v.stdout
+                }
+                _ => return Err(AppError::bad_request("未知的解决选择")),
+            }
         }
     } else {
         return Err(AppError::bad_request("缺少解决内容"));
