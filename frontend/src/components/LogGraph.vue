@@ -15,33 +15,39 @@
       <el-empty description="仓库无提交" />
     </div>
     <div v-else class="graph-body" ref="scrollContainer" @scroll.passive="onScroll">
+      <!-- Virtual scroll window: spacer 占位总行高，确保 scrollHeight 正确 -->
       <div
-        class="graph-row"
-        :class="{ current: node.is_current }"
-        v-for="node in visibleNodes"
-        :key="node.hash"
-        @click="onRowClick(node)"
+        class="graph-spacer"
+        :style="{ paddingTop: startIdx * ROW_H + 'px', paddingBottom: (nodes.length - endIdx) * ROW_H + 'px' }"
       >
-        <div class="graph-col">
-          <svg :width="GRAPH_W" :height="ROW_H" class="graph-svg">
-            <!-- Edges from %P parents -->
-            <line
-              v-for="e in edgesFor(node)"
-              :key="e.key"
-              :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
-              class="edge" :class="{ 'edge-merge': e.merge }"
-            />
-            <circle :cx="NODE_X" :cy="ROW_H / 2" r="4" class="node" :class="{ 'node-current': node.is_current }" />
-          </svg>
+        <div
+          class="graph-row"
+          :class="{ current: node.is_current }"
+          v-for="node in visibleNodes"
+          :key="node.hash"
+          @click="onRowClick(node)"
+        >
+          <div class="graph-col">
+            <svg :width="GRAPH_W" :height="ROW_H" class="graph-svg">
+              <!-- Edges from %P parents -->
+              <line
+                v-for="e in edgesFor(node)"
+                :key="e.key"
+                :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
+                class="edge" :class="{ 'edge-merge': e.merge }"
+              />
+              <circle :cx="NODE_X" :cy="ROW_H / 2" r="4" class="node" :class="{ 'node-current': node.is_current }" />
+            </svg>
+          </div>
+          <div class="info-col">
+            <span class="hash">{{ node.short_hash }}</span>
+            <span class="msg">{{ node.message }}</span>
+            <span class="meta">{{ node.author }} · {{ node.relative_date }}</span>
+            <el-tag v-if="node.is_current" size="small" type="success" class="current-chip">当前</el-tag>
+          </div>
         </div>
-        <div class="info-col">
-          <span class="hash">{{ node.short_hash }}</span>
-          <span class="msg">{{ node.message }}</span>
-          <span class="meta">{{ node.author }} · {{ node.relative_date }}</span>
-          <el-tag v-if="node.is_current" size="small" type="success" class="current-chip">当前</el-tag>
-        </div>
+        <div v-if="hasMore" class="sentinel" ref="sentinel"></div>
       </div>
-      <div v-if="hasMore" class="sentinel" ref="sentinel"></div>
     </div>
 
     <el-drawer v-model="detailVisible" size="420px" :title="selected?.short_hash">
@@ -78,11 +84,10 @@ const scrollTop = ref(0)
 const detailVisible = ref(false)
 const selected = ref(null)
 
-const visibleNodes = computed(() => {
-  const start = Math.max(0, Math.floor(scrollTop.value / ROW_H) - 20)
-  const end = Math.min(props.nodes.length, start + 40 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_H) + 20)
-  return props.nodes.slice(start, end)
-})
+// 提取 start/end 为独立 computed，供模板 spacer 占位使用
+const startIdx = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - 20))
+const endIdx = computed(() => Math.min(props.nodes.length, startIdx.value + 40 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_H) + 20))
+const visibleNodes = computed(() => props.nodes.slice(startIdx.value, endIdx.value))
 
 function onScroll() {
   scrollTop.value = scrollContainer.value?.scrollTop || 0
@@ -136,7 +141,8 @@ onMounted(() => {
 .log-graph { height: 100%; display: flex; flex-direction: column; }
 .empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
 .graph-body { flex: 1; overflow-y: auto; }
-.graph-row { display: flex; height: 26px; line-height: 26px; cursor: pointer; }
+.graph-spacer { min-width: max-content; }
+.graph-row { display: flex; height: 26px; line-height: 26px; cursor: pointer; min-width: max-content; }
 .graph-row:hover { background: var(--el-fill-color-light); }
 .graph-row.current { box-shadow: inset 3px 0 0 var(--el-color-success); background: var(--el-color-success-light-9); }
 .graph-col { width: 160px; flex-shrink: 0; position: relative; }

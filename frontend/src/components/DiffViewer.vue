@@ -5,24 +5,29 @@
       <el-empty description="二进制文件，无法显示 Diff" />
     </div>
     <div v-else class="diff-body" ref="scrollContainer" @scroll.passive="onScroll">
-      <!-- Virtual scroll window -->
+      <!-- Virtual scroll window: spacer 占位总行高，确保 scrollHeight 正确 -->
       <div
-        class="diff-row"
-        :class="rowClass(row)"
-        v-for="row in visibleRows"
-        :key="row.key"
-        :data-row-key="row.key"
-        @mousedown="onRowMouseDown($event, row)"
-        @mouseenter="onRowMouseEnter(row)"
-        @mouseup="onRowMouseUp"
+        class="diff-spacer"
+        :style="{ paddingTop: startIndex * ROW_HEIGHT + 'px', paddingBottom: (totalRows - endIndex) * ROW_HEIGHT + 'px' }"
       >
-        <span class="line-num left" :class="kindClass(row.left?.kind)">{{ row.left?.num ?? '' }}</span>
-        <span class="line-content left" :class="kindClass(row.left?.kind)">{{ row.left?.text ?? '' }}</span>
-        <span class="line-num right" :class="kindClass(row.right?.kind)">{{ row.right?.num ?? '' }}</span>
-        <span class="line-content right" :class="kindClass(row.right?.kind)">{{ row.right?.text ?? '' }}</span>
-      </div>
-      <div v-if="totalRows === 0" class="no-change">
-        <el-empty description="该文件无变更" />
+        <div
+          class="diff-row"
+          :class="rowClass(row)"
+          v-for="row in visibleRows"
+          :key="row.key"
+          :data-row-key="row.key"
+          @mousedown="onRowMouseDown($event, row)"
+          @mouseenter="onRowMouseEnter(row)"
+          @mouseup="onRowMouseUp"
+        >
+          <span class="line-num left" :class="kindClass(row.left?.kind)">{{ row.left?.num ?? '' }}</span>
+          <span class="line-content left" :class="kindClass(row.left?.kind)">{{ row.left?.text ?? '' }}</span>
+          <span class="line-num right" :class="kindClass(row.right?.kind)">{{ row.right?.num ?? '' }}</span>
+          <span class="line-content right" :class="kindClass(row.right?.kind)">{{ row.right?.text ?? '' }}</span>
+        </div>
+        <div v-if="totalRows === 0" class="no-change">
+          <el-empty description="该文件无变更" />
+        </div>
       </div>
     </div>
   </div>
@@ -83,11 +88,10 @@ const rows = computed(() => {
 
 const totalRows = computed(() => rows.value.length)
 
-const visibleRows = computed(() => {
-  const start = Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - VISIBLE_PAD)
-  const end = Math.min(totalRows.value, start + VISIBLE_PAD * 2 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_HEIGHT) + VISIBLE_PAD)
-  return rows.value.slice(start, end)
-})
+// 提取 start/end 为独立 computed，供模板 spacer 占位使用
+const startIndex = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - VISIBLE_PAD))
+const endIndex = computed(() => Math.min(totalRows.value, startIndex.value + VISIBLE_PAD * 2 + Math.ceil((scrollContainer.value?.clientHeight || 600) / ROW_HEIGHT) + VISIBLE_PAD))
+const visibleRows = computed(() => rows.value.slice(startIndex.value, endIndex.value))
 
 function kindClass(kind) {
   if (kind === '+') return 'plus'
@@ -158,7 +162,8 @@ onMounted(() => {
 <style scoped>
 .diff-viewer { height: 100%; display: flex; flex-direction: column; }
 .diff-body { flex: 1; overflow: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
-.diff-row { display: flex; min-height: 22px; line-height: 22px; }
+.diff-spacer { min-width: max-content; }
+.diff-row { display: flex; min-height: 22px; line-height: 22px; min-width: max-content; }
 .line-num { width: 48px; text-align: right; padding-right: 6px; color: var(--el-text-color-secondary); user-select: none; flex-shrink: 0; }
 .line-content { flex: 1; min-width: 0; white-space: pre; }
 .line-content.left { border-right: 1px solid var(--el-border-color-lighter); }
