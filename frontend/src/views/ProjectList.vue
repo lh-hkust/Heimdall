@@ -34,6 +34,7 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Lock } from '@element-plus/icons-vue'
@@ -44,6 +45,8 @@ import CloneDialog from '../components/CloneDialog.vue'
 
 const router = useRouter()
 const projectStore = useProjectStore()
+// storeToRefs 保持响应性：store 的 projects 数组替换引用时模板自动更新。
+const { projects } = storeToRefs(projectStore)
 const pickerVisible = ref(false)
 const cloneVisible = ref(false)
 
