@@ -36,7 +36,6 @@
             <el-dropdown-menu>
               <el-dropdown-item command="worktree">Worktree</el-dropdown-item>
               <el-dropdown-item command="submodule">子模块</el-dropdown-item>
-              <el-dropdown-item command="gitignore">.gitignore</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -92,6 +91,9 @@
                   >回滚选中</el-button>
                 </span>
               </el-tooltip>
+              <el-button size="small" text @click="gitignoreVisible = true">
+                .gitignore
+              </el-button>
             </div>
           </el-tab-pane>
           <el-tab-pane label="提交" name="commits">
@@ -167,8 +169,12 @@
             :nodes="repo.graph"
             :has-more="repo.graphHasMore"
             :loading="graphLoading"
+            :busy="!!opInProgress"
             @load-more="loadMoreGraph"
             @back-list="mainView = 'diff'"
+            @cherry-pick="handleCommitCherryPick"
+            @revert="handleCommitRevert"
+            @select="handleCommitSelect"
           />
         </template>
         <template v-else-if="mainView === 'blame'">
@@ -233,6 +239,13 @@
     <SubmoduleDialog v-model="submoduleVisible" />
     <RemoteManageDialog v-model="remoteManageVisible" />
     <GitignoreDialog v-model="gitignoreVisible" />
+    <CommitDetailDrawer
+      v-model="commitDetailVisible"
+      :commit="commitDetailData"
+      :busy="!!opInProgress"
+      @cherry-pick="handleCommitCherryPick"
+      @revert="handleCommitRevert"
+    />
     <StashDialog
       v-model="stashVisible"
       :stash="repo.stash"
@@ -290,6 +303,7 @@ import WorktreeDialog from '../components/WorktreeDialog.vue'
 import SubmoduleDialog from '../components/SubmoduleDialog.vue'
 import RemoteManageDialog from '../components/RemoteManageDialog.vue'
 import GitignoreDialog from '../components/GitignoreDialog.vue'
+import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -309,6 +323,8 @@ const worktreeVisible = ref(false)
 const submoduleVisible = ref(false)
 const remoteManageVisible = ref(false)
 const gitignoreVisible = ref(false)
+const commitDetailVisible = ref(false)
+const commitDetailData = ref(null)
 const opActionLoading = ref(false)
 const selectedFiles = ref([])
 const selectedStaged = ref([])
@@ -479,12 +495,10 @@ async function handleCommitRevert(commit) {
 }
 
 function handleCommitSelect(commit) {
-  // 展示提交详情：切到日志图并选中（复用 LogGraph 抽屉需节点数据，简化：toast 摘要）。
-  ElMessageBox.alert(
-    `${commit.message}\n\n提交：${commit.hash}\n作者：${commit.author}\n时间：${commit.relative_date}\n父提交：${(commit.parents || []).join(', ') || '无'}`,
-    '提交详情',
-    { confirmButtonText: '关闭' },
-  )
+  // 展示提交详情：用 CommitDetailDrawer 替代 ElMessageBox 降级方案，
+  // 支持查看详情 + 直接发起 Cherry-pick/Revert。
+  commitDetailData.value = commit
+  commitDetailVisible.value = true
 }
 
 async function handleIgnoreFile(filePath) {
