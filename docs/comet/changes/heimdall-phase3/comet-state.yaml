@@ -3,7 +3,7 @@ name: heimdall-phase3
 language: zh-CN
 phase: build
 status: active
-state_version: 23
+state_version: 26
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: c1bf064eef4651f6f6b0732e8f1d6e1154d7255becf8aa2c92f7e3b01a34f1a0
@@ -21,7 +21,7 @@ workspace:
 loop:
   stage: repairing
   goal_cycle: 2
-  iteration: 9
+  iteration: 10
   attempt: 0
   retry_epoch: 0
   failed_iteration_count: 5
@@ -485,10 +485,10 @@ acceptance:
     result: pending
     reason: null
 builder_handoff:
-  candidate_id: 50f57478-0c26-4d9c-bcf9-112682bbb84a
+  candidate_id: 0aa49ebc-d023-47f1-9978-b7ba914f8c30
   identity_provider: skill-coordinated
-  builder_execution_ref: skill-coordinated:builder:ed855349-7093-4a8d-8eb9-4e896450be87
-  iteration: 8
+  builder_execution_ref: skill-coordinated:builder:a1a67e1b-c7da-48c6-b8e3-05c822a4f340
+  iteration: 9
   summary:
     text: 审计修复轮完成（iteration 6，重新 handoff）：5 项原失败验收（A6/A18/A23/A39/A58）已全部修复并验证。Phase
       1 遗留（ProjectList storeToRefs P0、DiffViewer/LogGraph/BlameView 虚拟滚动
@@ -553,7 +553,7 @@ builder_handoff:
       truncated: false
   known_limits_truncated: false
   review: null
-  submitted_at: 2026-10-20T06:09:14.058Z
+  submitted_at: 2026-10-20T06:11:02.309Z
 blockers: []
 verification: null
 history:
@@ -667,6 +667,17 @@ history:
         candidate is required before checks can run again.
       truncated: false
     completed_at: 2026-10-20T06:09:40.030Z
+  - goal_cycle: 2
+    iteration: 9
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Verifier 发现 A57 真实 bug：git 空 revert 的 nothing to commit 在 stdout（stderr
+        空），后端仅查 stderr 返回 500 而非 EMPTY_COMMIT。已修复 4 处空提交检测为 stdout+stderr
+        双流检查，新增 S26b 断言，phase3-e2e 71/71 通过。Verifier 其余验收在核实中，暂未提交 final-result。
+      truncated: false
+    completed_at: 2026-10-20T06:51:34.842Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null
