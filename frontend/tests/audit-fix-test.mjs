@@ -522,11 +522,8 @@ console.log('\n[A10] 未跟踪文件快捷忽略按钮（点击追加到 .gitign
       return true;
     });
     check('A10 忽略后 a.log 从未跟踪消失', gone);
-    const gi = await page.evaluate(() => {
-      const el = document.querySelector('.sidebar .ops .el-button');
-      return el ? el.textContent.trim() : '';
-    });
-    check('A10 .gitignore 入口仍在变更 ops 行', gi.includes('.gitignore'));
+    const giBtns = await page.locator('.sidebar .ops .el-button').allInnerTexts();
+    check('A10 .gitignore 入口仍在变更 ops 行', giBtns.some((t) => t.includes('.gitignore')));
   }
   fs.rmSync(tmp, { recursive: true, force: true });
 }
