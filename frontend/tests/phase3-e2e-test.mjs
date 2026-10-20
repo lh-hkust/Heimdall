@@ -532,6 +532,22 @@ await (async () => {
   fs.rmSync(tmp, { recursive: true, force: true });
 })();
 
+// ================= S26b: revert 空提交 → EMPTY_COMMIT（A57） =================
+await (async () => {
+  const { repoPath, git, tmp } = setupRepo('s26b');
+  git('config', 'core.hooksPath', '/dev/null');
+  // c1: empty commit (--allow-empty). Reverting it produces "nothing to commit"
+  // on stdout (not stderr) with exit=1 — must be classified EMPTY_COMMIT.
+  git('commit', '--allow-empty', '-m', 'empty revert target');
+  const id = await openRepo(repoPath);
+  const emptyHead = git('rev-parse', 'HEAD');
+  const r = await api('POST', `repos/${id}/revert`, { commits: [emptyHead] });
+  check('S26b revert empty → EMPTY_COMMIT', r.status === 409 && r.body?.error?.code === 'EMPTY_COMMIT');
+  const st = await api('GET', `repos/${id}/status?force=true`);
+  check('S26b op null after empty revert', st.body?.op_in_progress === null);
+  fs.rmSync(tmp, { recursive: true, force: true });
+})();
+
 // ================= S27-S28: gitignore =================
 await (async () => {
   const { repoPath, git, tmp } = setupRepo('s27');
