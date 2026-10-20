@@ -483,6 +483,54 @@ console.log('\n[A9] Worktree lock/unlock UI 细节');
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+// ---- A10: 未跟踪文件快捷忽略 UI（A58）-----------------------------------
+console.log('\n[A10] 未跟踪文件快捷忽略按钮（点击追加到 .gitignore）');
+{
+  const { repoPath, git, tmp } = setupRepo('a10');
+  const gitC = (...args) => gitIn(repoPath, ...args);
+  gitC('init', '-b', 'main');
+  gitC('config', 'user.email', 't@t.com');
+  gitC('config', 'user.name', 'T');
+  fs.writeFileSync(path.join(repoPath, 'a.txt'), 'hello\n');
+  gitC('add', '.');
+  gitC('commit', '-m', 'init');
+  fs.writeFileSync(path.join(repoPath, 'a.log'), 'log\n');
+
+  await page.goto(BASE);
+  await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
+  await injectCsrf(page);
+  const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
+  const id = opened.body.id;
+  await page.goto(`${BASE}/#/repo/${id}`);
+  await page.waitForSelector('.repo-view', { timeout: 10000 });
+  await page.waitForTimeout(800);
+
+  // 未跟踪分组出现 a.log 且带"忽略"按钮
+  const untrackedRow = page.locator('.change-list .group', { hasText: '未跟踪' }).last()
+    .locator('.file-row', { hasText: 'a.log' });
+  check('A10 未跟踪文件 a.log 行渲染', await untrackedRow.count() > 0);
+  const ignoreBtn = untrackedRow.locator('.ignore-btn', { hasText: '忽略' });
+  check('A10 忽略按钮存在', await ignoreBtn.count() > 0);
+  if (await ignoreBtn.count() > 0) {
+    await ignoreBtn.click();
+    await page.waitForTimeout(1500);
+    // 点击后未跟踪列表刷新：a.log 应消失（已被加入 .gitignore）
+    const gone = await page.evaluate(() => {
+      for (const grp of document.querySelectorAll('.change-list .group')) {
+        if (grp.innerText.includes('未跟踪') && grp.innerText.includes('a.log')) return false;
+      }
+      return true;
+    });
+    check('A10 忽略后 a.log 从未跟踪消失', gone);
+    const gi = await page.evaluate(() => {
+      const el = document.querySelector('.sidebar .ops .el-button');
+      return el ? el.textContent.trim() : '';
+    });
+    check('A10 .gitignore 入口仍在变更 ops 行', gi.includes('.gitignore'));
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 const exitCode = summary('AUDIT-FIX');
 await browser.close();
 process.exit(exitCode);
