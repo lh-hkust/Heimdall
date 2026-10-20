@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-10-20
+
+### Phase 3 diff 缺陷 hotfix + 审计修复轮（2026-10-20）
+
+- **冲突行级三路对齐**：`conflict_versions` 端点新增 `blocks` 字段（`diff3_blocks` LCS 三路对齐），每块标注 `type=context|conflict` + ours/theirs/base 行内容 + 行号范围；前端 ConflictViewer 渲染 block-list（context 块单行显示，conflict 块三栏对齐 + 高亮），替代原整文件 `<pre>` 渲染。
+- **冲突行级采纳/丢弃**：`resolve_conflict` 端点支持逐块 choices `[{block, choice, manual?}]`，`reconstruct_from_choices` 按块重组文件（context 取 ours，conflict 按 choice 取对应侧，无 choice 保留冲突标记）；前端每冲突块加"采纳 ours/theirs/手动合并"按钮 + 已解决计数 + 合并结果预览；保留 legacy 整文件 choice 模式（向后兼容）。
+- **ProjectList P0 修复**：`projects` 未定义致 TypeError → storeToRefs 规范化（store 替换数组引用时模板自动更新）。
+- **虚拟滚动 spacer 占位**：DiffViewer/LogGraph/BlameView 加 paddingTop/paddingBottom 占位总行高，修正 scrollHeight；长行溢出修复（min-width: max-content / title tooltip）。
+- **head 端点 op_in_progress**：对齐 spec 契约，head 响应注入 `op_in_progress` 字段（与 status 端点共用 `git.op_in_progress` 判别器）。
+- **LogGraph 接入 Cherry-pick/Revert/右键菜单**：补双入口（与 CommitHistory 统一交互），emit 事件给 RepoView 统一处理。
+- **CommitDetailDrawer 实现**：新建组件替代 ElMessageBox.alert 降级方案，展示提交详情 + 直接发起 Cherry-pick/Revert。
+- **.gitignore 入口移至变更 tab ops 行**：与变更文件操作同区。
+- **search hash 前端即时报错**：非 hex 输入即时 ElMessage 报错。
+- **RebaseDialog 起始 ref 变更自动重载 todo**：防抖 300ms watch + 卸载清理，避免用户改起点后仍用旧列表误操作。
+- **revert/cherry-pick 空提交检测补 stdout 流**：git 空 revert 时 "nothing to commit" 输出在 stdout（stderr 空），后端原仅查 stderr 返回 500 GIT_ERROR；4 处空提交检测改为 stdout+stderr 双流检查，返回 409 EMPTY_COMMIT。
+- **已知限制**：DiffViewer 左右列独立滚动（垂直同步是行对齐核心需求，保留整文件水平滚动）；行级 stash（Git 原生不支持行级 stash，避免有风险的虚假功能）。
+
 ## [0.2.0] - 2026-10-17
 
 ### 后台运行 + 系统托盘 + 开机自启（2026-10-17）
