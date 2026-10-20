@@ -1,9 +1,9 @@
 schema: comet.native.v4
 name: heimdall-phase3
 language: zh-CN
-phase: verify
-status: await-user
-state_version: 16
+phase: build
+status: active
+state_version: 17
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: c1bf064eef4651f6f6b0732e8f1d6e1154d7255becf8aa2c92f7e3b01a34f1a0
@@ -19,14 +19,13 @@ workspace:
   target_branch: feature/heimdall-phase3
   finish: null
 loop:
-  stage: await-user
+  stage: repairing
   goal_cycle: 2
-  iteration: 5
+  iteration: 6
   attempt: 0
   retry_epoch: 0
   failed_iteration_count: 5
   no_progress_count: 0
-  stop_reason: budget
   execution_failure_count: 0
   previous_unresolved_ids:
     - A6
@@ -34,7 +33,7 @@ loop:
     - A23
     - A39
     - A58
-  next_action: resolve-loop-stop
+  next_action: submit-builder-candidate
 acceptance:
   - id: A1
     source: specs/heimdall/spec.md
@@ -629,20 +628,7 @@ builder_handoff:
       truncated: false
     reviewer_execution_ref: skill-coordinated:reviewer:ae258acb0afc1c27c
   submitted_at: 2026-10-19T11:54:00.068Z
-blockers:
-  - owner: user
-    reason:
-      text: "Native Runtime checks failed at Builder handoff and reached the
-        configured failed iteration limit: Builder handoff Runtime checks
-        failed: phase3-e2e"
-      truncated: false
-    acceptance_ids:
-      - A6
-      - A18
-      - A23
-      - A39
-      - A58
-    resolution_action: await-user
+blockers: []
 verification: null
 history:
   - goal_cycle: 1
@@ -713,6 +699,18 @@ history:
       text: "Builder handoff Runtime checks failed: phase3-e2e"
       truncated: false
     completed_at: 2026-10-19T11:54:54.634Z
+  - goal_cycle: 2
+    iteration: 5
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: 审计修复轮完成：phase3-e2e 69/69 通过，5
+        项原失败验收（A6/A18/A23/A39/A58）已修复并验证；全部审计遗漏项（虚拟滚动 spacer/ProjectList
+        P0/CommitDetailDrawer/LogGraph 右键/head op_in_progress/.gitignore
+        入口/search hash 报错）已合入公共分支 8440b96 并推送
+      truncated: false
+    completed_at: 2026-10-20T06:05:09.465Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null
@@ -723,7 +721,7 @@ history_overflow:
     blocked: 0
     execution-error: 0
     recovery: 0
-verification_result: fail
+verification_result: pending
 verification_report: null
 archived: false
 created_at: 2026-10-19T03:08:10.467Z
