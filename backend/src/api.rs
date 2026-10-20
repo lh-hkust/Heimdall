@@ -1925,7 +1925,11 @@ async fn cherry_pick(
         // Empty-commit signals must be checked BEFORE conflict signals: git's
         // empty cherry-pick message contains "possibly due to conflict
         // resolution" which would otherwise be misclassified as CONFLICT.
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+        // Note: git may print "nothing to commit" on stdout (e.g. empty
+        // revert/cherry-pick of an empty commit), so probe both streams.
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
+            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        {
             Err(AppError::empty_commit("cherry-pick 产生空提交，可跳过"))
         } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("cherry-pick 产生冲突"))
@@ -1985,7 +1989,9 @@ async fn cherry_pick_continue(
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
         let stderr = out.stderr;
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
+            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        {
             Err(AppError::empty_commit("cherry-pick 继续后为空提交，可跳过"))
         } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("cherry-pick 继续后再次产生冲突"))
@@ -2092,7 +2098,9 @@ async fn revert(
         let stderr = out.stderr.clone();
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
+            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        {
             Err(AppError::empty_commit("revert 产生空提交，可跳过"))
         } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("revert 产生冲突"))
@@ -2151,7 +2159,9 @@ async fn revert_continue(
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
         let stderr = out.stderr;
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit") {
+        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
+            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        {
             Err(AppError::empty_commit("revert 继续后为空提交，可跳过"))
         } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("revert 继续后再次产生冲突"))
