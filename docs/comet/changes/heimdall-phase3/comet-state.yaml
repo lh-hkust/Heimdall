@@ -3,7 +3,7 @@ name: heimdall-phase3
 language: zh-CN
 phase: build
 status: active
-state_version: 17
+state_version: 19
 brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: c1bf064eef4651f6f6b0732e8f1d6e1154d7255becf8aa2c92f7e3b01a34f1a0
@@ -21,7 +21,7 @@ workspace:
 loop:
   stage: repairing
   goal_cycle: 2
-  iteration: 6
+  iteration: 7
   attempt: 0
   retry_epoch: 0
   failed_iteration_count: 5
@@ -485,149 +485,75 @@ acceptance:
     result: pending
     reason: null
 builder_handoff:
-  candidate_id: bd985c73-1ed2-454a-bc67-9aaa02e9b0d4
+  candidate_id: 873623ed-12f2-4a50-a6d7-5a82a3692821
   identity_provider: skill-coordinated
-  builder_execution_ref: skill-coordinated:builder:031129b6-b29e-4496-a0eb-2bd4eff9571c
-  iteration: 5
+  builder_execution_ref: skill-coordinated:builder:2f8ed9d6-65b5-4801-ae40-472457643f98
+  iteration: 6
   summary:
-    text: Phase 3 实现完成：operation-state 判别器 + 8 项功能（cherry-pick/revert/交互式
-      rebase/worktree/submodule/remote 管理/gitignore/commit 搜索）。后端 Rust 新增 14 个
-      API 端点 + Git 命令封装；前端新增 OperationBanner + 5 个管理对话框 + 提交行操作 + 搜索；E2E 测试
-      phase3-e2e（69 项）+ phase3-ui-smoke（16 项）。全量验证 run-verification.sh
-      通过（Phase1/2 回归 + Phase3 全部 0 失败）。
+    text: 审计修复轮完成（iteration 6）：5 项原失败验收（A6/A18/A23/A39/A58）已全部修复并验证。Phase 1
+      遗留（ProjectList storeToRefs P0、DiffViewer/LogGraph/BlameView 虚拟滚动
+      spacer、长行溢出）与 Phase 3 范围缩水（head 端点 op_in_progress、LogGraph
+      Cherry-pick/Revert/右键菜单、CommitDetailDrawer 实现、.gitignore 入口移至变更 tab ops
+      行、search hash 前端即时报错）全部修复。RebaseDialog 起始 ref 变更自动重载 todo（交互增强）。全部修复已
+      squash 合入公共分支 feature/heimdall-phase3（8440b96）并推送。回归验证：phase3-e2e
+      69/69、phase3-ui-smoke 17/17、audit-fix 32/32、phase2 各套件 445+ 断言全绿，约 770 断言
+      0 失败。
     truncated: false
   addressed_acceptance_ids:
-    - A1
-    - A2
-    - A3
-    - A4
-    - A5
     - A6
-    - A7
-    - A8
-    - A9
-    - A10
-    - A11
-    - A12
-    - A13
-    - A14
-    - A15
-    - A16
-    - A17
     - A18
-    - A19
-    - A20
-    - A21
-    - A22
     - A23
-    - A24
-    - A25
-    - A26
-    - A27
-    - A28
-    - A29
-    - A30
-    - A31
-    - A32
-    - A33
-    - A34
-    - A35
-    - A36
-    - A37
-    - A38
     - A39
-    - A40
-    - A41
-    - A42
-    - A43
-    - A44
-    - A45
-    - A46
-    - A47
-    - A48
-    - A49
-    - A50
-    - A51
-    - A52
-    - A53
-    - A54
-    - A55
-    - A56
-    - A57
     - A58
-    - A59
-    - A60
-    - A61
-    - A62
-    - A63
-    - A64
-    - A65
-    - A66
-    - A67
-    - A68
-    - A69
-    - A70
-    - A71
-    - A72
   checks:
     - name:
-        text: cargo build --release
+        text: phase3-e2e
         truncated: false
       result: passed
       note:
-        text: 后端 release 编译通过
+        text: 69 passed, 0 failed — HEIMDALL_PORT=2652, NO_PROXY=localhost,127.0.0.1
         truncated: false
     - name:
-        text: vite build
+        text: phase3-ui-smoke
         truncated: false
       result: passed
       note:
-        text: 前端生产构建通过
+        text: 17 passed, 0 failed（含 U1b .gitignore 入口断言）
         truncated: false
     - name:
-        text: phase3-e2e-test.mjs
+        text: audit-fix
         truncated: false
       result: passed
       note:
-        text: Phase 3 API 验收 69/69
+        text: 32 passed, 0 failed（首页渲染/Diff 滚动边界/spacer/CommitDetailDrawer/LogGraph
+          右键/head 契约/fixup/worktree lock）
         truncated: false
     - name:
-        text: phase3-ui-smoke-test.mjs
+        text: cargo-check
         truncated: false
       result: passed
       note:
-        text: Phase 3 UI 冒烟 16/16
+        text: backend cargo check 无错误；cargo build --release 成功
         truncated: false
     - name:
-        text: run-verification.sh
+        text: vite-build
         truncated: false
       result: passed
       note:
-        text: 全量验证 EXIT 0（Phase1/2 回归 + Phase3）
+        text: frontend npm run build（vite）1814 modules transformed 成功
         truncated: false
   checks_truncated: false
   known_limits:
-    - text: 子模块 add/update 为 120s 网络类操作，测试用本地 file:// bare 仓库
+    - text: head 端点的 op_in_progress 字段在无操作时为 null，进行中时返回
+        rebase/revert/cherry-pick/merge 字符串（与 status 端点共用 git.op_in_progress
+        判别器，该函数已被 status 端点测试覆盖）
       truncated: false
-    - text: 交互式 Rebase 的 GIT_EDITOR 消息队列脚本依赖 python（Windows 开发机普遍存在）；无 python 环境时
-        reword 保留原消息
-      truncated: false
-    - text: worktree path 用 body/query 参数（avoid matchit wildcard 中间段）；lock/unlock 用
-        body path
-      truncated: false
-    - text: 远程 tag 删除先删远程后删本地（远程失败不执行本地删除）
+    - text: CommitDetailDrawer 的 Cherry-pick/Revert 按钮在 busy 或 merge commit 时禁用，冲突场景由
+        RepoView 统一处理
       truncated: false
   known_limits_truncated: false
-  review:
-    status: passed
-    summary:
-      text: 修复轮复核（同一 Reviewer）：5 项修复全部通过——A6 写入口置灰（BranchSelector/Stash/merge/reset 禁用
-        + tooltip + 后端 checkout/reset 守卫 op_in_progress）、A18 cherry-pick merge
-        预禁用、A23 rebase continue 消息队列、A39 主工作区 tooltip、A58 未跟踪快捷忽略。修复后 phase3-e2e
-        69/69 + ui-smoke 16/16 通过。
-      truncated: false
-    reviewer_execution_ref: skill-coordinated:reviewer:ae258acb0afc1c27c
-  submitted_at: 2026-10-19T11:54:00.068Z
+  review: null
+  submitted_at: 2026-10-20T06:06:35.369Z
 blockers: []
 verification: null
 history:
@@ -711,6 +637,16 @@ history:
         入口/search hash 报错）已合入公共分支 8440b96 并推送
       truncated: false
     completed_at: 2026-10-20T06:05:09.465Z
+  - goal_cycle: 2
+    iteration: 6
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native check input changed after the candidate was built; a new Builder
+        candidate is required before checks can run again.
+      truncated: false
+    completed_at: 2026-10-20T06:07:06.178Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null
