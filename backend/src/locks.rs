@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use tokio::sync::{Mutex, RwLock, Semaphore};
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::Instant;
 
 use crate::error::{AppError, AppResult};
@@ -31,23 +31,23 @@ pub struct StatusCacheEntry {
 }
 
 /// Global lock registry keyed by repo id.
+///
+/// 信号量已从 `LockRegistry` 迁移到 `GitExecutor` 独立字段（D5 兑现）。
+/// `LockRegistry` 仅保留 repo 级别读写锁和状态缓存。
 pub struct LockRegistry {
     guards: RwLock<HashMap<String, Arc<RepoGuard>>>,
-    /// Semaphore limiting concurrent git processes (default 4).
-    pub semaphore: Arc<Semaphore>,
 }
 
 impl Default for LockRegistry {
     fn default() -> Self {
-        Self::new(4)
+        Self::new()
     }
 }
 
 impl LockRegistry {
-    pub fn new(max_concurrent: usize) -> Self {
+    pub fn new() -> Self {
         Self {
             guards: RwLock::new(HashMap::new()),
-            semaphore: Arc::new(Semaphore::new(max_concurrent)),
         }
     }
 

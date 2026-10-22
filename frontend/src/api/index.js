@@ -73,6 +73,15 @@ export const putViewState = (id, state) => client.put(`/projects/${id}/view-stat
 // ---- credentials ----
 export const getCredentials = () => client.get('/git/credentials')
 
+// ---- T0: 3.1.5 凭证存储管理 ----
+export const listStoredCredentials = () => client.get('/git/credentials/stored')
+export const storeCredential = (account, username, password) =>
+  client.post('/git/credentials/store', { account, username, password })
+export const deleteCredential = (account) =>
+  client.delete(`/git/credentials/stored/${encodeURIComponent(account)}`)
+export const getCredential = (account) =>
+  client.get(`/git/credentials/stored/${encodeURIComponent(account)}`)
+
 // ---- Phase 3 ----
 export const cherryPick = (id, commits) => client.post(`/repos/${id}/cherry-pick`, { commits }, { timeout: 120000 })
 export const cherryPickAbort = (id) => client.post(`/repos/${id}/cherry-pick/abort`)

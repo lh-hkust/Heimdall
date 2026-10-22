@@ -102,6 +102,10 @@ impl AppError {
     pub fn worktree_locked(msg: impl Into<String>) -> Self {
         Self::new("WORKTREE_LOCKED", msg, StatusCode::CONFLICT)
     }
+    /// T0: 3.1.5 凭证存储——认证失败（401/凭证过期）
+    pub fn authentication_failed(msg: impl Into<String>) -> Self {
+        Self::new("AUTHENTICATION_FAILED", msg, StatusCode::UNAUTHORIZED)
+    }
 
     pub fn code(&self) -> &'static str {
         self.code

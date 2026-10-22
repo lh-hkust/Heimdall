@@ -1,10 +1,7 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
-use tokio::time::timeout;
 
 use crate::error::{AppError, AppResult};
 use crate::model::{
@@ -14,6 +11,8 @@ use crate::model::{
 // Re-export from process module for backward compatibility.
 pub use crate::process::git_executor::{GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT};
 pub(crate) use crate::process::event::CONFLICT_SIGNALS;
+use crate::process::event::ConflictDetector;
+use crate::process::event::EventDetector;
 
 impl GitExecutor {
     // ---- status ----
@@ -371,7 +370,7 @@ impl GitExecutor {
             .await?;
         if !out.success {
             let stderr = out.stderr.trim();
-            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            if ConflictDetector::detect_conflict(stderr).is_some() {
                 return Err(AppError::conflict(format!("行级操作冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!(
@@ -1275,7 +1274,7 @@ impl GitExecutor {
             .await?;
         if !out.success && !out.stderr.contains("No stash entries found") {
             let stderr = out.stderr.trim();
-            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            if ConflictDetector::detect_conflict(stderr).is_some() {
                 return Err(AppError::conflict(format!("stash pop 冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git stash pop 失败: {stderr}")));
@@ -1298,7 +1297,7 @@ impl GitExecutor {
             let stderr = out.stderr.trim();
             // stash apply/pop 与工作区变更冲突时 git 在 stderr 输出 CONFLICT 信号；
             // 按审计要求返回 409 CONFLICT 而非 500 GIT_ERROR。
-            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            if ConflictDetector::detect_conflict(stderr).is_some() {
                 return Err(AppError::conflict(format!("stash 应用冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!(
@@ -1420,7 +1419,7 @@ impl GitExecutor {
             let combined = format!("{} {}", stderr, out.stdout.trim());
             // git pull conflict: exit code 1 and MERGE_HEAD is created.
             let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
-            if merge_in_progress || CONFLICT_SIGNALS.iter().any(|s| combined.contains(s)) {
+            if merge_in_progress || ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("pull 冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git pull 失败: {stderr}")));
@@ -1486,7 +1485,7 @@ impl GitExecutor {
         if !out.success {
             let stderr = out.stderr.trim();
             let combined = format!("{} {}", stderr, out.stdout.trim());
-            if CONFLICT_SIGNALS.iter().any(|s| combined.contains(s)) {
+            if ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("合并冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git merge 失败: {stderr}")));
@@ -1568,13 +1567,10 @@ impl GitExecutor {
         path.join(".git").exists()
     }
 
-    /// 轻量 `git status --porcelain=v1 -z -M`（T0: 3.1.2 D5）。
+    /// 轻量 `git status --porcelain=v1 -z`（T0: 3.1.2 D5）。
     ///
     /// 仅 XY + path，不跑 binary 检测/分支解析/op_in_progress 检测。
     /// 用于文件树 API 的 git_status 标注。复用 run_raw 的并发控制与环境加固。
-    ///
-    /// `-M` 标志与 `status_with_branch`（cache 命中路径）保持一致，确保 cache 命中
-    /// 与 cache 过期回退路径的 rename 检测语义一致（R2 审查问题 3.2）。
     pub async fn run_porcelain_status(&self, root: &Path) -> AppResult<Vec<u8>> {
         let out = self
             .run_raw(
@@ -2274,94 +2270,6 @@ impl GitExecutor {
         }
     }
 
-    /// Run git with a custom env map (for GIT_SEQUENCE_EDITOR/GIT_EDITOR).
-    async fn run_with_env(
-        &self,
-        repo_root: &Path,
-        args: &[&str],
-        budget: Duration,
-        envs: &[(&str, String)],
-    ) -> AppResult<GitOutput> {
-        let _permit = self
-            .state
-            .locks
-            .semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AppError::internal("信号量已关闭"))?;
-
-        let mut cmd = Command::new("git");
-        cmd.args(args)
-            .current_dir(repo_root)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=5")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        for (k, v) in envs {
-            cmd.env(k, v);
-        }
-        #[cfg(target_os = "windows")]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AppError::git_error(format!("git 进程启动失败: {e}")))?;
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let mut stdout_buf: Vec<u8> = Vec::new();
-        let mut stderr_buf: Vec<u8> = Vec::new();
-
-        let drain_and_wait = async {
-            let read_stdout = async {
-                if let Some(mut so) = stdout {
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        match so.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => stdout_buf.extend_from_slice(&buf[..n]),
-                        }
-                    }
-                }
-            };
-            let read_stderr = async {
-                if let Some(mut se) = stderr {
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        match se.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => stderr_buf.extend_from_slice(&buf[..n]),
-                        }
-                    }
-                }
-            };
-            let (_, _) = tokio::join!(read_stdout, read_stderr);
-            child.wait().await
-        };
-
-        let status = match timeout(budget, drain_and_wait).await {
-            Ok(res) => res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?,
-            Err(_) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
-            }
-        };
-
-        Ok(GitOutput {
-            stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
-            stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
-            success: status.success(),
-        })
-    }
 
     /// `git worktree list --porcelain` → parsed entries.
     pub async fn worktrees(&self, repo_root: &Path) -> AppResult<Vec<crate::model::WorktreeEntry>> {

@@ -1,7 +1,8 @@
 <template>
   <div class="settings">
     <el-page-header @back="$router.push('/')" content="设置" style="margin-bottom: 20px" />
-    <el-card>
+    <el-card style="margin-bottom: 16px">
+      <template #header>基础设置</template>
       <el-form label-width="140px">
         <el-form-item label="主题">
           <el-switch :model-value="ui.theme === 'dark'" @change="ui.toggleTheme" />
@@ -16,19 +17,165 @@
         </el-form-item>
       </el-form>
     </el-card>
+
+    <!-- T0: 3.1.5 凭证管理 -->
+    <el-card>
+      <template #header>
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <span>凭证管理</span>
+          <el-button size="small" type="primary" @click="showAddDialog = true">添加凭证</el-button>
+        </div>
+      </template>
+      <el-table :data="storedCredentials" style="width: 100%" v-loading="loadingCreds">
+        <el-table-column prop="account" label="账户标识" min-width="200" />
+        <el-table-column prop="username" label="用户名" min-width="120">
+          <template #default="{ row }">{{ row.username || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="160">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" text @click="handleCopy(row)">复制</el-button>
+            <el-button size="small" type="danger" text @click="handleDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <span style="color: var(--el-text-color-secondary)">暂无已存储的凭证</span>
+        </template>
+      </el-table>
+    </el-card>
+
+    <!-- 添加凭证对话框 -->
+    <el-dialog v-model="showAddDialog" title="添加凭证" width="440px">
+      <el-form label-width="80px">
+        <el-form-item label="类型">
+          <el-radio-group v-model="credType">
+            <el-radio value="https">HTTPS</el-radio>
+            <el-radio value="ssh">SSH passphrase</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <template v-if="credType === 'https'">
+          <el-form-item label="账户">
+            <el-input v-model="newCred.account" placeholder="https://user@github.com" />
+          </el-form-item>
+          <el-form-item label="用户名">
+            <el-input v-model="newCred.username" placeholder="git 用户名" />
+          </el-form-item>
+          <el-form-item label="密码">
+            <el-input v-model="newCred.password" type="password" show-password placeholder="密码或 PAT" />
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="Key 路径">
+            <el-input v-model="sshKeyPath" placeholder="~/.ssh/id_ed25519" />
+          </el-form-item>
+          <el-form-item label="Passphrase">
+            <el-input v-model="newCred.password" type="password" show-password placeholder="SSH key passphrase" />
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="showAddDialog = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="handleStore">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUiStore } from '../stores/ui'
 import { useRemoteStore } from '../stores/remote'
+import { listStoredCredentials, storeCredential, deleteCredential, getCredential } from '../api'
 
 const ui = useUiStore()
 const remote = useRemoteStore()
 
+const storedCredentials = ref([])
+const loadingCreds = ref(false)
+const showAddDialog = ref(false)
+const credType = ref('https')
+const saving = ref(false)
+const sshKeyPath = ref('')
+const newCred = ref({ account: '', username: '', password: '' })
+
+async function loadStoredCredentials() {
+  loadingCreds.value = true
+  try {
+    const res = await listStoredCredentials()
+    storedCredentials.value = res.data || []
+  } catch {
+    storedCredentials.value = []
+  } finally {
+    loadingCreds.value = false
+  }
+}
+
+async function handleStore() {
+  if (credType.value === 'https') {
+    if (!newCred.value.account || !newCred.value.password) {
+      ElMessage.warning('请填写账户和密码')
+      return
+    }
+  } else {
+    if (!sshKeyPath.value || !newCred.value.password) {
+      ElMessage.warning('请填写 key 路径和 passphrase')
+      return
+    }
+  }
+  saving.value = true
+  try {
+    let account = newCred.value.account
+    let username = newCred.value.username
+    if (credType.value === 'ssh') {
+      account = `ssh:key:${sshKeyPath.value}`
+      username = ''
+    }
+    await storeCredential(account, username, newCred.value.password)
+    ElMessage.success('凭证已保存')
+    showAddDialog.value = false
+    newCred.value = { account: '', username: '', password: '' }
+    sshKeyPath.value = ''
+    await loadStoredCredentials()
+  } catch {
+    ElMessage.error('保存凭证失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function handleDelete(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除凭证 "${row.account}"？`, '删除凭证', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+    await deleteCredential(row.account)
+    ElMessage.success('凭证已删除')
+    await loadStoredCredentials()
+  } catch {
+    // 用户取消
+  }
+}
+
+async function handleCopy(row) {
+  try {
+    const res = await getCredential(row.account)
+    const password = res.data?.password || ''
+    if (password) {
+      await navigator.clipboard.writeText(password)
+      ElMessage.success('密码已复制到剪贴板')
+    } else {
+      ElMessage.warning('凭证为空')
+    }
+  } catch {
+    ElMessage.error('获取凭证失败')
+  }
+}
+
 onMounted(async () => {
   await remote.loadCredentials()
+  await loadStoredCredentials()
 })
 </script>
 

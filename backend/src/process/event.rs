@@ -43,3 +43,46 @@ impl EventDetector for ConflictDetector {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_conflict_conlict_uppercase() {
+        let stderr = "CONFLICT (content): Merge conflict in src/main.rs";
+        assert_eq!(ConflictDetector::detect_conflict(stderr), Some("CONFLICT"));
+    }
+
+    #[test]
+    fn detect_conflict_merge_conflict() {
+        let stderr = "error: Automatic merge failed; fix conflicts and then commit the result.";
+        // "conflict" appears in "conflicts" and is matched first in CONFLICT_SIGNALS
+        let result = ConflictDetector::detect_conflict(stderr);
+        assert!(result.is_some(), "should detect conflict signal");
+        assert!(result == Some("conflict") || result == Some("Automatic merge failed"));
+    }
+
+    #[test]
+    fn detect_conflict_would_be_overwritten() {
+        let stderr = "error: Your local changes would be overwritten by checkout.";
+        assert_eq!(ConflictDetector::detect_conflict(stderr), Some("would be overwritten"));
+    }
+
+    #[test]
+    fn detect_conflict_no_signal() {
+        let stderr = "On branch main\nnothing to commit, working tree clean";
+        assert_eq!(ConflictDetector::detect_conflict(stderr), None);
+    }
+
+    #[test]
+    fn detect_conflict_empty() {
+        assert_eq!(ConflictDetector::detect_conflict(""), None);
+    }
+
+    #[test]
+    fn detect_conflict_pull_not_possible() {
+        let stderr = "Pull is not possible because you have unmerged files.";
+        assert_eq!(ConflictDetector::detect_conflict(stderr), Some("Pull is not possible"));
+    }
+}

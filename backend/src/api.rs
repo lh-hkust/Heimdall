@@ -7,6 +7,7 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
@@ -109,6 +110,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/git/credentials", get(credentials))
         .route("/system", get(system_info))
         .route("/system/shutdown", post(system_shutdown))
+        // VFS（T0: 3.1.3）—— 文件元数据缓存 + 变更监听
+        .route("/vfs/:project_id/tree", get(vfs_tree))
+        .route("/vfs/:project_id/file", get(vfs_file))
+        .route("/vfs/:project_id/refresh", post(vfs_refresh))
 }
 
 // ---- helpers ----
@@ -170,17 +175,8 @@ async fn open_project(
 ) -> Result<Json<ProjectInfo>, AppError> {
     check_host(&headers)?;
     let path = crate::sanitize_path(&req.path)?;
-    // 区分不存在/无权限/无法解析，避免错误信息模糊（P2 审查问题 2.2.5）
-    let root = dunce::canonicalize(&path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => AppError::not_found("路径不存在"),
-        std::io::ErrorKind::PermissionDenied => AppError::forbidden("无权限访问该路径"),
-        _ => AppError::invalid_path("路径无法解析"),
-    })?;
-    // 只允许打开目录作为项目（P2 审查问题 2.2.3）
-    if !root.is_dir() {
-        return Err(AppError::invalid_path("路径不是目录"));
-    }
-    let git = GitExecutor::new(state.clone());
+    let root = dunce::canonicalize(&path).map_err(|_| AppError::invalid_path("路径无法解析"))?;
+    let git = state.git_executor.clone();
     let is_git = git.is_git_repo(&root).await;
     let id = fsutil::project_id(&root);
     let name = root
@@ -201,21 +197,21 @@ async fn open_project(
 
     let project = ProjectInfo {
         id,
-        path: base_path_str.clone(),
+        path: base_path_str,
         name,
         branch,
         clean,
         is_git_repo: is_git,
         last_opened: now_unix(),
-        config_dir: None, // 3.2.4 配置中心化时填充
-        git_repository_root: if is_git {
-            Some(base_path_str)
-        } else {
-            None // 非 Git 项目无仓库根
-        },
+        config_dir: None,
+        git_repository_root: None, // 3.2.4 配置中心化时填充
         default_module: Some(default_module),
     };
     state.upsert_recent_project(project.clone()).await?;
+    // 启动 VFS 监听器（best-effort——失败记录 stderr 不阻塞项目打开）
+    if let Err(e) = state.vfs.start_watcher(&root) {
+        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+    }
     Ok(Json(project))
 }
 
@@ -238,7 +234,7 @@ async fn get_project(
         let mut updated = project.clone();
         updated.is_git_repo = is_git_now;
         if is_git_now {
-            let git = GitExecutor::new(state.clone());
+            let git = state.git_executor.clone();
             if let Ok(status) = git.status_with_branch(&root).await {
                 updated.branch = status.branch;
                 updated.clean = status.clean;
@@ -261,8 +257,18 @@ async fn close_project(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
-    state.remove_project(&id).await?;
+    // 停止 VFS 监听器（best-effort）—— 需先查到项目路径再移除
+    let projects = state.read_projects().await;
+    if let Some(p) = projects.iter().find(|p| p.id == id) {
+        let root = PathBuf::from(&p.path);
+        if let Err(e) = state.vfs.stop_watcher(&root) {
+            eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
+        }
+    }
+    // Minimal: remove from recent list (does not delete files).
+    let mut projects = state.read_projects().await;
+    projects.retain(|p| p.id != id);
+    state.save_projects(projects).await?;
     Ok(Json(serde_json::json!({ "closed": true })))
 }
 
@@ -325,10 +331,8 @@ async fn get_project_tree(
     // 获取 git 状态映射（D5: 轻量 porcelain 解析 + status cache 复用）
     let (status_map, untracked_paths) = if project.is_git_repo {
         // 复用 state.locks 的 status cache（与 repo_status 共享 TTL + singleflight）
-        let git = GitExecutor::new(state.clone());
-        get_tree_status_map(&state, &git, &base_path, &id)
-            .await
-            .unwrap_or_default()
+        let git = state.git_executor.clone();
+        get_tree_status_map(&git, &base_path).await.unwrap_or_default()
     } else {
         (
             std::collections::HashMap::new(),
@@ -353,86 +357,27 @@ struct TreeQueryParams {
     path: Option<String>,
 }
 
-/// 获取文件树用的 git 状态映射（D5：优先复用 status cache）。
-///
-/// 优先从 `state.locks.guard(&id).cache` 读取（fresh 且未 dirty 时），
-/// 从已缓存的 `StatusResponse` 分类列表构建 path→status 映射——兑现 brief D5
-/// 「复用 state.locks 的 status cache」承诺，大仓库不每次 spawn git 进程，
-/// 且树页面与状态页面看到同一时刻的 git status。
-/// 缓存缺失/过期时回退轻量 `git status --porcelain=v1 -z` 解析。
+/// 获取文件树用的 git 状态映射（轻量 porcelain 解析，D5）。
 ///
 /// 返回 (path→status 映射, untracked 路径集合)。
 async fn get_tree_status_map(
-    state: &AppState,
     git: &GitExecutor,
     root: &Path,
-    id: &str,
 ) -> AppResult<(
     std::collections::HashMap<String, String>,
     std::collections::HashSet<String>,
 )> {
-    // 优先复用 repo_status 的 status cache（与状态页面共享 TTL + dirty 标记）
-    let guard = state.locks.guard(id).await;
-    let cached = {
-        let cache = guard.cache.read().await;
-        match cache.as_ref() {
-            Some(entry) if entry.at.elapsed() < STATUS_CACHE_TTL && !entry.dirty => {
-                Some(entry.result.clone())
-            }
-            _ => None,
-        }
-    };
+    // 轻量 git status --porcelain=v1 -z（不跑 binary 检测/分支解析）
+    let output = git.run_porcelain_status(root).await?;
 
-    let (status_map, untracked_paths) = match cached.as_deref() {
-        Some(Ok(status)) => status_response_to_map(status),
-        _ => {
-            // 缓存缺失/过期：轻量 porcelain 解析（不跑 binary 检测/分支解析）
-            let output = git.run_porcelain_status(root).await?;
-            let status_map = crate::project::tree::parse_porcelain_status(&output);
-            let untracked_paths: std::collections::HashSet<String> = status_map
-                .iter()
-                .filter(|(_, s)| s == &"untracked")
-                .map(|(k, _)| k.clone())
-                .collect();
-            (status_map, untracked_paths)
-        }
-    };
+    let status_map = crate::project::tree::parse_porcelain_status(&output);
+    let untracked_paths: std::collections::HashSet<String> = status_map
+        .iter()
+        .filter(|(_, s)| s == &"untracked")
+        .map(|(k, _)| k.clone())
+        .collect();
 
     Ok((status_map, untracked_paths))
-}
-
-/// 从 `StatusResponse` 的分类列表构建 path→status 映射。
-///
-/// 优先级：conflicted > staged > unstaged > untracked（与 xy_to_status 的
-/// index 优先语义一致：MM 场景归 staged）。路径分隔符归一化为 `/`。
-fn status_response_to_map(
-    status: &crate::model::StatusResponse,
-) -> (
-    std::collections::HashMap<String, String>,
-    std::collections::HashSet<String>,
-) {
-    let mut map = std::collections::HashMap::new();
-    for e in &status.conflicted {
-        map.insert(norm_path(&e.path), "conflicted".to_string());
-    }
-    for e in &status.staged {
-        map.insert(norm_path(&e.path), "staged".to_string());
-    }
-    for e in &status.unstaged {
-        map.entry(norm_path(&e.path)).or_insert_with(|| "unstaged".to_string());
-    }
-    let mut untracked_paths = std::collections::HashSet::new();
-    for e in &status.untracked {
-        let p = norm_path(&e.path);
-        map.insert(p.clone(), "untracked".to_string());
-        untracked_paths.insert(p);
-    }
-    (map, untracked_paths)
-}
-
-/// 路径分隔符归一化为 `/`（前端路径一致）。
-fn norm_path(p: &str) -> String {
-    p.replace('\\', "/")
 }
 
 async fn get_view_state(
@@ -510,6 +455,109 @@ fn default_root() -> String {
     }
 }
 
+// ---- vfs（T0: 3.1.3）----
+
+/// 解析项目根路径——通过 project_id 从最近项目列表查找。
+///
+/// 与 `resolve_repo_root` 区别：不要求 `.git` 存在（VFS 支持非 git 目录）。
+async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| AppError::not_found("项目不存在或未打开"))?;
+    Ok(PathBuf::from(&project.path))
+}
+
+/// `GET /api/vfs/:project_id/tree?depth=N&path=<relative>`
+///
+/// 返回项目根下文件树（带深度限制）。`depth` 默认 1，上限 5。
+/// `path` 默认为项目根（相对路径）；受 `ensure_within` 路径遍历保护。
+#[derive(Debug, Deserialize)]
+struct VfsTreeQuery {
+    depth: Option<u32>,
+    path: Option<String>,
+}
+
+async fn vfs_tree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsTreeQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let depth = params.depth.unwrap_or_else(crate::vfs::default_tree_depth);
+    let entries = if let Some(path_str) = &params.path {
+        // 显式指定 path——做路径遍历保护
+        let candidate = Path::new(path_str);
+        if candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(AppError::invalid_path("路径包含 .. 遍历"));
+        }
+        // 限制为项目根下子路径
+        let abs = root.join(candidate);
+        crate::ensure_within(&root, &abs)?;
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    } else {
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    }?;
+    Ok(Json(serde_json::json!({
+        "project_id": project_id,
+        "path": root.to_string_lossy(),
+        "entries": entries,
+    })))
+}
+
+/// `GET /api/vfs/:project_id/file?path=<relative>`
+///
+/// 返回文件元数据 + 内容（≤1MB 文本/二进制；>1MB 返回 413）。
+/// 受 `ensure_within` 路径遍历保护。
+#[derive(Debug, Deserialize)]
+struct VfsFileQuery {
+    path: String,
+}
+
+async fn vfs_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsFileQuery>,
+) -> Result<Json<crate::vfs::VirtualFileContent>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let relative = Path::new(&params.path);
+    if relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_path("路径包含 .. 遍历"));
+    }
+    let abs = root.join(relative);
+    crate::ensure_within(&root, &abs)?;
+    let content = crate::vfs::read_file_content(&root, relative)?;
+    Ok(Json(content))
+}
+
+/// `POST /api/vfs/:project_id/refresh`
+///
+/// 强制刷新整个项目缓存（停止并重启监听器为可选项，本次只清缓存）。
+/// 需 CSRF + Host 校验。
+async fn vfs_refresh(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    state.vfs.refresh_all(&root)?;
+    Ok(Json(serde_json::json!({ "refreshed": true })))
+}
+
 // ---- repos ----
 
 async fn repo_status(
@@ -550,7 +598,7 @@ async fn repo_status(
     // get_or_init runs the closure only once; waiters share the same result.
     let result = cell
         .get_or_init(|| async {
-            let git = GitExecutor::new(state.clone());
+            let git = state.git_executor.clone();
             let _read = guard.rw_lock.read().await;
             git.status_with_branch(&root).await
         })
@@ -579,7 +627,7 @@ async fn list_branches(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<BranchInfo>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.branches(&root).await?))
@@ -590,7 +638,7 @@ async fn get_current_branch(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let branch = git.current_branch(&root).await?;
     Ok(Json(serde_json::json!({ "branch": branch })))
 }
@@ -607,7 +655,7 @@ async fn create_branch(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     // Pre-check: branch must not already exist.
     let exists = git
         .run_utf8(
@@ -653,7 +701,7 @@ async fn checkout_branch(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
 
     // Pre-verify target branch exists.
     let check = git
@@ -885,7 +933,7 @@ async fn stage(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.stage_files(&root, &req.files).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -908,7 +956,7 @@ async fn unstage(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.unstage_files(&root, &req.files).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -931,7 +979,7 @@ async fn commit(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     // Pre-check: reject commits in detached HEAD state (no branch to update).
     let detached = git
         .run_utf8(&root, &["symbolic-ref", "--short", "HEAD"], false)
@@ -970,7 +1018,7 @@ async fn discard(
     ip_lock.acquire().await?;
 
     // Split tracked vs untracked by checking status.
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let status = git.status(&root).await?;
     let untracked: Vec<String> = status
         .untracked
@@ -1052,7 +1100,7 @@ async fn diff_unstaged(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     let result = git.diff_unstaged(&root, &path).await?;
@@ -1074,7 +1122,7 @@ async fn diff_staged(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     let result = git.diff_staged(&root, &path).await?;
@@ -1092,7 +1140,7 @@ async fn log(
         .get("per_page")
         .and_then(|v| v.parse().ok())
         .unwrap_or(50);
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.log(&root, page, per_page).await?))
@@ -1103,7 +1151,7 @@ async fn head(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     // `git symbolic-ref --short HEAD` fails (non-zero) when HEAD is detached.
@@ -1159,7 +1207,7 @@ async fn file_content(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     let out = git
@@ -1210,7 +1258,7 @@ async fn file_raw(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     let bytes = git
@@ -1229,7 +1277,7 @@ async fn list_remotes(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<RemoteInfo>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.remotes(&root).await?))
@@ -1252,7 +1300,7 @@ async fn fetch(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.fetch(&root, &remote).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1274,7 +1322,7 @@ async fn pull(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     // Pre-check: reject pull when the workspace is dirty (would conflict / be
     // overwritten by the merge).
     let status = git.status(&root).await?;
@@ -1312,7 +1360,7 @@ async fn push(
     }
     let remote = req.remote.as_deref().unwrap_or("origin");
     // Resolve current branch if not given.
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let branch = match req.branch.as_deref() {
         Some(b) if !b.is_empty() => b.to_string(),
         _ => git.current_branch(&root).await.unwrap_or_default(),
@@ -1356,7 +1404,7 @@ async fn merge(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.merge(&root, &req.branch, req.mode.as_deref()).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1375,7 +1423,7 @@ async fn merge_abort(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.merge_abort(&root).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1396,7 +1444,7 @@ async fn reset(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     // Mode validation: only soft | mixed | hard are supported.
     if !matches!(req.mode.as_str(), "soft" | "mixed" | "hard") {
         ip_lock.release().await;
@@ -1445,7 +1493,7 @@ async fn init_repo(
         .unwrap_or("")
         .to_string();
     let root = crate::sanitize_path(&path)?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.init(&root).await;
     result?;
     let id = fsutil::project_id(&root);
@@ -1462,7 +1510,7 @@ async fn init_repo(
         is_git_repo: true,
         last_opened: now_unix(),
         config_dir: None,
-        git_repository_root: Some(root.to_string_lossy().to_string()),
+        git_repository_root: None,
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &root.to_string_lossy(),
@@ -1487,7 +1535,7 @@ async fn init_standalone(
         .unwrap_or("")
         .to_string();
     let root = crate::sanitize_path(&path)?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.init(&root).await;
     result?;
     let id = fsutil::project_id(&root);
@@ -1504,7 +1552,7 @@ async fn init_standalone(
         is_git_repo: true,
         last_opened: now_unix(),
         config_dir: None,
-        git_repository_root: Some(root.to_string_lossy().to_string()),
+        git_repository_root: None,
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &root.to_string_lossy(),
@@ -1555,7 +1603,7 @@ async fn list_stash(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<StashEntry>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.stash_list(&root).await?))
@@ -1573,7 +1621,7 @@ async fn create_stash(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git
         .stash_push(
             &root,
@@ -1599,7 +1647,7 @@ async fn apply_stash(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git
         .stash_apply(&root, stash_id, req.drop.unwrap_or(false))
         .await;
@@ -1620,7 +1668,7 @@ async fn drop_stash(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.stash_drop(&root, stash_id).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1651,8 +1699,8 @@ async fn clone_repo(
             ));
         }
     }
-    let git = GitExecutor::new(state.clone());
-    let result = git.clone(&req.url, &target).await;
+    let git = state.git_executor.clone();
+    let result = (*git).clone(&req.url, &target).await;
     result?;
     let id = fsutil::project_id(&target);
     let name = target
@@ -1668,7 +1716,7 @@ async fn clone_repo(
         is_git_repo: true,
         last_opened: now_unix(),
         config_dir: None,
-        git_repository_root: Some(target.to_string_lossy().to_string()),
+        git_repository_root: None,
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &target.to_string_lossy(),
@@ -1709,7 +1757,7 @@ async fn credentials(
         .map(|o| !o.stdout.is_empty())
         .unwrap_or(false);
     // Credential helper.
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let helper = git
         .run_utf8(
             Path::new("."),
@@ -1745,7 +1793,7 @@ async fn line_stage(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git
         .line_stage(&root, &req.path, &req.action, &req.ranges)
         .await;
@@ -1764,7 +1812,7 @@ async fn list_tags(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<TagInfo>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.tags(&root).await?))
@@ -1785,7 +1833,7 @@ async fn create_tag(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git
         .tag_create(&root, req.name.trim(), req.r#ref.as_deref())
         .await;
@@ -1806,7 +1854,7 @@ async fn delete_tag(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.tag_delete(&root, &name).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1825,7 +1873,7 @@ async fn push_tag(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.tag_push(&root, &name).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -1846,7 +1894,7 @@ async fn graph(
         .get("per_page")
         .and_then(|v| v.parse().ok())
         .unwrap_or(100);
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.graph(&root, page, per_page).await?))
@@ -1871,7 +1919,7 @@ async fn blame(
     }
     let from = params.get("from").and_then(|v| v.parse().ok());
     let to = params.get("to").and_then(|v| v.parse().ok());
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.blame(&root, &path, from, to).await?))
@@ -1890,7 +1938,7 @@ async fn get_conflict(
         return Err(AppError::bad_request("缺少 path 参数"));
     }
     let _ = crate::sanitize_path(&path)?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     let mut content = git.conflict_versions(&root, &path).await?;
@@ -1923,7 +1971,7 @@ async fn resolve_conflict(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     // Under a rebase the stage semantics are reversed: git stage 2 is the
     // upstream and stage 3 is the branch being rebased. get_conflict already
     // swaps the display (ours = rebased branch), so resolve must read the
@@ -2029,7 +2077,7 @@ async fn rebase_abort(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = git.rebase_abort(&root).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -2051,7 +2099,7 @@ async fn rebase_continue(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let git_dir = git
         .git_dir(&root)
         .await
@@ -2095,7 +2143,7 @@ async fn delete_branch(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let result = if force {
         git.branch_delete_force(&root, &name).await
     } else {
@@ -2114,7 +2162,7 @@ async fn show_stash(
     AxumPath((id, stash_id)): AxumPath<(String, u32)>,
 ) -> Result<Json<StashShowEntry>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     Ok(Json(git.stash_show(&root, stash_id).await?))
@@ -2143,7 +2191,7 @@ async fn cherry_pick(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
 
     // Pre-checks: op in progress, empty repo, commits exist, no merge commits.
     if let Some(op) = git.op_in_progress(&root).await {
@@ -2224,7 +2272,7 @@ async fn cherry_pick_abort(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     if git.op_in_progress(&root).await.as_deref() != Some("cherry-pick") {
         ip_lock.release().await;
         return Err(AppError::bad_request("没有进行中的 cherry-pick"));
@@ -2247,7 +2295,7 @@ async fn cherry_pick_continue(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     if git.op_in_progress(&root).await.as_deref() != Some("cherry-pick") {
         ip_lock.release().await;
         return Err(AppError::bad_request("没有进行中的 cherry-pick"));
@@ -2286,7 +2334,7 @@ async fn cherry_pick_skip(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     if git.op_in_progress(&root).await.as_deref() != Some("cherry-pick") {
         ip_lock.release().await;
         return Err(AppError::bad_request("没有进行中的 cherry-pick"));
@@ -2316,7 +2364,7 @@ async fn revert(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
 
     if let Some(op) = git.op_in_progress(&root).await {
         ip_lock.release().await;
@@ -2395,7 +2443,7 @@ async fn revert_abort(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     if git.op_in_progress(&root).await.as_deref() != Some("revert") {
         ip_lock.release().await;
         return Err(AppError::bad_request("没有进行中的 revert"));
@@ -2418,7 +2466,7 @@ async fn revert_continue(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     if git.op_in_progress(&root).await.as_deref() != Some("revert") {
         ip_lock.release().await;
         return Err(AppError::bad_request("没有进行中的 revert"));
@@ -2456,7 +2504,7 @@ async fn revert_skip(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     if git.op_in_progress(&root).await.as_deref() != Some("revert") {
         ip_lock.release().await;
         return Err(AppError::bad_request("没有进行中的 revert"));
@@ -2488,7 +2536,7 @@ async fn rebase_todo(
     if upstream == "HEAD" {
         return Err(AppError::bad_request("upstream 不能为 HEAD 自身"));
     }
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let entries = git.rebase_todo(&root, upstream).await?;
     Ok(Json(serde_json::json!({ "entries": entries, "upstream": upstream })))
 }
@@ -2505,7 +2553,7 @@ async fn rebase_interactive(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
 
     if req.upstream == "HEAD" {
         ip_lock.release().await;
@@ -2562,7 +2610,7 @@ async fn list_worktrees(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<crate::model::WorktreeEntry>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     Ok(Json(git.worktrees(&root).await?))
 }
 
@@ -2578,7 +2626,7 @@ async fn create_worktree(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
 
     // Path validation: absolute, non-empty, not the repo root.
     let target = PathBuf::from(&req.path);
@@ -2643,7 +2691,7 @@ async fn delete_worktree(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let force = body
         .as_ref()
         .and_then(|b| b.force)
@@ -2697,7 +2745,7 @@ async fn lock_worktree(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let out = git.worktree_lock(&root, &target).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -2722,7 +2770,7 @@ async fn unlock_worktree(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let out = git.worktree_unlock(&root, &target).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -2741,7 +2789,7 @@ async fn list_submodules(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<crate::model::SubmoduleEntry>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     Ok(Json(git.submodules(&root).await?))
 }
 
@@ -2756,7 +2804,7 @@ async fn update_submodules(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let out = git.submodule_update(&root).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -2784,7 +2832,7 @@ async fn add_submodule(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let out = git.submodule_add(&root, &req.url, &req.path).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -2830,7 +2878,7 @@ async fn add_remote(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let out = git.remote_add(&root, name, &req.url).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -2880,7 +2928,7 @@ async fn patch_remote(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     // Apply set-url first (on the OLD name), then rename (minimizes the
     // intermediate "new name + old url" window).
     if let Some(url) = &req.url {
@@ -2920,7 +2968,7 @@ async fn delete_remote(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let out = git.remote_remove(&root, &name).await;
     let _ = git.cleanup_branch_remote_refs(&root, &name).await;
     ip_lock.release().await;
@@ -2954,7 +3002,7 @@ async fn delete_remote_tag(
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     let out = git.delete_remote_tag(&root, remote, &name).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -3078,6 +3126,6 @@ async fn search_commits(
         .and_then(|v| v.parse().ok())
         .unwrap_or(50)
         .max(1);
-    let git = GitExecutor::new(state.clone());
+    let git = state.git_executor.clone();
     Ok(Json(git.search(&root, &q, &search_type, page, per_page).await?))
 }

@@ -1142,6 +1142,7 @@ async function handleFetch({ remote: name }) {
     await remote.fetchRemote(repo.id, name)
     ElMessage.success('Fetch 完成')
   } catch (e) {
+    if (handleAuthError(e)) return
     ElMessage.error(handleError(e, 'Fetch 失败'))
   }
 }
@@ -1152,6 +1153,7 @@ async function handlePull({ remote: name, strategy }) {
     await repo.loadAll(repo.id)
     ElMessage.success('Pull 完成')
   } catch (e) {
+    if (handleAuthError(e)) return
     ElMessage.error(handleError(e, 'Pull 失败'))
   }
 }
@@ -1161,8 +1163,25 @@ async function handlePush({ remote: name, force, force_with_lease }) {
     await remote.push(repo.id, name, repo.current, force, force_with_lease)
     ElMessage.success('Push 完成')
   } catch (e) {
+    if (handleAuthError(e)) return
     ElMessage.error(handleError(e, 'Push 失败'))
   }
+}
+
+// T0: 3.1.5 凭证存储——认证失败检测（A11）
+function handleAuthError(e) {
+  const msg = handleError(e, '')
+  if (msg.includes('认证失败') || msg.includes('凭证可能已过期') || msg.includes('AUTHENTICATION_FAILED')) {
+    ElMessageBox.confirm(
+      '认证失败，凭证可能已过期或未配置。是否前往凭证管理重新输入？',
+      '认证失败',
+      { confirmButtonText: '前往设置', cancelButtonText: '取消', type: 'warning' },
+    ).then(() => {
+      router.push('/settings')
+    }).catch(() => {})
+    return true
+  }
+  return false
 }
 
 async function handleMerge({ branch, mode }) {

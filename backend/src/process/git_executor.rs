@@ -6,14 +6,21 @@
 //! `GIT_TERMINAL_PROMPT`）、UTF-8 / raw 两种输出模式。
 //!
 //! 从 `git.rs` 迁移而来，方法签名与行为完全一致。
+//!
+//! **D2 兑现**：`run_raw` 委托 `ProcessExecutor::execute`，git 特定逻辑
+//! （`-c` 前缀、环境加固、信号量）通过 `ProcessConfig` 参数传入，
+//! 不再重复实现进程执行细节（超时/管道/kill/CREATE_NO_WINDOW）。
+//!
+//! **D5 兑现**：信号量从 `LockRegistry` 迁移到 `GitExecutor` 独立字段。
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
+
 use crate::error::{AppError, AppResult};
-use crate::process::executor::ProcessExecutor;
-use crate::state::AppState;
+use crate::process::executor::{ProcessConfig, ProcessExecutor};
 
 /// 简单操作超时（commit / checkout / stage 等）。
 pub const SIMPLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -21,6 +28,10 @@ pub const SIMPLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
 /// 二进制文件检测前缀长度（NUL 字节存在性嗅探）。
 pub const BINARY_SNIFF_SIZE: usize = 8192;
+
+/// 信号量获取超时：4 个 permit 全被长时间 git 进程占用时，第 5 个请求
+/// 不应无限等待（审查 P1 §2.1.4）。
+const SEMAPHORE_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Raw (byte-exact) git invocation result. Unlike [`GitOutput`], stdout is kept
 /// as raw bytes so binary blob content (e.g. for the `file/raw` endpoint) is
@@ -38,19 +49,50 @@ pub struct GitOutput {
     pub success: bool,
 }
 
+/// Git 命令执行所需的环境加固配置（环境变量设置与清除）。
+///
+/// 从 `LockRegistry` 迁移到 `GitExecutor` 独立字段（D5 兑现）。
+const GIT_ENV_SETS: &[(&str, &str)] = &[
+    ("GIT_TERMINAL_PROMPT", "0"),
+    (
+        "GIT_SSH_COMMAND",
+        "ssh -o BatchMode=yes -o ConnectTimeout=5",
+    ),
+];
+
+pub(crate) const GIT_ENV_REMOVES: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+
 /// Git command executor: parameter-array mode, no shell string interpolation.
 ///
-/// 持有 `Arc<AppState>` 引用以访问锁注册表（信号量从 `LockRegistry` 迁移到此处）。
+/// 信号量从 `LockRegistry` 迁移到 `GitExecutor` 独立字段（D5 兑现）。
+/// 不再持有 `Arc<AppState>`——AppState 持有 `Arc<GitExecutor>`，避免循环引用。
 pub struct GitExecutor {
-    pub state: Arc<AppState>,
+    /// 并发信号量：限制同时运行的 git 进程数（D5 兑现，从 LockRegistry 迁移）。
+    semaphore: Arc<Semaphore>,
     executor: ProcessExecutor,
 }
 
 impl GitExecutor {
-    pub fn new(state: Arc<AppState>) -> Self {
+    pub fn new() -> Self {
         Self {
-            state,
+            semaphore: Arc::new(Semaphore::new(4)),
             executor: ProcessExecutor::new(),
+        }
+    }
+
+    /// 获取信号量 permit，带超时（审查 P1 §2.1.4）。
+    async fn acquire_permit(&self) -> AppResult<tokio::sync::OwnedSemaphorePermit> {
+        match tokio::time::timeout(
+            SEMAPHORE_ACQUIRE_TIMEOUT,
+            self.semaphore.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(_)) => Err(AppError::internal("信号量已关闭")),
+            Err(_) => Err(AppError::git_timeout(
+                "等待 git 进程并发信号量超时（30s）",
+            )),
         }
     }
 
@@ -89,6 +131,10 @@ impl GitExecutor {
     /// conversion). Used by blob-reading endpoints such as `file/raw` where
     /// binary content must round-trip unchanged. stdout is drained to a byte
     /// vector instead of a String.
+    ///
+    /// **D2 兑现**：委托 `ProcessExecutor::execute`，git 特定逻辑
+    /// （环境加固、信号量）通过 `ProcessConfig` 参数传入，不再重复实现
+    /// 进程执行细节（超时/管道/kill/CREATE_NO_WINDOW）。
     pub async fn run_raw(
         &self,
         repo_root: &Path,
@@ -97,118 +143,29 @@ impl GitExecutor {
         budget: Duration,
     ) -> AppResult<GitRawOutput> {
         // Acquire a concurrency permit so we never spawn more than the
-        // configured number of git processes at once.
-        let _permit = self
-            .state
-            .locks
-            .semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AppError::internal("信号量已关闭"))?;
+        // configured number of git processes at once (D5: semaphore now on
+        // GitExecutor, not LockRegistry).
+        let _permit = self.acquire_permit().await?;
 
         // Build the full command: "git" + args
-        let mut full_args = vec!["git"];
+        let mut full_args: Vec<&str> = vec!["git"];
         full_args.extend_from_slice(args);
 
-        let mut cmd = tokio::process::Command::new(&full_args[0]);
-        cmd.args(&full_args[1..])
-            .current_dir(repo_root)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env(
-                "GIT_SSH_COMMAND",
-                "ssh -o BatchMode=yes -o ConnectTimeout=5",
-            )
-            // Clear inherited git env vars: if Heimdall is started from inside
-            // a git work tree, GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE would leak
-            // into every child and make it operate on the wrong repository.
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .stdin(if stdin_data.is_some() {
-                std::process::Stdio::piped()
-            } else {
-                std::process::Stdio::null()
-            })
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-
-        // On Windows, prevent child console windows from flashing when the
-        // parent is a GUI-subsystem binary (windows_subsystem = "windows").
-        // CREATE_NO_WINDOW (0x08000000) suppresses the implicit console that
-        // a console-subsystem child (git.exe) would otherwise allocate.
-        // tokio::process::Command inherits std's CommandExt on Windows, so
-        // creation_flags is available without an explicit trait import.
-        #[cfg(target_os = "windows")]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        // spawn() is sync (returns Result), so time-bounding the whole
-        // invocation below is what matters; wrap the spawn error here.
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AppError::git_error(format!("git 进程启动失败: {e}")))?;
-
-        if let Some(data) = stdin_data {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(data).await;
-                let _ = stdin.flush().await;
-            }
-        }
-
-        // Take stdout/stderr handles and drain them CONCURRENTLY with waiting
-        // for the child to exit. This is mandatory: if output exceeds the pipe
-        // buffer (64KB on Windows), git blocks writing to the full pipe and
-        // never exits — a classic pipe deadlock that previously surfaced as a
-        // spurious 120s GIT_TIMEOUT on large diffs/logs. `tokio::join!` polls
-        // wait + both reads together so all make progress; once the child exits
-        // the write ends close and the reads hit EOF. This mirrors tokio's own
-        // Child::wait_with_output() semantics but keeps `child` borrowable so
-        // the timeout branch can still kill and reap the process.
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
-        let mut stdout_buf: Vec<u8> = Vec::new();
-        let mut stderr_buf: Vec<u8> = Vec::new();
-
-        let drain_and_wait = async {
-            let read_stdout = async {
-                if let Some(out) = stdout.as_mut() {
-                    let _ = out.read_to_end(&mut stdout_buf).await;
-                }
-            };
-            let read_stderr = async {
-                if let Some(err) = stderr.as_mut() {
-                    let _ = err.read_to_end(&mut stderr_buf).await;
-                }
-            };
-            let wait = child.wait();
-            tokio::join!(read_stdout, read_stderr, wait)
+        let config = ProcessConfig {
+            working_dir: repo_root,
+            args: &full_args,
+            stdin_data,
+            timeout: budget,
+            envs: GIT_ENV_SETS,
+            env_removes: GIT_ENV_REMOVES,
         };
 
-        let (_, _, status_res) = match tokio::time::timeout(budget, drain_and_wait).await {
-            Ok(res) => res,
-            Err(_) => {
-                // Timeout: explicitly kill the child and reap it so we do not
-                // leak a runaway git process. The drain futures are dropped
-                // (cancelled) together with the timed-out future, so no further
-                // output is read; kill_on_drop(true) is set on spawn as a
-                // backstop.
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
-            }
-        };
-
-        let status =
-            status_res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?;
+        let out = self.executor.execute(&config).await?;
 
         Ok(GitRawOutput {
-            stdout: stdout_buf,
-            stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
-            success: status.success(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+            success: out.success,
         })
     }
 
@@ -272,7 +229,240 @@ impl GitExecutor {
         .collect();
         self.run(repo_root, &prefixed, complex).await
     }
+
+    /// Run git with a custom env map (for GIT_SEQUENCE_EDITOR/GIT_EDITOR).
+    ///
+    /// **D2 兑现**：委托 `ProcessExecutor::execute`，不再第三处重复实现
+    /// 进程执行细节。额外 env 通过 `ProcessConfig.envs` 传入。
+    pub async fn run_with_env(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: Duration,
+        envs: &[(&str, String)],
+    ) -> AppResult<GitOutput> {
+        let _permit = self.acquire_permit().await?;
+
+        let mut full_args: Vec<&str> = vec!["git"];
+        full_args.extend_from_slice(args);
+
+        // Merge git env hardening + caller-provided envs into a single Vec.
+        // Caller envs take precedence (set after GIT_ENV_SETS).
+        let mut all_envs: Vec<(&str, &str)> = GIT_ENV_SETS.to_vec();
+        for (k, v) in envs {
+            all_envs.push((k, v.as_str()));
+        }
+
+        let config = ProcessConfig {
+            working_dir: repo_root,
+            args: &full_args,
+            stdin_data: None,
+            timeout: budget,
+            envs: &all_envs,
+            env_removes: GIT_ENV_REMOVES,
+        };
+
+        let out = self.executor.execute(&config).await?;
+
+        Ok(GitOutput {
+            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+            stderr: out.stderr,
+            success: out.success,
+        })
+    }
 }
 
-// ---- tokio io traits (used by run_raw) ----
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// 构造临时 Git 仓库用于测试。
+    fn setup_temp_repo() -> tempfile_tempdir::TempDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "heimdall-process-test-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        // Initialize a git repo and make an initial commit
+        std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(&dir)
+            .output()
+            .expect("git init");
+        std::process::Command::new("git")
+            .args(["config", "user.email", "test@test.com"])
+            .current_dir(&dir)
+            .output()
+            .expect("git config email");
+        std::process::Command::new("git")
+            .args(["config", "user.name", "Test"])
+            .current_dir(&dir)
+            .output()
+            .expect("git config name");
+        std::fs::write(dir.join("README.md"), "hello\n").expect("write README");
+        std::process::Command::new("git")
+            .args(["add", "README.md"])
+            .current_dir(&dir)
+            .output()
+            .expect("git add");
+        std::process::Command::new("git")
+            .args(["commit", "-m", "initial"])
+            .current_dir(&dir)
+            .output()
+            .expect("git commit");
+        tempfile_tempdir::TempDir { path: dir }
+    }
+
+    mod tempfile_tempdir {
+        use std::path::PathBuf;
+        pub struct TempDir {
+            pub path: PathBuf,
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
+    }
+
+    /// V1: GitExecutor 执行 git status 命令并返回输出
+    #[tokio::test]
+    async fn git_executor_runs_status() {
+        let tmp = setup_temp_repo();
+        let git = GitExecutor::new();
+        let out = git
+            .run_utf8(&tmp.path, &["status", "--porcelain=v1"], false)
+            .await
+            .unwrap();
+        assert!(out.success, "git status should succeed: {}", out.stderr);
+        // Clean repo → empty output
+        assert_eq!(out.stdout.trim(), "");
+    }
+
+    /// V3: GitExecutor 清理继承的 git 环境变量
+    #[tokio::test]
+    async fn git_executor_clears_git_env_vars() {
+        // Setup repo first (before setting GIT_DIR, so git init works)
+        let tmp = setup_temp_repo();
+        // Set GIT_DIR in the current process to simulate inheritance
+        std::env::set_var("GIT_DIR", "/nonexistent/path");
+        let git = GitExecutor::new();
+        // git status should still work because GIT_DIR is cleared in the child
+        let out = git
+            .run_utf8(&tmp.path, &["status", "--porcelain=v1"], false)
+            .await
+            .unwrap();
+        assert!(out.success, "git status should succeed despite inherited GIT_DIR: {}", out.stderr);
+        std::env::remove_var("GIT_DIR");
+    }
+
+    /// V4: run_utf8 自动添加 -c core.quotepath=false -c core.autocrlf=false
+    #[tokio::test]
+    async fn run_utf8_adds_c_prefix() {
+        let tmp = setup_temp_repo();
+        let git = GitExecutor::new();
+        // Create a file with non-ASCII name
+        std::fs::write(tmp.path.join("café.txt"), "test\n").expect("write café.txt");
+        let out = git
+            .run_utf8(&tmp.path, &["add", "café.txt"], false)
+            .await
+            .unwrap();
+        assert!(out.success, "git add should succeed: {}", out.stderr);
+        // git status should show the file with non-ASCII name unescaped
+        let out = git
+            .run_utf8(&tmp.path, &["status", "--porcelain=v1"], false)
+            .await
+            .unwrap();
+        assert!(out.success);
+        assert!(out.stdout.contains("café.txt"), "non-ASCII filename should not be escaped: {}", out.stdout);
+    }
+
+    /// V5: 信号量限制并发 git 进程数
+    #[tokio::test]
+    async fn semaphore_limits_concurrent_processes() {
+        let tmp = setup_temp_repo();
+
+        // Launch 6 concurrent git status commands with only 4 permits
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let git_clone = GitExecutor::new();
+            let path = tmp.path.clone();
+            handles.push(tokio::spawn(async move {
+                git_clone
+                    .run_utf8(&path, &["status", "--porcelain=v1"], false)
+                    .await
+            }));
+        }
+        // All should complete successfully
+        for handle in handles {
+            let result = handle.await.unwrap();
+            assert!(result.is_ok(), "all concurrent git commands should complete");
+        }
+    }
+
+    /// V9: 大输出不导致管道死锁
+    #[tokio::test]
+    async fn large_output_no_deadlock() {
+        let tmp = setup_temp_repo();
+        // Create commits with large messages to generate output > 64KB
+        // (Windows pipe buffer). 20 commits with 4KB messages = 80KB.
+        for i in 0..20 {
+            let large_msg = "x".repeat(4096);
+            std::fs::write(tmp.path.join("file.txt"), format!("content {}\n", i)).expect("write");
+            std::process::Command::new("git")
+                .args(["add", "file.txt"])
+                .current_dir(&tmp.path)
+                .output()
+                .expect("git add");
+            std::process::Command::new("git")
+                .args(["commit", "-m", &large_msg])
+                .current_dir(&tmp.path)
+                .output()
+                .expect("git commit");
+        }
+        let git = GitExecutor::new();
+        // git log --all --format=%B should produce >64KB output
+        let out = git
+            .run_utf8(&tmp.path, &["log", "--all", "--format=%B"], false)
+            .await
+            .unwrap();
+        assert!(out.success, "git log should succeed: {}", out.stderr);
+        assert!(out.stdout.len() > 64 * 1024, "output should be >64KB: {} bytes", out.stdout.len());
+    }
+
+    /// V10: run_raw 返回原始字节（不做 UTF-8 转换）
+    #[tokio::test]
+    async fn run_raw_returns_bytes() {
+        let tmp = setup_temp_repo();
+        let git = GitExecutor::new();
+        let out = git
+            .run_raw(&tmp.path, &["cat-file", "blob", "HEAD:README.md"], None, SIMPLE_OP_TIMEOUT)
+            .await
+            .unwrap();
+        assert!(out.success, "git cat-file should succeed: {}", out.stderr);
+        assert_eq!(out.stdout, b"hello\n");
+    }
+
+    /// run_with_env 委托 ProcessExecutor（D2 兑现验证）
+    #[tokio::test]
+    async fn run_with_env_delegates_to_process_executor() {
+        let tmp = setup_temp_repo();
+        let git = GitExecutor::new();
+        let out = git
+            .run_with_env(
+                &tmp.path,
+                &["status", "--porcelain=v1"],
+                SIMPLE_OP_TIMEOUT,
+                &[("GIT_TEST_VAR", "test_value".to_string())],
+            )
+            .await
+            .unwrap();
+        assert!(out.success, "run_with_env should succeed: {}", out.stderr);
+    }
+}

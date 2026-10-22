@@ -75,10 +75,108 @@ impl OutputParser<ChangeEntry> for GitStatusParser {
                 path: file,
                 status,
                 staged: x != ' ' && x != '?',
-                conflicted: x == 'U' || y == 'U' || x == 'A' && y == 'A',
+                // Conflicted判定对齐 git.rs parse_status：U/DD/AA/CC 均为冲突
+                // （审查 P0 §1.2 #7：原实现漏 DD/CC）
+                conflicted: x == 'U'
+                    || y == 'U'
+                    || (x == 'D' && y == 'D')
+                    || (x == 'A' && y == 'A')
+                    || (x == 'C' && y == 'C'),
                 binary: false,
             });
         }
         Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_simple_modified() {
+        let input = " M src/main.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "src/main.rs");
+        assert_eq!(entries[0].status, "M");
+        assert!(!entries[0].staged);
+        assert!(!entries[0].conflicted);
+    }
+
+    #[test]
+    fn parse_staged_added() {
+        let input = "A  new_file.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "new_file.rs");
+        assert_eq!(entries[0].status, "A");
+        assert!(entries[0].staged);
+        assert!(!entries[0].conflicted);
+    }
+
+    #[test]
+    fn parse_untracked() {
+        let input = "?? untracked.txt\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "untracked.txt");
+        assert!(!entries[0].staged);
+    }
+
+    #[test]
+    fn parse_multiple_entries() {
+        let input = " M src/main.rs\n?? new.txt\nA  staged.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].path, "src/main.rs");
+        assert_eq!(entries[1].path, "new.txt");
+        assert_eq!(entries[2].path, "staged.rs");
+    }
+
+    #[test]
+    fn parse_conflict_uu() {
+        let input = "UU conflicted.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].conflicted);
+    }
+
+    #[test]
+    fn parse_conflict_dd() {
+        let input = "DD deleted_both.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].conflicted);
+    }
+
+    #[test]
+    fn parse_conflict_aa() {
+        let input = "AA added_both.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].conflicted);
+    }
+
+    #[test]
+    fn parse_conflict_cc() {
+        let input = "CC copied_both.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].conflicted);
+    }
+
+    #[test]
+    fn parse_rename() {
+        let input = "R  old_name.rs -> new_name.rs\n";
+        let entries = GitStatusParser::parse(input).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "new_name.rs");
+    }
+
+    #[test]
+    fn parse_empty() {
+        let entries = GitStatusParser::parse("").unwrap();
+        assert!(entries.is_empty());
     }
 }
