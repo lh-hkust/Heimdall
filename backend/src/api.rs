@@ -7,6 +7,7 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
@@ -24,6 +25,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/projects", get(list_projects).post(open_project))
         .route("/projects/:id", get(get_project).delete(close_project))
+        .route("/projects/:id/tree", get(get_project_tree))
         .route(
             "/projects/:id/view-state",
             get(get_view_state).put(save_view_state),
@@ -108,6 +110,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/git/credentials", get(credentials))
         .route("/system", get(system_info))
         .route("/system/shutdown", post(system_shutdown))
+        // VFS（T0: 3.1.3）—— 文件元数据缓存 + 变更监听
+        .route("/vfs/:project_id/tree", get(vfs_tree))
+        .route("/vfs/:project_id/file", get(vfs_file))
+        .route("/vfs/:project_id/refresh", post(vfs_refresh))
 }
 
 // ---- helpers ----
@@ -171,25 +177,40 @@ async fn open_project(
     let path = crate::sanitize_path(&req.path)?;
     let root = dunce::canonicalize(&path).map_err(|_| AppError::invalid_path("路径无法解析"))?;
     let git = GitExecutor::new(state.clone());
-    if !git.is_git_repo(&root).await {
-        return Err(AppError::not_a_git_repo("路径不是 Git 仓库，请先初始化"));
-    }
-    let status = git.status_with_branch(&root).await?;
+    let is_git = git.is_git_repo(&root).await;
     let id = fsutil::project_id(&root);
     let name = root
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| root.to_string_lossy().to_string());
+    let base_path_str = root.to_string_lossy().to_string();
+    let default_module = crate::project::model::ModuleInfo::default_for(&name, &base_path_str);
+
+    // D2: 允许任意目录打开，is_git_repo 标注是否 Git 仓库
+    let (branch, clean) = if is_git {
+        let status = git.status_with_branch(&root).await?;
+        (status.branch, status.clean)
+    } else {
+        // 非 Git 目录：branch=None, clean=true（表示无 Git 工作区状态，非"工作区干净"）
+        (None, true)
+    };
+
     let project = ProjectInfo {
         id,
-        path: root.to_string_lossy().to_string(),
+        path: base_path_str,
         name,
-        branch: status.branch,
-        clean: status.clean,
-        is_git_repo: true,
+        branch,
+        clean,
+        is_git_repo: is_git,
         last_opened: now_unix(),
+        config_dir: None, // 3.2.4 配置中心化时填充
+        default_module: Some(default_module),
     };
     state.upsert_recent_project(project.clone()).await?;
+    // 启动 VFS 监听器（best-effort——失败记录 stderr 不阻塞项目打开）
+    if let Err(e) = state.vfs.start_watcher(&root) {
+        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+    }
     Ok(Json(project))
 }
 
@@ -198,12 +219,35 @@ async fn get_project(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<ProjectInfo>, AppError> {
     let projects = state.read_projects().await;
-    projects
+    let project = projects
         .iter()
         .find(|p| p.id == id)
         .cloned()
-        .ok_or_else(|| AppError::not_found("项目不存在"))
-        .map(Json)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+
+    // A12: get_project 实时检测 is_git_repo（不依赖 projects.json 缓存过期）
+    let root = PathBuf::from(&project.path);
+    let is_git_now = root.join(".git").exists();
+    if project.is_git_repo != is_git_now {
+        // is_git_repo 状态变化，更新并重新获取 branch/clean
+        let mut updated = project.clone();
+        updated.is_git_repo = is_git_now;
+        if is_git_now {
+            let git = GitExecutor::new(state.clone());
+            if let Ok(status) = git.status_with_branch(&root).await {
+                updated.branch = status.branch;
+                updated.clean = status.clean;
+            }
+        } else {
+            updated.branch = None;
+            updated.clean = true;
+        }
+        // 更新最近项目列表中的记录
+        state.upsert_recent_project(updated.clone()).await?;
+        Ok(Json(updated))
+    } else {
+        Ok(Json(project))
+    }
 }
 
 async fn close_project(
@@ -212,11 +256,127 @@ async fn close_project(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
+    // 停止 VFS 监听器（best-effort）—— 需先查到项目路径再移除
+    let projects = state.read_projects().await;
+    if let Some(p) = projects.iter().find(|p| p.id == id) {
+        let root = PathBuf::from(&p.path);
+        if let Err(e) = state.vfs.stop_watcher(&root) {
+            eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
+        }
+    }
     // Minimal: remove from recent list (does not delete files).
     let mut projects = state.read_projects().await;
     projects.retain(|p| p.id != id);
     state.save_projects(projects).await?;
     Ok(Json(serde_json::json!({ "closed": true })))
+}
+
+/// GET /projects/:id/tree?path=. — 结构化文件树（T0: 3.1.2）
+///
+/// 单层 lazy expansion（D4）+ git 状态标注（D5）+ 排除规则 + 路径穿越防护。
+async fn get_project_tree(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    axum::extract::Query(params): axum::extract::Query<TreeQueryParams>,
+) -> Result<Json<crate::project::tree::TreeResponse>, AppError> {
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+
+    let base_path = PathBuf::from(&project.path);
+    if !base_path.is_dir() {
+        return Err(AppError::not_found("项目路径不存在"));
+    }
+
+    // 路径参数处理：空或 "." 表示根
+    let raw_sub_path = params.path.as_deref().unwrap_or(".").trim();
+    let sub_path = if raw_sub_path.is_empty() || raw_sub_path == "." {
+        "."
+    } else {
+        raw_sub_path
+    };
+
+    // 路径穿越防护：拒绝 .. 组件
+    let sub_clean = crate::sanitize_path(sub_path)
+        .map_err(|_| AppError::invalid_path("路径包含非法组件"))?;
+
+    // 拒绝绝对路径（必须相对路径）
+    if sub_clean.is_absolute() {
+        return Err(AppError::invalid_path("path 参数必须是相对路径"));
+    }
+
+    // 构造目标路径并 ensure_within 检查
+    let target = if sub_clean == Path::new(".") {
+        base_path.clone()
+    } else {
+        base_path.join(&sub_clean)
+    };
+    crate::ensure_within(&base_path, &target)?;
+
+    // 获取 content_roots（从 default_module）
+    let content_roots: Vec<crate::project::model::ContentRootInfo> = project
+        .default_module
+        .as_ref()
+        .map(|m| m.content_roots.clone())
+        .unwrap_or_else(|| {
+            vec![crate::project::model::ContentRootInfo::default_for(
+                &project.path,
+            )]
+        });
+
+    // 获取 git 状态映射（D5: 轻量 porcelain 解析 + status cache 复用）
+    let (status_map, untracked_paths) = if project.is_git_repo {
+        // 复用 state.locks 的 status cache（与 repo_status 共享 TTL + singleflight）
+        let git = GitExecutor::new(state.clone());
+        get_tree_status_map(&git, &base_path).await.unwrap_or_default()
+    } else {
+        (
+            std::collections::HashMap::new(),
+            std::collections::HashSet::new(),
+        )
+    };
+
+    let tree = crate::project::tree::build_tree(
+        &base_path,
+        &content_roots,
+        sub_path,
+        &status_map,
+        &untracked_paths,
+    )?;
+
+    Ok(Json(tree))
+}
+
+/// 查询参数：path（相对路径，默认 "."）
+#[derive(Debug, serde::Deserialize)]
+struct TreeQueryParams {
+    path: Option<String>,
+}
+
+/// 获取文件树用的 git 状态映射（轻量 porcelain 解析，D5）。
+///
+/// 返回 (path→status 映射, untracked 路径集合)。
+async fn get_tree_status_map(
+    git: &GitExecutor,
+    root: &Path,
+) -> AppResult<(
+    std::collections::HashMap<String, String>,
+    std::collections::HashSet<String>,
+)> {
+    // 轻量 git status --porcelain=v1 -z（不跑 binary 检测/分支解析）
+    let output = git.run_porcelain_status(root).await?;
+
+    let status_map = crate::project::tree::parse_porcelain_status(&output);
+    let untracked_paths: std::collections::HashSet<String> = status_map
+        .iter()
+        .filter(|(_, s)| s == &"untracked")
+        .map(|(k, _)| k.clone())
+        .collect();
+
+    Ok((status_map, untracked_paths))
 }
 
 async fn get_view_state(
@@ -292,6 +452,109 @@ fn default_root() -> String {
     {
         "/".to_string()
     }
+}
+
+// ---- vfs（T0: 3.1.3）----
+
+/// 解析项目根路径——通过 project_id 从最近项目列表查找。
+///
+/// 与 `resolve_repo_root` 区别：不要求 `.git` 存在（VFS 支持非 git 目录）。
+async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| AppError::not_found("项目不存在或未打开"))?;
+    Ok(PathBuf::from(&project.path))
+}
+
+/// `GET /api/vfs/:project_id/tree?depth=N&path=<relative>`
+///
+/// 返回项目根下文件树（带深度限制）。`depth` 默认 1，上限 5。
+/// `path` 默认为项目根（相对路径）；受 `ensure_within` 路径遍历保护。
+#[derive(Debug, Deserialize)]
+struct VfsTreeQuery {
+    depth: Option<u32>,
+    path: Option<String>,
+}
+
+async fn vfs_tree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsTreeQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let depth = params.depth.unwrap_or_else(crate::vfs::default_tree_depth);
+    let entries = if let Some(path_str) = &params.path {
+        // 显式指定 path——做路径遍历保护
+        let candidate = Path::new(path_str);
+        if candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(AppError::invalid_path("路径包含 .. 遍历"));
+        }
+        // 限制为项目根下子路径
+        let abs = root.join(candidate);
+        crate::ensure_within(&root, &abs)?;
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    } else {
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    }?;
+    Ok(Json(serde_json::json!({
+        "project_id": project_id,
+        "path": root.to_string_lossy(),
+        "entries": entries,
+    })))
+}
+
+/// `GET /api/vfs/:project_id/file?path=<relative>`
+///
+/// 返回文件元数据 + 内容（≤1MB 文本/二进制；>1MB 返回 413）。
+/// 受 `ensure_within` 路径遍历保护。
+#[derive(Debug, Deserialize)]
+struct VfsFileQuery {
+    path: String,
+}
+
+async fn vfs_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsFileQuery>,
+) -> Result<Json<crate::vfs::VirtualFileContent>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let relative = Path::new(&params.path);
+    if relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_path("路径包含 .. 遍历"));
+    }
+    let abs = root.join(relative);
+    crate::ensure_within(&root, &abs)?;
+    let content = crate::vfs::read_file_content(&root, relative)?;
+    Ok(Json(content))
+}
+
+/// `POST /api/vfs/:project_id/refresh`
+///
+/// 强制刷新整个项目缓存（停止并重启监听器为可选项，本次只清缓存）。
+/// 需 CSRF + Host 校验。
+async fn vfs_refresh(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    state.vfs.refresh_all(&root)?;
+    Ok(Json(serde_json::json!({ "refreshed": true })))
 }
 
 // ---- repos ----
@@ -1240,11 +1503,16 @@ async fn init_repo(
     let project = ProjectInfo {
         id,
         path: root.to_string_lossy().to_string(),
-        name,
+        name: name.clone(),
         branch: None,
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
+        config_dir: None,
+        default_module: Some(crate::project::model::ModuleInfo::default_for(
+            &name,
+            &root.to_string_lossy(),
+        )),
     };
     state.upsert_recent_project(project).await?;
     Ok(Json(serde_json::json!({ "initialized": true })))
@@ -1276,11 +1544,16 @@ async fn init_standalone(
     let project = ProjectInfo {
         id: id.clone(),
         path: root.to_string_lossy().to_string(),
-        name,
+        name: name.clone(),
         branch: None,
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
+        config_dir: None,
+        default_module: Some(crate::project::model::ModuleInfo::default_for(
+            &name,
+            &root.to_string_lossy(),
+        )),
     };
     state.upsert_recent_project(project).await?;
     Ok(Json(serde_json::json!({ "initialized": true, "id": id })))
@@ -1434,11 +1707,16 @@ async fn clone_repo(
     let project = ProjectInfo {
         id: id.clone(),
         path: target.to_string_lossy().to_string(),
-        name,
+        name: name.clone(),
         branch: None,
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
+        config_dir: None,
+        default_module: Some(crate::project::model::ModuleInfo::default_for(
+            &name,
+            &target.to_string_lossy(),
+        )),
     };
     state.upsert_recent_project(project).await?;
     Ok(Json(serde_json::json!({ "cloned": true, "id": id })))

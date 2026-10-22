@@ -79,6 +79,7 @@ pub struct StashEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct ProjectInfo {
     pub id: String,
     pub path: String,
@@ -87,6 +88,28 @@ pub struct ProjectInfo {
     pub clean: bool,
     pub is_git_repo: bool,
     pub last_opened: u64,
+    /// 配置目录占位（3.2.4 配置中心化时填充，当前始终 None）
+    #[serde(default)]
+    pub config_dir: Option<String>,
+    /// 默认单模块（D3：显式 Module 中间层，对齐 Rebased Module/ContentEntry 抽象）
+    #[serde(default)]
+    pub default_module: Option<crate::project::model::ModuleInfo>,
+}
+
+impl Default for ProjectInfo {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            path: String::new(),
+            name: String::new(),
+            branch: None,
+            clean: true,
+            is_git_repo: false,
+            last_opened: 0,
+            config_dir: None,
+            default_module: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

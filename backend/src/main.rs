@@ -26,7 +26,9 @@ mod git;
 mod lifecycle;
 mod locks;
 mod model;
+mod project;
 mod state;
+mod vfs;
 #[cfg(target_os = "windows")]
 mod tray;
 use crate::config::AppConfig;
@@ -109,6 +111,16 @@ async fn main() {
         eprintln!("Heimdall: shutdown 钩子执行（应用正在退出）");
     });
 
+    // 构造 AppState（在注册 VFS shutdown 钩子前完成，以便钩子闭包捕获 VFS 句柄）
+    let state = AppState::new_with_config(&config);
+    // 注册 VFS shutdown 钩子：停止所有监听器并清空缓存（T0: 3.1.3）
+    // best-effort：钩子内 panic 被 catch_unwind 隔离（不阻塞后续钩子）
+    let vfs_for_shutdown = state.vfs.clone();
+    hooks.register_shutdown_hook(move || {
+        eprintln!("Heimdall: VFS shutdown 钩子执行（停止监听器并清空缓存）");
+        vfs_for_shutdown.shutdown_all();
+    });
+
     // ===== Lifecycle: startup =====
     // P1-4 单例互斥（named mutex）：桌面模式下检测已有实例。若有，第二实例
     // 探测既有实例的端口（2652..2699）并通过浏览器打开其页面后静默退出，
@@ -132,7 +144,7 @@ async fn main() {
     }
 
     // The app binds to localhost only, accepts no external connections.
-    let state = AppState::new_with_config(&config);
+    // state 已在上方构造（VFS shutdown 钩子需要捕获 VFS 句柄）
     // 生命周期阶段：init → startup（AppState 构造完成进入 startup）
     state.set_phase(lifecycle::AppPhase::Startup);
 

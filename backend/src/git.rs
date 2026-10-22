@@ -1824,6 +1824,22 @@ impl GitExecutor {
     pub async fn is_git_repo(&self, path: &Path) -> bool {
         path.join(".git").exists()
     }
+
+    /// 轻量 `git status --porcelain=v1 -z`（T0: 3.1.2 D5）。
+    ///
+    /// 仅 XY + path，不跑 binary 检测/分支解析/op_in_progress 检测。
+    /// 用于文件树 API 的 git_status 标注。复用 run_raw 的并发控制与环境加固。
+    pub async fn run_porcelain_status(&self, root: &Path) -> AppResult<Vec<u8>> {
+        let out = self
+            .run_raw(
+                root,
+                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                None,
+                SIMPLE_OP_TIMEOUT,
+            )
+            .await?;
+        Ok(out.stdout)
+    }
 }
 
 // ---- helpers ----

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::locks::LockRegistry;
 use crate::model::ProjectInfo;
+use crate::vfs::VirtualFileSystem;
 
 /// Shared application state.
 pub struct AppState {
@@ -17,6 +18,8 @@ pub struct AppState {
     pub projects_path: PathBuf,
     /// 应用生命周期阶段（AtomicU8 编码，供 /api/health 暴露运行时阶段）。
     pub phase: Arc<AtomicU8>,
+    /// 虚拟文件系统（T0: 3.1.3）—— 文件元数据缓存 + 变更监听。
+    pub vfs: Arc<VirtualFileSystem>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -34,12 +37,14 @@ impl AppState {
         if let Err(e) = std::fs::create_dir_all(&heimdall_dir) {
             eprintln!("Heimdall: 创建配置目录 {:?} 失败: {e}", heimdall_dir);
         }
+        let vfs = VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
         Arc::new(Self {
             locks: LockRegistry::new(4),
             csrf_token: token,
             max_recent_projects: config.max_recent_projects,
             projects_path: heimdall_dir.join("projects.json"),
             phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
+            vfs,
         })
     }
 

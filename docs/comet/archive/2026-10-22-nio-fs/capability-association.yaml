@@ -1,0 +1,21 @@
+schema: comet.capability-association.v1
+status: suggested
+workflow: native
+capability: heimdall
+current_spec: docs/comet/specs/heimdall/spec.md
+current_hash: 4223818c6a372867ec04e3df0669ace415a88ca34d72fc90083ed9e5aa06113
+confidence: high
+query: "为Heimdall增加虚拟文件系统VFS（T0: 3.1.3）"
+reason: 当前总 Spec 已命中，并找到 6 个历史来源；已核对当前能力文件，匹配 VFS 相关查询词（high）
+historical_sources:
+  - docs/comet/archive/2026-10-13-rebased-web-git-tool/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-15-heimdall-phase2/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-16-build-install-wizard/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-17-background-tray-autostart/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-20-heimdall-phase3/specs/heimdall/spec.md
+  - docs/comet/archive/2026-10-22-config-bootstrap/specs/heimdall/spec.md
+evidence:
+  - source: docs/comet/specs/heimdall/spec.md
+    kind: native-spec
+    title: Heimdall（海姆达尔）完整目标规格
+    snippet: "## Requirement: nio-fs 虚拟文件系统（T0: 3.1.3）"

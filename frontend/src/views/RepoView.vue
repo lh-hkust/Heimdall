@@ -55,7 +55,29 @@
       </div>
     </el-header>
 
-    <el-container class="body">
+    <el-alert
+      v-if="showNonGitBanner"
+      title="非 Git 目录"
+      type="warning"
+      show-icon
+      :closable="false"
+      class="non-git-banner"
+    >
+      <template #default>
+        <span>当前目录不是 Git 仓库，Git 功能不可用。</span>
+        <el-button
+          size="small"
+          type="primary"
+          :loading="initLoading"
+          style="margin-left: 12px;"
+          @click="initCurrentProject"
+        >
+          初始化 Git 仓库
+        </el-button>
+      </template>
+    </el-alert>
+
+    <el-container v-if="!showNonGitBanner" class="body">
       <el-aside width="300px" class="sidebar">
         <el-tabs v-model="leftTab">
           <el-tab-pane label="变更" name="changes">
@@ -278,7 +300,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
-import { handleError, getViewState, putViewState } from '../api'
+import { handleError, getViewState, putViewState, getProject, initRepo } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
@@ -310,6 +332,13 @@ const router = useRouter()
 const repo = useRepoStore()
 const diffStore = useDiffStore()
 const remote = useRemoteStore()
+
+// 非 Git 项目降级状态（T0: 3.1.2）：基于 is_git_repo 显示提示 + init 按钮
+const isNonGitProject = ref(false)
+const projectPath = ref('')
+const initLoading = ref(false)
+
+const showNonGitBanner = computed(() => isNonGitProject.value === true)
 
 const leftTab = ref('changes')
 const mergeVisible = ref(false)
@@ -922,7 +951,36 @@ function saveViewState() {
   }
 }
 
+async function checkProjectGitState() {
+  try {
+    const project = await getProject(route.params.id)
+    isNonGitProject.value = project.is_git_repo === false
+    projectPath.value = project.path || ''
+  } catch (e) {
+    // Project lookup failure: default to git view.
+    isNonGitProject.value = false
+  }
+}
+
+async function initCurrentProject() {
+  initLoading.value = true
+  try {
+    await initRepo(projectPath.value)
+    ElMessage.success('Git 仓库初始化完成')
+    isNonGitProject.value = false
+    await repo.loadAll(route.params.id)
+    await repo.loadLog(1, 50)
+  } catch (e) {
+    ElMessage.error(handleError(e, '初始化失败'))
+  } finally {
+    initLoading.value = false
+  }
+}
+
 onMounted(async () => {
+  await checkProjectGitState()
+  // 非 Git 项目：跳过 Git 依赖接口加载，显示降级 UI
+  if (isNonGitProject.value) return
   await repo.loadAll(route.params.id)
   await remote.loadCredentials()
   await repo.loadLog(1, 50)
@@ -935,6 +993,15 @@ onUnmounted(() => {
 })
 
 async function refresh() {
+  // 非 Git 项目：刷新时重新检测 git 状态
+  if (isNonGitProject.value) {
+    await checkProjectGitState()
+    if (!isNonGitProject.value) {
+      await repo.loadAll(route.params.id)
+      await repo.loadLog(1, 50)
+    }
+    return
+  }
   // force=true 绕过后端 2s 状态缓存，确保外部文件修改（编辑器/IDE/命令行）立即可见。
   // 先只刷新 status（DOM 变更列表立即更新），再在后台刷新其余数据（分支/log/远程等），
   // 这样 A14 端到端刷新性能只受 git status 耗时影响，不被 log/stash/remotes 拖慢。

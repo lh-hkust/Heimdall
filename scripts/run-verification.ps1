@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Heimdall 全量验证脚本（PowerShell 版）：启动后端并运行全部 E2E 测试套件。
     Windows 环境下无需 Git Bash，可直接在 PowerShell 中执行。
@@ -221,6 +221,9 @@ Invoke-Suite 'tray-smoke-test.mjs' 60
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + SHUTDOWN_FILE，需先关闭共享后端释放端口；
 #   Node fetch 走代理会拦截 localhost，故用 -NoProxy）
 Invoke-Suite 'config-bootstrap-test.mjs' 180 -NoProxy
+# vfs-test.mjs：V1-V7 VFS 端到端验收（独立 spawn 后端，临时项目目录；V3 文件变更监听
+#   250ms~2s 窗口断言 + V5 去抖动 coalesce + V6 TTL 命中/失效 + V7 路径遍历 400/404）
+Invoke-Suite 'vfs-test.mjs' 180 -NoProxy
 
 # 注：build-dist-test.mjs（A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载）由
 # CI windows runner 单独执行（.github/workflows/ci.yml build-dist job），

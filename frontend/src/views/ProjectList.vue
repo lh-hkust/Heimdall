@@ -61,12 +61,8 @@ onMounted(async () => {
 async function handleOpen(path) {
   try {
     const project = await projectStore.open(path)
-    ElMessage.success(`已打开 ${project.name}`)
-    router.push(`/repo/${project.id}`)
-  } catch (e) {
-    const msg = handleError(e, '打开失败')
-    if (String(msg).includes('Git')) {
-      // Non-git directory: offer to init.
+    // D2: 基于返回的 is_git_repo 判断（非 Git 目录 POST 不再报错）
+    if (project.is_git_repo === false) {
       try {
         await ElMessageBox.confirm(
           `「${path}」不是 Git 仓库，是否初始化 Git 仓库？`,
@@ -75,8 +71,8 @@ async function handleOpen(path) {
         )
         await initRepo(path)
         ElMessage.success('Git 仓库初始化完成')
-        const project = await projectStore.open(path)
-        router.push(`/repo/${project.id}`)
+        const reopened = await projectStore.open(path)
+        router.push(`/repo/${reopened.id}`)
       } catch (confirmErr) {
         if (confirmErr === 'cancel' || confirmErr === 'close') {
           pickerVisible.value = true // re-open picker
@@ -85,8 +81,12 @@ async function handleOpen(path) {
         }
       }
     } else {
-      ElMessage.error(msg)
+      ElMessage.success(`已打开 ${project.name}`)
+      router.push(`/repo/${project.id}`)
     }
+  } catch (e) {
+    const msg = handleError(e, '打开失败')
+    ElMessage.error(msg)
   }
 }
 
