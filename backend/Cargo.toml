@@ -14,11 +14,13 @@ opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# 使用默认 unwind（移除 panic="abort"）：catch_unwind 在 release 下真实有效，
+# 保证 shutdown 钩子/启动后事件的 panic 隔离（对齐 Rebased ShutDownTracker try/catch 惯例）。
+# 体积影响由验证脚本的二进制体积断言覆盖（见 run-verification.ps1）。
 
 [dependencies]
 axum = "0.7"
-tokio = { version = "1", features = ["rt", "macros", "process", "sync", "time", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "sync", "time", "io-util", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -28,6 +30,7 @@ rust-embed = "8"
 tower-http = { version = "0.5", features = ["cors", "limit"] }
 rand = "0.8"
 dirs = "5"
+toml = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tray-icon = "0.21"

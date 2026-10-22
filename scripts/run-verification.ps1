@@ -76,6 +76,21 @@ if ($backendVersion -ne $frontendVersion) {
 }
 Write-Host "version consistency OK ($backendVersion)"
 
+# ---- 二进制体积断言（N1 配套：catch_unwind 需默认 unwind，移除 panic=abort）----
+# 体积上限 6MB（含 tokio signal feature 增量）。若超限说明 profile 或依赖失控。
+Write-Step '二进制体积断言（limit 6MB）'
+$BIN_PATH = Join-Path $ROOT 'backend\target\release\heimdall.exe'
+$BIN_SIZE_LIMIT = 6 * 1024 * 1024
+if (Test-Path $BIN_PATH) {
+    $binSize = (Get-Item $BIN_PATH).Length
+    if ($binSize -gt $BIN_SIZE_LIMIT) {
+        Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (6MB)"
+    }
+    Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 6MB)"
+} else {
+    Write-Host "WARN: release binary not found (跳过体积断言，需先构建)" -ForegroundColor Yellow
+}
+
 # ---- 清理残留后端进程（多实例竞争 2652 端口导致 flaky）----
 Write-Step '清理残留 heimdall.exe 进程'
 Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
@@ -202,6 +217,10 @@ Start-Sleep -Seconds 1
 Invoke-Suite 'port-fallback-test.mjs' 60
 # tray-smoke-test.mjs：A4a 托盘进程、A4b 内存、A4c shutdown API、A11a 超时兜底
 Invoke-Suite 'tray-smoke-test.mjs' 60
+# config-bootstrap-test.mjs：A1 health phase、A3 SHUTDOWN_FILE、A4-A7 配置加载端到端、A9 about
+# （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + SHUTDOWN_FILE，需先关闭共享后端释放端口；
+#   Node fetch 走代理会拦截 localhost，故用 -NoProxy）
+Invoke-Suite 'config-bootstrap-test.mjs' 180 -NoProxy
 
 # 注：build-dist-test.mjs（A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载）由
 # CI windows runner 单独执行（.github/workflows/ci.yml build-dist job），

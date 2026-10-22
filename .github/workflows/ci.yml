@@ -67,6 +67,13 @@ jobs:
       - name: Build backend (release)
         run: cargo build --release --manifest-path backend/Cargo.toml
 
+      - name: Unit tests (dev + release)
+        # release profile 单测含 shutdown 钩子 panic 隔离回归保护
+        # （R3 审查问题 6：防止 panic=abort 回归导致 catch_unwind 失效）
+        run: |
+          cargo test --manifest-path backend/Cargo.toml
+          cargo test --release --manifest-path backend/Cargo.toml
+
       - name: Cargo audit (advisory database)
         continue-on-error: true
         run: |

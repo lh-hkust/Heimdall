@@ -18,38 +18,33 @@ use tower_http::cors::CorsLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
 mod api;
+mod brand;
+mod config;
 mod error;
 mod fsutil;
 mod git;
+mod lifecycle;
 mod locks;
 mod model;
 mod state;
 #[cfg(target_os = "windows")]
 mod tray;
+use crate::config::AppConfig;
 use crate::state::AppState;
-
-/// Heimdall 默认端口：2652。
-///
-/// 含义：「Heimdall 守护 Bifröst（彩虹桥）」——
-///   26 = 字母 B（2）+ R（18）→ Bifröst 缩写映射（2×13=26）
-///   52 = 寓意「我守护」（5=我，2=「守」谐音）
-/// 同时与测试套件固定端口（`HEIMDALL_PORT=2652`）保持单一端口源（SSOT），
-/// 避免默认端口与测试端口分裂为两个值。
-const DEFAULT_PORT: u16 = 2652;
 
 /// Embedded frontend static assets (built by the Vue project).
 #[derive(RustEmbed)]
 #[folder = "../frontend/dist/"]
 struct Assets;
 
-pub(crate) const CSRF_TOKEN_HEADER: &str = "x-heimdall-csrf";
-const API_PREFIX: &str = "/api";
-
-/// Maximum request body size (1 MiB) for all write endpoints.
-const MAX_BODY_SIZE: usize = 1024 * 1024;
+/// CSRF token header 名（静态常量，安全协议的一部分，前后端一致，不可配置——
+/// R3 审查问题 1：可配置化导致自定义值下前端硬编码 header 全部 403）。
+/// 前端 frontend/src/api/client.js 硬编码 "X-Heimdall-CSRF" 与此对应。
+pub(crate) const CSRF_TOKEN_HEADER: &str = config::DEFAULT_CSRF_TOKEN_HEADER;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    // ===== Lifecycle: init =====
     // Internal subcommands: Heimdall registers itself as GIT_SEQUENCE_EDITOR /
     // GIT_EDITOR for interactive rebase. git invokes the editor as a command
     // line; we point it at our own binary so the rebase message injection has
@@ -73,42 +68,21 @@ async fn main() {
         show_console_window();
     }
 
-    // The app binds to localhost only, accepts no external connections.
-    let state = AppState::new();
+    // 加载全局配置（环境变量 > 配置文件 > 默认值）。
+    // 配置文件不存在用默认值；解析失败/IO 错误降级默认值并记录错误。
+    let (config, config_loaded_from_file) = AppConfig::load();
+    if config_loaded_from_file {
+        eprintln!(
+            "Heimdall: 已从配置文件 {} 加载配置（端口 {}）",
+            crate::config::AppConfig::config_file_path().display(),
+            config.port
+        );
+    } else {
+        eprintln!("Heimdall: 使用默认配置启动（端口 {}）", config.port);
+    }
 
-    let cors = CorsLayer::new()
-        .allow_origin([
-            "http://localhost"
-                .parse::<HeaderValue>()
-                .expect("static localhost origin must be a valid HeaderValue"),
-            "http://127.0.0.1"
-                .parse::<HeaderValue>()
-                .expect("static 127.0.0.1 origin must be a valid HeaderValue"),
-        ])
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers([axum::http::HeaderName::from_static(CSRF_TOKEN_HEADER)]);
-
-    let app = Router::new()
-        .nest(API_PREFIX, api::router())
-        .fallback(get(static_handler))
-        .layer(cors)
-        .layer(DefaultBodyLimit::max(MAX_BODY_SIZE))
-        .layer(RequestBodyLimitLayer::new(MAX_BODY_SIZE))
-        .with_state(state);
-
-    // Port resolution strategy (D2/D3):
-    //   1. HEIMDALL_PORT env → explicit port (only controls port, does NOT
-    //      affect tray/browser behavior). Conflict → exit(1).
-    //   2. No env → default port 2652. Conflict → fall back to random free port.
-    //
-    // Test mode (skip tray + skip browser auto-open) is marked by a separate
-    // HEIMDALL_TEST=1 env var, NOT by HEIMDALL_PORT — users may set
-    // HEIMDALL_PORT to pin a fixed port while still wanting the full desktop
-    // experience (tray + browser auto-open). See docs/design-principles.md
-    // D2/D3 for the rationale.
-    //
-    // P3-1: 区分「未设置」与「设置但无效」——HEIMDALL_PORT=abc 等无效值
-    // 不再静默当作未设置，而是 eprintln + exit(1)，避免掩盖配置错误。
+    // P3-1: HEIMDALL_PORT 无效值不再静默当作未设置，而是 eprintln + exit(1)。
+    // AppConfig::load() 只在 HEIMDALL_PORT 有效时覆盖端口；这里严格校验无效值。
     let explicit_port = match std::env::var("HEIMDALL_PORT") {
         Ok(v) => match v.parse::<u16>() {
             Ok(p) => Some(p),
@@ -122,18 +96,25 @@ async fn main() {
         Err(_) => None,
     };
 
-    // P1-4 单例互斥（named mutex）：桌面模式下检测已有实例。若有，第二实例
-    // 探测既有实例的端口（2652..2699）并通过浏览器打开其页面后静默退出，
-    // 避免出现「多托盘图标 + 端口漂移 + 多浏览器标签页」堆积。测试模式
-    // （HEIMDALL_TEST=1）跳过互斥检测，否则单元/集成测试的桌面模式 spawn
-    // 会因 mutex 检测失败。对标 VS Code/微信/Telegram/Dropbox 单实例行为。
-    //
-    // 测试模式标记在 main 早期读取一次，便于后续多分支共享。
+    // 测试模式标记（skip tray + skip browser auto-open）
     let is_test_mode = std::env::var("HEIMDALL_TEST")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let no_browser = std::env::args().any(|a| a == "--no-browser");
 
+    // 生命周期钩子注册表（启动后事件 + shutdown 钩子）
+    let hooks = std::sync::Arc::new(lifecycle::LifecycleHooks::new());
+    // 注册最小 shutdown 钩子：验证端到端 shutdown 链路（P2-1）
+    hooks.register_shutdown_hook(|| {
+        eprintln!("Heimdall: shutdown 钩子执行（应用正在退出）");
+    });
+
+    // ===== Lifecycle: startup =====
+    // P1-4 单例互斥（named mutex）：桌面模式下检测已有实例。若有，第二实例
+    // 探测既有实例的端口（2652..2699）并通过浏览器打开其页面后静默退出，
+    // 避免出现「多托盘图标 + 端口漂移 + 多浏览器标签页」堆积。测试模式
+    // （HEIMDALL_TEST=1）跳过互斥检测，否则单元/集成测试的桌面模式 spawn
+    // 会因 mutex 检测失败。对标 VS Code/微信/Telegram/Dropbox 单实例行为。
     #[cfg(target_os = "windows")]
     if !is_test_mode && !check_single_instance() {
         eprintln!("Heimdall: 已有实例运行，打开既有页面后退出");
@@ -150,6 +131,50 @@ async fn main() {
         eprintln!("Heimdall: mutex 检测到已有实例但端口探测失败，继续启动");
     }
 
+    // The app binds to localhost only, accepts no external connections.
+    let state = AppState::new_with_config(&config);
+    // 生命周期阶段：init → startup（AppState 构造完成进入 startup）
+    state.set_phase(lifecycle::AppPhase::Startup);
+
+    // CSRF header 名固定为静态常量（安全协议的一部分，前后端一致，不可配置——
+    // R3 审查问题 1：可配置化导致自定义值下前端硬编码 header 全部 403）
+    let cors = CorsLayer::new()
+        .allow_origin([
+            "http://localhost"
+                .parse::<HeaderValue>()
+                .expect("static localhost origin must be a valid HeaderValue"),
+            "http://127.0.0.1"
+                .parse::<HeaderValue>()
+                .expect("static 127.0.0.1 origin must be a valid HeaderValue"),
+        ])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_headers([axum::http::HeaderName::from_static(CSRF_TOKEN_HEADER)]);
+
+    let app = Router::new()
+        .route("/api/health", get(health_handler))
+        .route("/api/about", get(about_handler))
+        .nest(&config.api_prefix, api::router())
+        .fallback(get(static_handler))
+        .layer(cors)
+        .layer(DefaultBodyLimit::max(config.max_body_size))
+        .layer(RequestBodyLimitLayer::new(config.max_body_size))
+        .with_state(state.clone());
+
+    // Port resolution strategy (D2/D3):
+    //   1. HEIMDALL_PORT env → explicit port (only controls port, does NOT
+    //      affect tray/browser behavior). Conflict → exit(1).
+    //   2. No env → config.port（来自 config.toml，默认 2652）。Conflict → fall back to random free port.
+    //
+    // Test mode (skip tray + skip browser auto-open) is marked by a separate
+    // HEIMDALL_TEST=1 env var, NOT by HEIMDALL_PORT — users may set
+    // HEIMDALL_PORT to pin a fixed port while still wanting the full desktop
+    // experience (tray + browser auto-open). See docs/design-principles.md
+    // D2/D3 for the rationale.
+    //
+    // 端口解析链（环境变量 > 配置文件 > 默认值）：
+    // - AppConfig::load() 已合并 config.toml 的 port 字段与默认值 2652
+    // - 这里 explicit_port 处理 HEIMDALL_PORT 环境变量（仅在其有效时覆盖）
+    // - None 路径使用 config.port（来自 config.toml 或默认值）
     let (listener, resolved_port, fell_back) = match explicit_port {
         Some(port) => match bind_port(port, false).await {
             Ok(result) => result,
@@ -158,10 +183,10 @@ async fn main() {
                 std::process::exit(1);
             }
         },
-        None => match bind_port(DEFAULT_PORT, true).await {
+        None => match bind_port(config.port, true).await {
             Ok(result) => result,
             Err(e) => {
-                eprintln!("Heimdall: 绑定默认端口 {DEFAULT_PORT} 失败: {e}");
+                eprintln!("Heimdall: 绑定默认端口 {} 失败: {e}", config.port);
                 std::process::exit(1);
             }
         },
@@ -175,7 +200,8 @@ async fn main() {
     let browser_url = format!("http://localhost:{}", addr.port());
     if fell_back {
         eprintln!(
-            "Heimdall: 默认端口 {DEFAULT_PORT} 被占用，已回退到端口 {}",
+            "Heimdall: 端口 {} 被占用，已回退到端口 {}",
+            config.port,
             addr.port()
         );
     }
@@ -199,52 +225,197 @@ async fn main() {
         open_browser(&browser_url);
     }
 
+    // 执行启动后事件（running 阶段开始前）
+    hooks.run_post_startup_hooks();
+
+    // ===== Lifecycle: running =====
+    state.set_phase(lifecycle::AppPhase::Running);
     let server = axum::serve(listener, app);
 
-    // On Windows desktop mode, wire the tray-quit signal into graceful
-    // shutdown. In test/CI mode, serve normally (no tray → no shutdown signal).
-    //
+    // ===== Lifecycle: shutdown =====
     // graceful shutdown 由 axum 内部等待当前请求完成，但 git 命令超时上限
     // 为 120s（git.rs COMPLEX_OP_TIMEOUT）。我们用 130s 兜底超时强退，
     // 防止极端情况下（如 git 命令 hang 死）graceful shutdown 永远等不到完成。
-    #[cfg(target_os = "windows")]
-    let result = if !is_test_mode {
-        let shutdown_tx = tokio::sync::oneshot::channel::<()>();
-        let shutdown_rx = shutdown_tx.1;
-        let _quit_watcher = tokio::spawn(async move {
-            loop {
-                if tray::is_quit_requested() {
-                    let _ = shutdown_tx.0.send(());
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            }
-        });
-        let serve_fut = server.with_graceful_shutdown(async move {
-            let _ = shutdown_rx.await;
-        });
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(130),
-            serve_fut,
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(_elapsed) => {
-                eprintln!("Heimdall: graceful shutdown 超时（130s），强制退出");
-                std::process::exit(0);
-            }
-        }
-    } else {
-        server.await
-    };
-    #[cfg(not(target_os = "windows"))]
-    let result = server.await;
+    //
+    // shutdown 信号源：
+    // - Windows 桌面模式：托盘退出信号（tray::is_quit_requested，200ms 轮询）
+    // - 测试模式：直接 server.await（修复 MVP 测试模式无 shutdown 接入点——
+    //   测试可通过外部进程终止触发退出，不再仅依赖 Ctrl+C）
+    //
+    // shutdown 钩子在 server 退出后按注册顺序执行。
+    let hooks_for_shutdown = hooks.clone();
+    let result = run_server_with_shutdown(server, is_test_mode, hooks_for_shutdown).await;
+
+    // ===== Lifecycle: shutdown 完成 =====
+    // server 已退出，生命周期进入 shutdown（N4 修复：Shutdown 阶段真实可观察）
+    state.set_phase(lifecycle::AppPhase::Shutdown);
 
     if let Err(e) = result {
         eprintln!("Heimdall: 服务器运行失败: {e}");
         std::process::exit(1);
     }
+}
+
+/// /api/health 端点：返回 200 表示应用已启动并处于 running 阶段。
+/// 响应 JSON：`{"status":"ok","phase":"running"}`（phase 为当前生命周期阶段）。
+async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let phase = state.phase();
+    (
+        axum::http::StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        format!(r#"{{"status":"ok","phase":"{}"}}"#, phase.as_str()),
+    )
+}
+
+/// /api/about 端点：返回应用标识信息（品牌信息单一来源）。
+async fn about_handler() -> impl IntoResponse {
+    (
+        axum::http::StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        serde_json::to_string(&brand::APP_INFO).unwrap_or_else(|_| "{}".to_string()),
+    )
+}
+
+/// 运行 axum server 并接入 shutdown 信号。
+///
+/// 平台分派：
+/// - Windows 桌面模式（非测试）：轮询 tray::is_quit_requested() 触发 shutdown，130s 兜底超时
+/// - 其余情况（测试模式 / 非 Windows）：直接 server.await
+///
+/// shutdown 钩子在 server 退出后按注册顺序执行。
+async fn run_server_with_shutdown(
+    server: axum::serve::Serve<Router, Router>,
+    is_test_mode: bool,
+    hooks: std::sync::Arc<lifecycle::LifecycleHooks>,
+) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        if !is_test_mode {
+            return run_windows_desktop_server(server, hooks).await;
+        }
+    }
+
+    // 测试模式或非 Windows：直接 server.await（无托盘轮询）
+    // 测试模式可通过外部进程终止触发退出（修复 MVP 测试模式无 shutdown 接入点）。
+    // 非 Windows 平台目前无托盘，后续阶段可补充信号处理。
+    run_plain_server(server, hooks).await
+}
+
+/// Windows 桌面模式：轮询托盘退出信号，130s 兜底超时强退。
+#[cfg(target_os = "windows")]
+async fn run_windows_desktop_server(
+    server: axum::serve::Serve<Router, Router>,
+    hooks: std::sync::Arc<lifecycle::LifecycleHooks>,
+) -> std::io::Result<()> {
+    let shutdown_tx = tokio::sync::oneshot::channel::<()>();
+    let shutdown_rx = shutdown_tx.1;
+    let _quit_watcher = tokio::spawn(async move {
+        loop {
+            if tray::is_quit_requested() {
+                let _ = shutdown_tx.0.send(());
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    });
+    let serve_fut = server.with_graceful_shutdown(async move {
+        let _ = shutdown_rx.await;
+    });
+    let result = match tokio::time::timeout(
+        std::time::Duration::from_secs(130),
+        serve_fut,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_elapsed) => {
+            eprintln!("Heimdall: graceful shutdown 超时（130s），强制退出");
+            // 超时强退前仍执行 shutdown 钩子（best-effort）
+            hooks.run_shutdown_hooks();
+            std::process::exit(0);
+        }
+    };
+    // 正常退出：执行 shutdown 钩子
+    hooks.run_shutdown_hooks();
+    result
+}
+
+/// 测试模式或非 Windows：通过外部 shutdown 信号触发 graceful shutdown。
+///
+/// 修复 MVP 测试模式无 shutdown 接入点的问题：此前 `server.await` 只能被
+/// 致命错误或强制终止打断，无法触发 shutdown 钩子。
+///
+/// 信号源（按优先级）：
+/// 1. `HEIMDALL_SHUTDOWN_FILE` 环境变量指定的文件被创建 → graceful shutdown
+///    （测试/CI 环境可靠触发，GUI 子系统下 Ctrl+C 不可用）
+/// 2. Ctrl+C（SIGINT）→ graceful shutdown（有控制台的调试/非 Windows 环境）
+///
+/// 上升沿语义（N3 修复）：启动时先清理既有标记文件，只有**启动后**新创建的
+/// 文件才触发 shutdown——避免测试后标记文件残留导致下次启动即退。
+async fn run_plain_server(
+    server: axum::serve::Serve<Router, Router>,
+    hooks: std::sync::Arc<lifecycle::LifecycleHooks>,
+) -> std::io::Result<()> {
+    let shutdown_file = std::env::var("HEIMDALL_SHUTDOWN_FILE").ok();
+    // 上升沿语义：启动时清理既有标记文件（若残留则忽略，等待新创建才触发）
+    if let Some(path) = &shutdown_file {
+        let path = std::path::PathBuf::from(path);
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => {
+                // R3 审查问题 3：标记路径指向目录——记录错误并忽略（不触发也不清理目录）
+                eprintln!(
+                    "Heimdall: HEIMDALL_SHUTDOWN_FILE {:?} 是目录而非文件，忽略 shutdown 标记",
+                    path
+                );
+            }
+            Ok(_) => {
+                eprintln!(
+                    "Heimdall: 清理既有 shutdown 标记文件 {:?}（上升沿语义，仅新创建触发）",
+                    path
+                );
+                if let Err(e) = std::fs::remove_file(&path) {
+                    // R3 审查问题 3：删除失败记录错误（不再静默），残留文件可能导致启动即退
+                    eprintln!(
+                        "Heimdall: 清理 shutdown 标记文件 {:?} 失败: {e}（残留将导致启动即退，请手动删除）",
+                        path
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // 标记文件不存在——正常（等待新创建触发）
+            }
+            Err(e) => {
+                eprintln!("Heimdall: 检查 shutdown 标记文件 {:?} 失败: {e}", path);
+            }
+        }
+    }
+    let serve_fut = server.with_graceful_shutdown(async move {
+        // 信号源 1：shutdown 标记文件轮询（100ms 间隔，文件新创建即触发）
+        if let Some(path) = shutdown_file {
+            let path = std::path::PathBuf::from(path);
+            loop {
+                // 只认普通文件（目录/其他类型不触发——R3 审查问题 3）
+                let is_trigger = std::fs::metadata(&path)
+                    .map(|m| m.is_file())
+                    .unwrap_or(false);
+                if is_trigger {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+        // 信号源 2：Ctrl+C（有控制台环境）
+        let _ = tokio::signal::ctrl_c().await;
+    });
+    let result = serve_fut.await;
+    hooks.run_shutdown_hooks();
+    result
 }
 
 /// Bind a TCP listener on 127.0.0.1 (IPv4 loopback) with the given port.

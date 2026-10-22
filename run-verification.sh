@@ -26,6 +26,22 @@ if [ "$BACKEND_VERSION" != "$FRONTEND_VERSION" ]; then
 fi
 echo "version consistency OK ($BACKEND_VERSION)"
 
+# Release binary size assertion: catch_unwind 需要默认 unwind（panic=abort 移除），
+# 体积上限 6MB（含 tokio signal feature 增量）。若超限说明 profile 或依赖失控。
+# 二进制需先构建（scripts/build-dist.ps1 或 cargo build --release）。
+BIN_PATH="$ROOT/backend/target/release/heimdall.exe"
+BIN_SIZE_LIMIT_BYTES=$((6 * 1024 * 1024))
+if [ -f "$BIN_PATH" ]; then
+  BIN_SIZE_BYTES=$(stat -c %s "$BIN_PATH" 2>/dev/null || wc -c < "$BIN_PATH")
+  if [ "$BIN_SIZE_BYTES" -gt "$BIN_SIZE_LIMIT_BYTES" ]; then
+    echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (6MB)" >&2
+    exit 1
+  fi
+  echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 6MB)"
+else
+  echo "warn: release binary not found at $BIN_PATH (跳过体积断言，需先构建)"
+fi
+
 # Kill any stale backend process that may still hold the test port.
 # Windows: taskkill the heimdall.exe binary if present.
 taskkill //F //IM heimdall.exe 2>/dev/null || true
@@ -115,6 +131,14 @@ else
   timeout 60s node tests/port-fallback-test.mjs
   # tray-smoke-test.mjs：A4a 托盘进程存活、A4b 内存预算、A4c POST /api/system/shutdown、A11a graceful shutdown 兜底
   timeout 60s node tests/tray-smoke-test.mjs
+fi
+
+# config-bootstrap-test.mjs：A1 health phase、A3 SHUTDOWN_FILE、A4-A7 配置加载端到端、A9 about。
+# 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + SHUTDOWN_FILE），Windows 依赖 GUI 二进制。
+if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
+  echo "SKIP: config-bootstrap-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
+else
+  timeout 180s node tests/config-bootstrap-test.mjs
 fi
 
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）

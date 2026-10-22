@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -10,8 +11,12 @@ use crate::model::ProjectInfo;
 pub struct AppState {
     pub locks: LockRegistry,
     pub csrf_token: String,
+    /// 最近项目列表最大长度（从 AppConfig 读取）
+    pub max_recent_projects: usize,
     /// Recent projects file: ~/.heimdall/projects.json
     pub projects_path: PathBuf,
+    /// 应用生命周期阶段（AtomicU8 编码，供 /api/health 暴露运行时阶段）。
+    pub phase: Arc<AtomicU8>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -20,19 +25,32 @@ pub struct ProjectsFile {
     pub projects: Vec<ProjectInfo>,
 }
 
-const MAX_RECENT_PROJECTS: usize = 20;
-
 impl AppState {
-    pub fn new() -> Arc<Self> {
+    /// 构造 AppState（从 AppConfig 读取 max_recent_projects）。
+    pub fn new_with_config(config: &crate::config::AppConfig) -> Arc<Self> {
         let token = generate_token();
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let heimdall_dir = home.join(".heimdall");
-        let _ = std::fs::create_dir_all(&heimdall_dir);
+        if let Err(e) = std::fs::create_dir_all(&heimdall_dir) {
+            eprintln!("Heimdall: 创建配置目录 {:?} 失败: {e}", heimdall_dir);
+        }
         Arc::new(Self {
             locks: LockRegistry::new(4),
             csrf_token: token,
+            max_recent_projects: config.max_recent_projects,
             projects_path: heimdall_dir.join("projects.json"),
+            phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
         })
+    }
+
+    /// 设置当前生命周期阶段。
+    pub fn set_phase(&self, phase: crate::lifecycle::AppPhase) {
+        self.phase.store(phase.as_u8(), Ordering::SeqCst);
+    }
+
+    /// 读取当前生命周期阶段。
+    pub fn phase(&self) -> crate::lifecycle::AppPhase {
+        crate::lifecycle::AppPhase::from_u8(self.phase.load(Ordering::SeqCst))
     }
 
     pub async fn read_projects(&self) -> Vec<ProjectInfo> {
@@ -64,7 +82,7 @@ impl AppState {
         let mut list = self.read_projects().await;
         list.retain(|p| p.id != project.id);
         list.insert(0, project);
-        list.truncate(MAX_RECENT_PROJECTS);
+        list.truncate(self.max_recent_projects);
         self.save_projects(list).await
     }
 }

@@ -2096,3 +2096,121 @@ Given 用户输入 "main"（分支名）并选择"hash"类型
 When 用户执行搜索
 Then 后端返回 400 提示 hash 需为 hex 字符且不执行 git log
 
+## Requirement: config-bootstrap 应用启动框架与全局配置（T0: 3.1.1）
+
+为 Heimdall backend 建立应用启动框架、应用生命周期、全局配置存储与应用标识/品牌的最小骨架，使后续阶段（3.1.2~3.1.5、3.2.x）能在统一的应用上下文与配置加载机制上并行开发。本次为 T0 阶段 3.1.1，仅交付骨架，不实现 Rebased 4 项独有功能（配置中心化路径重定向、索引开关、Git Log 位置开关、TextMate vue bundle），这些属于后续阶段。
+
+**启动框架**：将当前 `main.rs` 的 7 类混合职责（internal subcommand 分发、控制台/单例互斥、AppState 构造、Router 装配、端口解析与绑定、Tray/浏览器启动、Graceful shutdown 接线）拆分为模块化子模块（如 `src/lifecycle/`、`src/config/`、`src/brand/`），保持单 crate 结构（不引入 workspace）。引入显式生命周期阶段抽象：`init → startup → running → shutdown`。
+- **init 阶段**：解析命令行参数（internal subcommand、`--no-browser`、`--show-console`）、读取环境变量（`HEIMDALL_PORT`、`HEIMDALL_TEST`、`HEIMDALL_CONFIG_PATH`、`HEIMDALL_SHUTDOWN_FILE`）、加载全局配置（`~/.heimdall/config.toml`）、合并配置优先级（环境变量 > 配置文件 > 默认值）、构造 AppConfig。
+- **startup 阶段**：构造 AppState（CSRF token 生成、`~/.heimdall/` 目录创建、projects 路径计算、生命周期阶段状态）、装配 Router（CORS、`/api` 前缀、static handler、body limit）、解析并绑定端口（配置端口：默认 2652、配置文件可覆盖、+1..+48 回退）、Windows 桌面模式下启动单例互斥检查与托盘、启动浏览器自动打开。
+- **running 阶段**：`axum::serve` 监听，提供 `/api/health`（返回 200 + phase）、`/api/about`（返回品牌信息）与既有 `/api/*` 路由。
+- **shutdown 阶段**：Windows 桌面模式下轮询托盘退出信号（200ms）触发 shutdown；测试模式/非 Windows 下通过 `HEIMDALL_SHUTDOWN_FILE` 标记文件（上升沿：启动时清理既有文件，仅新创建触发；只认普通文件，目录/删除失败记录错误）或 Ctrl+C 触发 shutdown（修复 MVP 测试模式无 shutdown 接入点）；130s 兜底超时强退（对齐 `git.rs::COMPLEX_OP_TIMEOUT=120s` + 10s 余量）；支持注册 shutdown 钩子（按注册顺序执行，panic 隔离——默认 unwind 下 `catch_unwind` 真实有效，单个钩子 panic 不影响后续钩子；**每个钩子在独立线程执行 + 10s 超时上限**（`HOOK_TIMEOUT_SECS`），死循环钩子被强制跳过，不再卡死 130s 强退路径——R3 审查问题 2）。
+
+**应用生命周期**：定义显式的生命周期阶段枚举（`AppPhase::{Init, Startup, Running, Shutdown}`），在 `AppState` 中以 `AtomicU8` 共享阶段状态，`/api/health` 暴露当前阶段（`{"status":"ok","phase":"running"}`）。定义 shutdown 信号传递机制（`oneshot::Sender<()>` 或等价机制），使后续阶段可注册启动后事件（`register_post_startup_hook`）与 shutdown 钩子（`register_shutdown_hook`）。修复测试模式下当前完全无 shutdown 接入点的问题（当前测试模式仅 `server.await` 阻塞到 Ctrl+C）。
+
+**全局配置存储**：引入 `AppConfig` 结构体与配置加载/保存模块：
+- 配置文件路径：`~/.heimdall/config.toml`（TOML 格式，新增 `toml` crate 依赖）；可用 `HEIMDALL_CONFIG_PATH` 环境变量覆盖（供集成测试隔离配置目录）。
+- 默认值：端口 `2652`、`API_PREFIX="/api"`、`MAX_BODY_SIZE=1024*1024`、`MAX_RECENT_PROJECTS=20`（从 main.rs 顶部与 state.rs 收口到 config 模块）。
+- CSRF header 名：静态常量 `x-heimdall-csrf`（**不放入 AppConfig**——CSRF header 名是安全协议的一部分，前后端必须一致；可配置化会导致自定义值下前端硬编码 header 全部 403，R3 审查问题 1）。
+- 加载优先级：环境变量 > 配置文件 > 默认值（保持 MVP 现有 `HEIMDALL_PORT` 行为不变）。
+- 反序列化策略：`#[serde(deny_unknown_fields, default)]`——未知字段解析报错（拼错字段名可见），缺失字段回退默认值。
+- 原子保存：temp 文件 + rename（复用 state.rs 既有原子写模式）。
+- 解析失败降级：`config.toml` 解析失败（TOML 语法错误/未知字段）时记录错误到 stderr 并以默认值启动（不退出）。
+- IO 错误降级：读取配置文件 IO 错误（权限/目录）时记录错误到 stderr 并以默认值启动（不退出）。
+- 文件不存在：使用默认值启动并确保 `~/.heimdall/` 目录存在。
+- 无效环境变量：`HEIMDALL_PORT` 无效值记录错误到 stderr（不覆盖端口），main.rs 严格 `exit(1)` 拒绝启动。
+- `projects.json` 路径与格式不变（保留 JSON，避免破坏现有最近项目持久化）。
+- 预留配置中心化项目键算法接口（`project_key(project_root: &Path) -> String`），严格对齐 Rebased `NestedProjectStorePathManager.toRelativeWithNoDriveLetterSyntax()`——Windows 盘符形态路径（第二个字符为冒号）替换第一个冒号为反斜杠（`replaceFirst(':', '\\')`），非盘符路径（如 Linux 含冒号文件名）不做替换；再去掉开头分隔符，合并连续分隔符（对齐 Java `Paths.get` 规范化），供 3.2.4 阶段实现配置中心化路径重定向使用。
+
+**应用标识与品牌**：引入 `AppInfo` 常量结构（编译期常量），对齐 Rebased 品牌规格的用户可见行为：
+- `product_name: &str = "Heimdall"`
+- `company: &str = "detachhead"`
+- `company_url: &str = "https://github.com/detachhead"`
+- `motto: &str = "A git client based on the Intellij platform"`
+- `version: &str` 从 Cargo.toml `CARGO_PKG_VERSION` 编译期注入
+- `show_splash: bool = false`（不显示启动 splash，对齐 Rebased `useSplash = false`）
+- `show_ai_promotion: bool = false`（不显示 AI 推广窗，对齐 Rebased `-Dllm.show.ai.promotion.window.on.start=false`）
+
+应用标识作为品牌信息单一来源，供 `/api/about` 端点、后续关于对话框、窗口标题等使用。
+
+**API**：
+- `GET /api/health`：返回 HTTP 200 + JSON `{ "status": "ok", "phase": "<current-phase>" }`（phase 为当前生命周期阶段：init/startup/running/shutdown）。
+- `GET /api/about`：返回 JSON `{ "product_name": "Heimdall", "company": "detachhead", "company_url": "https://github.com/detachhead", "motto": "A git client based on the Intellij platform", "version": "<CARGO_PKG_VERSION>" }`。
+
+**保留的 MVP 行为（不变量）**：
+- 端口默认 2652、`HEIMDALL_PORT` 环境变量覆盖优先级不变。
+- `HEIMDALL_TEST` 与 `--no-browser` 行为不变。
+- Windows 单例互斥（2652..=2699 端口探测）行为不变。
+- Windows 托盘（独立 OS 线程 + AtomicBool 退出信号）行为不变。
+- 最近项目持久化（`~/.heimdall/projects.json`，默认 MAX_RECENT_PROJECTS=20 从 AppConfig 读取，原子写）行为不变。
+- CSRF token（32 字符十六进制）行为不变。
+- API_PREFIX=/api、MAX_BODY_SIZE 行为不变；CSRF_TOKEN_HEADER 为静态常量 "x-heimdall-csrf"（不可配置，前后端一致）。
+- `internal subcommand`（`_heimdall-seq-editor`、`_heimdall-msg-editor`）行为不变。
+- Rust 依赖保持 `tokio current_thread` flavor，不引入 `rt-multi-thread`。
+- `profile.release` 体积优化配置：`opt-level="z"`, `lto="thin"`, `codegen-units=1`, `strip=true` 保留；**移除 `panic="abort"` 改用默认 unwind**（支持 shutdown 钩子/启动后事件 panic 隔离，N1 修复），release 二进制体积由验证脚本 6MB 断言覆盖。
+
+### Scenario: 应用启动后处于 running 阶段且 /api/health 返回 200
+Given 应用以默认配置启动且未设置 HEIMDALL_PORT 环境变量
+When 应用完成 startup 阶段进入 running 阶段且监听 2652 端口
+Then `GET /api/health` 返回 HTTP 200 且响应 JSON `{"status":"ok","phase":"running"}` 中 phase 为 Running
+
+### Scenario: 托盘退出触发 shutdown 钩子并退出
+Given 应用在 Windows 桌面模式运行且已注册 shutdown 钩子
+When 用户点击托盘菜单退出
+Then shutdown 钩子按注册顺序执行（panic 隔离：默认 unwind 下 catch_unwind 捕获单个钩子 panic，后续钩子仍执行）且应用在 130s 内退出
+
+### Scenario: 测试模式可通过 shutdown 信号触发退出
+Given 应用以 HEIMDALL_TEST 模式启动且设置 HEIMDALL_SHUTDOWN_FILE 环境变量指向标记文件
+When 外部创建该标记文件
+Then 应用触发 graceful shutdown（等待在途请求完成）并执行 shutdown 钩子后退出，不再仅依赖 Ctrl+C
+
+### Scenario: 全局配置文件不存在时使用默认值启动
+Given `~/.heimdall/config.toml` 不存在且首次启动
+When 应用执行 init 阶段加载配置
+Then 应用以默认配置（端口 2652、API_PREFIX=/api、MAX_BODY_SIZE=1MB）启动成功且 `~/.heimdall/` 目录被创建
+
+### Scenario: 全局配置文件存在时按文件值覆盖默认值
+Given `~/.heimdall/config.toml` 存在且包含有效 TOML（如自定义端口 3000）
+When 应用执行 init 阶段加载配置
+Then 应用按文件值加载配置（端口 3000）且文件值缺失的字段使用默认值
+
+### Scenario: 全局配置文件解析失败时降级默认值并记录错误
+Given `~/.heimdall/config.toml` 存在但内容为非法 TOML
+When 应用执行 init 阶段加载配置
+Then 应用记录错误到 stderr 并以默认值启动且不退出
+
+### Scenario: 环境变量优先级高于配置文件
+Given `~/.heimdall/config.toml` 设置端口为 3000 且 HEIMDALL_PORT 环境变量设置为 4000
+When 应用执行 init 阶段加载配置
+Then 应用使用端口 4000（环境变量 > 配置文件 > 默认值）
+
+### Scenario: AppInfo 常量结构包含 Rebased 对齐的品牌字段
+Given 应用编译期常量 AppInfo
+When 读取 AppInfo 字段
+Then product_name 为 "Heimdall"、company 为 "detachhead"、company_url 为 "https://github.com/detachhead"、motto 为 "A git client based on the Intellij platform"、version 与 Cargo.toml CARGO_PKG_VERSION 一致、show_splash 为 false、show_ai_promotion 为 false
+
+### Scenario: /api/about 返回应用标识信息
+Given 应用已启动并监听
+When 调用 `GET /api/about`
+Then 返回 JSON 且 product_name 为 "Heimdall"、company 为 "detachhead"、company_url 为 "https://github.com/detachhead"、motto 为 "A git client based on the Intellij platform"、version 与 Cargo.toml 一致
+
+### Scenario: 配置中心化项目键算法预留接口
+Given 配置模块提供 project_key(project_root) 接口
+When 对路径 `/home/user/projects/foo`（Linux）调用
+Then 返回 "home/user/projects/foo"（去掉开头 `/`）
+
+### Scenario: 配置中心化项目键算法——Windows 路径
+Given 配置模块提供 project_key(project_root) 接口
+When 对路径 `D:\dev\foo`（Windows）调用
+Then 返回 "D\dev\foo"（对齐 Rebased replaceFirst(':', '\\') 替换第一个冒号，合并连续分隔符，再去掉开头分隔符）
+
+### Scenario: MVP 行为——最近项目持久化不变
+Given 应用启动且 `~/.heimdall/projects.json` 存在
+When 应用读写最近项目列表
+Then projects.json 保持 JSON 格式（ProjectsFile 结构）且默认 MAX_RECENT_PROJECTS=20（从 AppConfig.max_recent_projects 读取，config.toml 可覆盖）且原子写（temp + rename）
+
+### Scenario: MVP 行为——单例互斥不变
+Given Windows 桌面模式且已有实例运行
+When 第二个实例启动
+Then 第二个实例探测 2652..=2699 端口范围并打开浏览器访问已有实例后退出
+

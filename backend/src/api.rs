@@ -129,6 +129,8 @@ async fn resolve_repo_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
 /// Shared Host + CSRF check used by every write endpoint.
 fn check_csrf_and_host(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
     check_host(headers)?;
+    // CSRF header 名固定为静态常量（安全协议的一部分，前后端一致，不可配置——
+    // R3 审查问题 1：可配置化导致自定义值下前端硬编码 header 全部 403）
     if !headers
         .get(crate::CSRF_TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())

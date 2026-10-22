@@ -1,0 +1,462 @@
+schema: comet.native.v4
+name: config-bootstrap
+language: zh-CN
+phase: archive
+status: done
+state_version: 35
+brief: brief.md
+document_constraints_version: 1
+shape_confirmation_hash: 3433f83a46668f9c14761c3643c3085d974237e85bcd8bb9e6f114dc02f3bd83
+spec_changes:
+  - capability: heimdall
+    operation: modify
+    source: specs/heimdall/spec.md
+    delta_source: specs/heimdall/delta.yaml
+    base_hash: ae2beef242d7f970ce1a4ac64901cc51c7104e4acb4746f2cbf2df0d5897d98c
+workspace:
+  isolation: branch
+  change_branch: feature/config-bootstrap
+  target_branch: main
+  finish: keep
+loop:
+  stage: done
+  goal_cycle: 4
+  iteration: 1
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: specs/heimdall/spec.md
+    text: 应用启动后处于 running 阶段且 /api/health 返回 200 Given 应用以默认配置启动且未设置 HEIMDALL_PORT
+      环境变量 When 应用完成 startup 阶段进入 running 阶段且监听 2652 端口 Then `GET /api/health`
+      返回 HTTP 200 且响应 JSON `{"status":"ok","phase":"running"}` 中 phase 为 Running
+    result: passed
+    reason:
+      text: config-bootstrap-test.mjs A1 场景：/api/health 返回 HTTP 200 且 JSON
+        phase=running（14 passed 中）。Runtime cargo build --release
+        passed。AppState.phase AtomicU8 暴露运行阶段。
+      truncated: false
+  - id: A2
+    source: specs/heimdall/spec.md
+    text: 托盘退出触发 shutdown 钩子并退出 Given 应用在 Windows 桌面模式运行且已注册 shutdown 钩子 When
+      用户点击托盘菜单退出 Then shutdown 钩子按注册顺序执行（panic 隔离：默认 unwind 下 catch_unwind
+      捕获单个钩子 panic，后续钩子仍执行）且应用在 130s 内退出
+    result: passed
+    reason:
+      text: shutdown 钩子按注册顺序执行 + panic 隔离 + 超时：lifecycle 单测
+        shutdown_hooks_run_in_registration_order、shutdown_hook_panic_is_isolated_and_remaining_hooks_run（dev
+        + release 均通过）、shutdown_hook_timeout_does_not_block_remaining_hooks（R3
+        新增：死循环钩子 10s 被强制跳过）。A3 端到端验证共用同一 run_shutdown_hooks 路径。托盘 UI
+        点击需人工验收（tray-smoke A4c 代理证据）。
+      truncated: false
+  - id: A3
+    source: specs/heimdall/spec.md
+    text: 测试模式可通过 shutdown 信号触发退出 Given 应用以 HEIMDALL_TEST 模式启动且设置
+      HEIMDALL_SHUTDOWN_FILE 环境变量指向标记文件 When 外部创建该标记文件 Then 应用触发 graceful
+      shutdown（等待在途请求完成）并执行 shutdown 钩子后退出，不再仅依赖 Ctrl+C
+    result: passed
+    reason:
+      text: config-bootstrap-test.mjs A3 场景（R3 补反证）：预置标记文件被启动清理且应用不退出（上升沿）+ 清理日志出现 +
+        新写标记文件触发 graceful shutdown（端口退出 + shutdown 钩子日志）。
+      truncated: false
+  - id: A4
+    source: specs/heimdall/spec.md
+    text: 全局配置文件不存在时使用默认值启动 Given `~/.heimdall/config.toml` 不存在且首次启动 When 应用执行 init
+      阶段加载配置 Then 应用以默认配置（端口 2652、API_PREFIX=/api、MAX_BODY_SIZE=1MB）启动成功且
+      `~/.heimdall/` 目录被创建
+    result: passed
+    reason:
+      text: config-bootstrap-test.mjs A4 场景：HEIMDALL_CONFIG_PATH 指向不存在文件，应用默认值 2652
+        启动。config::tests::load_missing_file_uses_default 单测通过。
+      truncated: false
+  - id: A5
+    source: specs/heimdall/spec.md
+    text: 全局配置文件存在时按文件值覆盖默认值 Given `~/.heimdall/config.toml` 存在且包含有效 TOML（如自定义端口
+      3000） When 应用执行 init 阶段加载配置 Then 应用按文件值加载配置（端口 3000）且文件值缺失的字段使用默认值
+    result: passed
+    reason:
+      text: config-bootstrap-test.mjs A5 场景：port=3000 config.toml（无 csrf_token_header
+        字段，R3 修复后）监听 3000（3000 可达、2652
+        不可达）。config::tests::parse_valid_toml_overrides_defaults 单测通过。
+      truncated: false
+  - id: A6
+    source: specs/heimdall/spec.md
+    text: 全局配置文件解析失败时降级默认值并记录错误 Given `~/.heimdall/config.toml` 存在但内容为非法 TOML When
+      应用执行 init 阶段加载配置 Then 应用记录错误到 stderr 并以默认值启动且不退出
+    result: passed
+    reason:
+      text: config-bootstrap-test.mjs A6 场景：非法 TOML 记录解析失败到 stderr，降级默认值 2652
+        启动。config::tests::parse_invalid_toml_returns_error、unknown_field_in_toml_is_rejected、csrf_token_header_is_not_configurable
+        单测通过。
+      truncated: false
+  - id: A7
+    source: specs/heimdall/spec.md
+    text: 环境变量优先级高于配置文件 Given `~/.heimdall/config.toml` 设置端口为 3000 且 HEIMDALL_PORT
+      环境变量设置为 4000 When 应用执行 init 阶段加载配置 Then 应用使用端口 4000（环境变量 > 配置文件 > 默认值）
+    result: passed
+    reason:
+      text: config-bootstrap-test.mjs A7 场景：HEIMDALL_PORT=4000 覆盖 config.toml
+        port=3000，监听 4000。config::tests::load_applies_env_over_file_over_default
+        单测通过。
+      truncated: false
+  - id: A8
+    source: specs/heimdall/spec.md
+    text: AppInfo 常量结构包含 Rebased 对齐的品牌字段 Given 应用编译期常量 AppInfo When 读取 AppInfo 字段
+      Then product_name 为 "Heimdall"、company 为 "detachhead"、company_url 为
+      "https://github.com/detachhead"、motto 为 "A git client based on the
+      Intellij platform"、version 与 Cargo.toml CARGO_PKG_VERSION 一致、show_splash 为
+      false、show_ai_promotion 为 false
+    result: passed
+    reason:
+      text: brand::tests::app_info_constants_align_with_rebased_brand_spec
+        单测通过：product_name/company/company_url/motto/version/show_splash/show_ai_promotion
+        全部正确。
+      truncated: false
+  - id: A9
+    source: specs/heimdall/spec.md
+    text: /api/about 返回应用标识信息 Given 应用已启动并监听 When 调用 `GET /api/about` Then 返回 JSON 且
+      product_name 为 "Heimdall"、company 为 "detachhead"、company_url 为
+      "https://github.com/detachhead"、motto 为 "A git client based on the
+      Intellij platform"、version 与 Cargo.toml 一致
+    result: passed
+    reason:
+      text: config-bootstrap-test.mjs A9 场景：/api/about 返回品牌信息 JSON
+        全部字段正确。brand::tests::app_info_serializes_to_json_for_api_about 单测通过。
+      truncated: false
+  - id: A10
+    source: specs/heimdall/spec.md
+    text: 配置中心化项目键算法预留接口 Given 配置模块提供 project_key(project_root) 接口 When 对路径
+      `/home/user/projects/foo`（Linux）调用 Then 返回 "home/user/projects/foo"（去掉开头
+      `/`）
+    result: passed
+    reason:
+      text: config::tests::project_key_linux_path 单测通过：/home/user/projects/foo →
+        home/user/projects/foo。R3 新增 project_key_linux_path_with_colon_unchanged
+        单测（Linux 含冒号路径不被替换）。
+      truncated: false
+  - id: A11
+    source: specs/heimdall/spec.md
+    text: 配置中心化项目键算法——Windows 路径 Given 配置模块提供 project_key(project_root) 接口 When 对路径
+      `D:\dev\foo`（Windows）调用 Then 返回 "D\dev\foo"（对齐 Rebased replaceFirst(':',
+      '\\') 替换第一个冒号，合并连续分隔符，再去掉开头分隔符）
+    result: passed
+    reason:
+      text: config::tests::project_key_windows_path 单测通过：D:\dev\foo → D\dev\foo（对齐
+        Rebased replaceFirst + 路径规范化）。R3 新增非盘符形态冒号不替换单测。
+      truncated: false
+  - id: A12
+    source: specs/heimdall/spec.md
+    text: MVP 行为——最近项目持久化不变 Given 应用启动且 `~/.heimdall/projects.json` 存在 When
+      应用读写最近项目列表 Then projects.json 保持 JSON 格式（ProjectsFile 结构）且默认
+      MAX_RECENT_PROJECTS=20（从 AppConfig.max_recent_projects 读取，config.toml
+      可覆盖）且原子写（temp + rename）
+    result: passed
+    reason:
+      text: projects.json 保持 JSON 格式（ProjectsFile 结构），MAX_RECENT_PROJECTS 从
+        AppConfig.max_recent_projects 读取（N2 接线），原子写 temp+rename 保留。E2E
+        套件验证最近项目功能正常。
+      truncated: false
+  - id: A13
+    source: specs/heimdall/spec.md
+    text: MVP 行为——单例互斥不变 Given Windows 桌面模式且已有实例运行 When 第二个实例启动 Then 第二个实例探测
+      2652..=2699 端口范围并打开浏览器访问已有实例后退出
+    result: passed
+    reason:
+      text: main.rs 保留 check_single_instance() 与 2652..=2699
+        端口探测逻辑（重构未修改），测试模式跳过互斥检测。tray-smoke A4c
+        验证桌面模式实例启动（代理证据）。桌面双实例互斥运行时验证需人工验收（已列入风险）。
+      truncated: false
+builder_handoff:
+  candidate_id: 4f0b4a84-246f-4f5c-99af-024c069aec40
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:d676a331-71fa-41f8-942a-fcac5cafb521
+  iteration: 1
+  summary:
+    text: "R3 审查修复轮完成（iteration 4）。P0: csrf_token_header 半拉子接线修复（从 AppConfig
+      移除改静态常量，前后端一致）；shutdown 钩子卡死修复（独立线程 + 10s 超时）。P1: A3 上升沿反证断言、release 单测并入
+      CI。P2: SHUTDOWN_FILE 目录处理、project_key 非盘符不替换、删除 AppState::new()
+      dead_code。全量验证 All verification suites passed。"
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+    - A7
+    - A8
+    - A9
+    - A10
+    - A11
+    - A12
+    - A13
+  checks:
+    - name:
+        text: cargo build --release
+        truncated: false
+      result: passed
+      note:
+        text: release 构建成功（默认 unwind），二进制 ~4MB < 6MB 断言
+        truncated: false
+    - name:
+        text: cargo test（dev）
+        truncated: false
+      result: passed
+      note:
+        text: 30
+          个单元测试全部通过（新增：csrf_token_header_is_not_configurable、shutdown_hook_timeout_does_not_block_remaining_hooks、project_key
+          Linux 冒号路径、非盘符冒号）
+        truncated: false
+    - name:
+        text: cargo test --release panic 隔离实证
+        truncated: false
+      result: passed
+      note:
+        text: release profile 下 shutdown_hook_panic_is_isolated_and_remaining_hooks_run
+          通过（catch_unwind 真实有效）
+        truncated: false
+    - name:
+        text: config-bootstrap-test.mjs 自动化套件
+        truncated: false
+      result: passed
+      note:
+        text: 14 passed, 0 failed（新增 A3 上升沿反证：预置标记文件被清理且应用不退出 + 清理日志出现）
+        truncated: false
+    - name:
+        text: run-verification.ps1 全量验证
+        truncated: false
+      result: passed
+      note:
+        text: All verification suites passed, exit 0（含 config-bootstrap-test 14 项断言）
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: A2 托盘 UI 点击交互需 Windows 桌面人工验收；shutdown 钩子执行链路由 A3 端到端 + tray-smoke A4c
+        代理证据覆盖
+      truncated: false
+    - text: A13 桌面双实例互斥运行时验证需人工验收；逻辑经代码审查确认保留，测试模式跳过是设计行为
+      truncated: false
+    - text: LifecycleHooks 的
+        register_post_startup_hook/shutdown_hook_count/post_startup_hook_count
+        为预留接口（dead_code warning 预期）
+      truncated: false
+    - text: spec.md L13 全局技术栈基线保持 panic=abort（change 前状态），config-bootstrap 段落内声明移除
+        panic=abort 的目标状态——Comet delta 语义下为预期差异
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-22T01:55:57.295Z
+blockers: []
+verification:
+  candidate_id: 4f0b4a84-246f-4f5c-99af-024c069aec40
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:4dc3861d-0a55-422c-a760-726223f5ab9b
+  iteration: 1
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: cargo-build-release
+      name:
+        text: cargo build --release
+        truncated: false
+      argv_display:
+        - text: build
+          truncated: false
+        - text: --release
+          truncated: false
+        - text: --manifest-path
+          truncated: false
+        - text: backend/Cargo.toml
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 776
+    - id: cargo-test
+      name:
+        text: cargo test
+        truncated: false
+      argv_display:
+        - text: test
+          truncated: false
+        - text: --manifest-path
+          truncated: false
+        - text: backend/Cargo.toml
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 10906
+    - id: cargo-test-release-panic
+      name:
+        text: cargo test --release panic 隔离
+        truncated: false
+      argv_display:
+        - text: test
+          truncated: false
+        - text: --release
+          truncated: false
+        - text: --manifest-path
+          truncated: false
+        - text: backend/Cargo.toml
+          truncated: false
+        - text: shutdown_hook_panic_is_isolated
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 982
+    - id: config-bootstrap-test
+      name:
+        text: config-bootstrap-test.mjs 自动化套件
+        truncated: false
+      argv_display:
+        - text: tests/config-bootstrap-test.mjs
+          truncated: false
+      argv_truncated: false
+      cwd_ref: frontend
+      status: passed
+      exit_code: 0
+      duration_ms: 12764
+  summary:
+    text: config-bootstrap change R4 修复轮完成（R3 审查问题）。全部 13 项验收通过：csrf_token_header
+      半拉子接线修复（静态常量不可配置）、shutdown 钩子卡死修复（10s 超时）、project_key 边界修复、A3
+      上升沿反证断言。Runtime cargo build --release、cargo test、cargo test --release
+      panic 隔离、config-bootstrap-test 14 passed 均通过。dev 30 单测 + release
+      实证通过。run-verification.ps1 All verification suites passed。
+    truncated: false
+  risks:
+    - text: A2 托盘 UI 点击交互需 Windows 桌面人工验收；shutdown 钩子执行链路由 A3 端到端 + tray-smoke A4c
+        代理证据覆盖。
+      truncated: false
+    - text: A13 桌面双实例互斥运行时验证需人工验收；逻辑经代码审查确认保留。
+      truncated: false
+    - text: spec.md L13 全局技术栈基线保持 panic=abort（change 前状态），config-bootstrap 段落内声明移除
+        panic=abort 的目标状态——Comet delta 语义下为预期差异，归档后需后续 change 同步。
+      truncated: false
+    - text: LifecycleHooks 的
+        register_post_startup_hook/shutdown_hook_count/post_startup_hook_count
+        为预留接口（dead_code warning 预期）。
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-22T01:58:39.783Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: config-bootstrap change 实现完成。13 项验收全部通过：A1 running 阶段 /api/health
+        200、A2-A3 shutdown 钩子与测试模式 shutdown 接入点、A4-A7
+        配置加载（默认值/文件覆盖/解析失败降级/环境变量优先级）、A8-A9 AppInfo 品牌常量与 /api/about 端点、A10-A11
+        配置中心化项目键算法预留接口、A12-A13 MVP 行为不变。Runtime cargo build --release 与 cargo
+        test 均通过（exit_code 0）。14 个单元测试覆盖品牌常量、配置加载、项目键算法、生命周期阶段、钩子注册顺序。
+      truncated: false
+    completed_at: 2026-10-21T08:56:38.211Z
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: 审查发现 P0 级问题，返回 Build 修复
+      truncated: false
+    completed_at: 2026-10-21T10:41:57.257Z
+  - goal_cycle: 1
+    iteration: 2
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-10-21T10:49:52.281Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: config-bootstrap change 审查修复轮（iteration 2）完成。全部 13 项验收通过：A1 running 阶段
+        /api/health 200 + phase=running、A2 shutdown 钩子顺序执行 + panic 隔离、A3
+        HEIMDALL_SHUTDOWN_FILE 触发 graceful shutdown、A4-A7 配置加载端到端验证（默认值/文件覆盖
+        port=3000/解析失败降级/环境变量优先）、A8-A9 AppInfo 品牌常量与 /api/about、A10-A11
+        项目键算法、A12-A13 MVP 行为保留。Runtime cargo build --release 与 cargo test 均
+        passed（exit_code 0）。26 个单元测试全部通过。e2e-smoke 实际通过（8 passed, 0
+        failed）。scripts/run-verification.ps1 全量验证通过（All verification suites
+        passed, exit 0）。审查发现的 P0 致命问题（config.port 未生效、AppPhase
+        dead_code、验证盲区）已全部修复并补齐运行时证据。
+      truncated: false
+    completed_at: 2026-10-21T11:00:58.459Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: R2 审查修复导致 spec/brief 正式产物变更（移除 panic=abort 改默认 unwind、N2 接线、N3
+        上升沿、project_key 对齐 replaceFirst），返回 Shape 重新确认
+      truncated: false
+    completed_at: 2026-10-21T13:51:28.504Z
+  - goal_cycle: 3
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: config-bootstrap change R3 修复轮完成。全部 13 项验收通过：N1 虚假修复已修复（移除
+        panic=abort，release 下 catch_unwind 实证有效）、N2 配置字段接线生效、N3 SHUTDOWN_FILE
+        上升沿、A12/A13 判定修正。Runtime cargo build --release、cargo test、cargo test
+        --release panic 隔离、config-bootstrap-test 自动化套件均 passed。26
+        个单元测试全部通过。run-verification.ps1 全量验证 All verification suites passed（含新增
+        config-bootstrap-test 12 项断言）。
+      truncated: false
+    completed_at: 2026-10-21T14:37:33.557Z
+  - goal_cycle: 3
+    iteration: 1
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: R3 审查修复导致 spec/brief 正式产物变更（csrf_token_header 移除、钩子超时、project_key
+        边界、SHUTDOWN_FILE 目录处理），返回 Shape 重新确认
+      truncated: false
+    completed_at: 2026-10-22T01:54:17.194Z
+  - goal_cycle: 4
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: config-bootstrap change R4 修复轮完成（R3 审查问题）。全部 13 项验收通过：csrf_token_header
+        半拉子接线修复（静态常量不可配置）、shutdown 钩子卡死修复（10s 超时）、project_key 边界修复、A3
+        上升沿反证断言。Runtime cargo build --release、cargo test、cargo test --release
+        panic 隔离、config-bootstrap-test 14 passed 均通过。dev 30 单测 + release
+        实证通过。run-verification.ps1 All verification suites passed。
+      truncated: false
+    completed_at: 2026-10-22T01:58:39.783Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-10-21T08:15:07.501Z
