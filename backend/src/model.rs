@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 /// Repository status entry (one changed file).
@@ -88,9 +90,14 @@ pub struct ProjectInfo {
     pub clean: bool,
     pub is_git_repo: bool,
     pub last_opened: u64,
-    /// 配置目录占位（3.2.4 配置中心化时填充，当前始终 None）
+    /// 配置目录占位（3.2.4 配置中心化时填充，当前始终 None）。
+    /// 类型为 `Option<PathBuf>` 对齐 spec 字面。
     #[serde(default)]
-    pub config_dir: Option<String>,
+    pub config_dir: Option<PathBuf>,
+    /// Git 仓库根占位（3.3.1 GitRepository 时填充；当前 Git 项目等于 path，非 Git 项目为 None）。
+    /// brief 承诺保留的占位字段（审计 1.3）。
+    #[serde(default)]
+    pub git_repository_root: Option<String>,
     /// 默认单模块（D3：显式 Module 中间层，对齐 Rebased Module/ContentEntry 抽象）
     #[serde(default)]
     pub default_module: Option<crate::project::model::ModuleInfo>,
@@ -107,6 +114,7 @@ impl Default for ProjectInfo {
             is_git_repo: false,
             last_opened: 0,
             config_dir: None,
+            git_repository_root: None,
             default_module: None,
         }
     }

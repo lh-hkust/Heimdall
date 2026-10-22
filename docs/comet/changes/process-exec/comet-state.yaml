@@ -1,23 +1,18 @@
 schema: comet.native.v4
-name: nio-fs
+name: process-exec
 language: zh-CN
-phase: build
+phase: shape
 status: active
 state_version: 1
 brief: brief.md
-spec_changes:
-  - capability: heimdall
-    operation: modify
-    source: specs/heimdall/spec.md
-    delta_source: specs/heimdall/delta.yaml
-    base_hash: 2eef77abc60f22cf79ccf003e8b88ebcc703f7de81a509bc3e62490a4949f35a
+spec_changes: []
 workspace:
-  isolation: branch
-  change_branch: feature/nio-fs
-  target_branch: main
+  isolation: current
+  change_branch: feature/process-exec
+  target_branch: feature/process-exec
   finish: null
 loop:
-  stage: building
+  stage: shape
   goal_cycle: 1
   iteration: 0
   attempt: 0
@@ -26,7 +21,7 @@ loop:
   no_progress_count: 0
   execution_failure_count: 0
   previous_unresolved_ids: []
-  next_action: execute-builder
+  next_action: prepare-shape-confirmation
 acceptance: []
 builder_handoff: null
 blockers: []
@@ -45,4 +40,4 @@ history_overflow:
 verification_result: pending
 verification_report: null
 archived: false
-created_at: 2026-10-22T04:10:00.000Z
+created_at: 2026-10-22T10:58:36.715Z

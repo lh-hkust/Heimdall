@@ -1,0 +1,93 @@
+schema: comet.native.delta.v1
+capability: heimdall
+base_hash: 4223818c6a372867ec04e3df0669ace415a88ca34ad72fc90083ed9e5aa06113
+base_version: 1
+legacy_hash: a616237eb3986551de62e7b63ab4433d7745544704d11dc8985bca1e7b177732
+base_requirements:
+  blame: 21d737a8a82059d5aa8794279293f287e238ccb80139c0c8b83ef03d466c919f
+  branch-delete: 98c9ddf1e4737eaeffbd092c9a17b8a9320c20b323840c91cc99f752efe34509
+  build-install-wizard: dd99dd44e24ded3488d88078ad1174b0a2f3d69ce07e1d761626c906ddde8c79
+  cherry-pick: 9ed9626e614b939eda0df9d8ab089dbdba9c6ef32edfcc1903e6bf80228972dd
+  commit-search: cfe1b805fca272461ab3e4866536efb3712853a3ae7b257655ec639ca37e0115
+  config-bootstrap: 0648dde83e07720cd99307dba6b37bb343566bba8d1d96ee4401aee7ea20d322
+  conflict-resolution: b0f1ac805eb22783676ddddb089f9ff9424383d212a1707fbbf7b25e1bca9120
+  gitignore: 134313cf32c8179f1e457192785bf0177b0b43860b96ca920f891b4f76d142b1
+  interactive-rebase: 4b002cc133261088c05851d9cb55b94f00072c3eac5649de3671314e2802d167
+  line-staging: 087b282e767464ef06e3f2698a610a33e9b1801f491ee873736c9153ebfbc979
+  log-graph: a6690f32fd931f166e6d641b2a96509c6b6b93dfd895f94acdefefbcb7b14e72
+  nio-fs: 3faf782dd73b5dc0d390486311ae172a6584d34e5d627255df081b98bf1679f1
+  operation-state: 65d019ecbc555c43cb08b0feb1c89a10a46e08938f93c16116efaeb619b7215d
+  project-history: 52f49dbe0af23f353ff108de17348abdc3bd896e835bc4edb92717a0959c1bab
+  remote-management: 82b044cff6813170c315fc390f40c14ff3797db59180602c8f1293a33eed0513
+  reset-hard: 40ebb188a21e2657717f3dc95ab934ed3ae44c5ff5928c81fbbc077a5e081e06
+  revert: c5372e7537f0febc4e5182f2bd989585b63af05aae24bbcaa37cc25641c66990
+  stash-management: 0867180f09cb7357a341d2b3b1c18b7601e19f32af6f1b4d70a4fe4a98dfeeec
+  submodule: 199128521ce72dff350bc4a59fdab3005145b89237e859c97cda241c634920c8
+  tag-management: d84e0acf5949039e1d8e757ccdf3a4eafb3702ea3b4fd4b4d36ac9aefaf45b81
+  worktree: 1007b68facb6bfb15fb374df7451b60648fd0e76ec9ae5591deeb5b6522f86aa
+
+operations:
+  - id: process-exec
+    operation: add
+    title: "进程执行框架（T0: 3.1.4）"
+    body: |
+
+      为 Heimdall backend 建立模块化的进程执行框架，将现有 MVP 中 git.rs 内联的 tokio::process::Command 调用重构为独立的、可复用的进程执行层。参考 Rebased 项目的进程执行规格，建立通用进程执行器、Git 命令执行器、进程输出解析器框架和事件检测框架，为后续 Git 客户端核心（阶段 3）提供坚实的基础设施。本次为 T0 阶段 3.1.4，仅交付进程执行框架骨架与重构，不实现 IJent、进程提权、进程中介、终端集成等后续阶段功能。
+
+      ### Scenario: ProcessExecutor 执行 git status 命令并返回输出
+      Given 一个有效的 Git 仓库路径
+      And 一个 ProcessExecutor 实例
+      When 调用 executor.run(repo_root, &["git", "status", "--porcelain=v1"], 15s)
+      Then 返回 ProcessOutput { stdout, stderr, exit_code: 0, success: true }
+      And stdout 包含 git status 的 porcelain 格式输出
+
+      ### Scenario: 命令执行超时后进程被终止
+      Given 一个 ProcessExecutor 实例
+      When 调用 executor.run(repo_root, &["git", "log", "--all"], 1ms)
+      Then 返回 Err(AppError::git_timeout)
+      And git 子进程已被 kill
+
+      ### Scenario: GitExecutor 清理继承的 git 环境变量
+      Given Heimdall 从 git worktree 内启动
+      When 调用 git_executor.run_utf8(repo_root, &["status"], false)
+      Then 子进程的 GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE 环境变量被清除
+      And GIT_TERMINAL_PROMPT=0 阻止交互式提示
+
+      ### Scenario: run_utf8 自动添加 core.quotepath=false 和 core.autocrlf=false
+      Given 一个 GitExecutor 实例
+      When 调用 git_executor.run_utf8(repo_root, &["status"], false)
+      Then 实际执行的命令包含 -c core.quotepath=false -c core.autocrlf=false
+
+      ### Scenario: GitExecutor 通过信号量限制并发 git 进程数
+      Given 一个 GitExecutor 实例（semaphore permits = 4）
+      When 同时发起 6 个 git 命令
+      Then 最多 4 个 git 进程同时运行
+      And 其余 2 个等待 permit 释放后执行
+
+      ### Scenario: EventDetector 从 git stderr 检测合并冲突
+      Given 一个 ConflictDetector 实例
+      When git stderr 包含 CONFLICT 信号
+      Then ConflictDetector::detect_conflict 返回匹配的信号
+
+      ### Scenario: OutputParser trait 解析 git status porcelain 输出
+      Given 一个实现了 OutputParser 的 GitStatusParser
+      When 解析 porcelain v1 格式的 status 输出
+      Then 返回正确数量的 ChangeEntry
+
+      ### Scenario: GUI 子系统下 git 子进程不弹出控制台窗口
+      Given Heimdall 以 windows_subsystem=windows 编译运行
+      When GitExecutor 在 Windows 上启动 git 子进程
+      Then 子进程附带 CREATE_NO_WINDOW 标志
+
+      ### Scenario: 大输出不导致管道死锁
+      Given 一个 GitExecutor 实例
+      When git log 输出超过 64KB
+      Then stdout 和 stderr 被并发读取
+      And 命令正常完成，不因管道满而 hang 死
+
+      ### Scenario: 重构后所有现有 Git 操作行为保持不变
+      Given Heimdall 后端以新进程执行框架重构后
+      When 执行所有 Git 操作
+      Then 所有操作的行为与重构前完全一致
+      And 现有 E2E 测试套件全部通过
+

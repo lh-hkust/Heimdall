@@ -86,8 +86,7 @@
 
 # Acceptance examples
 
-- **A1**：打开一个 Git 仓库目录作为项目，返回的 Project 实体包含 base_path、name、location_hash、default_module（含 content_roots）、is_git_repo=true。
-- **A1**：打开一个 Git 仓库目录作为项目，返回的 ProjectInfo 包含 base_path、name、id（location_hash）、default_module（含 content_roots）、is_git_repo=true、config_dir=null；结构上对齐 Rebased Module/ContentEntry 抽象（Module 含 name 默认与项目同名、content_roots 数组；ContentRoot.path 等于项目根目录，excluded_folders 默认包含 `.git`）。（合并原 A1/A3/A7：Project.default_module 结构完整与字段值断言）
+- **A1**：打开一个 Git 仓库目录作为项目，返回的 ProjectInfo 包含 base_path、name、id（location_hash）、default_module（含 content_roots）、is_git_repo=true、config_dir=null、git_repository_root=Some(path)；结构上对齐 Rebased Module/ContentEntry 抽象（Module 含 name 默认与项目同名、content_roots 数组；ContentRoot.path 等于项目根目录，excluded_folders 默认包含 `.git`）。（合并原 A1/A3/A7：Project.default_module 结构完整与字段值断言）
 - **A2**：打开一个非 Git 普通目录作为项目，返回的 ProjectInfo is_git_repo=false，不报错；同时更新最近项目列表；前端在 POST 成功返回后基于 `project.is_git_repo===false` 显示 init Git 仓库确认弹窗（修正：现有前端基于 POST 报错触发，本次需改为基于 is_git_repo 字段判断）。
 - **A3**：非 Git 目录打开后，前端路由 `/repo/:id` 时，`/repos/:id/*` 系列 Git 依赖接口（status/branches/log/head/stash/remotes）返回 422 NOT_A_GIT_REPO；前端 RepoView 基于 `is_git_repo===false` 显示"非 Git 目录"提示与 init 按钮（UI 降级），而非全空界面。
 - **A4**：`GET /projects/:id/tree?path=.` 返回结构化文件树，每个文件节点含 name、path、is_dir、git_status（staged/unstaged/untracked/conflicted/clean/untracked-dir，非 Git 项目统一为 clean）；.git 目录不出现在树中；空目录返回 entries:[]。

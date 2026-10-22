@@ -45,6 +45,34 @@ writeFileSync(join(gitRepo, 'README.md'), 'hello\nmodified\n'); // unstaged
 writeFileSync(join(gitRepo, 'untracked.txt'), 'new\n'); // untracked
 writeFileSync(join(gitRepo, 'staged.txt'), 'staged\n'); // staged
 gitIn(gitRepo, 'add', 'staged.txt');
+// untracked-dir：含未跟踪文件的目录
+mkdirSync(join(gitRepo, 'newdir'), { recursive: true });
+writeFileSync(join(gitRepo, 'newdir', 'inside.txt'), 'new\n');
+
+// 冲突仓库：构造真实 merge 冲突（双方修改同一行）→ conflicted 状态
+const conflictRepo = join(tmpRoot, 'conflict-repo');
+mkdirSync(conflictRepo, { recursive: true });
+gitIn(conflictRepo, 'init', '-q');
+gitIn(conflictRepo, 'config', 'user.email', 't@t.com');
+gitIn(conflictRepo, 'config', 'user.name', 'test');
+writeFileSync(join(conflictRepo, 'conflict.txt'), 'base\n');
+gitIn(conflictRepo, 'add', '.');
+gitIn(conflictRepo, 'commit', '-qm', 'initial');
+// 分支 feature 修改同一行
+gitIn(conflictRepo, 'checkout', '-qb', 'feature');
+writeFileSync(join(conflictRepo, 'conflict.txt'), 'feature-change\n');
+gitIn(conflictRepo, 'add', '.');
+gitIn(conflictRepo, 'commit', '-qm', 'feature change');
+// 回 main 修改同一行
+gitIn(conflictRepo, 'checkout', '-q', 'main');
+writeFileSync(join(conflictRepo, 'conflict.txt'), 'main-change\n');
+gitIn(conflictRepo, 'add', '.');
+gitIn(conflictRepo, 'commit', '-qm', 'main change');
+// merge feature → 冲突（merge 非零退出是预期：冲突状态）
+const mergeRes = spawnSync('git', ['merge', 'feature'], { cwd: conflictRepo, encoding: 'utf8' });
+if (mergeRes.status === 0) {
+  throw new Error('期望 merge 产生冲突，但 merge 成功（fixture 构造错误）');
+}
 
 // 非 Git 目录
 mkdirSync(plainDir, { recursive: true });
@@ -122,6 +150,17 @@ const plainTree = await nodeApi(BASE, 'GET', `projects/${p2Id}/tree?path=.`, und
 check('A4 非 Git 树 200', plainTree.status === 200);
 check('A4 非 Git 全 clean', plainTree.body.entries.every(e => e.git_status === 'clean'));
 
+// ===== A4b: conflicted 状态（真实 merge 冲突）=====
+console.log('\n[PM-04b] conflicted 状态（真实 merge 冲突）(A27)');
+const conflictOpen = await openProject(conflictRepo);
+check('A4b 冲突仓库打开 200', conflictOpen.status === 200);
+const conflictId = conflictOpen.body?.id;
+check('A4b 冲突仓库 is_git_repo=true', conflictOpen.body?.is_git_repo === true);
+const conflictTree = await nodeApi(BASE, 'GET', `projects/${conflictId}/tree?path=.`, undefined, process.env.PM_CSRF);
+check('A4b 冲突树 200', conflictTree.status === 200);
+const conflictByName = Object.fromEntries(conflictTree.body.entries.map(e => [e.name, e]));
+check('A4b conflict.txt=conflicted', conflictByName['conflict.txt']?.git_status === 'conflicted');
+
 // ===== A7: lazy expansion =====
 console.log('\n[PM-05] lazy expansion 子目录展开 (A7)');
 const srcTree = await nodeApi(BASE, 'GET', `projects/${gitId}/tree?path=src`, undefined, process.env.PM_CSRF);
@@ -162,5 +201,44 @@ const getResp = await nodeApi(BASE, 'GET', `projects/${gitId}`, undefined, proce
 check('A6 GET /projects/:id 返回 200', getResp.status === 200);
 const delResp = await nodeApi(BASE, 'DELETE', `projects/${p2Id}`, undefined, process.env.PM_CSRF);
 check('A6 DELETE /projects/:id 返回 closed', delResp.status === 200 && delResp.body?.closed === true);
+
+// ===== PM-11: 7 个 spec Scenario E2E 补充（R2 审查 P1）=====
+console.log('\n[PM-11] spec Scenario E2E 补充（空目录/绝对路径/空路径/untracked-dir/truncated）');
+
+// 空目录 Scenario
+const emptyDir = join(tmpRoot, 'empty-dir');
+mkdirSync(emptyDir, { recursive: true });
+const emptyOpen = await openProject(emptyDir);
+const emptyId = emptyOpen.body?.id;
+const emptyTree = await nodeApi(BASE, 'GET', `projects/${emptyId}/tree?path=.`, undefined, process.env.PM_CSRF);
+check('PM-11a 空目录树 200', emptyTree.status === 200);
+check('PM-11a 空目录 entries=[]', Array.isArray(emptyTree.body?.entries) && emptyTree.body.entries.length === 0);
+
+// 绝对路径拒绝
+const absResp = await nodeApi(BASE, 'GET', `projects/${gitId}/tree?path=${encodeURIComponent('D:/temp')}`, undefined, process.env.PM_CSRF);
+check('PM-11b 绝对路径返回 400', absResp.status === 400);
+
+// 空路径等价根
+const emptyPathParam = await nodeApi(BASE, 'GET', `projects/${gitId}/tree`, undefined, process.env.PM_CSRF);
+check('PM-11c 空 path 等价根（200）', emptyPathParam.status === 200);
+check('PM-11c 空 path path="."', emptyPathParam.body?.path === '.');
+
+// untracked-dir Scenario（git-repo 中 newdir 含未跟踪文件已在 PM-04 验证，这里补充独立断言）
+const untrackedDirTree = await nodeApi(BASE, 'GET', `projects/${gitId}/tree?path=.`, undefined, process.env.PM_CSRF);
+const udEntry = untrackedDirTree.body?.entries?.find(e => e.name === 'newdir');
+check('PM-11d newdir=untracked-dir', udEntry?.git_status === 'untracked-dir');
+
+// truncated Scenario（构造 > 1000 文件的目录）
+const truncDir = join(tmpRoot, 'trunc-dir');
+mkdirSync(truncDir, { recursive: true });
+for (let i = 0; i < 1050; i++) {
+  writeFileSync(join(truncDir, `f${i}.txt`), 'x\n');
+}
+const truncOpen = await openProject(truncDir);
+const truncId = truncOpen.body?.id;
+const truncTree = await nodeApi(BASE, 'GET', `projects/${truncId}/tree?path=.`, undefined, process.env.PM_CSRF);
+check('PM-11e truncated 树 200', truncTree.status === 200);
+check('PM-11e truncated=true', truncTree.body?.truncated === true);
+check('PM-11e entries <= 1000', truncTree.body?.entries?.length <= 1000);
 
 process.exit(summary('project-model 专项测试'));

@@ -35,6 +35,7 @@ ProjectInfo（API 序列化 + 内部模型，不引入独立 Project 领域层�
   ├── is_git_repo: bool             # 是否 Git 仓库
   ├── last_opened: u64              # 最后打开时间戳
   ├── config_dir: Option<PathBuf>    # 配置目录占位（默认 None，3.2.4 配置中心化时填充）
+  ├── git_repository_root: Option<String>  # Git 仓库根占位（3.3.1 GitRepository 时填充；Git 项目=Some(path)，非 Git=None）
   └── default_module: Option<ModuleInfo>  # 默认单模块（#[serde(default)] 向后兼容）
         ├── name: String            # 默认与项目同名
         └── content_roots: Vec<ContentRootInfo>
@@ -45,7 +46,7 @@ ProjectInfo（API 序列化 + 内部模型，不引入独立 Project 领域层�
 
 ### 与现有 ProjectInfo 的关系
 
-直接扩展 `ProjectInfo`（model.rs）新增 `default_module: Option<ModuleInfo>` 与 `config_dir: Option<PathBuf>` 字段（均 `#[serde(default)]` 向后兼容）。不引入独立的 `Project` 内部领域模型层——Heimdall 是低资源消耗单二进制本地 Git 客户端，双模型分离（Project 领域模型 vs ProjectInfo API 模型）带来的收益不抵成本。`ModuleInfo` / `ContentRootInfo` 数据结构定义在 `project/model.rs`。
+直接扩展 `ProjectInfo`（model.rs）新增 `default_module: Option<ModuleInfo>`、`config_dir: Option<PathBuf>` 与 `git_repository_root: Option<String>` 字段（均 `#[serde(default)]` 向后兼容）。不引入独立的 `Project` 内部领域模型层——Heimdall 是低资源消耗单二进制本地 Git 客户端，双模型分离（Project 领域模型 vs ProjectInfo API 模型）带来的收益不抵成本。`ModuleInfo` / `ContentRootInfo` 数据结构定义在 `project/model.rs`。
 
 ## Requirement: Project Entity
 
@@ -133,7 +134,7 @@ Then ContentRoot 包含：
 ### Scenario: 自定义排除目录
 
 When 未来扩展自定义排除目录（本次不实现 UI，仅数据结构支持）
-Then `excluded_folders` 是 `Vec<PathBuf>`，可包含多个排除目录。
+Then `excluded_folders` 是 `Vec<String>`（相对路径模式），可包含多个排除目录。
 
 ## Requirement: Project Open Flow
 

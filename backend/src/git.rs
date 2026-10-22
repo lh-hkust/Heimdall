@@ -1,9 +1,8 @@
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -12,267 +11,11 @@ use crate::model::{
     BranchInfo, ChangeEntry, CommitEntry, DiffLine, DiffResponse, RemoteInfo, StashEntry,
     StatusResponse,
 };
-use crate::state::AppState;
-
-/// Raw (byte-exact) git invocation result. Unlike [`GitOutput`], stdout is kept
-/// as raw bytes so binary blob content (e.g. for the `file/raw` endpoint) is
-/// never mangled by a lossy UTF-8 conversion.
-pub struct GitRawOutput {
-    pub stdout: Vec<u8>,
-    pub stderr: String,
-    pub success: bool,
-}
-
-const SIMPLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
-const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
-/// Prefix length sniffed to detect binary files (NUL byte presence).
-const BINARY_SNIFF_SIZE: usize = 8192;
-/// Substrings that indicate a merge/stash/apply conflict in git stderr.
-/// Union of the signals historically checked in stash_pop / pull / merge.
-pub(crate) const CONFLICT_SIGNALS: &[&str] = &[
-    "CONFLICT",
-    "conflict",
-    "fix conflicts",
-    "Merge conflict",
-    "Automatic merge failed",
-    "merge failed",
-    "Index was not unstashed",
-    "already exists",
-    "would be overwritten",
-    "Pull is not possible",
-];
-
-/// Single git invocation result.
-pub struct GitOutput {
-    pub stdout: String,
-    pub stderr: String,
-    pub success: bool,
-}
-
-/// Git command executor: parameter-array mode, no shell string interpolation.
-pub struct GitExecutor {
-    pub state: Arc<AppState>,
-}
+// Re-export from process module for backward compatibility.
+pub use crate::process::git_executor::{GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT};
+pub(crate) use crate::process::event::CONFLICT_SIGNALS;
 
 impl GitExecutor {
-    pub fn new(state: Arc<AppState>) -> Self {
-        Self { state }
-    }
-
-    /// Run git with args in the repo dir, with timeout and env hardening.
-    pub async fn run(
-        &self,
-        repo_root: &Path,
-        args: &[&str],
-        complex: bool,
-    ) -> AppResult<GitOutput> {
-        let budget = if complex {
-            COMPLEX_OP_TIMEOUT
-        } else {
-            SIMPLE_OP_TIMEOUT
-        };
-        self.run_with_stdin(repo_root, args, None, budget).await
-    }
-
-    /// Run git with optional stdin input.
-    pub async fn run_with_stdin(
-        &self,
-        repo_root: &Path,
-        args: &[&str],
-        stdin_data: Option<&[u8]>,
-        budget: Duration,
-    ) -> AppResult<GitOutput> {
-        let out = self.run_raw(repo_root, args, stdin_data, budget).await?;
-        Ok(GitOutput {
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: out.stderr,
-            success: out.success,
-        })
-    }
-
-    /// Run git keeping stdout as raw bytes (byte-exact, no lossy UTF-8
-    /// conversion). Used by blob-reading endpoints such as `file/raw` where
-    /// binary content must round-trip unchanged. stdout is drained to a byte
-    /// vector instead of a String.
-    pub async fn run_raw(
-        &self,
-        repo_root: &Path,
-        args: &[&str],
-        stdin_data: Option<&[u8]>,
-        budget: Duration,
-    ) -> AppResult<GitRawOutput> {
-        // Acquire a concurrency permit so we never spawn more than the
-        // configured number of git processes at once.
-        let _permit = self
-            .state
-            .locks
-            .semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AppError::internal("信号量已关闭"))?;
-
-        let mut cmd = Command::new("git");
-        cmd.args(args)
-            .current_dir(repo_root)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env(
-                "GIT_SSH_COMMAND",
-                "ssh -o BatchMode=yes -o ConnectTimeout=5",
-            )
-            // Clear inherited git env vars: if Heimdall is started from inside
-            // a git work tree, GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE would leak
-            // into every child and make it operate on the wrong repository.
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .stdin(if stdin_data.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        // On Windows, prevent child console windows from flashing when the
-        // parent is a GUI-subsystem binary (windows_subsystem = "windows").
-        // CREATE_NO_WINDOW (0x08000000) suppresses the implicit console that
-        // a console-subsystem child (git.exe) would otherwise allocate.
-        // tokio::process::Command inherits std's CommandExt on Windows, so
-        // creation_flags is available without an explicit trait import.
-        #[cfg(target_os = "windows")]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        // spawn() is sync (returns Result), so time-bounding the whole
-        // invocation below is what matters; wrap the spawn error here.
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AppError::git_error(format!("git 进程启动失败: {e}")))?;
-
-        if let Some(data) = stdin_data {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(data).await;
-                let _ = stdin.flush().await;
-            }
-        }
-
-        // Take stdout/stderr handles and drain them CONCURRENTLY with waiting
-        // for the child to exit. This is mandatory: if output exceeds the pipe
-        // buffer (64KB on Windows), git blocks writing to the full pipe and
-        // never exits — a classic pipe deadlock that previously surfaced as a
-        // spurious 120s GIT_TIMEOUT on large diffs/logs. `tokio::join!` polls
-        // wait + both reads together so all make progress; once the child exits
-        // the write ends close and the reads hit EOF. This mirrors tokio's own
-        // Child::wait_with_output() semantics but keeps `child` borrowable so
-        // the timeout branch can still kill and reap the process.
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
-        let mut stdout_buf: Vec<u8> = Vec::new();
-        let mut stderr_buf: Vec<u8> = Vec::new();
-
-        let drain_and_wait = async {
-            let read_stdout = async {
-                if let Some(out) = stdout.as_mut() {
-                    let _ = out.read_to_end(&mut stdout_buf).await;
-                }
-            };
-            let read_stderr = async {
-                if let Some(err) = stderr.as_mut() {
-                    let _ = err.read_to_end(&mut stderr_buf).await;
-                }
-            };
-            let wait = child.wait();
-            tokio::join!(read_stdout, read_stderr, wait)
-        };
-
-        let (_, _, status_res) = match timeout(budget, drain_and_wait).await {
-            Ok(res) => res,
-            Err(_) => {
-                // Timeout: explicitly kill the child and reap it so we do not
-                // leak a runaway git process. The drain futures are dropped
-                // (cancelled) together with the timed-out future, so no further
-                // output is read; kill_on_drop(true) is set on spawn as a
-                // backstop.
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                return Err(AppError::git_timeout(format!("git 命令超时: {args:?}")));
-            }
-        };
-        let status =
-            status_res.map_err(|e| AppError::git_error(format!("git 输出读取失败: {e}")))?;
-
-        Ok(GitRawOutput {
-            stdout: stdout_buf,
-            stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
-            success: status.success(),
-        })
-    }
-
-    /// Run a git command with `-c` prefix (UTF-8 paths + LF-safe byte-exact
-    /// semantics). Pinning `core.autocrlf=false` keeps write commands such as
-    /// `git restore` byte-exact: on machines with system/global
-    /// `core.autocrlf=true`, a checkout/restore would otherwise rewrite LF
-    /// blobs to CRLF, leaving the working tree "modified" after a discard.
-    pub async fn run_utf8(
-        &self,
-        repo_root: &Path,
-        args: &[&str],
-        complex: bool,
-    ) -> AppResult<GitOutput> {
-        let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
-            .into_iter()
-            .chain(args.iter().copied())
-            .collect();
-        self.run(repo_root, &prefixed, complex).await
-    }
-
-    /// Like `run_utf8` but passes stdin data (used by `git apply` for line staging).
-    pub async fn run_utf8_with_stdin(
-        &self,
-        repo_root: &Path,
-        args: &[&str],
-        stdin_data: &[u8],
-        complex: bool,
-    ) -> AppResult<GitOutput> {
-        let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
-            .into_iter()
-            .chain(args.iter().copied())
-            .collect();
-        let budget = if complex {
-            COMPLEX_OP_TIMEOUT
-        } else {
-            SIMPLE_OP_TIMEOUT
-        };
-        self.run_with_stdin(repo_root, &prefixed, Some(stdin_data), budget)
-            .await
-    }
-
-    /// Run a continuation-style command with `core.editor=true` so the commit
-    /// message editor never blocks (cherry-pick --continue, revert --continue).
-    pub async fn run_utf8_with_stdin_editor(
-        &self,
-        repo_root: &Path,
-        args: &[&str],
-        complex: bool,
-    ) -> AppResult<GitOutput> {
-        let prefixed: Vec<&str> = [
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.editor=true",
-        ]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect();
-        self.run(repo_root, &prefixed, complex).await
-    }
-
     // ---- status ----
 
     /// `git status --porcelain=v1 -M` with UTF-8 paths.
@@ -1825,15 +1568,18 @@ impl GitExecutor {
         path.join(".git").exists()
     }
 
-    /// 轻量 `git status --porcelain=v1 -z`（T0: 3.1.2 D5）。
+    /// 轻量 `git status --porcelain=v1 -z -M`（T0: 3.1.2 D5）。
     ///
     /// 仅 XY + path，不跑 binary 检测/分支解析/op_in_progress 检测。
     /// 用于文件树 API 的 git_status 标注。复用 run_raw 的并发控制与环境加固。
+    ///
+    /// `-M` 标志与 `status_with_branch`（cache 命中路径）保持一致，确保 cache 命中
+    /// 与 cache 过期回退路径的 rename 检测语义一致（R2 审查问题 3.2）。
     pub async fn run_porcelain_status(&self, root: &Path) -> AppResult<Vec<u8>> {
         let out = self
             .run_raw(
                 root,
-                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                &["status", "--porcelain=v1", "-z", "-M", "--untracked-files=all"],
                 None,
                 SIMPLE_OP_TIMEOUT,
             )

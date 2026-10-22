@@ -47,6 +47,10 @@ pub struct TreeResponse {
 /// 单层遍历的条目数上限（D10）。
 pub const MAX_ENTRIES: usize = 1000;
 
+/// 收集阶段软上限：超过此值停止读取目录（R2 审查问题 3.3：防止 10 万+ 文件目录全量读入内存）。
+/// 软上限 > MAX_ENTRIES，确保排序后截断仍保留足够条目。
+const COLLECT_SOFT_LIMIT: usize = 5000;
+
 /// Git 状态映射：从 `git status --porcelain=v1 -z` 输出解析路径到状态字符串。
 ///
 /// 返回 (path → git_status) 映射，path 为相对仓库根的相对路径（`/` 分隔）。
@@ -92,12 +96,18 @@ pub fn parse_porcelain_status(output: &[u8]) -> std::collections::HashMap<String
 
 /// 将 porcelain v1 的 XY 状态码转换为状态字符串。
 ///
-/// porcelain v1 冲突状态：`UU`、`AA`、`DD`、`AU`、`UA`、`DU`、`UD`（至少一个 U）。
+/// porcelain v1 冲突状态：`UU`、`AA`、`DD`、`AU`、`UA`、`DU`、`UD`（至少一个 U，或 DD/AA/CC 双方删除/新增/复制）。
 /// `C`（copy）与 `R`（rename）在 X 位置是 staged 操作，不是冲突。
 fn xy_to_status(xy: &str) -> &'static str {
     let (x, y) = (xy.as_bytes().first().copied().unwrap_or(b' '), xy.as_bytes().get(1).copied().unwrap_or(b' '));
-    // 冲突状态：任一位置为 U，或 DD（双方删除）
-    if x == b'U' || y == b'U' || (x == b'D' && y == b'D') {
+    // 冲突状态：任一位置为 U；或 DD（双方删除）；或 AA（双方新增，merge 双方 added 同一路径）；或 CC（双方复制）
+    // —— 与 git.rs parse_status 的冲突判定保持一致（避免同一逻辑两处实现漂移）。
+    if x == b'U'
+        || y == b'U'
+        || (x == b'D' && y == b'D')
+        || (x == b'A' && y == b'A')
+        || (x == b'C' && y == b'C')
+    {
         return "conflicted";
     }
     // 未跟踪
@@ -180,11 +190,14 @@ pub fn build_tree(
         }
     })?;
 
+    // 先收集全部条目再排序后截断（P2 审查问题 2.2.1：截断在排序前非确定）。
+    // 收集阶段设软上限（COLLECT_SOFT_LIMIT），防止超大目录全量读入内存（R2 审查问题 3.3）。
     let mut entries: Vec<TreeNode> = Vec::new();
     let mut truncated = false;
 
     for entry in read.flatten() {
-        if entries.len() >= MAX_ENTRIES {
+        // 软上限：超过后停止收集，标记 truncated
+        if entries.len() >= COLLECT_SOFT_LIMIT {
             truncated = true;
             break;
         }
@@ -244,6 +257,12 @@ pub fn build_tree(
             .cmp(&a.is_dir)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
+
+    // 排序后截断（D10 条目数上限；确定性：保留目录优先 + 名称序的前 N 项）
+    if entries.len() > MAX_ENTRIES {
+        entries.truncate(MAX_ENTRIES);
+        truncated = true;
+    }
 
     // 计算父目录：单层子路径（如 `src`）的父是 `.`（根）；多级子路径（如 `src/main`）的父是 `src`
     let parent = if rel.is_empty() {
@@ -315,6 +334,46 @@ mod tests {
         let out = b"";
         let map = parse_porcelain_status(out);
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_xy_to_status_conflict_u_variants() {
+        // 冲突状态：任一位置为 U（UU/AU/UA/DU/UD）
+        assert_eq!(xy_to_status("UU"), "conflicted");
+        assert_eq!(xy_to_status("AU"), "conflicted");
+        assert_eq!(xy_to_status("UA"), "conflicted");
+        assert_eq!(xy_to_status("DU"), "conflicted");
+        assert_eq!(xy_to_status("UD"), "conflicted");
+    }
+
+    #[test]
+    fn test_xy_to_status_conflict_dd_aa_cc() {
+        // DD（双方删除）、AA（双方新增）、CC（双方复制）都是冲突
+        assert_eq!(xy_to_status("DD"), "conflicted");
+        assert_eq!(xy_to_status("AA"), "conflicted");
+        assert_eq!(xy_to_status("CC"), "conflicted");
+    }
+
+    #[test]
+    fn test_xy_to_status_staged_vs_unstaged() {
+        // X=index 状态，Y=worktree 状态
+        assert_eq!(xy_to_status(" M"), "unstaged");
+        assert_eq!(xy_to_status("M "), "staged");
+        assert_eq!(xy_to_status("MM"), "staged"); // index 优先
+        assert_eq!(xy_to_status("A "), "staged");
+        assert_eq!(xy_to_status("D "), "staged");
+        assert_eq!(xy_to_status("R "), "staged"); // rename 是 staged 操作
+        assert_eq!(xy_to_status("??"), "untracked");
+        assert_eq!(xy_to_status("  "), "clean");
+    }
+
+    #[test]
+    fn test_parse_porcelain_conflict_entries() {
+        // 冲突文件：UU 型（双方修改）与 AA 型（双方新增）
+        let out = b"UU conflict.txt\x00AA both-added.txt\x00";
+        let map = parse_porcelain_status(out);
+        assert_eq!(map.get("conflict.txt").map(|s| s.as_str()), Some("conflicted"));
+        assert_eq!(map.get("both-added.txt").map(|s| s.as_str()), Some("conflicted"));
     }
 
     #[test]
