@@ -41,9 +41,29 @@ const grammarCache = new Map()
 
 /** 全部已注册 scopeName（预加载列表） */
 const REGISTERED_SCOPES = [
-  'source.rust', 'source.ts', 'source.tsx', 'source.json',
-  'source.yaml', 'text.html.markdown', 'text.html.vue',
+  'source.rust', 'source.ts', 'source.tsx', 'source.js', 'source.js.jsx',
+  'source.json', 'source.yaml', 'text.html.markdown', 'text.html.vue',
 ]
+
+/**
+ * Vue Bundle 注入语法映射表（scopeName → injectTo 目标 scopeName 列表）。
+ * vscode-textmate 的 Registry 通过 getInjections 回调实现 injectTo 机制——
+ * 注入语法的 JSON 本身只有 injectionSelector（无 injectTo 字段），
+ * 需由 RegistryOptions.getInjections 告知哪些 scope 应注入哪些子 grammar。
+ * 来源：vue/package.json 的 grammars[].injectTo 字段。
+ */
+const VUE_INJECTIONS = {
+  'text.html.vue': [
+    'vue.directives',
+    'vue.interpolations',
+    'vue.sfc.script.leading-operator-fix',
+    'vue.sfc.style.variable.injection',
+  ],
+  'text.html.markdown': ['markdown.vue.codeblock', 'vue.directives', 'vue.interpolations'],
+  'text.html.derivative': ['vue.directives', 'vue.interpolations'],
+  'text.pug': ['vue.directives', 'vue.interpolations'],
+  'source.mdx': ['mdx.vue.codeblock'],
+}
 
 /**
  * 初始化 vscode-textmate Registry（含 oniguruma WASM）。
@@ -67,6 +87,10 @@ export function initTextMate() {
       const registry = new Registry({
         onigLib: Promise.resolve(onigLib),
         loadGrammar: (scopeName) => loadGrammarByScope(scopeName),
+        // 实现 injectTo 机制：返回应注入到 scopeName 的子 grammar scope 列表。
+        // vscode-textmate 的 IRawGrammar 无 injectTo 字段（仅 VSCode package.json 有），
+        // 需通过此回调告知 Registry 注入关系。
+        getInjections: (scopeName) => VUE_INJECTIONS[scopeName],
       })
       return registry
     })()
@@ -144,17 +168,21 @@ function getGrammarDefinitions() {
     'source.rust': rustGrammar,
     'source.ts': tsGrammar,
     'source.tsx': tsxGrammar,
+    // JavaScript 复用 TypeScript grammar（TypeScript 是 JavaScript 的超集）
+    'source.js': tsGrammar,
+    'source.js.jsx': tsGrammar,
     'source.json': jsonGrammar,
     'source.yaml': yamlGrammar,
     'text.html.markdown': mdGrammar,
     'text.html.vue': vueGrammar,
-    // Vue Bundle 附加语法文件（注入语法，通过 injectTo 组合）
+    // Vue Bundle 附加语法文件（注入语法，通过 getInjections 回调组合）
+    // key 必须与 JSON 内 scopeName 字段一致（Registry 按 scopeName 请求）
     'vue.directives': vueDirectives,
     'vue.interpolations': vueInterpolations,
-    'vue.sfc.script-leading-operator-fix': vueSfcScriptFix,
-    'vue.sfc.style-variable-injection': vueSfcStyleInjection,
-    'text.html.markdown.vue': markdownVue,
-    'text.html.mdx.vue': mdxVue,
+    'vue.sfc.script.leading-operator-fix': vueSfcScriptFix,
+    'vue.sfc.style.variable.injection': vueSfcStyleInjection,
+    'markdown.vue.codeblock': markdownVue,
+    'mdx.vue.codeblock': mdxVue,
   }
 }
 
@@ -169,6 +197,7 @@ export function getScopeName(fileTypeId) {
     typescript: 'source.ts',
     typescriptreact: 'source.tsx',
     javascript: 'source.js',
+    javascriptreact: 'source.js.jsx',
     vue: 'text.html.vue',
     json: 'source.json',
     yaml: 'source.yaml',

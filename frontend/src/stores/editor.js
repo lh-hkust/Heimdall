@@ -73,6 +73,10 @@ export const useEditorStore = defineStore('editor', () => {
       if (resp.encoding === 'hex') {
         // 后端检测为二进制（扩展名未命中但内容非 UTF-8）
         reactiveTab.binary = true
+      } else if (resp.encoding === 'gbk') {
+        // 后端检测为 GBK 编码（中文编码）——无法编辑，显示占位
+        reactiveTab.binary = true
+        reactiveTab.error = '文件为 GBK 编码（非 UTF-8），当前不支持编辑'
       } else {
         reactiveTab.content = resp.content || ''
       }
@@ -171,6 +175,9 @@ export const useEditorStore = defineStore('editor', () => {
     const tab = openTabs.value.find((t) => t.path === path)
     if (!tab) return false
     if (!tab.dirty) return true
+    // 防重入：保存中再 Ctrl+S 忽略
+    if (tab.saving) return false
+    tab.saving = true
     try {
       await vfsSaveFile(projectId, path, tab.content)
       tab.dirty = false
@@ -184,6 +191,8 @@ export const useEditorStore = defineStore('editor', () => {
     } catch (e) {
       ElMessage.error((e?.response?.data?.error?.message) || '保存失败')
       return false
+    } finally {
+      tab.saving = false
     }
   }
 

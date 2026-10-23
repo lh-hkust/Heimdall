@@ -24,6 +24,11 @@ impl AppError {
     pub fn bad_request(msg: impl Into<String>) -> Self {
         Self::new("BAD_REQUEST", msg, StatusCode::BAD_REQUEST)
     }
+    /// 文件过大——413 Payload Too Large（编辑器读取超限文件时使用，
+    /// 与前端 400/413 双状态码兜底兼容）
+    pub fn payload_too_large(msg: impl Into<String>) -> Self {
+        Self::new("PAYLOAD_TOO_LARGE", msg, StatusCode::PAYLOAD_TOO_LARGE)
+    }
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::new("NOT_FOUND", msg, StatusCode::NOT_FOUND)
     }

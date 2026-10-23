@@ -128,11 +128,11 @@
 
 **理由**：验收标准中的复制粘贴、多光标编辑等交互在只读模式下无意义。编辑器应支持完整的编辑-保存流程。新增后端文件写入 API，复用现有 `sanitize_path` + `ensure_within` 安全校验和 CSRF 保护。
 
-## D3: TextMate 引擎——前端 vscode-textmate + oniguruma-as WASM
+## D3: TextMate 引擎——前端 vscode-textmate + vscode-oniguruma WASM
 
-**决定**：在前端使用 npm 包 `vscode-textmate` + `oniguruma-as`（WASM）实现 TextMate 语法高亮。TextMate Bundles 作为前端静态资源打包。
+**决定**：在前端使用 npm 包 `vscode-textmate` + `vscode-oniguruma`（WASM）实现 TextMate 语法高亮。TextMate Bundles 作为前端静态资源打包。
 
-**理由**：vscode-textmate 是成熟的 TextMate 实现，与 VSCode 一致，自带 oniguruma WASM 引擎（~200KB）。后端无需新增 Rust 依赖，避免自研 TextMate 引擎（plist 解析 + scope 匹配 + LRU 缓存）的大量开发量。
+**理由**：vscode-textmate 是成熟的 TextMate 实现，与 VSCode 一致，自带 oniguruma WASM 引擎（~466KB）。后端无需新增 Rust 依赖，避免自研 TextMate 引擎（plist 解析 + scope 匹配 + LRU 缓存）的大量开发量。
 
 ## D4: 编辑器 Tab 区域集成方式
 

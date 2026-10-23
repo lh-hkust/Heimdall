@@ -744,8 +744,8 @@ async fn vfs_file_put(
     Query(params): Query<VfsFileQuery>,
     Json(req): Json<VfsFilePutReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    check_csrf_and_host(&state, &headers)?;
     let root = resolve_project_root(&state, &project_id).await?;
+    write_guard(&state, &headers, &root).await?;
     let relative = Path::new(&params.path);
     if relative
         .components()

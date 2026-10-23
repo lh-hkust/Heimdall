@@ -29,15 +29,15 @@
         <div class="pane-col">
           <EditorTabBar
             :tabs="store.openTabs"
-            :active-tab="store.activeTab"
-            @activate="store.activateTab"
+            :active-tab="activeTab2"
+            @activate="activateTab2"
             @close="store.closeTab"
             @close-others="store.closeOthers"
             @close-all="closeAll"
             @split="store.setSplitMode"
           />
           <EditorPane
-            :tab="store.activeTabObj"
+            :tab="activeTabObj2"
             @change="handleChange"
             @save="handleSave"
             @reload="handleReload"
@@ -73,7 +73,7 @@
  * - projectId: 项目 ID（打开/保存文件用）
  * - emits: empty（最后一个 Tab 关闭时通知父组件回退视图）
  */
-import { onMounted, watch } from 'vue'
+import { onMounted, ref, computed, watch } from 'vue'
 
 import { useEditorStore } from '../../stores/editor'
 import EditorTabBar from './EditorTabBar.vue'
@@ -86,6 +86,17 @@ const props = defineProps({
 const emit = defineEmits(['empty'])
 
 const store = useEditorStore()
+
+// 分屏第二个 pane 的独立激活 Tab（P1-8 修复：分屏两 pane 独立 Tab）
+const activeTab2 = ref(null)
+const activeTabObj2 = computed(() =>
+  store.openTabs.find((t) => t.path === activeTab2.value) || null,
+)
+
+/** 第二个 pane 激活 Tab 时同步状态 */
+function activateTab2(path) {
+  activeTab2.value = path
+}
 
 /** 编辑内容变更 → store 更新 dirty 标记 */
 function handleChange(path, content) {

@@ -70,7 +70,7 @@ import { WarningFilled, Files, Picture, DocumentAdd } from '@element-plus/icons-
 
 import { useEditorStore } from '../../stores/editor'
 import { preloadGrammar, getScopeName } from '../../editor/textmate'
-import { createTextMateExtension, setActiveTextMate } from '../../editor/textmateHighlight'
+import { createTextMateExtension } from '../../editor/textmateHighlight'
 import { createTextMateHighlighting } from '../../editor/theme'
 
 const props = defineProps({
@@ -88,6 +88,8 @@ let view = null
 let loadedGrammar = null
 /** 当前文档行数（相对行号计算用） */
 let stateDocLineCount = 0
+/** 本实例的 TextMate 扩展（实例级状态，避免分屏共享） */
+let textMateExt = null
 
 /** 骨架行宽度（模拟文本缩进） */
 function skeletonWidth(i) {
@@ -127,74 +129,89 @@ function baseExtensions() {
 /** 创建 CodeMirror 编辑器 */
 async function createEditor() {
   if (!props.tab || !editorHost.value) return
-  // 预加载 TextMate grammar（同步 tokenize 的前提）
-  const scopeName = getScopeName(props.tab.fileType?.id)
-  loadedGrammar = await preloadGrammar(scopeName)
-  setActiveTextMate(scopeName, loadedGrammar)
-  stateDocLineCount = (props.tab.content || '').split('\n').length
+  try {
+    // 预加载 TextMate grammar（WASM/grammar 失败时降级为纯文本模式）
+    const scopeName = getScopeName(props.tab.fileType?.id)
+    try {
+      loadedGrammar = await preloadGrammar(scopeName)
+    } catch (e) {
+      // WASM fetch/loadWASM 失败——降级为纯文本（无语法高亮）
+      loadedGrammar = null
+    }
+    // 创建实例级 TextMate 扩展（闭包绑定本 pane 的状态）
+    textMateExt = createTextMateExtension()
+    textMateExt.setActive(scopeName, loadedGrammar)
+    stateDocLineCount = (props.tab.content || '').split('\n').length
 
-  const extensions = [
-    ...baseExtensions(),
-    EditorView.updateListener.of((update) => {
-      if (update.docChanged) {
-        const content = update.state.doc.toString()
-        emit('change', props.tab.path, content)
-      }
-    }),
-    EditorView.theme({
-      '&': {
-        height: '100%',
-        fontSize: `${store.fontSize}px`,
-        backgroundColor: '#1e1e1e',
-        color: '#d4d4d4',
-      },
-      '.cm-content': {
-        fontFamily: "'Cascadia Mono', Consolas, 'Courier New', monospace",
-      },
-      '.cm-gutters': {
-        backgroundColor: '#1e1e1e',
-        color: '#858585',
-        borderRight: '1px solid #333',
-      },
-      '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,0.06)' },
-      '.cm-activeLineGutter': { backgroundColor: 'rgba(255,255,255,0.06)', color: '#fff' },
-      '.cm-selectionBackground': { backgroundColor: '#264f78' },
-      // TextMate 语法高亮颜色（对齐 VSCode Dark+ 主题）
-      '.cm-tm-comment': { color: '#6a9955', fontStyle: 'italic' },
-      '.cm-tm-keyword': { color: '#569cd6' },
-      '.cm-tm-string': { color: '#ce9178' },
-      '.cm-tm-number': { color: '#b5cea8' },
-      '.cm-tm-constant': { color: '#b5cea8' },
-      '.cm-tm-type': { color: '#4ec9b0' },
-      '.cm-tm-function': { color: '#dcdcaa' },
-      '.cm-tm-variable': { color: '#9cdcfe' },
-      '.cm-tm-namespace': { color: '#4ec9b0' },
-      '.cm-tm-tag': { color: '#569cd6' },
-      '.cm-tm-meta': { color: '#d4d4d4' },
-      '.cm-tm-punctuation': { color: '#d4d4d4' },
-      '.cm-tm-heading': { color: '#569cd6', fontWeight: 'bold' },
-      '.cm-tm-bold': { fontWeight: 'bold' },
-      '.cm-tm-italic': { fontStyle: 'italic' },
-      '.cm-tm-link': { color: '#569cd6', textDecoration: 'underline' },
-      '.cm-tm-mono': { fontFamily: 'monospace' },
-      '.cm-tm-invalid': { color: '#f48771' },
-    }),
-    createTextMateHighlighting(),
-    createTextMateExtension(),
-    EditorState.tabSize.of(2),
-    EditorView.lineWrapping,
-  ]
+    const extensions = [
+      ...baseExtensions(),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+          const content = update.state.doc.toString()
+          emit('change', props.tab.path, content)
+        }
+      }),
+      EditorView.theme({
+        '&': {
+          height: '100%',
+          fontSize: `${store.fontSize}px`,
+          backgroundColor: '#1e1e1e',
+          color: '#d4d4d4',
+        },
+        '.cm-content': {
+          fontFamily: "'Cascadia Mono', Consolas, 'Courier New', monospace",
+        },
+        '.cm-gutters': {
+          backgroundColor: '#1e1e1e',
+          color: '#858585',
+          borderRight: '1px solid #333',
+        },
+        '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,0.06)' },
+        '.cm-activeLineGutter': { backgroundColor: 'rgba(255,255,255,0.06)', color: '#fff' },
+        '.cm-selectionBackground': { backgroundColor: '#264f78' },
+        // TextMate 语法高亮颜色（对齐 VSCode Dark+ 主题）
+        '.cm-tm-comment': { color: '#6a9955', fontStyle: 'italic' },
+        '.cm-tm-keyword': { color: '#569cd6' },
+        '.cm-tm-string': { color: '#ce9178' },
+        '.cm-tm-number': { color: '#b5cea8' },
+        '.cm-tm-constant': { color: '#b5cea8' },
+        '.cm-tm-type': { color: '#4ec9b0' },
+        '.cm-tm-function': { color: '#dcdcaa' },
+        '.cm-tm-variable': { color: '#9cdcfe' },
+        '.cm-tm-namespace': { color: '#4ec9b0' },
+        '.cm-tm-tag': { color: '#569cd6' },
+        '.cm-tm-meta': { color: '#d4d4d4' },
+        '.cm-tm-punctuation': { color: '#d4d4d4' },
+        '.cm-tm-heading': { color: '#569cd6', fontWeight: 'bold' },
+        '.cm-tm-bold': { fontWeight: 'bold' },
+        '.cm-tm-italic': { fontStyle: 'italic' },
+        '.cm-tm-link': { color: '#569cd6', textDecoration: 'underline' },
+        '.cm-tm-mono': { fontFamily: 'monospace' },
+        '.cm-tm-invalid': { color: '#f48771' },
+      }),
+      createTextMateHighlighting(),
+      ...textMateExt.extension,
+      EditorState.tabSize.of(2),
+      EditorView.lineWrapping,
+    ]
 
-  const state = EditorState.create({
-    doc: props.tab.content || '',
-    extensions,
-  })
-  view = new EditorView({
-    state,
-    parent: editorHost.value,
-  })
-  // grammar 就绪后触发 TextMate 高亮重新计算
-  setActiveTextMate(scopeName, loadedGrammar, view)
+    const state = EditorState.create({
+      doc: props.tab.content || '',
+      extensions,
+    })
+    view = new EditorView({
+      state,
+      parent: editorHost.value,
+    })
+    // grammar 就绪后触发 TextMate 高亮重新计算（实例级 setActive）
+    textMateExt.setActive(scopeName, loadedGrammar, view)
+  } catch (e) {
+    // 编辑器初始化失败——标记错误状态，确保 loading 置 false 避免永久骨架
+    if (props.tab) {
+      props.tab.error = '编辑器初始化失败'
+      props.tab.loading = false
+    }
+  }
 }
 
 /** 编辑器内容替换（文件重载/切换 Tab 时） */
@@ -216,8 +233,15 @@ watch(
     // 切换到了不同文件——替换文档并更新高亮
     setDoc(newTab.content || '')
     const scopeName = getScopeName(newTab.fileType?.id)
-    loadedGrammar = await preloadGrammar(scopeName)
-    setActiveTextMate(scopeName, loadedGrammar, view)
+    try {
+      loadedGrammar = await preloadGrammar(scopeName)
+    } catch (e) {
+      // WASM/grammar 失败——降级为纯文本
+      loadedGrammar = null
+    }
+    if (textMateExt) {
+      textMateExt.setActive(scopeName, loadedGrammar, view)
+    }
   },
   { deep: false },
 )

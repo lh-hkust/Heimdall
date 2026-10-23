@@ -63,8 +63,8 @@ TextMate 语法高亮使用前端 **vscode-textmate**（npm 包 `vscode-textmate
 | 其他 | plaintext | — | 纯文本（无高亮） |
 
 - **二进制文件**：VFS API 返回 `encoding: "hex"` 时，编辑器显示占位提示（「二进制文件，无法渲染」+ 文件大小信息），不渲染内容。
-- **大文件**：VFS API 返回 413（文件超过 `MAX_FILE_CONTENT_SIZE` 1 MiB）时，编辑器显示占位提示（「文件过大（<size>），请使用外部编辑器打开」），不加载内容。
-- **文件编码**：VFS `read_file_content` 尝试 UTF-8 解码，成功返回 `encoding: "text"`；失败返回 `encoding: "hex"`（二进制）。编辑器仅处理 `encoding: "text"` 的文件。UTF-8 BOM 由 VFS 解码处理（`String::from_utf8` 自动剥离 BOM 字节）。
+- **大文件**：VFS API 返回 400（文件超过 `MAX_FILE_CONTENT_SIZE` 1 MiB，`AppError::bad_request`）时，编辑器显示占位提示（「文件过大（<size>），请使用外部编辑器打开」），不加载内容。前端兼容检查 400 和 413 状态码。
+- **文件编码**：VFS `read_file_content` 尝试 UTF-8 解码，成功返回 `encoding: "text"`；失败返回 `encoding: "hex"`（二进制）。编辑器仅处理 `encoding: "text"` 的文件。UTF-8 BOM 由 VFS 显式剥离（`String::from_utf8` 后 `strip_prefix('\u{FEFF}')`——`String::from_utf8` 本身不剥离 BOM，需显式处理）。
 
 ### TextMate 语法高亮
 

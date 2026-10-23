@@ -471,6 +471,7 @@ csrf_token_header = "x-custom"
             max_body_size: 2048,
             max_recent_projects: 10,
             store_project_settings_in_project_root: false,
+            indexing: crate::config::DEFAULT_INDEXING,
         };
         // save_atomic 是 async，用 current_thread runtime 同步执行
         let rt = tokio::runtime::Builder::new_current_thread()
