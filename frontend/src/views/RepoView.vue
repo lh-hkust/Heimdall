@@ -95,6 +95,7 @@
               :untracked="repo.status?.untracked || []"
               :conflicted="repo.status?.conflicted || []"
               @open-file="openFile"
+              @open-editor="openInEditor"
               @selection="onSelection"
               @stage-all="stageAll"
               @unstage-all="unstageAll"
@@ -210,6 +211,12 @@
             @back-diff="mainView = 'diff'"
           />
         </template>
+        <template v-else-if="mainView === 'editor'">
+          <EditorArea
+            :project-id="repo.id"
+            @empty="mainView = 'diff'"
+          />
+        </template>
         <template v-else>
           <MainAreaHeader
             :path="diffStore.currentPath"
@@ -315,6 +322,8 @@ import MainAreaHeader from '../components/MainAreaHeader.vue'
 import ConflictViewer from '../components/ConflictViewer.vue'
 import LogGraph from '../components/LogGraph.vue'
 import BlameView from '../components/BlameView.vue'
+import EditorArea from '../components/editor/EditorArea.vue'
+import { useEditorStore } from '../stores/editor'
 import StashDialog from '../components/StashDialog.vue'
 import TagDialog from '../components/TagDialog.vue'
 import BranchDeleteDialog from '../components/BranchDeleteDialog.vue'
@@ -336,6 +345,7 @@ const projectId = computed(() => props.projectId || '')
 const repo = useRepoStore()
 const diffStore = useDiffStore()
 const remote = useRemoteStore()
+const editorStore = useEditorStore()
 
 // 非 Git 项目降级状态（T0: 3.1.2）：基于 is_git_repo 显示提示 + init 按钮
 const isNonGitProject = ref(false)
@@ -367,7 +377,7 @@ const logPage = ref(1)
 const hasMoreLog = ref(true)
 
 // Phase 2: main view switching + line selection.
-const mainView = ref('diff') // diff | conflict | graph | blame
+const mainView = ref('diff') // diff | conflict | graph | blame | editor
 const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
 const graphLoading = ref(false)
@@ -692,6 +702,17 @@ async function doLineStage(action) {
 }
 
 // ---- Phase 2: conflict resolution ----
+
+/** 双击文件在编辑器中打开（编辑器框架 3.2.2） */
+async function openInEditor(path) {
+  mainView.value = 'editor'
+  try {
+    await editorStore.openFile(repo.id, path)
+    document.title = `${path.split('/').pop()} — Heimdall`
+  } catch (e) {
+    ElMessage.error(handleError(e, '打开文件失败'))
+  }
+}
 
 async function openFile(path, mode) {
   if (mode === 'conflict') {

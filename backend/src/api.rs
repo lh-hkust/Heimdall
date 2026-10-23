@@ -7,12 +7,12 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
 use crate::git::{is_allowed_clone_url, GitExecutor, CONFLICT_SIGNALS};
-use crate::credential::{CredentialStore, CREDENTIAL_SERVICE, CredentialEntry};
 use crate::locks;
 use crate::model::*;
 use crate::state::AppState;
@@ -108,16 +108,12 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/clone", post(clone_repo))
         .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
-        // T0: 3.1.5 凭证存储——凭证管理 CRUD
-        .route("/git/credentials/stored", get(list_stored_credentials))
-        .route("/git/credentials/store", post(store_credential))
-        .route("/git/credentials/stored/:account", get(get_credential).delete(delete_credential))
         .route("/system", get(system_info))
         .route("/system/shutdown", post(system_shutdown))
         .route("/ui/window-bounds", get(get_window_bounds).put(save_window_bounds))
         // VFS（T0: 3.1.3）—— 文件元数据缓存 + 变更监听
         .route("/vfs/:project_id/tree", get(vfs_tree))
-        .route("/vfs/:project_id/file", get(vfs_file))
+        .route("/vfs/:project_id/file", get(vfs_file).put(vfs_file_put))
         .route("/vfs/:project_id/refresh", post(vfs_refresh))
 }
 
@@ -180,16 +176,7 @@ async fn open_project(
 ) -> Result<Json<ProjectInfo>, AppError> {
     check_host(&headers)?;
     let path = crate::sanitize_path(&req.path)?;
-    // 区分不存在/无权限/无法解析，避免错误信息模糊（P2 审查问题 2.2.5）
-    let root = dunce::canonicalize(&path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => AppError::not_found("路径不存在"),
-        std::io::ErrorKind::PermissionDenied => AppError::forbidden("无权限访问该路径"),
-        _ => AppError::invalid_path("路径无法解析"),
-    })?;
-    // 只允许打开目录作为项目（P2 审查问题 2.2.3）
-    if !root.is_dir() {
-        return Err(AppError::invalid_path("路径不是目录"));
-    }
+    let root = dunce::canonicalize(&path).map_err(|_| AppError::invalid_path("路径无法解析"))?;
     let git = state.git_executor.clone();
     let is_git = git.is_git_repo(&root).await;
     let id = fsutil::project_id(&root);
@@ -211,21 +198,21 @@ async fn open_project(
 
     let project = ProjectInfo {
         id,
-        path: base_path_str.clone(),
+        path: base_path_str,
         name,
         branch,
         clean,
         is_git_repo: is_git,
         last_opened: now_unix(),
-        config_dir: None, // 3.2.4 配置中心化时填充
-        git_repository_root: if is_git {
-            Some(base_path_str)
-        } else {
-            None // 非 Git 项目无仓库根
-        },
+        config_dir: None,
+        git_repository_root: None, // 3.2.4 配置中心化时填充
         default_module: Some(default_module),
     };
     state.upsert_recent_project(project.clone()).await?;
+    // 启动 VFS 监听器（best-effort——失败记录 stderr 不阻塞项目打开）
+    if let Err(e) = state.vfs.start_watcher(&root) {
+        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+    }
     Ok(Json(project))
 }
 
@@ -271,8 +258,18 @@ async fn close_project(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
-    state.remove_project(&id).await?;
+    // 停止 VFS 监听器（best-effort）—— 需先查到项目路径再移除
+    let projects = state.read_projects().await;
+    if let Some(p) = projects.iter().find(|p| p.id == id) {
+        let root = PathBuf::from(&p.path);
+        if let Err(e) = state.vfs.stop_watcher(&root) {
+            eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
+        }
+    }
+    // Minimal: remove from recent list (does not delete files).
+    let mut projects = state.read_projects().await;
+    projects.retain(|p| p.id != id);
+    state.save_projects(projects).await?;
     Ok(Json(serde_json::json!({ "closed": true })))
 }
 
@@ -336,9 +333,7 @@ async fn get_project_tree(
     let (status_map, untracked_paths) = if project.is_git_repo {
         // 复用 state.locks 的 status cache（与 repo_status 共享 TTL + singleflight）
         let git = state.git_executor.clone();
-        get_tree_status_map(&state, &git, &base_path, &id)
-            .await
-            .unwrap_or_default()
+        get_tree_status_map(&git, &base_path).await.unwrap_or_default()
     } else {
         (
             std::collections::HashMap::new(),
@@ -363,86 +358,27 @@ struct TreeQueryParams {
     path: Option<String>,
 }
 
-/// 获取文件树用的 git 状态映射（D5：优先复用 status cache）。
-///
-/// 优先从 `state.locks.guard(&id).cache` 读取（fresh 且未 dirty 时），
-/// 从已缓存的 `StatusResponse` 分类列表构建 path→status 映射——兑现 brief D5
-/// 「复用 state.locks 的 status cache」承诺，大仓库不每次 spawn git 进程，
-/// 且树页面与状态页面看到同一时刻的 git status。
-/// 缓存缺失/过期时回退轻量 `git status --porcelain=v1 -z` 解析。
+/// 获取文件树用的 git 状态映射（轻量 porcelain 解析，D5）。
 ///
 /// 返回 (path→status 映射, untracked 路径集合)。
 async fn get_tree_status_map(
-    state: &AppState,
     git: &GitExecutor,
     root: &Path,
-    id: &str,
 ) -> AppResult<(
     std::collections::HashMap<String, String>,
     std::collections::HashSet<String>,
 )> {
-    // 优先复用 repo_status 的 status cache（与状态页面共享 TTL + dirty 标记）
-    let guard = state.locks.guard(id).await;
-    let cached = {
-        let cache = guard.cache.read().await;
-        match cache.as_ref() {
-            Some(entry) if entry.at.elapsed() < STATUS_CACHE_TTL && !entry.dirty => {
-                Some(entry.result.clone())
-            }
-            _ => None,
-        }
-    };
+    // 轻量 git status --porcelain=v1 -z（不跑 binary 检测/分支解析）
+    let output = git.run_porcelain_status(root).await?;
 
-    let (status_map, untracked_paths) = match cached.as_deref() {
-        Some(Ok(status)) => status_response_to_map(status),
-        _ => {
-            // 缓存缺失/过期：轻量 porcelain 解析（不跑 binary 检测/分支解析）
-            let output = git.run_porcelain_status(root).await?;
-            let status_map = crate::project::tree::parse_porcelain_status(&output);
-            let untracked_paths: std::collections::HashSet<String> = status_map
-                .iter()
-                .filter(|(_, s)| s == &"untracked")
-                .map(|(k, _)| k.clone())
-                .collect();
-            (status_map, untracked_paths)
-        }
-    };
+    let status_map = crate::project::tree::parse_porcelain_status(&output);
+    let untracked_paths: std::collections::HashSet<String> = status_map
+        .iter()
+        .filter(|(_, s)| s == &"untracked")
+        .map(|(k, _)| k.clone())
+        .collect();
 
     Ok((status_map, untracked_paths))
-}
-
-/// 从 `StatusResponse` 的分类列表构建 path→status 映射。
-///
-/// 优先级：conflicted > staged > unstaged > untracked（与 xy_to_status 的
-/// index 优先语义一致：MM 场景归 staged）。路径分隔符归一化为 `/`。
-fn status_response_to_map(
-    status: &crate::model::StatusResponse,
-) -> (
-    std::collections::HashMap<String, String>,
-    std::collections::HashSet<String>,
-) {
-    let mut map = std::collections::HashMap::new();
-    for e in &status.conflicted {
-        map.insert(norm_path(&e.path), "conflicted".to_string());
-    }
-    for e in &status.staged {
-        map.insert(norm_path(&e.path), "staged".to_string());
-    }
-    for e in &status.unstaged {
-        map.entry(norm_path(&e.path)).or_insert_with(|| "unstaged".to_string());
-    }
-    let mut untracked_paths = std::collections::HashSet::new();
-    for e in &status.untracked {
-        let p = norm_path(&e.path);
-        map.insert(p.clone(), "untracked".to_string());
-        untracked_paths.insert(p);
-    }
-    (map, untracked_paths)
-}
-
-/// 路径分隔符归一化为 `/`（前端路径一致）。
-fn norm_path(p: &str) -> String {
-    p.replace('\\', "/")
 }
 
 async fn get_view_state(
@@ -486,21 +422,16 @@ async fn save_view_state(
 
 // ---- ui ----
 
-async fn get_window_bounds(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, AppError> {
-    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 save_window_bounds）
-    check_host(&headers)?;
+async fn get_window_bounds() -> Json<serde_json::Value> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let path = home.join(".heimdall").join("ui-config.json");
     match tokio::fs::read_to_string(path).await {
         Ok(s) => {
             let value: serde_json::Value =
                 serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}));
-            Ok(Json(value))
+            Json(value)
         }
-        Err(_) => Ok(Json(serde_json::json!({}))),
+        Err(_) => Json(serde_json::json!({})),
     }
 }
 
@@ -510,10 +441,6 @@ async fn save_window_bounds(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    // 限制 body 大小——窗口边界 JSON 远小于 4KB，超限视为 DoS 攻击
-    if body.len() > 4096 {
-        return Err(AppError::bad_request("窗口边界数据过大"));
-    }
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = home.join(".heimdall");
     tokio::fs::create_dir_all(&dir)
@@ -562,6 +489,177 @@ fn default_root() -> String {
     {
         "/".to_string()
     }
+}
+
+// ---- vfs（T0: 3.1.3）----
+
+/// 解析项目根路径——通过 project_id 从最近项目列表查找。
+///
+/// 与 `resolve_repo_root` 区别：不要求 `.git` 存在（VFS 支持非 git 目录）。
+async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| AppError::not_found("项目不存在或未打开"))?;
+    Ok(PathBuf::from(&project.path))
+}
+
+/// `GET /api/vfs/:project_id/tree?depth=N&path=<relative>`
+///
+/// 返回项目根下文件树（带深度限制）。`depth` 默认 1，上限 5。
+/// `path` 默认为项目根（相对路径）；受 `ensure_within` 路径遍历保护。
+#[derive(Debug, Deserialize)]
+struct VfsTreeQuery {
+    depth: Option<u32>,
+    path: Option<String>,
+}
+
+async fn vfs_tree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsTreeQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let depth = params.depth.unwrap_or_else(crate::vfs::default_tree_depth);
+    let entries = if let Some(path_str) = &params.path {
+        // 显式指定 path——做路径遍历保护
+        let candidate = Path::new(path_str);
+        if candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(AppError::invalid_path("路径包含 .. 遍历"));
+        }
+        // 限制为项目根下子路径
+        let abs = root.join(candidate);
+        crate::ensure_within(&root, &abs)?;
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    } else {
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    }?;
+    Ok(Json(serde_json::json!({
+        "project_id": project_id,
+        "path": root.to_string_lossy(),
+        "entries": entries,
+    })))
+}
+
+/// `GET /api/vfs/:project_id/file?path=<relative>`
+///
+/// 返回文件元数据 + 内容（≤1MB 文本/二进制；>1MB 返回 413）。
+/// 受 `ensure_within` 路径遍历保护。
+#[derive(Debug, Deserialize)]
+struct VfsFileQuery {
+    path: String,
+}
+
+async fn vfs_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsFileQuery>,
+) -> Result<Json<crate::vfs::VirtualFileContent>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let relative = Path::new(&params.path);
+    if relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_path("路径包含 .. 遍历"));
+    }
+    let abs = root.join(relative);
+    crate::ensure_within(&root, &abs)?;
+    let content = crate::vfs::read_file_content(&root, relative)?;
+    Ok(Json(content))
+}
+
+/// `PUT /api/vfs/:project_id/file?path=<relative>`——保存文件内容到工作区
+///
+/// 请求体：`{ "content": "<UTF-8 文本内容>" }`（编辑器保存端点）。
+/// 需 CSRF + Host 校验（写端点）；写入成功后刷新 VFS 缓存使监听器保持一致。
+#[derive(Debug, Deserialize)]
+struct VfsFilePutReq {
+    content: String,
+}
+
+async fn vfs_file_put(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsFileQuery>,
+    Json(req): Json<VfsFilePutReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let relative = Path::new(&params.path);
+    if relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_path("路径包含 .. 遍历"));
+    }
+    let abs = root.join(relative);
+    crate::ensure_within(&root, &abs)?;
+    // 目标必须是已存在的文件（不隐式创建新文件——编辑器保存语义）
+    let meta = std::fs::metadata(&abs).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            AppError::not_found("文件不存在")
+        } else {
+            AppError::internal(format!("读取文件元数据失败: {e}"))
+        }
+    })?;
+    if meta.is_dir() {
+        return Err(AppError::invalid_path("路径是目录，非文件"));
+    }
+    // 写入前检查大小限制（与 max_body_size 一致，防止超大内容写盘）
+    let max_size = crate::config::DEFAULT_MAX_BODY_SIZE;
+    if req.content.len() as u64 > max_size as u64 {
+        return Err(AppError::bad_request(format!(
+            "文件内容大小 {} 超过上限 {} 字节",
+            req.content.len(),
+            max_size
+        )));
+    }
+    // 原子写入：temp 文件 + rename（复用 state.rs 原子写模式，避免部分写入）
+    let parent = abs.parent().ok_or_else(|| AppError::invalid_path("路径无父目录"))?;
+    let tmp_path = parent.join(format!(
+        ".heimdall-tmp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp_path, req.content.as_bytes())
+        .map_err(|e| AppError::internal(format!("写入临时文件失败: {e}")))?;
+    if let Err(e) = std::fs::rename(&tmp_path, &abs) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AppError::internal(format!("替换文件失败: {e}")));
+    }
+    // 刷新 VFS 缓存，使文件变更监听器与缓存保持一致
+    state.vfs.refresh(&root, relative)?;
+    Ok(Json(serde_json::json!({ "saved": true, "path": params.path })))
+}
+
+/// `POST /api/vfs/:project_id/refresh`
+///
+/// 强制刷新整个项目缓存（停止并重启监听器为可选项，本次只清缓存）。
+/// 需 CSRF + Host 校验。
+async fn vfs_refresh(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    state.vfs.refresh_all(&root)?;
+    Ok(Json(serde_json::json!({ "refreshed": true })))
 }
 
 // ---- repos ----
@@ -1516,7 +1614,7 @@ async fn init_repo(
         is_git_repo: true,
         last_opened: now_unix(),
         config_dir: None,
-        git_repository_root: Some(root.to_string_lossy().to_string()),
+        git_repository_root: None,
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &root.to_string_lossy(),
@@ -1558,7 +1656,7 @@ async fn init_standalone(
         is_git_repo: true,
         last_opened: now_unix(),
         config_dir: None,
-        git_repository_root: Some(root.to_string_lossy().to_string()),
+        git_repository_root: None,
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &root.to_string_lossy(),
@@ -1722,7 +1820,7 @@ async fn clone_repo(
         is_git_repo: true,
         last_opened: now_unix(),
         config_dir: None,
-        git_repository_root: Some(target.to_string_lossy().to_string()),
+        git_repository_root: None,
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &target.to_string_lossy(),
@@ -1780,86 +1878,6 @@ async fn credentials(
         credential_helper: helper.clone(),
         configured: !keys.is_empty() || agent || helper.is_some(),
     }))
-}
-
-// ---- T0: 3.1.5 凭证管理 CRUD ----
-
-/// 列出已存储的凭证条目（不含密码明文）。
-async fn list_stored_credentials(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<crate::credential::CredentialEntry>>, AppError> {
-    check_host(&headers)?;
-    let entries = state.credential_store.list(crate::credential::CREDENTIAL_SERVICE);
-    Ok(Json(entries))
-}
-
-/// 手动存储凭证。
-#[derive(Debug, Clone, serde::Deserialize)]
-struct StoreCredentialReq {
-    account: String,
-    username: String,
-    password: String,
-}
-
-async fn store_credential(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(req): Json<StoreCredentialReq>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    check_csrf_and_host(&state, &headers)?;
-    // SSH passphrase account 标准化：前端传 `ssh:key:<raw_path>`，
-    // 后端用 sha256(path)[..16] 哈希后存储（与 ssh_account() 一致）
-    let account = if let Some(key_path) = req.account.strip_prefix("ssh:key:") {
-        crate::credential::CredentialStoreManager::ssh_account(key_path)
-    } else {
-        req.account.clone()
-    };
-    state
-        .credential_store
-        .set(
-            crate::credential::CREDENTIAL_SERVICE,
-            &account,
-            &req.username,
-            &req.password,
-        )
-        .map_err(|e| AppError::internal(format!("存储凭证失败: {e}")))?;
-    Ok(Json(serde_json::json!({ "stored": true, "account": req.account })))
-}
-
-/// 获取指定凭证（含密码明文，仅供本地复制 passphrase 使用）。
-async fn get_credential(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    AxumPath(account): AxumPath<String>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    check_csrf_and_host(&state, &headers)?;
-    match state
-        .credential_store
-        .get(crate::credential::CREDENTIAL_SERVICE, &account)
-    {
-        Some((username, password)) => Ok(Json(serde_json::json!({
-            "account": account,
-            "username": username,
-            "password": password,
-        }))),
-        None => Err(AppError::not_found("凭证不存在")),
-    }
-}
-
-/// 删除指定凭证。
-async fn delete_credential(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    AxumPath(account): AxumPath<String>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    check_csrf_and_host(&state, &headers)?;
-    // Axum Path extractor 已自动解码 percent-encoded 路径段
-    state
-        .credential_store
-        .delete(crate::credential::CREDENTIAL_SERVICE, &account)
-        .map_err(|e| AppError::internal(format!("删除凭证失败: {e}")))?;
-    Ok(Json(serde_json::json!({ "deleted": true, "account": account })))
 }
 
 // ---- Phase 2: line staging ----

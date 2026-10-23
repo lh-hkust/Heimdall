@@ -20,6 +20,15 @@ export const browseDir = (path, files = false) => client.get('/fs/browse', { par
 export const listDrives = () => client.get('/fs/drives')
 export const canonicalPath = (path) => client.get('/fs/canonical', { params: { path } })
 
+// ---- vfs（编辑器文件读写） ----
+export const vfsTree = (projectId, depth = 1, path = '') =>
+  client.get(`/vfs/${projectId}/tree`, { params: { depth, path } })
+export const vfsFile = (projectId, path) =>
+  client.get(`/vfs/${projectId}/file`, { params: { path } })
+export const vfsSaveFile = (projectId, path, content) =>
+  client.put(`/vfs/${projectId}/file`, { content }, { params: { path } })
+export const vfsRefresh = (projectId) => client.post(`/vfs/${projectId}/refresh`)
+
 // ---- repos ----
 export const repoStatus = (id, force = false) => client.get(`/repos/${id}/status`, { params: force ? { force: 'true' } : {} })
 export const listBranches = (id) => client.get(`/repos/${id}/branches`)

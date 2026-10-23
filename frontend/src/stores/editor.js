@@ -1,0 +1,231 @@
+/**
+ * Copyright (c) 2026 Heimdall Project.
+ * All rights reserved.
+ *
+ * 编辑器 store——管理已打开文件的 Tab 列表、激活 Tab、文件加载/保存。
+ * 充当 FileEditorManager 角色（对齐 Rebased FileEditorManager 语义）。
+ *
+ * 使用 setup store（composition API）——ref/computed 的响应式追踪
+ * 比 options store 的 state/getter 更精确，数组元素属性变化能触发 computed。
+ */
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+
+import { vfsFile, vfsSaveFile } from '../api'
+import { detectFileType, getFileName } from '../editor/fileTypes'
+
+export const useEditorStore = defineStore('editor', () => {
+  /** 已打开文件 Tab 列表 */
+  const openTabs = ref([])
+  /** 激活 Tab 的路径 */
+  const activeTab = ref(null)
+  /** 分屏配置：null 单屏；'horizontal' 水平分屏；'vertical' 垂直分屏 */
+  const splitMode = ref(null)
+  /** 编辑器字体大小（px） */
+  const fontSize = ref(14)
+  /** 相对行号模式（true=相对行号） */
+  const relativeLineNumbers = ref(false)
+
+  /** 激活 Tab 条目 */
+  const activeTabObj = computed(() =>
+    openTabs.value.find((t) => t.path === activeTab.value) || null,
+  )
+
+  /** 是否无文件打开（空状态） */
+  const isEmpty = computed(() => openTabs.value.length === 0)
+
+  /**
+   * 打开文件（幂等：已打开则激活）。
+   * @param {string} projectId - 项目 ID
+   * @param {string} path - 相对路径
+   */
+  async function openFile(projectId, path) {
+    // 已打开则直接激活
+    const existing = openTabs.value.find((t) => t.path === path)
+    if (existing) {
+      activeTab.value = path
+      return existing
+    }
+    const fileType = detectFileType(path)
+    const tab = {
+      path,
+      name: getFileName(path),
+      fileType,
+      content: '',
+      dirty: false,
+      loading: true,
+      error: null,
+      largeFile: false,
+      binary: fileType.binary,
+    }
+    openTabs.value.push(tab)
+    activeTab.value = path
+    // push 后从数组获取 reactive 代理对象（原始 tab 引用不是代理，属性修改不触发响应式）
+    const reactiveTab = openTabs.value.find((t) => t.path === path)
+    // 二进制文件不加载内容
+    if (fileType.binary) {
+      reactiveTab.loading = false
+      return reactiveTab
+    }
+    try {
+      const resp = await vfsFile(projectId, path)
+      if (resp.encoding === 'hex') {
+        // 后端检测为二进制（扩展名未命中但内容非 UTF-8）
+        reactiveTab.binary = true
+      } else {
+        reactiveTab.content = resp.content || ''
+      }
+    } catch (e) {
+      const status = e?.response?.status
+      if (status === 400 || status === 413) {
+        reactiveTab.largeFile = true
+        reactiveTab.error = '文件过大，请使用外部编辑器打开'
+      } else if (status === 404) {
+        reactiveTab.error = '文件不存在'
+      } else {
+        reactiveTab.error = (e?.response?.data?.error?.message) || '加载失败'
+      }
+    } finally {
+      reactiveTab.loading = false
+    }
+    return reactiveTab
+  }
+
+  /**
+   * 关闭 Tab（有未保存修改时确认）。
+   * @param {string} path - 相对路径
+   */
+  async function closeTab(path) {
+    const tab = openTabs.value.find((t) => t.path === path)
+    if (!tab) return
+    if (tab.dirty) {
+      try {
+        await ElMessageBox.confirm(
+          `文件 ${tab.name} 有未保存的修改，确定关闭吗？`,
+          '未保存的修改',
+          { type: 'warning', confirmButtonText: '关闭', cancelButtonText: '取消' },
+        )
+      } catch {
+        return // 用户取消
+      }
+    }
+    const idx = openTabs.value.findIndex((t) => t.path === path)
+    openTabs.value.splice(idx, 1)
+    if (activeTab.value === path) {
+      // 激活相邻 Tab（优先右侧，其次左侧）
+      const next = openTabs.value[Math.min(idx, openTabs.value.length - 1)]
+      activeTab.value = next ? next.path : null
+    }
+  }
+
+  /**
+   * 关闭其他 Tab（保留当前 Tab）。
+   * @param {string} path - 保留的 Tab 路径
+   */
+  async function closeOthers(path) {
+    const others = openTabs.value.filter((t) => t.path !== path)
+    const dirty = others.filter((t) => t.dirty)
+    if (dirty.length > 0) {
+      try {
+        await ElMessageBox.confirm(
+          `${dirty.length} 个文件有未保存的修改，确定关闭其他 Tab 吗？`,
+          '未保存的修改',
+          { type: 'warning', confirmButtonText: '关闭', cancelButtonText: '取消' },
+        )
+      } catch {
+        return // 用户取消
+      }
+    }
+    openTabs.value = openTabs.value.filter((t) => t.path === path)
+    activeTab.value = path
+  }
+
+  /**
+   * 激活 Tab。
+   * @param {string} path - 相对路径
+   */
+  function activateTab(path) {
+    activeTab.value = path
+  }
+
+  /**
+   * 更新 Tab 内容（编辑器输入时）。
+   * @param {string} path - 相对路径
+   * @param {string} content - 最新内容
+   */
+  function updateContent(path, content) {
+    const tab = openTabs.value.find((t) => t.path === path)
+    if (!tab) return
+    tab.content = content
+    tab.dirty = true
+  }
+
+  /**
+   * 保存文件到工作区。
+   * @param {string} projectId - 项目 ID
+   * @param {string} path - 相对路径
+   * @returns {Promise<boolean>} 保存是否成功
+   */
+  async function saveFile(projectId, path) {
+    const tab = openTabs.value.find((t) => t.path === path)
+    if (!tab) return false
+    if (!tab.dirty) return true
+    try {
+      await vfsSaveFile(projectId, path, tab.content)
+      tab.dirty = false
+      // 强制触发响应式更新——重新赋值 openTabs + activeTab
+      openTabs.value = [...openTabs.value]
+      const cur = activeTab.value
+      activeTab.value = null
+      activeTab.value = cur
+      ElMessage.success(`已保存 ${tab.name}`)
+      return true
+    } catch (e) {
+      ElMessage.error((e?.response?.data?.error?.message) || '保存失败')
+      return false
+    }
+  }
+
+  /**
+   * 设置分屏模式。
+   * @param {string|null} mode - 'horizontal' | 'vertical' | null
+   */
+  function setSplitMode(mode) {
+    splitMode.value = mode
+  }
+
+  /**
+   * 设置字体大小。
+   * @param {number} size - 字体大小（px）
+   */
+  function setFontSize(size) {
+    if (size >= 10 && size <= 32) {
+      fontSize.value = size
+    }
+  }
+
+  /** 切换相对行号模式 */
+  function toggleRelativeLineNumbers() {
+    relativeLineNumbers.value = !relativeLineNumbers.value
+  }
+
+  return {
+    openTabs,
+    activeTab,
+    splitMode,
+    fontSize,
+    relativeLineNumbers,
+    activeTabObj,
+    isEmpty,
+    openFile,
+    closeTab,
+    closeOthers,
+    activateTab,
+    updateContent,
+    saveFile,
+    setSplitMode,
+    setFontSize,
+    toggleRelativeLineNumbers,
+  }
+})
