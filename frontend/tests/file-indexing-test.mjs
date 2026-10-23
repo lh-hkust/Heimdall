@@ -193,7 +193,12 @@ const enableRes = await httpPut(`${BASE}/api/settings`, { indexing: true })
 check('恢复索引启用返回 200', enableRes.status === 200)
 
 // ---- 清理 ----
-await httpPost(`${BASE}/api/projects/${projectId}`, {}).catch(() => {})
+// 关闭项目（DELETE 方法）——停止 VFS watcher 释放文件句柄，否则 Windows 上 rmSync EPERM
+await fetch(`${BASE}/api/projects/${projectId}`, {
+  method: 'DELETE',
+  headers: { [CSRF_HEADER]: csrfToken },
+}).catch(() => {})
+await new Promise((r) => setTimeout(r, 500)) // 等待 watcher 完全停止
 rmSync(repoPath, { recursive: true, force: true })
 
 // ---- 汇总 ----
