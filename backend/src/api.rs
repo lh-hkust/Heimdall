@@ -30,6 +30,8 @@ pub fn router() -> Router<Arc<AppState>> {
             "/projects/:id/view-state",
             get(get_view_state).put(save_view_state),
         )
+        .route("/projects/:id/config", delete(delete_project_config))
+        .route("/settings/general", get(get_general_settings).put(update_general_settings))
         .route("/fs/browse", get(browse_dir))
         .route("/fs/drives", get(list_drives))
         .route("/fs/canonical", get(canonical_path))
@@ -204,8 +206,12 @@ async fn open_project(
         clean,
         is_git_repo: is_git,
         last_opened: now_unix(),
-        config_dir: None,
-        git_repository_root: None, // 3.2.4 配置中心化时填充
+        dot_idea: compute_dot_idea(&state, &root),
+        git_repository_root: if is_git {
+            Some(root.to_string_lossy().to_string())
+        } else {
+            None
+        },
         default_module: Some(default_module),
     };
     state.upsert_recent_project(project.clone()).await?;
@@ -266,11 +272,12 @@ async fn close_project(
             eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
         }
     }
-    // Minimal: remove from recent list (does not delete files).
-    let mut projects = state.read_projects().await;
-    projects.retain(|p| p.id != id);
-    state.save_projects(projects).await?;
-    Ok(Json(serde_json::json!({ "closed": true })))
+    // 3.2.4 配置中心化：移除项目并返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
+    let orphaned_config_dir = state.remove_project(&id).await?;
+    Ok(Json(serde_json::json!({
+        "closed": true,
+        "orphaned_config_dir": orphaned_config_dir.map(|p| p.to_string_lossy().to_string()),
+    })))
 }
 
 /// GET /projects/:id/tree?path=. — 结构化文件树（T0: 3.1.2）
@@ -1613,8 +1620,8 @@ async fn init_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        config_dir: None,
-        git_repository_root: None,
+        dot_idea: compute_dot_idea(&state, &root),
+        git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &root.to_string_lossy(),
@@ -1655,8 +1662,8 @@ async fn init_standalone(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        config_dir: None,
-        git_repository_root: None,
+        dot_idea: compute_dot_idea(&state, &root),
+        git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &root.to_string_lossy(),
@@ -1819,8 +1826,8 @@ async fn clone_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        config_dir: None,
-        git_repository_root: None,
+        dot_idea: compute_dot_idea(&state, &target),
+        git_repository_root: Some(target.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
             &target.to_string_lossy(),
@@ -2272,11 +2279,89 @@ async fn show_stash(
     Ok(Json(git.stash_show(&root, stash_id).await?))
 }
 
+// ======================= 3.2.4 配置中心化 Settings API =======================
+
+/// GET /api/settings/general —— 返回当前 GeneralSettings。
+async fn get_general_settings(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    Ok(Json(serde_json::json!({
+        "store_project_settings_in_project_root": state.store_project_settings_in_project_root(),
+    })))
+}
+
+/// PUT /api/settings/general —— 更新 GeneralSettings（需 CSRF + Host check）。
+async fn update_general_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GeneralSettingsReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    // 读取当前完整 AppConfig → 修改字段 → 原子保存 → 更新 AppState 内存值
+    let (mut config, _) = crate::config::AppConfig::load();
+    config.store_project_settings_in_project_root = req.store_project_settings_in_project_root;
+    config.save_atomic().await.map_err(|e| {
+        AppError::internal(format!("保存配置失败: {e}"))
+    })?;
+    state.set_store_project_settings_in_project_root(req.store_project_settings_in_project_root);
+    Ok(Json(serde_json::json!({
+        "store_project_settings_in_project_root": req.store_project_settings_in_project_root,
+    })))
+}
+
+/// GeneralSettings 请求体。
+#[derive(Debug, Clone, Deserialize)]
+pub struct GeneralSettingsReq {
+    pub store_project_settings_in_project_root: bool,
+}
+
+/// DELETE /api/projects/:id/config —— 删除项目的全局配置子目录（注销清理）。
+async fn delete_project_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    // 从最近列表查找项目的 dot_idea 路径
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+    let dot_idea = project.dot_idea.as_ref().ok_or_else(|| {
+        AppError::not_found("项目无全局配置目录（可能使用默认模式或降级为内存配置）")
+    })?;
+    let path = dot_idea.clone();
+    // 删除全局子目录（best-effort——失败返回 500 但不阻塞注销流程已完成的语义）
+    tokio::fs::remove_dir_all(&path).await.map_err(|e| {
+        AppError::internal(format!("删除全局配置目录 {:?} 失败: {e}", path))
+    })?;
+    Ok(Json(serde_json::json!({ "cleaned": true })))
+}
+
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// 计算项目的 dot_idea 路径（3.2.4 配置中心化）。
+///
+/// 从 AppState 读取 store_project_settings_in_project_root 设置值，
+/// 从 AppConfig::config_dir() 获取全局配置目录，
+/// 调用 ProjectStoreDescriptor::new 计算路径。
+///
+/// 全局子目录创建失败时降级为 None（内存临时配置不持久化）。
+fn compute_dot_idea(state: &AppState, project_root: &Path) -> Option<PathBuf> {
+    let store_in_root = state.store_project_settings_in_project_root();
+    let config_dir = crate::config::AppConfig::config_dir();
+    let desc = crate::project::store::ProjectStoreDescriptor::new(
+        project_root,
+        store_in_root,
+        &config_dir,
+    );
+    Some(desc.dot_idea)
 }
 
 // ======================= Phase 3 handlers =======================

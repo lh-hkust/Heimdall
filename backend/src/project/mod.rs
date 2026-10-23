@@ -8,4 +8,5 @@
 
 pub mod file_index;
 pub mod model;
+pub mod store;
 pub mod tree;

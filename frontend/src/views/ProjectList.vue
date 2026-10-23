@@ -21,6 +21,11 @@
                 <el-tag v-else size="small" type="info">无分支</el-tag>
               </template>
             </el-table-column>
+            <el-table-column label="操作" width="100">
+              <template #default="{ row }">
+                <el-button size="small" type="danger" text @click.stop="handleRemove(row)">移除</el-button>
+              </template>
+            </el-table-column>
           </el-table>
         </el-card>
         <el-empty v-else description="还没有打开过项目，点击「打开项目」开始" />
@@ -92,6 +97,31 @@ async function handleOpen(path) {
 
 function openRecent(row) {
   router.push(`/repo/${row.id}`)
+}
+
+async function handleRemove(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确认从最近列表移除「${row.name}」？`,
+      '移除项目',
+      { confirmButtonText: '移除', cancelButtonText: '取消', type: 'warning' }
+    )
+    await projectStore.closeWithCleanupPrompt(row.id, async (orphanedConfigDir) => {
+      await ElMessageBox.confirm(
+        `是否清理全局配置目录 ${orphanedConfigDir}？`,
+        '清理配置目录',
+        {
+          confirmButtonText: '清理',
+          cancelButtonText: '保留',
+          type: 'warning',
+          customClass: 'cleanup-config-dialog',
+        }
+      )
+    })
+    ElMessage.success('项目已移除')
+  } catch {
+    // 用户取消移除或清理
+  }
 }
 
 function handleCloneDone(project) {

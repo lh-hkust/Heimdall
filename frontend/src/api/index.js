@@ -132,3 +132,9 @@ export const putGitignore = (id, content, target = '') =>
 export const addGitignoreRules = (id, rules) => client.post(`/repos/${id}/gitignore/add`, { rules })
 export const searchCommits = (id, q, type = 'message', page = 1, per_page = 50) =>
   client.get(`/repos/${id}/search`, { params: { q, type, page, per_page } })
+
+// ---- 3.2.4 配置中心化 Settings API ----
+export const getGeneralSettings = () => client.get('/settings/general')
+export const updateGeneralSettings = (storeProjectSettingsInProjectRoot) =>
+  client.put('/settings/general', { store_project_settings_in_project_root: storeProjectSettingsInProjectRoot })
+export const deleteProjectConfig = (id) => client.delete(`/projects/${id}/config`)

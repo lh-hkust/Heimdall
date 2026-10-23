@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { listProjects, openProject, closeProject } from '../api'
+import { listProjects, openProject, closeProject, deleteProjectConfig } from '../api'
 
 export const useProjectStore = defineStore('project', {
   state: () => ({
@@ -23,9 +23,21 @@ export const useProjectStore = defineStore('project', {
       }
     },
     async close(id) {
-      await closeProject(id)
+      const res = await closeProject(id)
       this.current = null
       await this.loadProjects()
+      return res?.data
+    },
+    async closeWithCleanupPrompt(id, confirmFn) {
+      const data = await this.close(id)
+      if (data?.orphaned_config_dir) {
+        try {
+          await confirmFn(data.orphaned_config_dir)
+          await deleteProjectConfig(id)
+        } catch {
+          // 用户取消清理，保留目录
+        }
+      }
     },
   },
 })

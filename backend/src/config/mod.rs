@@ -31,6 +31,9 @@ pub struct AppConfig {
     pub max_body_size: usize,
     /// 最近项目列表最大长度（默认 20）
     pub max_recent_projects: usize,
+    /// 是否将项目级配置存储到项目根目录的 .idea/（默认 true，对齐 Rebased 默认值）。
+    /// false 时配置中心化到全局目录 ~/.heimdall/.idea/<project_key>/。
+    pub store_project_settings_in_project_root: bool,
 }
 
 /// 默认端口：2652。
@@ -65,6 +68,7 @@ impl Default for AppConfig {
             api_prefix: DEFAULT_API_PREFIX.to_string(),
             max_body_size: DEFAULT_MAX_BODY_SIZE,
             max_recent_projects: DEFAULT_MAX_RECENT_PROJECTS,
+            store_project_settings_in_project_root: true,
         }
     }
 }
@@ -85,6 +89,17 @@ impl AppConfig {
         }
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         home.join(".heimdall").join("config.toml")
+    }
+
+    /// 全局配置目录路径（`~/.heimdall/`）。
+    ///
+    /// 返回 `config_file_path()` 的父目录，尊重 `HEIMDALL_CONFIG_PATH` 环境变量。
+    /// 供 `ProjectStoreDescriptor::new` 和测试隔离使用，确保测试不污染用户配置目录。
+    pub fn config_dir() -> PathBuf {
+        Self::config_file_path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
     }
 
     /// 从 TOML 字符串解析配置。解析失败时返回 Err。
@@ -180,7 +195,7 @@ impl AppConfig {
     }
 }
 
-/// 配置中心化项目键算法（预留接口，供 3.2.4 阶段使用）。
+/// 配置中心化项目键算法（3.2.4 阶段使用）。
 ///
 /// 沿用 Rebased 相对路径算法（NestedProjectStorePathManager）：
 /// - Linux：去掉开头的 `/`，例 `/home/user/projects/foo` → `home/user/projects/foo`
@@ -188,7 +203,10 @@ impl AppConfig {
 ///   再合并连续分隔符（对齐 Java `Paths.get` 规范化），例 `D:\dev\foo` → `D\dev\foo`
 ///
 /// 同一台机器上同一项目根路径始终映射到同一全局子目录，无随机性、无时间戳。
-/// 同一算法供 3.2.4 阶段实现配置中心化路径重定向使用。
+///
+/// 双重用途：
+/// 1. VFS 缓存键命名空间（`crate::vfs` 模块用作内存缓存键）
+/// 2. 配置中心化路径组件（`crate::project::store::ProjectStoreDescriptor` 用作文件系统路径组件）
 ///
 /// 对齐 Rebased `NestedProjectStorePathManager.toRelativeWithNoDriveLetterSyntax()`：
 /// - Windows: `pathString.replaceFirst(':', '\\')`（只替换第一个冒号）
@@ -255,6 +273,7 @@ mod tests {
         assert_eq!(config.api_prefix, "/api");
         assert_eq!(config.max_body_size, 1024 * 1024);
         assert_eq!(config.max_recent_projects, 20);
+        assert!(config.store_project_settings_in_project_root, "默认值应为 true（对齐 Rebased）");
     }
 
     #[test]
@@ -390,6 +409,7 @@ csrf_token_header = "x-custom"
             api_prefix: "/api".to_string(),
             max_body_size: 2048,
             max_recent_projects: 10,
+            store_project_settings_in_project_root: false,
         };
         // save_atomic 是 async，用 current_thread runtime 同步执行
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -513,5 +533,67 @@ potr = 9999
         assert_eq!(config.api_prefix, "/api");
         assert_eq!(config.max_body_size, 1024 * 1024);
         assert_eq!(config.max_recent_projects, 20);
+    }
+
+    #[test]
+    fn app_config_store_in_project_root_defaults_true() {
+        let config = AppConfig::default();
+        assert!(config.store_project_settings_in_project_root, "默认值应为 true（对齐 Rebased）");
+    }
+
+    #[test]
+    fn app_config_store_in_project_root_roundtrip() {
+        let config = AppConfig {
+            store_project_settings_in_project_root: false,
+            ..AppConfig::default()
+        };
+        let toml = toml::to_string(&config).expect("序列化");
+        let parsed = AppConfig::from_toml_str(&toml).expect("反序列化");
+        assert!(!parsed.store_project_settings_in_project_root, "roundtrip 后应为 false");
+    }
+
+    #[test]
+    fn app_config_missing_store_in_project_root_uses_default() {
+        let partial = "port = 3000\n";
+        let config = AppConfig::from_toml_str(partial).expect("解析部分 TOML");
+        assert!(config.store_project_settings_in_project_root, "缺失字段应回退默认值 true");
+    }
+
+    #[test]
+    fn config_dir_returns_parent_of_config_file_path() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = std::env::temp_dir().join("heimdall-config-dir-test").join("config.toml");
+        unsafe {
+            std::env::set_var(CONFIG_PATH_ENV, &tmp);
+        }
+        let dir = AppConfig::config_dir();
+        assert_eq!(dir, tmp.parent().unwrap());
+        unsafe {
+            std::env::remove_var(CONFIG_PATH_ENV);
+        }
+    }
+
+    #[test]
+    fn config_dir_respects_env_override() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = std::env::temp_dir().join("heimdall-config-dir-isolation").join("config.toml");
+        unsafe {
+            std::env::set_var(CONFIG_PATH_ENV, &tmp);
+        }
+        let dir = AppConfig::config_dir();
+        // 尊重 HEIMDALL_CONFIG_PATH，返回其父目录而非 ~/.heimdall/
+        assert_eq!(dir, std::env::temp_dir().join("heimdall-config-dir-isolation"));
+        assert!(!dir.to_string_lossy().ends_with(".heimdall"), "不应返回 ~/.heimdall/（测试隔离）");
+        unsafe {
+            std::env::remove_var(CONFIG_PATH_ENV);
+        }
+    }
+
+    #[test]
+    fn project_key_deterministic() {
+        let path = PathBuf::from("/home/user/projects/foo");
+        let k1 = project_key(&path);
+        let k2 = project_key(&path);
+        assert_eq!(k1, k2, "同一路径多次调用应返回相同结果（无随机性、无时间戳）");
     }
 }

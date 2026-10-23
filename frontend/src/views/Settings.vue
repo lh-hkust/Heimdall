@@ -18,6 +18,31 @@
       </el-form>
     </el-card>
 
+    <!-- 3.2.4 配置中心化 -->
+    <el-card style="margin-bottom: 16px">
+      <template #header>系统设置</template>
+      <el-form label-width="140px">
+        <el-form-item label="项目配置存储">
+          <el-checkbox
+            :model-value="storeInProjectRoot"
+            @change="handleToggleStoreInProjectRoot"
+            data-test="store-project-settings-in-project-root"
+          >
+            Store project settings in the project root directory
+          </el-checkbox>
+          <div style="margin-left: 24px; margin-top: 4px;">
+            <el-tag size="small" type="info">Rebased setting</el-tag>
+            <span style="margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px;">
+              Requires reload
+            </span>
+          </div>
+          <div style="margin-left: 24px; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px;">
+            禁用此选项后，项目配置将存储到全局配置目录而非项目根目录的 .idea/
+          </div>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <!-- T0: 3.1.5 凭证管理 -->
     <el-card>
       <template #header>
@@ -85,7 +110,7 @@ import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUiStore } from '../stores/ui'
 import { useRemoteStore } from '../stores/remote'
-import { listStoredCredentials, storeCredential, deleteCredential, getCredential } from '../api'
+import { listStoredCredentials, storeCredential, deleteCredential, getCredential, getGeneralSettings, updateGeneralSettings, deleteProjectConfig } from '../api'
 
 const ui = useUiStore()
 const remote = useRemoteStore()
@@ -97,6 +122,10 @@ const credType = ref('https')
 const saving = ref(false)
 const sshKeyPath = ref('')
 const newCred = ref({ account: '', username: '', password: '' })
+
+// 3.2.4 配置中心化
+const storeInProjectRoot = ref(true)
+const loadingSettings = ref(false)
 
 async function loadStoredCredentials() {
   loadingCreds.value = true
@@ -173,9 +202,38 @@ async function handleCopy(row) {
   }
 }
 
+async function loadGeneralSettings() {
+  loadingSettings.value = true
+  try {
+    const res = await getGeneralSettings()
+    storeInProjectRoot.value = res.data?.store_project_settings_in_project_root ?? true
+  } catch {
+    storeInProjectRoot.value = true
+  } finally {
+    loadingSettings.value = false
+  }
+}
+
+async function handleToggleStoreInProjectRoot(val) {
+  const oldValue = storeInProjectRoot.value
+  try {
+    await updateGeneralSettings(val)
+    storeInProjectRoot.value = val
+    ElMessage({
+      type: 'info',
+      message: '已打开项目需重新加载以应用新配置',
+      customClass: 'el-message--info',
+    })
+  } catch {
+    storeInProjectRoot.value = oldValue
+    ElMessage.error('更新设置失败')
+  }
+}
+
 onMounted(async () => {
   await remote.loadCredentials()
   await loadStoredCredentials()
+  await loadGeneralSettings()
 })
 </script>
 

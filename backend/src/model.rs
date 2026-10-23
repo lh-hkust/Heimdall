@@ -90,10 +90,11 @@ pub struct ProjectInfo {
     pub clean: bool,
     pub is_git_repo: bool,
     pub last_opened: u64,
-    /// 配置目录占位（3.2.4 配置中心化时填充，当前始终 None）。
-    /// 类型为 `Option<PathBuf>` 对齐 spec 字面。
-    #[serde(default)]
-    pub config_dir: Option<PathBuf>,
+    /// `.idea` 等价目录路径（3.2.4 配置中心化填充）。
+    /// 默认模式 = `<project_root>/.idea/`，配置中心化模式 = `<config_dir>/.idea/<project_key>/`。
+    /// `#[serde(alias = "config_dir")]` 保持与旧 `config_dir` 字段的序列化兼容。
+    #[serde(default, alias = "config_dir")]
+    pub dot_idea: Option<PathBuf>,
     /// Git 仓库根占位（3.3.1 GitRepository 时填充；当前 Git 项目等于 path，非 Git 项目为 None）。
     /// brief 承诺保留的占位字段（审计 1.3）。
     #[serde(default)]
@@ -113,7 +114,7 @@ impl Default for ProjectInfo {
             clean: true,
             is_git_repo: false,
             last_opened: 0,
-            config_dir: None,
+            dot_idea: None,
             git_repository_root: None,
             default_module: None,
         }

@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,9 @@ pub struct AppState {
     pub git_executor: Arc<GitExecutor>,
     /// 凭证存储管理器（T0: 3.1.5）—— OS keychain 集成 + GIT_ASKPASS 回调。
     pub credential_store: Arc<CredentialStoreManager>,
+    /// 是否将项目级配置存储到项目根目录的 .idea/（3.2.4 配置中心化）。
+    /// 从 AppConfig 初始化，PUT /api/settings/general 时运行时更新（AtomicBool 支持并发读）。
+    pub store_project_settings_in_project_root: Arc<AtomicBool>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -56,6 +59,9 @@ impl AppState {
             vfs,
             git_executor,
             credential_store,
+            store_project_settings_in_project_root: Arc::new(AtomicBool::new(
+                config.store_project_settings_in_project_root,
+            )),
         })
     }
 
@@ -67,6 +73,16 @@ impl AppState {
     /// 读取当前生命周期阶段。
     pub fn phase(&self) -> crate::lifecycle::AppPhase {
         crate::lifecycle::AppPhase::from_u8(self.phase.load(Ordering::SeqCst))
+    }
+
+    /// 读取 store_project_settings_in_project_root 设置值。
+    pub fn store_project_settings_in_project_root(&self) -> bool {
+        self.store_project_settings_in_project_root.load(Ordering::SeqCst)
+    }
+
+    /// 更新 store_project_settings_in_project_root 设置值（运行时切换，PUT /api/settings/general 调用）。
+    pub fn set_store_project_settings_in_project_root(&self, value: bool) {
+        self.store_project_settings_in_project_root.store(value, Ordering::SeqCst);
     }
 
     pub async fn read_projects(&self) -> Vec<ProjectInfo> {
@@ -102,11 +118,13 @@ impl AppState {
         self.save_projects(list).await
     }
 
-    /// 从最近列表中移除指定项目。
-    pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<()> {
+    /// 从最近列表中移除指定项目，返回被移除项目的 dot_idea 路径（供注销清理提示）。
+    pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<Option<PathBuf>> {
         let mut list = self.read_projects().await;
+        let removed = list.iter().find(|p| p.id == id).cloned();
         list.retain(|p| p.id != id);
-        self.save_projects(list).await
+        self.save_projects(list).await?;
+        Ok(removed.and_then(|p| p.dot_idea))
     }
 }
 
