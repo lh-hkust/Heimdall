@@ -228,6 +228,8 @@ pub struct IndexingService {
     dirty: Arc<Mutex<HashMap<String, bool>>>,
     change_tx: mpsc::UnboundedSender<FileChangeEvent>,
     enabled: Arc<AtomicBool>,
+    /// project_key → project_root 映射（增量更新读取文件内容时需要绝对路径前缀）
+    project_roots: Arc<Mutex<HashMap<String, PathBuf>>>,
 }
 
 impl IndexingService {
@@ -239,6 +241,7 @@ impl IndexingService {
             dirty: Arc::new(Mutex::new(HashMap::new())),
             change_tx,
             enabled: Arc::new(AtomicBool::new(indexing_enabled)),
+            project_roots: Arc::new(Mutex::new(HashMap::new())),
         });
         let service_for_task = service.clone();
         tokio::spawn(async move {
@@ -264,10 +267,46 @@ impl IndexingService {
         }
     }
 
+    /// 注册 VFS file change sink（接线增量更新——P0-1 修复）。
+    /// 在 AppState 构造时调用一次，VFS watcher 检测到文件变更后通过此 sink 投递事件。
+    pub fn register_vfs_sink(self: &Arc<Self>, vfs: &Arc<crate::vfs::VirtualFileSystem>) {
+        let service = self.clone();
+        let sink: crate::vfs::FileChangeSink = Arc::new(move |pk: &str, rel: &Path, kind: crate::vfs::VfsEventKind| {
+            let fc_kind = match kind {
+                crate::vfs::VfsEventKind::Create => FileChangeKind::Create,
+                crate::vfs::VfsEventKind::Modify => FileChangeKind::Modify,
+                crate::vfs::VfsEventKind::Remove => FileChangeKind::Remove,
+                crate::vfs::VfsEventKind::Rename => FileChangeKind::Modify,
+            };
+            let _ = service.change_tx.send(FileChangeEvent {
+                project_key: pk.to_string(),
+                rel_path: rel.to_string_lossy().replace('\\', "/"),
+                kind: fc_kind,
+            });
+        });
+        vfs.set_file_change_sink(sink);
+    }
+
     /// 启动全量扫描（幂等——已有扫描在运行则返回已有进度）。
     pub fn start_scan(self: &Arc<Self>, project_root: &Path, project_key: &str) {
         if !self.is_enabled() {
             return;
+        }
+        // 注册 project_key → project_root 映射（增量更新读取文件需要绝对路径）
+        {
+            let mut roots = self.project_roots.lock().unwrap();
+            roots.insert(project_key.to_string(), project_root.to_path_buf());
+        }
+        // P1 修复：检查 dirty 标志——若 dirty 则触发全量重建
+        {
+            let mut dirty = self.dirty.lock().unwrap();
+            if dirty.get(project_key).copied().unwrap_or(false) {
+                dirty.insert(project_key.to_string(), false);
+                let mut indices = self.indices.lock().unwrap();
+                if let Some(index) = indices.get_mut(project_key) {
+                    index.clear();
+                }
+            }
         }
         {
             let handles = self.scan_handles.lock().unwrap();
@@ -295,10 +334,13 @@ impl IndexingService {
         handle.total.store(files.len() as u32, Ordering::SeqCst);
         if files.len() > INDEX_FILE_COUNT_LIMIT {
             eprintln!(
-                "Heimdall Indexing: 文件数 {} 超过上限 {}，跳过索引扫描",
+                "Heimdall Indexing: 文件数 {} 超过上限 {}，跳过索引扫描（标记 dirty，文件数回落时可重建）",
                 files.len(),
                 INDEX_FILE_COUNT_LIMIT
             );
+            // P1 修复：超限不永久禁用——标记 dirty，下次 start_scan 时若文件数回落可重建
+            let mut dirty = self.dirty.lock().unwrap();
+            dirty.insert(project_key.to_string(), true);
             handle.done.store(true, Ordering::SeqCst);
             return;
         }
@@ -373,15 +415,16 @@ impl IndexingService {
     }
 
     /// 取消扫描并清理索引（close_project 调用）。
-    pub fn cancel_and_clear(&self, project_key: &str) {
+    /// P1 修复：用 tokio::time::sleep 异步等待（原 std::thread::sleep 冻结 current_thread reactor）。
+    pub async fn cancel_and_clear(&self, project_key: &str) {
         {
             let handles = self.scan_handles.lock().unwrap();
             if let Some(handle) = handles.get(project_key) {
                 handle.cancel.store(true, Ordering::SeqCst);
             }
         }
-        // 等待扫描退出（带 5s 超时）——在当前线程轮询 done 标志
-        let start = std::time::Instant::now();
+        // 异步等待扫描退出（带 5s 超时）——不阻塞 current_thread reactor
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let done = {
                 let handles = self.scan_handles.lock().unwrap();
@@ -390,10 +433,10 @@ impl IndexingService {
                     .map(|h| h.done.load(Ordering::SeqCst))
                     .unwrap_or(true)
             };
-            if done || start.elapsed() > std::time::Duration::from_secs(5) {
+            if done || std::time::Instant::now() >= deadline {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         {
             let mut handles = self.scan_handles.lock().unwrap();
@@ -453,7 +496,14 @@ impl IndexingService {
                 for (line_num, line) in content.lines().enumerate() {
                     if line.contains(query) {
                         let snippet = if line.len() > 200 {
-                            format!("{}...", &line[..200])
+                            // 安全截断：用 char_indices 确保不切在 UTF-8 字符中间
+                            let cut = line
+                                .char_indices()
+                                .take(200)
+                                .last()
+                                .map(|(i, c)| i + c.len_utf8())
+                                .unwrap_or(200);
+                            format!("{}...", &line[..cut])
                         } else {
                             line.to_string()
                         };
@@ -504,6 +554,11 @@ impl IndexingService {
             dirty.insert(project_key.to_string(), true);
             return;
         }
+        // P1 修复：获取 project_root 用于拼接绝对路径（修复相对路径 bug）
+        let project_root = {
+            let roots = self.project_roots.lock().unwrap();
+            roots.get(project_key).cloned()
+        };
         let mut indices = self.indices.lock().unwrap();
         let index = indices
             .entry(project_key.to_string())
@@ -514,13 +569,25 @@ impl IndexingService {
                     index.remove_file(&event.rel_path);
                 }
                 FileChangeKind::Create | FileChangeKind::Modify => {
-                    let abs = Path::new(&event.rel_path);
-                    if let Ok(meta) = std::fs::metadata(abs) {
+                    // P1 修复：用 project_root 拼接绝对路径（原 bug：Path::new(rel_path) 以 CWD 为基准）
+                    let abs = match &project_root {
+                        Some(root) => root.join(&event.rel_path),
+                        None => {
+                            eprintln!(
+                                "Heimdall Indexing: project_root 未注册（project_key={}），跳过增量更新",
+                                project_key
+                            );
+                            let mut dirty = self.dirty.lock().unwrap();
+                            dirty.insert(project_key.to_string(), true);
+                            continue;
+                        }
+                    };
+                    if let Ok(meta) = std::fs::metadata(&abs) {
                         if meta.len() > LARGE_FILE_SKIP_BYTES {
                             continue;
                         }
                     }
-                    match std::fs::read(abs) {
+                    match std::fs::read(&abs) {
                         Ok(content) => {
                             index.index_file(&event.rel_path, &content);
                         }
@@ -667,6 +734,244 @@ mod tests {
         assert!(paths.contains(&"src/main.rs"));
         assert!(!paths.iter().any(|p| p.starts_with(".git")));
         assert!(!paths.iter().any(|p| p.starts_with("node_modules")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-2 验证：search_content 对超长中文行不 panic（UTF-8 字节边界安全截断）
+    #[tokio::test]
+    async fn search_content_utf8_long_line_no_panic() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("heimdall-utf8-test-{}-{}", std::process::id(), seq));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 300 字节中文行（每字符 3 字节 = 100 个中文字符）+ 关键词
+        let long_line: String = "你好".repeat(50);
+        let content = format!("{}目标\n", long_line);
+        std::fs::write(dir.join("a.txt"), &content).unwrap();
+
+        let service = IndexingService::new(true);
+        let pk = crate::config::project_key(&dir);
+        service.start_scan(&dir, &pk);
+        // 等待扫描完成
+        for _ in 0..50 {
+            if service.get_progress(&pk).done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // 关键：不 panic
+        let results = service.search_content(&pk, &dir, "目标");
+        assert!(!results.is_empty(), "应能搜到含'目标'的结果");
+        // snippet 截断后不含完整长行但含匹配关键词
+        assert!(results[0].snippet.contains("目标"), "snippet 应含匹配关键词");
+
+        // IndexingService 禁用模式 search_content 返回空（遍历逻辑在 API handler）
+        let service2 = IndexingService::new(false);
+        let results2 = service2.search_content(&pk, &dir, "目标");
+        assert!(results2.is_empty(), "禁用模式 IndexingService 无索引应返回空");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-2 验证：超长 ASCII 行也不 panic
+    #[tokio::test]
+    async fn search_content_ascii_long_line_no_panic() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("heimdall-ascii-test-{}-{}", std::process::id(), seq));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let long_line = "a".repeat(300);
+        let content = format!("{} hello world\n", long_line);
+        std::fs::write(dir.join("b.txt"), &content).unwrap();
+
+        let service = IndexingService::new(true);
+        let pk = crate::config::project_key(&dir);
+        service.start_scan(&dir, &pk);
+        for _ in 0..50 {
+            if service.get_progress(&pk).done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let results = service.search_content(&pk, &dir, "hello");
+        assert!(!results.is_empty());
+        // snippet 被截断到 ≤203 字符（200 chars + "..."）
+        assert!(results[0].snippet.len() <= 203);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-2 验证：emoji 行（4 字节 UTF-8 字符）也不 panic
+    #[tokio::test]
+    async fn search_content_emoji_long_line_no_panic() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("heimdall-emoji-test-{}-{}", std::process::id(), seq));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // emoji 是 4 字节 UTF-8 字符，200 字节边界落在字符中间
+        let long_line = "🎉".repeat(60); // 240 字节
+        let content = format!("{} searchme\n", long_line);
+        std::fs::write(dir.join("c.txt"), &content).unwrap();
+
+        let service = IndexingService::new(true);
+        let pk = crate::config::project_key(&dir);
+        service.start_scan(&dir, &pk);
+        for _ in 0..50 {
+            if service.get_progress(&pk).done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let results = service.search_content(&pk, &dir, "searchme");
+        assert!(!results.is_empty(), "emoji 行搜索应返回结果不 panic");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-1 验证：增量更新接线——VFS sink 投递事件后索引增量更新
+    #[tokio::test]
+    async fn incremental_update_via_vfs_sink() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("heimdall-incr-test-{}-{}", std::process::id(), seq));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "old content hello\n").unwrap();
+
+        let vfs = crate::vfs::VirtualFileSystem::new(5);
+        let service = IndexingService::new(true);
+        service.register_vfs_sink(&vfs);
+        let pk = crate::config::project_key(&dir);
+
+        // 先启动 VFS watcher（确保 watcher 在文件变更前已就绪）
+        let _ = vfs.start_watcher(&dir);
+        // 等待 watcher 初始化
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        // 全量扫描
+        service.start_scan(&dir, &pk);
+        for _ in 0..50 {
+            if service.get_progress(&pk).done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!service.search_content_files(&pk, "hello").is_empty(),
+            "全量扫描后应能搜到 hello");
+
+        // 修改文件——VFS watcher 应检测到变更并通过 sink 投递事件给 indexing
+        std::fs::write(dir.join("a.txt"), "new content world\n").unwrap();
+        // 等待 watcher poll(500ms) + debounce(250ms) + indexing debounce(250ms) + 余量
+        tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+
+        // 增量更新后应能搜到新关键词，旧关键词应被移除
+        assert!(!service.search_content_files(&pk, "world").is_empty(),
+            "增量更新后应能搜到 world");
+        assert!(service.search_content_files(&pk, "hello").is_empty(),
+            "增量更新后旧关键词 hello 应被移除");
+
+        let _ = vfs.stop_watcher(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1 验证：start_scan 幂等——重复调用不启动第二个扫描
+    #[tokio::test]
+    async fn start_scan_idempotent() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("heimdall-idem-test-{}-{}", std::process::id(), seq));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
+
+        let service = IndexingService::new(true);
+        let pk = crate::config::project_key(&dir);
+        service.start_scan(&dir, &pk);
+        let progress1 = service.get_progress(&pk);
+        // 再次调用——应返回已有进度，不启动新扫描
+        service.start_scan(&dir, &pk);
+        let progress2 = service.get_progress(&pk);
+        // total 应一致（没有重置）
+        assert_eq!(progress1.total, progress2.total, "幂等调用不应重置 total");
+
+        // 等待完成
+        for _ in 0..50 {
+            if service.get_progress(&pk).done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1 验证：cancel_and_clear 取消扫描 + 清空索引
+    #[tokio::test]
+    async fn cancel_and_clear_cancels_and_clears() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("heimdall-cancel-test-{}-{}", std::process::id(), seq));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
+
+        let service = IndexingService::new(true);
+        let pk = crate::config::project_key(&dir);
+        service.start_scan(&dir, &pk);
+        // 等待扫描完成
+        for _ in 0..50 {
+            if service.get_progress(&pk).done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!service.search_content_files(&pk, "hello").is_empty(),
+            "扫描完成后应能搜到 hello");
+
+        // 取消并清理
+        service.cancel_and_clear(&pk).await;
+        assert!(service.search_content_files(&pk, "hello").is_empty(),
+            "cancel_and_clear 后索引应被清空");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1 验证：set_enabled(false) 取消扫描 + 清空索引
+    #[tokio::test]
+    async fn set_enabled_false_clears_indices() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("heimdall-disable-test-{}-{}", std::process::id(), seq));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
+
+        let service = IndexingService::new(true);
+        let pk = crate::config::project_key(&dir);
+        service.start_scan(&dir, &pk);
+        for _ in 0..50 {
+            if service.get_progress(&pk).done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!service.search_content_files(&pk, "hello").is_empty());
+
+        // 禁用索引
+        service.set_enabled(false);
+        assert!(service.search_content_files(&pk, "hello").is_empty(),
+            "set_enabled(false) 后索引应被清空");
+        assert!(!service.is_enabled());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

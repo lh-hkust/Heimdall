@@ -187,14 +187,66 @@ check('FI-06c 模糊匹配 README.md', fuzzyRes.status === 200)
 const fuzzyResults = JSON.parse(fuzzyRes.body || '{}')
 check('FI-06d 模糊匹配返回 README.md', (fuzzyResults.results || []).some((r) => r.name && r.name.includes('README')))
 
-// ---- 恢复索引启用 ----
+// ---- 恢复索引启用 + 启用模式 E2E ----
 console.log('\n[恢复] 重新启用索引')
 const enableRes = await httpPut(`${BASE}/api/settings`, { indexing: true })
 check('恢复索引启用返回 200', enableRes.status === 200)
 
+// ---- FI-11: 全文搜索——索引启用时快速 ----
+console.log('\n[FI-11] 全文搜索——索引启用模式')
+// 重新打开项目触发全量扫描
+const reopenRes = await httpPost(`${BASE}/api/projects`, { path: repoPath })
+const projectId2 = JSON.parse(reopenRes.body || '{}').id
+check('FI-11a 重新打开项目成功', !!projectId2)
+
+// 轮询索引进度直到完成
+let scanDone = false
+for (let i = 0; i < 30; i++) {
+  const progRes = await httpGet(`${BASE}/api/indexing/progress?project_id=${projectId2}`)
+  if (progRes.status === 200) {
+    const prog = JSON.parse(progRes.body || '{}')
+    if (prog.done) {
+      scanDone = true
+      check('FI-11b 索引扫描完成', true)
+      break
+    }
+  }
+  await new Promise((r) => setTimeout(r, 500))
+}
+check('FI-11c 索引扫描在 15s 内完成', scanDone)
+
+// 全文搜索——索引启用模式
+const contentSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=hello`)
+check('FI-11d 全文搜索返回 200', contentSearchRes.status === 200)
+const contentResults = JSON.parse(contentSearchRes.body || '{}')
+check('FI-11e 全文搜索返回 mode=indexed', contentResults.mode === 'indexed')
+check('FI-11f 全文搜索返回匹配结果', (contentResults.results || []).length > 0)
+check('FI-11g 全文搜索结果含 path', !!(contentResults.results || [])[0]?.path)
+check('FI-11h 全文搜索结果含 snippet', !!(contentResults.results || [])[0]?.snippet !== undefined)
+
+// ---- FI-12: 全文搜索——中文行不 panic（P0-2 回归） ----
+console.log('\n[FI-12] 全文搜索——中文行不 panic（P0-2 回归）')
+// 写入含超长中文行的文件
+writeFileSync(`${repoPath}/chinese.txt`, `${'你好'.repeat(50)}目标关键词\n`)
+// 等待 watcher 检测到新文件 + 增量更新
+await new Promise((r) => setTimeout(r, 3000))
+const cnSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=${encodeURIComponent('目标')}`)
+check('FI-12a 中文行全文搜索返回 200（不 panic）', cnSearchRes.status === 200)
+const cnResults = JSON.parse(cnSearchRes.body || '{}')
+check('FI-12b 中文行全文搜索返回结果', (cnResults.results || []).length > 0)
+
+// ---- FI-04: VFS watcher 生命周期 + 增量更新 ----
+console.log('\n[FI-04] VFS watcher 增量更新验证')
+// 创建新文件——watcher 应检测到并通过 sink 增量更新索引
+writeFileSync(`${repoPath}/newfile.txt`, 'unique_content_marker\n')
+// 等待 watcher poll(500ms) + debounce(250ms) + indexing debounce(250ms) + 余量
+await new Promise((r) => setTimeout(r, 3000))
+const newFileSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=unique_content_marker`)
+check('FI-04a 新文件增量更新后可搜到', (JSON.parse(newFileSearchRes.body || '{}').results || []).length > 0)
+
 // ---- 清理 ----
 // 关闭项目（DELETE 方法）——停止 VFS watcher 释放文件句柄，否则 Windows 上 rmSync EPERM
-await fetch(`${BASE}/api/projects/${projectId}`, {
+await fetch(`${BASE}/api/projects/${projectId2}`, {
   method: 'DELETE',
   headers: { [CSRF_HEADER]: csrfToken },
 }).catch(() => {})

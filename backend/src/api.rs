@@ -287,7 +287,7 @@ async fn close_project(
         }
         // 取消索引扫描 + 清理索引数据
         let pk = crate::config::project_key(&root);
-        state.indexing_service.cancel_and_clear(&pk);
+        state.indexing_service.cancel_and_clear(&pk).await;
     }
     // 3.2.4 配置中心化：移除项目并返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
     let orphaned_config_dir = state.remove_project(&id).await?;
@@ -3567,7 +3567,13 @@ async fn search_content(
                 for (line_num, line) in content.lines().enumerate() {
                     if line.contains(q.as_str()) {
                         let snippet = if line.len() > 200 {
-                            format!("{}...", &line[..200])
+                            let cut = line
+                                .char_indices()
+                                .take(200)
+                                .last()
+                                .map(|(i, c)| i + c.len_utf8())
+                                .unwrap_or(200);
+                            format!("{}...", &line[..cut])
                         } else {
                             line.to_string()
                         };
@@ -3599,12 +3605,22 @@ async fn update_settings(
     headers: HeaderMap,
     Json(req): Json<crate::config::Settings>,
 ) -> Result<Json<crate::config::Settings>, AppError> {
-    check_host(&headers)?;
+    // P1 修复：写端点须 CSRF + Host 校验（原仅 check_host，缺 CSRF）
+    check_csrf_and_host(&state, &headers)?;
     // 更新内存中的索引启用状态
     state.indexing_service.set_enabled(req.indexing);
     state
         .indexing_enabled
         .store(req.indexing, std::sync::atomic::Ordering::SeqCst);
+    // P1 修复：indexing=false→true 切换后，已打开项目需重新扫描
+    if req.indexing {
+        let projects = state.read_projects().await;
+        for p in &projects {
+            let root = PathBuf::from(&p.path);
+            let pk = crate::config::project_key(&root);
+            state.indexing_service.start_scan(&root, &pk);
+        }
+    }
     // 持久化到 config.toml（读取现有配置 + 更新 indexing + 保存）
     let (mut config, _) = crate::config::AppConfig::load();
     config.indexing = req.indexing;

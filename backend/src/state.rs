@@ -57,6 +57,8 @@ impl AppState {
         let credential_store = Arc::new(CredentialStoreManager::new());
         let indexing_service = IndexingService::new(config.indexing);
         let indexing_enabled = Arc::new(std::sync::atomic::AtomicBool::new(config.indexing));
+        // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
+        indexing_service.register_vfs_sink(&vfs);
         Arc::new(Self {
             locks,
             csrf_token: token,

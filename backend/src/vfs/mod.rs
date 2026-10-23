@@ -239,7 +239,7 @@ struct VfsEvent {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum VfsEventKind {
+pub enum VfsEventKind {
     Create,
     Modify,
     Remove,
@@ -311,6 +311,10 @@ impl WatcherHandle {
     }
 }
 
+/// 文件变更回调——VFS watcher 检测到文件变更后调用，供 indexing 模块增量更新。
+/// 用 `Arc<dyn Fn>` 避免 VFS 依赖 indexing 模块（避免循环依赖）。
+pub type FileChangeSink = Arc<dyn Fn(&str, &Path, VfsEventKind) + Send + Sync>;
+
 /// 虚拟文件系统入口——持有缓存、监听器句柄与配置。
 pub struct VirtualFileSystem {
     /// 文件状态缓存（所有项目共享一个缓存，键为 `(project_key, relative_path)`）
@@ -319,6 +323,8 @@ pub struct VirtualFileSystem {
     watchers: Mutex<HashMap<String, WatcherHandle>>,
     /// 缓存 TTL（从 AppConfig 读取，构造时确定）
     cache_ttl: Duration,
+    /// 文件变更回调（可选——indexing 模块注入，用于增量更新索引）
+    file_change_sink: Mutex<Option<FileChangeSink>>,
 }
 
 impl VirtualFileSystem {
@@ -333,7 +339,15 @@ impl VirtualFileSystem {
             cache: Arc::new(FileStateCache::with_max_entries(max_entries)),
             watchers: Mutex::new(HashMap::new()),
             cache_ttl: Duration::from_secs(cache_ttl_secs),
+            file_change_sink: Mutex::new(None),
         })
+    }
+
+    /// 注册文件变更回调（供 indexing 模块注入，用于增量更新索引）。
+    /// 在 `start_watcher` 之前调用，确保 debounce 任务捕获 sink。
+    pub fn set_file_change_sink(self: &Arc<Self>, sink: FileChangeSink) {
+        let mut s = self.file_change_sink.lock().unwrap_or_else(|p| p.into_inner());
+        *s = Some(sink);
     }
 
     /// 缓存 TTL——供单元测试断言。
@@ -500,8 +514,13 @@ impl VirtualFileSystem {
         let project_root_owned = project_root.to_path_buf();
         let cache = self.cache.clone();
         let pk_for_debounce = pk.clone();
+        // 克隆 file_change_sink 供 debounce 任务调用（P0-1 修复：增量更新接线）
+        let change_sink = {
+            let s = self.file_change_sink.lock().unwrap_or_else(|p| p.into_inner());
+            s.clone()
+        };
 
-        // tokio 任务：消费事件 + 250ms 去抖动 + 缓存失效
+        // tokio 任务：消费事件 + 250ms 去抖动 + 缓存失效 + 索引增量更新
         let debounce_task = tokio::spawn(async move {
             let mut pending: HashMap<PathBuf, (Instant, VfsEventKind)> = HashMap::new();
             loop {
@@ -544,11 +563,17 @@ impl VirtualFileSystem {
                             .map(|(p, _)| p.clone())
                             .collect();
                         for path in due_paths {
-                            pending.remove(&path);
+                            let kind = pending.remove(&path)
+                                .map(|(_, k)| k)
+                                .unwrap_or(VfsEventKind::Modify);
                             let rel = path.strip_prefix(&project_root_owned)
                                 .unwrap_or(&path)
                                 .to_path_buf();
                             cache.invalidate(&pk_for_debounce, &rel);
+                            // P0-1 修复：投递文件变更事件给 indexing 模块（增量更新接线）
+                            if let Some(sink) = &change_sink {
+                                sink(&pk_for_debounce, &rel, kind);
+                            }
                         }
                     }
                 }
