@@ -36,6 +36,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/fs/browse", get(browse_dir))
         .route("/fs/drives", get(list_drives))
         .route("/fs/canonical", get(canonical_path))
+        .route("/projects/:id/file", post(create_file).delete(delete_file))
+        .route("/projects/:id/file/rename", post(rename_file))
         .route("/repos/:id/status", get(repo_status))
         .route(
             "/repos/:id/branches",
@@ -442,18 +444,151 @@ async fn save_view_state(
     Ok(Json(serde_json::json!({ "saved": true })))
 }
 
+// ---- file operations (project tree context menu) ----
+
+#[derive(serde::Deserialize)]
+struct FileOpRequest {
+    path: String,
+    #[serde(default)]
+    is_dir: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RenameRequest {
+    old_path: String,
+    new_name: String,
+}
+
+/// 校验目标路径严格位于项目根目录内（防路径穿越）。
+///
+/// 先拒绝含 `..` 组件的原始路径（词法防护），再用 `canonicalize` 解析符号链接
+/// 后做真实路径比较（语义防护），双保险避免 `root/../outside` 绕过 `starts_with`。
+async fn ensure_within_project(root: &Path, target: &Path) -> AppResult<()> {
+    // 词法防护：拒绝任何含 `..` 组件的路径（不解析即拦截）
+    if target.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(AppError::bad_request("路径包含 .. 组件，超出项目根目录"));
+    }
+    // 语义防护：canonicalize 后比较真实路径
+    let canon_root = dunce::canonicalize(root)
+        .map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_target = dunce::canonicalize(target)
+        .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(AppError::bad_request("路径超出项目根目录"));
+    }
+    Ok(())
+}
+
+async fn create_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<FileOpRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    // 新建文件可能不存在，无法 canonicalize——用父目录的 canonicalize 校验
+    let raw_target = root.join(&body.path);
+    if raw_target.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(AppError::bad_request("路径包含 .. 组件，超出项目根目录"));
+    }
+    let parent = raw_target.parent().unwrap_or(&root);
+    let canon_parent = dunce::canonicalize(parent)
+        .map_err(|_| AppError::bad_request("目标父目录无法解析或不存在"))?;
+    let canon_root = dunce::canonicalize(&root)
+        .map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err(AppError::bad_request("路径超出项目根目录"));
+    }
+    let target = canon_parent.join(raw_target.file_name().unwrap_or_default());
+    if target.exists() {
+        return Err(AppError::bad_request("文件或目录已存在"));
+    }
+    if body.is_dir {
+        tokio::fs::create_dir_all(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("创建目录失败: {e}")))?;
+    } else {
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| AppError::internal(format!("创建父目录失败: {e}")))?;
+        }
+        tokio::fs::write(&target, b"")
+            .await
+            .map_err(|e| AppError::internal(format!("创建文件失败: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({ "created": true, "path": body.path })))
+}
+
+async fn delete_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<FileOpRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    let target = root.join(&body.path);
+    ensure_within_project(&root, &target).await?;
+    if !target.exists() {
+        return Err(AppError::not_found("文件或目录不存在"));
+    }
+    if target.is_dir() {
+        tokio::fs::remove_dir_all(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("删除目录失败: {e}")))?;
+    } else {
+        tokio::fs::remove_file(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("删除文件失败: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({ "deleted": true, "path": body.path })))
+}
+
+async fn rename_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RenameRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    let old_path = root.join(&body.old_path);
+    ensure_within_project(&root, &old_path).await?;
+    if body.new_name.contains('/') || body.new_name.contains('\\') || body.new_name == ".." {
+        return Err(AppError::bad_request("新名称不能包含路径分隔符"));
+    }
+    let parent = old_path.parent().unwrap_or(&root);
+    let new_path = parent.join(&body.new_name);
+    // 新名称已拒绝路径分隔符，且父目录在 root 内（已通过 ensure_within_project 校验），
+    // 因此 new_path 天然在 root 内——无需再次校验
+    if new_path.exists() {
+        return Err(AppError::bad_request("目标名称已存在"));
+    }
+    tokio::fs::rename(&old_path, &new_path)
+        .await
+        .map_err(|e| AppError::internal(format!("重命名失败: {e}")))?;
+    Ok(Json(serde_json::json!({ "renamed": true, "old_path": body.old_path, "new_name": body.new_name })))
+}
+
 // ---- ui ----
 
-async fn get_window_bounds() -> Json<serde_json::Value> {
+async fn get_window_bounds(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 save_window_bounds）
+    check_host(&headers)?;
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let path = home.join(".heimdall").join("ui-config.json");
     match tokio::fs::read_to_string(path).await {
         Ok(s) => {
             let value: serde_json::Value =
                 serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}));
-            Json(value)
+            Ok(Json(value))
         }
-        Err(_) => Json(serde_json::json!({})),
+        Err(_) => Ok(Json(serde_json::json!({}))),
     }
 }
 
@@ -463,6 +598,10 @@ async fn save_window_bounds(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
+    // 限制 body 大小——窗口边界 JSON 远小于 4KB，超限视为 DoS 攻击
+    if body.len() > 4096 {
+        return Err(AppError::bad_request("窗口边界数据过大"));
+    }
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = home.join(".heimdall");
     tokio::fs::create_dir_all(&dir)

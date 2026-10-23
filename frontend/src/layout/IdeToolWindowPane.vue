@@ -23,6 +23,10 @@
           v-if="activeWindow.component"
           :project-id="projectId"
           :project-name="projectName"
+          @select-file="$emit('select-file', $event)"
+          @delete-file="$emit('delete-file', $event)"
+          @rename-file="$emit('rename-file', $event)"
+          @create-file="$emit('create-file', $event)"
         />
         <div v-else class="ide-tw-empty">{{ activeWindow.title }}</div>
       </div>
@@ -41,6 +45,7 @@ const props = defineProps({
   projectId: { type: String, default: '' },
   projectName: { type: String, default: '' },
 })
+defineEmits(['select-file', 'delete-file', 'rename-file', 'create-file'])
 
 const tw = useToolWindowStore()
 

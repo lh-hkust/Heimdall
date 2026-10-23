@@ -9,6 +9,9 @@
       @open-settings="settingsVisible = true"
       @refresh="onRefresh"
       @toggle-theme="onToggleTheme"
+      @delete-file="onDeleteFile"
+      @rename-file="onRenameFile"
+      @create-file="onCreateFile"
     >
       <template #editor>
         <GitWorkspace
@@ -51,7 +54,7 @@ import ProjectTreeView from './projecttree/ProjectTreeView.vue'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
-import { initRepo, handleError, getWindowBounds, saveWindowBounds } from './api'
+import { initRepo, handleError, getWindowBounds, saveWindowBounds, deleteFile, renameFile, createFile } from './api'
 
 const themeStore = useThemeStore()
 const projectStore = useProjectStore()
@@ -98,12 +101,49 @@ function onCloneRepo() {
   cloneVisible.value = true
 }
 
-function onRefresh() {
-  // GitWorkspace 内部处理刷新
+async function onRefresh() {
+  if (!currentProject.value) return
+  try {
+    // 强制刷新 Git 状态（绕过 2s 缓存），再后台加载其余数据
+    await repo.refreshStatus(true)
+    void repo.loadAll(currentProject.value.id, true).catch(() => {})
+  } catch {
+    // 静默失败——刷新不应阻塞用户
+  }
 }
 
 function onSelectFile() {
   // 文件选择事件由 GitWorkspace 内部处理
+}
+
+async function onDeleteFile(path) {
+  if (!currentProject.value) return
+  try {
+    await deleteFile(currentProject.value.id, path)
+    ElMessage.success(`已删除 ${path}`)
+  } catch (e) {
+    ElMessage.error(handleError(e, '删除失败'))
+  }
+}
+
+async function onRenameFile({ oldPath, newName }) {
+  if (!currentProject.value) return
+  try {
+    await renameFile(currentProject.value.id, oldPath, newName)
+    ElMessage.success(`已重命名为 ${newName}`)
+  } catch (e) {
+    ElMessage.error(handleError(e, '重命名失败'))
+  }
+}
+
+async function onCreateFile({ path, isDir }) {
+  if (!currentProject.value) return
+  try {
+    await createFile(currentProject.value.id, path, isDir)
+    ElMessage.success(`已创建 ${path}`)
+  } catch (e) {
+    ElMessage.error(handleError(e, '创建失败'))
+  }
 }
 
 function onLeaveRepo() {

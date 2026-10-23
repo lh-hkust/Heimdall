@@ -70,7 +70,7 @@ generated_from_state_version: 46
 - cargo build --release: passed — backend build passed
 - ui-framework-test.mjs: passed — 50 passed, 0 failed (Builder env)
 - ui-framework-a33-check.mjs: passed — 18 passed, 0 failed - A33 静态检查
-- 已知限制: GitWorkspace简化实现——后续迭代需逐步迁移完整Git功能组件
+- 已知限制: GitWorkspace 嵌入 RepoView 恢复全部 Git 功能，但 RepoView 保留 el-container/el-aside 布局（非工具窗口原生布局），后续迭代需将 RepoView 的 Git 功能逐步拆分到工具窗口原生组件中
 - 已知限制: 文件拖拽受浏览器安全限制——Web API file.path 不可用，UI 拖放区域与事件处理已实现，路径传递需后续迭代配合后端解决
 
 ## 阻塞项

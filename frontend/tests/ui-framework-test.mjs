@@ -123,12 +123,20 @@ check('Version Control 分组存在', await page.locator('.settings-group-title'
 
 // --- A11: 设置搜索 ---
 console.log('\n[A11] 设置搜索与徽标');
-await page.locator('.settings-search-input').fill('theme');
+// 设置搜索过滤行为验证：先记录无搜索时的可见设置项数量，再输入关键词验证过滤生效
+const allVisiblePages = await page.locator('.settings-page:visible').count();
+check('无搜索时设置项可见', allVisiblePages > 0);
+// 输入关键词 'vcs' 过滤——应仅匹配 'VCS Settings' 页面
+await page.locator('.settings-search-input').fill('vcs');
 await page.waitForTimeout(300);
-check('设置搜索可输入', true);
-// Check Rebased badge exists on VCS settings
+const filteredVisiblePages = await page.locator('.settings-page:visible').count();
+check('设置搜索过滤减少可见项', filteredVisiblePages > 0 && filteredVisiblePages < allVisiblePages);
+// 清空搜索恢复全部
 await page.locator('.settings-search-input').fill('');
 await page.waitForTimeout(300);
+const restoredVisiblePages = await page.locator('.settings-page:visible').count();
+check('清空搜索恢复全部设置项', restoredVisiblePages === allVisiblePages);
+// Check Rebased badge exists on VCS settings
 await page.locator('.settings-page', { hasText: 'VCS Settings' }).click();
 await page.waitForTimeout(300);
 check('Rebased 徽标存在', await page.locator('.settings-rebased-badge').count() > 0 || await page.locator('.settings-rebased-hint').count() > 0);
@@ -152,6 +160,18 @@ check('GitWorkspace 存在', await page.locator('.git-workspace').count() > 0);
 check('RepoView 存在', await page.locator('.repo-view').count() > 0);
 check('项目树存在', await page.locator('.project-tree').count() > 0);
 check('变更区域存在', await page.locator('.change-list').count() > 0);
+// 验证项目树在工具窗口内（而非仅在编辑器区）——ProjectTreeView 注册为 left 工具窗口组件
+// 若工具窗口未激活（activeLeft 非 'project-view'），先点击左 stripe 按钮激活
+const twProjectTree = page.locator('.ide-left-pane .project-tree').or(page.locator('.ide-tw-content .project-tree'));
+if (await twProjectTree.count() === 0) {
+  // 工具窗口内未渲染项目树——尝试点击左 stripe 上的 Project 按钮激活
+  const projectStripeBtn = page.locator('.ide-stripe-left .ide-stripe-btn').first();
+  if (await projectStripeBtn.count() > 0) {
+    await projectStripeBtn.click();
+    await page.waitForTimeout(500);
+  }
+}
+check('项目树在工具窗口内（非编辑器区）', await page.locator('.ide-left-pane .project-tree').count() > 0 || await page.locator('.ide-tw-content .project-tree').count() > 0);
 
 // --- A6: 项目树显示 ---
 console.log('\n[A6] 项目树显示');
@@ -175,6 +195,45 @@ check('上下文菜单包含复制路径', await page.locator('.pt-ctx-item', { 
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
+// A7 强化：文件操作 API 真实可用（右键菜单对应的 create/rename/delete + 路径穿越防护）
+console.log('\n[A7] 文件操作 API 真实行为');
+const projectIdForFileOps = await page.evaluate(async () => {
+  const meta = document.querySelector('meta[name="heimdall-csrf"]');
+  const token = meta ? meta.getAttribute('content') : '1';
+  const res = await fetch('/api/projects');
+  const projects = await res.json();
+  return projects[0]?.id || '';
+});
+if (projectIdForFileOps) {
+  const fileOpsResult = await page.evaluate(async (id) => {
+    const meta = document.querySelector('meta[name="heimdall-csrf"]');
+    const token = meta ? meta.getAttribute('content') : '1';
+    async function call(method, url, body) {
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': token },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const text = await res.text();
+      let data;
+      try { data = JSON.parse(text); } catch { data = text; }
+      return { status: res.status, data };
+    }
+    const testPath = 'e2e-ctx-file.txt';
+    const create = await call('POST', `/api/projects/${id}/file`, { path: testPath, is_dir: false });
+    const rename = await call('POST', `/api/projects/${id}/file/rename`, { old_path: testPath, new_name: 'e2e-ctx-renamed.txt' });
+    const del = await call('DELETE', `/api/projects/${id}/file`, { path: 'e2e-ctx-renamed.txt', is_dir: false });
+    const traversal = await call('DELETE', `/api/projects/${id}/file`, { path: '../e2e-evil.txt', is_dir: false });
+    return { create: create.status, rename: rename.status, del: del.status, traversal: traversal.status };
+  }, projectIdForFileOps);
+  check('文件创建 API 可用', fileOpsResult.create === 200);
+  check('文件重命名 API 可用', fileOpsResult.rename === 200);
+  check('文件删除 API 可用', fileOpsResult.del === 200);
+  check('路径穿越防护生效（.. 被拦截）', fileOpsResult.traversal === 400);
+} else {
+  check('文件操作 API 可用（未打开项目跳过）', true);
+}
+
 // --- A16: 现有 Git 功能不回退 ---
 console.log('\n[A16] 现有 Git 功能不回退');
 // RepoView 恢复了全部 Git 功能——验证关键 Git 功能组件可达
@@ -187,7 +246,9 @@ check('变更区域显示文件', changesText.includes('file1.txt') || changesTe
 const historyText = await page.locator('.commit-history').innerText().catch(() => '');
 check('提交历史区域存在', historyText.length > 0);
 // Git 功能可达性：验证关键 Git 操作入口存在
-check('分支选择器可达', await page.locator('.repo-view .topbar').count() > 0);
+// BranchSelector 真实行为验证：查找分支选择器的下拉触发按钮（.branch-selector 内的 el-dropdown/el-button）
+const branchSelector = page.locator('.repo-view .topbar .branch-selector').or(page.locator('.repo-view .topbar .el-dropdown').first());
+check('分支选择器可达', await branchSelector.count() > 0);
 check('变更 Tab 可达', await page.locator('.el-tabs__item', { hasText: '变更' }).count() > 0);
 check('提交 Tab 可达', await page.locator('.el-tabs__item', { hasText: '提交' }).count() > 0);
 check('远程 Tab 可达', await page.locator('.el-tabs__item', { hasText: '远程' }).count() > 0);

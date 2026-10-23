@@ -8,6 +8,14 @@ export const closeProject = (id) => client.delete(`/projects/${id}`)
 export const getProjectTree = (id, path = '.') =>
   client.get(`/projects/${id}/tree`, { params: { path } })
 
+// ---- file operations (project tree context menu) ----
+export const createFile = (id, path, isDir = false) =>
+  client.post(`/projects/${id}/file`, { path, is_dir: isDir })
+export const deleteFile = (id, path, isDir = false) =>
+  client.delete(`/projects/${id}/file`, { data: { path, is_dir: isDir } })
+export const renameFile = (id, oldPath, newName) =>
+  client.post(`/projects/${id}/file/rename`, { old_path: oldPath, new_name: newName })
+
 // ---- ui ----
 export const getWindowBounds = () => client.get('/ui/window-bounds')
 export const saveWindowBounds = (bounds) => client.put('/ui/window-bounds', bounds)

@@ -15,7 +15,15 @@
         class="ide-left-pane"
         :style="{ width: tw.leftWidth + 'px' }"
       >
-        <IdeToolWindowPane side="left" :project-id="projectId" :project-name="projectName" />
+        <IdeToolWindowPane
+          side="left"
+          :project-id="projectId"
+          :project-name="projectName"
+          @select-file="$emit('select-file', $event)"
+          @delete-file="$emit('delete-file', $event)"
+          @rename-file="$emit('rename-file', $event)"
+          @create-file="$emit('create-file', $event)"
+        />
         <div class="ide-resizer-h" @mousedown="startResizeLeft"></div>
       </div>
       <IdeStripe side="left" />
@@ -72,7 +80,7 @@ const props = defineProps({
   branch: { type: String, default: '' },
   gitStatus: { type: String, default: '' },
 })
-const emit = defineEmits(['open-project', 'open-settings', 'refresh', 'toggle-theme'])
+const emit = defineEmits(['open-project', 'open-settings', 'refresh', 'toggle-theme', 'select-file', 'delete-file', 'rename-file', 'create-file'])
 
 const tw = useToolWindowStore()
 const theme = useThemeStore()
