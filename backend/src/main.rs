@@ -20,6 +20,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 mod api;
 mod brand;
 mod config;
+mod credential;
 mod error;
 mod fsutil;
 mod git;
@@ -60,6 +61,10 @@ async fn main() {
     //     Pop the first NUL-terminated message from <queue-file> and write it
     //     to <target-file> (the COMMIT_EDITMSG path git passes as $1). Empty
     //     queue => leave the file untouched (keep the original subject).
+    //
+    //   heimdall _heimdall-askpass <prompt>
+    //     GIT_ASKPASS callback: parse prompt string, read keychain via keyring
+    //     crate, output credential to stdout (exit 0) or exit 1 if not found.
     if let Some(cmd) = parse_internal_subcommand() {
         run_internal_subcommand(cmd);
         return;
@@ -699,6 +704,9 @@ enum InternalSubcommand {
     /// `heimdall _heimdall-msg-editor <queue-file> <target-file>`
     /// Pop one NUL-terminated message from the queue and write it to $1.
     MsgEditor { queue_file: PathBuf, target: PathBuf },
+    /// `heimdall _heimdall-askpass <prompt>`
+    /// GIT_ASKPASS callback: read keychain and output credential to stdout.
+    AskPass { prompt: String },
 }
 
 fn parse_internal_subcommand() -> Option<InternalSubcommand> {
@@ -714,6 +722,18 @@ fn parse_internal_subcommand() -> Option<InternalSubcommand> {
             let queue_file = PathBuf::from(args.next()?);
             let target = PathBuf::from(args.next()?);
             Some(InternalSubcommand::MsgEditor { queue_file, target })
+        }
+        "_heimdall-askpass" => {
+            // 显式调用：heimdall _heimdall-askpass <prompt>
+            let prompt = args.next()?;
+            Some(InternalSubcommand::AskPass { prompt })
+        }
+        // git 直接 exec GIT_ASKPASS <prompt>（不经过 shell），因此 argv[1]
+        // 是 prompt 字符串而非子命令名。检测 git ASKPASS prompt 模式：
+        //   "Username for 'https://...':"
+        //   "Password for 'https://...':"
+        prompt if prompt.starts_with("Username for '") || prompt.starts_with("Password for '") => {
+            Some(InternalSubcommand::AskPass { prompt: prompt.to_string() })
         }
         _ => None,
     }
@@ -760,6 +780,11 @@ fn run_internal_subcommand(cmd: InternalSubcommand) {
                     1
                 }
             }
+        }
+        InternalSubcommand::AskPass { prompt } => {
+            // GIT_ASKPASS callback: read keychain and output credential to stdout.
+            // 直接调用 askpass 模块，它会在完成后 exit。
+            crate::credential::askpass::run_askpass(&prompt);
         }
     };
     std::process::exit(exit);

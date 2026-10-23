@@ -16,6 +16,13 @@ use super::store::{CredentialStore, CredentialStoreManager, CREDENTIAL_SERVICE};
 /// - 直接通过 keyring crate 读取 keychain
 /// - 命中则输出密码到 stdout 并 exit 0
 /// - 未命中则 exit 1
+///
+/// **login 缺失场景回退查找**（R1 审查问题 2.1.1，R2 修正 N1）：
+/// 当 prompt 中 URL 不含 login（如 `https://github.com`），解析出
+/// `https://@github.com`（login 为空），与用户存储的 `https://alice@github.com`
+/// 不匹配。此时回退查找：列出该 host 下所有已存凭证。
+/// - 如果仅有一个匹配的 host 条目，使用它（单账号场景安全）
+/// - 如果有多个匹配的 host 条目，不回退（exit 1）——避免取错账号（N1 修正）
 pub fn run_askpass(prompt: &str) -> ! {
     use std::io::Write;
 
@@ -30,7 +37,52 @@ pub fn run_askpass(prompt: &str) -> ! {
 
     // 直接从 keychain 读取凭证
     let manager = CredentialStoreManager::new();
+
+    // 精确匹配
     let credential = manager.get(CREDENTIAL_SERVICE, &account);
+
+    // login 缺失场景回退查找：account 为 `scheme://@host` 时，
+    // 尝试列出该 service 下所有凭证，找到 host 匹配的。
+    // 仅当该 host 下只有一个已存凭证时回退（避免多账号取错——N1 修正）。
+    let credential = credential.or_else(|| {
+        // 仅当 login 为空时回退（account 格式为 scheme://@host）
+        if account.contains("://@") {
+            // 提取 host：scheme://@host → host
+            let host = account
+                .split("://@")
+                .nth(1)
+                .unwrap_or("");
+            if host.is_empty() {
+                return None;
+            }
+            // 列出所有凭证，找 host 匹配的
+            let entries = manager.list(CREDENTIAL_SERVICE);
+            let matching: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    // entry.account 格式为 scheme://login@host
+                    if let Some(entry_host) = entry.account.split("://").nth(1) {
+                        if let Some(login_at_host) = entry_host.split('@').nth(1) {
+                            return login_at_host == host;
+                        }
+                    }
+                    false
+                })
+                .collect();
+            // 仅当该 host 下只有一个已存凭证时回退——多账号时不回退避免取错（N1 修正）
+            if matching.len() == 1 {
+                return manager.get(CREDENTIAL_SERVICE, &matching[0].account);
+            }
+            // 多账号或零匹配时不回退
+            if matching.len() > 1 {
+                eprintln!(
+                    "Heimdall ASKPASS: host={host} 下有 {} 个已存凭证，无法确定使用哪个——请使用含 login 的 URL",
+                    matching.len()
+                );
+            }
+        }
+        None
+    });
 
     match credential {
         Some((username, password)) => {

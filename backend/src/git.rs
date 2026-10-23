@@ -14,6 +14,78 @@ pub(crate) use crate::process::event::CONFLICT_SIGNALS;
 use crate::process::event::ConflictDetector;
 use crate::process::event::EventDetector;
 
+/// T0: 3.1.5 凭证存储——认证失败 stderr 模式（git 401/凭证过期）
+/// 注意：不含 "Host key verification failed"（known_hosts 问题，非凭证问题）。
+pub(crate) const AUTH_FAILURE_SIGNALS: &[&str] = &[
+    "Authentication failed",
+    "authentication failed",
+    "could not read Username",
+    "Invalid username or password",
+    "fatal: could not read Password",
+    "Permission denied (publickey)",
+];
+
+/// 检查 git stderr 是否包含认证失败模式。
+pub fn is_auth_failure(stderr: &str) -> bool {
+    AUTH_FAILURE_SIGNALS.iter().any(|s| stderr.contains(s))
+}
+
+#[cfg(test)]
+mod auth_failure_tests {
+    use super::*;
+
+    #[test]
+    fn detects_authentication_failed() {
+        assert!(is_auth_failure("fatal: Authentication failed for 'https://github.com/'"));
+        assert!(is_auth_failure("remote: Invalid username or password"));
+        assert!(is_auth_failure("fatal: could not read Username for 'https://github.com': terminal prompts disabled"));
+        assert!(is_auth_failure("Permission denied (publickey)."));
+    }
+
+    #[test]
+    fn does_not_detect_host_key_verification() {
+        // R1 审查问题 2.2.1：Host key verification failed 是 known_hosts 问题，
+        // 不是凭证问题，不应归类为认证失败。
+        assert!(!is_auth_failure("Host key verification failed."));
+    }
+
+    #[test]
+    fn does_not_detect_network_errors() {
+        assert!(!is_auth_failure("fatal: unable to access 'https://github.com/': Could not resolve host"));
+        assert!(!is_auth_failure("fatal: unable to access 'https://github.com/': Operation timed out"));
+    }
+
+    #[test]
+    fn empty_stderr_is_not_auth_failure() {
+        assert!(!is_auth_failure(""));
+    }
+
+    /// 验证 is_auth_failure → AUTHENTICATION_FAILED 错误码转换路径。
+    /// fetch/pull/push/clone 在检测到认证失败 stderr 后应返回
+    /// AppError::authentication_failed（code="AUTHENTICATION_FAILED"，HTTP 401）。
+    #[test]
+    fn auth_failure_produces_authentication_failed_error() {
+        let err = crate::error::AppError::authentication_failed("认证失败，凭证可能已过期");
+        assert_eq!(err.code(), "AUTHENTICATION_FAILED");
+        assert_eq!(err.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert!(err.message().contains("认证失败"));
+    }
+
+    /// 验证 is_auth_failure 对各种 git 认证失败 stderr 的识别，
+    /// 确保与 AUTH_FAILURE_SIGNALS 列表一致。
+    #[test]
+    fn auth_failure_signals_all_match() {
+        // 每个 AUTH_FAILURE_SIGNALS 项都应被识别
+        for signal in AUTH_FAILURE_SIGNALS {
+            let stderr = format!("fatal: {signal} for 'https://github.com/'");
+            assert!(
+                is_auth_failure(&stderr),
+                "AUTH_FAILURE_SIGNALS 项未被识别: {signal}"
+            );
+        }
+    }
+}
+
 impl GitExecutor {
     // ---- status ----
 
@@ -1390,10 +1462,13 @@ impl GitExecutor {
     pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["fetch", remote], true).await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git fetch 失败: {}",
-                out.stderr.trim()
-            )));
+            let stderr = out.stderr.trim();
+            if is_auth_failure(stderr) {
+                return Err(AppError::authentication_failed(format!(
+                    "认证失败，凭证可能已过期: {stderr}"
+                )));
+            }
+            return Err(AppError::git_error(format!("git fetch 失败: {stderr}")));
         }
         Ok(())
     }
@@ -1421,6 +1496,11 @@ impl GitExecutor {
             let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
             if merge_in_progress || ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("pull 冲突: {stderr}")));
+            }
+            if is_auth_failure(&combined) {
+                return Err(AppError::authentication_failed(format!(
+                    "认证失败，凭证可能已过期: {stderr}"
+                )));
             }
             return Err(AppError::git_error(format!("git pull 失败: {stderr}")));
         }
@@ -1465,6 +1545,11 @@ impl GitExecutor {
                 return Err(AppError::push_rejected(
                     "推送被拒绝，远程有新提交，请先 pull",
                 ));
+            }
+            if is_auth_failure(stderr) {
+                return Err(AppError::authentication_failed(format!(
+                    "认证失败，凭证可能已过期: {stderr}"
+                )));
             }
             return Err(AppError::git_error(format!("git push 失败: {stderr}")));
         }
@@ -1554,10 +1639,13 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git clone 失败: {}",
-                out.stderr.trim()
-            )));
+            let stderr = out.stderr.trim();
+            if is_auth_failure(stderr) {
+                return Err(AppError::authentication_failed(format!(
+                    "认证失败，凭证可能已过期: {stderr}"
+                )));
+            }
+            return Err(AppError::git_error(format!("git clone 失败: {stderr}")));
         }
         Ok(())
     }

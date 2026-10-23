@@ -149,6 +149,15 @@ else
   timeout 180s node tests/config-bootstrap-test.mjs
 fi
 
+# credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
+# A9 多账号隔离、A10 多平台隔离、A11 认证失败检测。
+# 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + 专用端口 2960），Windows 依赖 GUI 二进制。
+if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
+  echo "SKIP: credential-store-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
+else
+  timeout 180s node tests/credential-store-test.mjs
+fi
+
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）
 # 由 CI windows runner 单独执行（.github/workflows/ci.yml 的 build-dist job），
 # 不纳入 run-verification.sh 避免本地+CI 重复 makensis 编译。
