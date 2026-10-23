@@ -55,6 +55,31 @@
       </el-form>
     </el-card>
 
+    <!-- 3.2.4 配置中心化 -->
+    <el-card style="margin-bottom: 16px">
+      <template #header>系统设置</template>
+      <el-form label-width="140px">
+        <el-form-item label="项目配置存储">
+          <el-checkbox
+            :model-value="storeInProjectRoot"
+            @change="handleToggleStoreInProjectRoot"
+            data-test="store-project-settings-in-project-root"
+          >
+            Store project settings in the project root directory
+          </el-checkbox>
+          <div style="margin-left: 24px; margin-top: 4px;">
+            <el-tag size="small" type="info">Rebased setting</el-tag>
+            <span style="margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px;">
+              Requires reload
+            </span>
+          </div>
+          <div style="margin-left: 24px; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px;">
+            禁用此选项后，项目配置将存储到全局配置目录而非项目根目录的 .idea/
+          </div>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <!-- T0: 3.1.5 凭证管理 -->
     <el-card>
       <template #header>

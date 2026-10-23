@@ -2,7 +2,7 @@
  * Heimdall 项目模型专项测试（T0: 3.1.2 project-model）
  *
  * 覆盖验收项：
- * - A1: 打开 Git 仓库返回完整 ProjectInfo（default_module/content_roots/is_git_repo/config_dir）
+ * - A1: 打开 Git 仓库返回完整 ProjectInfo（default_module/content_roots/is_git_repo/dot_idea）
  * - A2: 打开非 Git 普通目录不报错（is_git_repo=false）
  * - A3: 非 Git 目录打开后 Git 依赖接口返回 422
  * - A4: GET /projects/:id/tree 文件树（六种 git_status + .git 排除 + 空目录 entries:[]）
@@ -103,7 +103,10 @@ const gitOpen = await openProject(gitRepo);
 check('A1 POST /projects 返回 200', gitOpen.status === 200);
 const p1 = gitOpen.body;
 check('A1 is_git_repo=true', p1.is_git_repo === true);
-check('A1 config_dir=null', p1.config_dir === null);
+// P1-3 修复：config_dir 字段已改名为 dot_idea（serde alias 兼容旧字段）。
+// 默认模式（store_project_settings_in_project_root=true）下 dot_idea 指向 <project_root>/.idea，
+// 前端测试不应断言为 null；改为断言 dot_idea 字段存在且指向项目根 .idea。
+check('A1 dot_idea 指向项目根 .idea', p1.dot_idea && p1.dot_idea.replace(/\\/g, '/').endsWith('/git-repo/.idea'));
 check('A1 default_module 存在', p1.default_module && typeof p1.default_module === 'object');
 check('A1 default_module.name=目录名', p1.default_module?.name === 'git-repo');
 check('A1 content_roots 含项目根', Array.isArray(p1.default_module?.content_roots) && p1.default_module.content_roots[0]?.path === gitRepo);

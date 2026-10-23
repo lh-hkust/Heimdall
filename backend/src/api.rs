@@ -215,7 +215,7 @@ async fn open_project(
         clean,
         is_git_repo: is_git,
         last_opened: now_unix(),
-        dot_idea: compute_dot_idea(&state, &root),
+        dot_idea: compute_dot_idea(&state, &root).await,
         git_repository_root: if is_git {
             Some(root.to_string_lossy().to_string())
         } else {
@@ -1755,7 +1755,7 @@ async fn init_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        dot_idea: compute_dot_idea(&state, &root),
+        dot_idea: compute_dot_idea(&state, &root).await,
         git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -1797,7 +1797,7 @@ async fn init_standalone(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        dot_idea: compute_dot_idea(&state, &root),
+        dot_idea: compute_dot_idea(&state, &root).await,
         git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -1961,7 +1961,7 @@ async fn clone_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        dot_idea: compute_dot_idea(&state, &target),
+        dot_idea: compute_dot_idea(&state, &target).await,
         git_repository_root: Some(target.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -2417,9 +2417,13 @@ async fn show_stash(
 // ======================= 3.2.4 配置中心化 Settings API =======================
 
 /// GET /api/settings/general —— 返回当前 GeneralSettings。
+///
+/// P1-6 修复：补齐 Host 校验防 DNS rebinding（对齐 spec A12「仅需 Host check」）。
 async fn get_general_settings(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    check_host(&headers)?;
     Ok(Json(serde_json::json!({
         "store_project_settings_in_project_root": state.store_project_settings_in_project_root(),
     })))
@@ -2451,27 +2455,74 @@ pub struct GeneralSettingsReq {
 }
 
 /// DELETE /api/projects/:id/config —— 删除项目的全局配置子目录（注销清理）。
+///
+/// 查询参数 `?path=<dot_idea>`：要清理的全局配置子目录路径（由 close_project 返回）。
+///
+/// **P0-1 修复（注销清理断链）**：close_project 先移除项目，本端点再查列表必 404。
+/// 故改为：从查询参数取 dot_idea 路径，避免依赖最近列表中项目仍存在。
+///
+/// **P1-2 修复（路径白名单校验）**：删除前先做词法 starts_with 校验（避免 canonicalize
+/// 不存在路径绕过白名单），再做 canonicalize 校验。拒绝默认模式 dot_idea（指向项目根 .idea）
+/// 或可手工编辑 projects.json 注入的任意路径。
+///
+/// **幂等处理**：目录不存在视为已清理，返回 `{cleaned:false}`，不报错（注销流程已完成的语义）。
 async fn delete_project_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
+    AxumPath(_id): AxumPath<String>,
+    axum::extract::Query(params): axum::extract::Query<DeleteConfigQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     check_csrf_and_host(&state, &headers)?;
-    // 从最近列表查找项目的 dot_idea 路径
-    let projects = state.read_projects().await;
-    let project = projects
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| AppError::not_found("项目不存在"))?;
-    let dot_idea = project.dot_idea.as_ref().ok_or_else(|| {
-        AppError::not_found("项目无全局配置目录（可能使用默认模式或降级为内存配置）")
-    })?;
-    let path = dot_idea.clone();
-    // 删除全局子目录（best-effort——失败返回 500 但不阻塞注销流程已完成的语义）
-    tokio::fs::remove_dir_all(&path).await.map_err(|e| {
-        AppError::internal(format!("删除全局配置目录 {:?} 失败: {e}", path))
-    })?;
-    Ok(Json(serde_json::json!({ "cleaned": true })))
+    let raw_path = params.path.trim();
+    if raw_path.is_empty() {
+        return Err(AppError::bad_request("path 查询参数必填"));
+    }
+    let path = crate::sanitize_path(raw_path)?;
+    // 路径白名单校验：仅允许删除 <config_dir>/.idea/ 下的全局配置子目录。
+    let config_dir = crate::config::AppConfig::config_dir();
+    let allowed_root = config_dir.join(crate::project::store::DIRECTORY_STORE_FOLDER);
+    // 第一层：词法校验（path 必须以 <config_dir>/.idea/ 开头——避免 canonicalize 不存在路径绕过白名单）
+    if !path.starts_with(&allowed_root) {
+        return Err(AppError::bad_request(
+            "拒绝删除：路径不在全局配置目录下（仅允许清理配置中心化模式的全局 .idea 子目录）",
+        ));
+    }
+    // 二次确认：路径不能等于 config_dir 本身或 allowed_root（避免删除整个 .idea 根）
+    if path == allowed_root || path == config_dir {
+        return Err(AppError::bad_request("拒绝删除：不能删除配置目录根或全局 .idea 根"));
+    }
+    // 第二层：canonicalize 后再次校验白名单（防符号链接逃逸）
+    let canonical_allowed = allowed_root.canonicalize().unwrap_or(allowed_root.clone());
+    let canonical_path = match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            // 目录不存在——幂等处理：视为已清理，返回 cleaned:false（不报错）
+            return Ok(Json(serde_json::json!({ "cleaned": false })));
+        }
+    };
+    if !canonical_path.starts_with(&canonical_allowed) {
+        return Err(AppError::bad_request(
+            "拒绝删除：规范化后路径逃逸全局配置目录（可能符号链接攻击）",
+        ));
+    }
+    match tokio::fs::remove_dir_all(&canonical_path).await {
+        Ok(_) => Ok(Json(serde_json::json!({ "cleaned": true }))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 幂等处理：目录已被外部清理，返回 cleaned:false 不报错
+            Ok(Json(serde_json::json!({ "cleaned": false })))
+        }
+        Err(e) => Err(AppError::internal(format!(
+            "删除全局配置目录 {:?} 失败: {e}",
+            canonical_path
+        ))),
+    }
+}
+
+/// DELETE /api/projects/:id/config 查询参数。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeleteConfigQuery {
+    /// 要清理的全局配置子目录路径（由 close_project 的 orphaned_config_dir 返回）。
+    pub path: String,
 }
 
 fn now_unix() -> u64 {
@@ -2487,8 +2538,14 @@ fn now_unix() -> u64 {
 /// 从 AppConfig::config_dir() 获取全局配置目录，
 /// 调用 ProjectStoreDescriptor::new 计算路径。
 ///
-/// 全局子目录创建失败时降级为 None（内存临时配置不持久化）。
-fn compute_dot_idea(state: &AppState, project_root: &Path) -> Option<PathBuf> {
+/// **A24 实现**：配置中心化模式下，若全局子目录不存在则 `create_dir_all` 自动创建。
+///
+/// **A23 实现**：全局子目录创建失败（权限/磁盘/路径无效）时降级为 `None`
+/// （内存临时配置不持久化），避免 open_project 因配置目录创建失败而报错。
+///
+/// 默认模式（store_in_project_root == true）下 dot_idea 指向 `<project_root>/.idea/`，
+/// 不做创建（由 IDEA 或后续配置文件写入负责），始终返回 `Some(dot_idea)`。
+async fn compute_dot_idea(state: &AppState, project_root: &Path) -> Option<PathBuf> {
     let store_in_root = state.store_project_settings_in_project_root();
     let config_dir = crate::config::AppConfig::config_dir();
     let desc = crate::project::store::ProjectStoreDescriptor::new(
@@ -2496,7 +2553,21 @@ fn compute_dot_idea(state: &AppState, project_root: &Path) -> Option<PathBuf> {
         store_in_root,
         &config_dir,
     );
-    Some(desc.dot_idea)
+    if store_in_root {
+        // 默认模式：dot_idea 指向项目根 .idea，不做创建（IDEA 管理）
+        return Some(desc.dot_idea);
+    }
+    // 配置中心化模式：A24 自动创建全局子目录；A23 创建失败降级为 None
+    match tokio::fs::create_dir_all(&desc.dot_idea).await {
+        Ok(_) => Some(desc.dot_idea),
+        Err(e) => {
+            eprintln!(
+                "Heimdall: 创建全局配置子目录 {:?} 失败，降级为内存临时配置: {e}",
+                desc.dot_idea
+            );
+            None
+        }
+    }
 }
 
 // ======================= Phase 3 handlers =======================

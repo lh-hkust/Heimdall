@@ -23,17 +23,21 @@ export const useProjectStore = defineStore('project', {
       }
     },
     async close(id) {
-      const res = await closeProject(id)
+      // client.js 响应拦截器已返回 response.data，无需再取 res.data
+      const data = await closeProject(id)
       this.current = null
       await this.loadProjects()
-      return res?.data
+      return data
     },
     async closeWithCleanupPrompt(id, confirmFn) {
       const data = await this.close(id)
+      // P0-2 修复：后端仅配置中心化模式返回非 null orphaned_config_dir，
+      // 默认模式返回 null（不弹清理对话框，避免误删项目根 .idea）
       if (data?.orphaned_config_dir) {
         try {
           await confirmFn(data.orphaned_config_dir)
-          await deleteProjectConfig(id)
+          // P0-1 修复：传递 path 查询参数，避免 close 后再查列表必 404
+          await deleteProjectConfig(id, data.orphaned_config_dir)
         } catch {
           // 用户取消清理，保留目录
         }

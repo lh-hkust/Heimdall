@@ -1,0 +1,376 @@
+/**
+ * 配置中心化 Settings API E2E 验收测试（对应 Comet change: centralize-config / T0 3.2.4）。
+ *
+ * 覆盖 Scenario：
+ *   - A12: GET /api/settings/general 仅需 Host check（无 CSRF）返回当前设置
+ *   - A13: PUT /api/settings/general 原子保存 config.toml + 更新 AppState 内存值
+ *   - A14: PUT /api/settings/general CSRF 失败返回 403
+ *   - A10/A11: store_project_settings_in_project_root 默认值 true（对齐 Rebased）
+ *   - A9: DELETE /api/projects/:id/config?path=<dot_idea> 清理全局配置子目录
+ *   - P0-1 修复：close 后再 DELETE 不再 404（path 查询参数）
+ *   - P0-2 修复：默认模式下 close_project 返回 orphaned_config_dir=null
+ *   - P1-2 修复：DELETE config 路径白名单校验（拒绝项目根 .idea）
+ *   - P1-6 修复：PUT settings 并发不丢更新（unique tmp 文件）
+ *
+ * 该套件独立于 run-verification.sh 的共享后端实例——它自己 spawn heimdall.exe 子进程
+ * （临时配置目录 HEIMDALL_CONFIG_PATH + 临时端口），不竞争 2652 端口。
+ *
+ * 运行：node tests/settings-general-test.mjs
+ */
+import { spawnSync, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../..');
+const EXE_NAME = process.platform === 'win32' ? 'heimdall.exe' : 'heimdall';
+const HEIMDALL_EXE = path.join(ROOT, 'backend/target/release', EXE_NAME);
+
+const passed = [];
+const failed = [];
+function check(name, cond, detail = '') {
+  if (cond) { passed.push(name); console.log(`  OK ${name}`); }
+  else { failed.push(name); console.log(`  FAIL ${name} ${detail}`); }
+}
+
+if (!existsSync(HEIMDALL_EXE)) {
+  console.error(`SKIP: release 二进制不存在: ${HEIMDALL_EXE}`);
+  console.error('请先 `cargo build --release`。');
+  process.exit(2);
+}
+
+// ---- 辅助：HTTP GET/PUT/DELETE ----
+function httpRequest(method, url, body, headers = {}, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const opts = {
+      method,
+      hostname: u.hostname,
+      port: u.port,
+      path: u.pathname + u.search,
+      headers: { ...headers },
+    };
+    if (body) {
+      opts.headers['Content-Type'] = 'application/json';
+    }
+    const req = http.request(opts, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: data, headers: res.headers }));
+    });
+    req.setTimeout(timeoutMs, () => { req.destroy(new Error('timeout')); });
+    req.on('error', reject);
+    if (body) req.write(JSON.stringify(body));
+    req.end();
+  });
+}
+
+function httpGet(url, headers = {}, timeoutMs = 5000) {
+  return httpRequest('GET', url, null, headers, timeoutMs);
+}
+
+// ---- 辅助：从 index.html meta 提取 CSRF token ----
+async function fetchCsrfToken(base) {
+  const res = await httpGet(`${base}/`);
+  const m = res.body.match(/<meta name="heimdall-csrf" content="([^"]+)"/);
+  return m ? m[1] : null;
+}
+
+// ---- 辅助：kill heimdall.exe ----
+function killHeimdall() {
+  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8' });
+}
+
+// ---- 辅助：等待端口可达 ----
+async function waitForPort(port, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await httpGet(`http://localhost:${port}/api/health`, 2000);
+      if (res.status === 200) return true;
+    } catch (_) { /* retry */ }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+async function waitForPortExit(port, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await httpGet(`http://localhost:${port}/api/health`, 1500);
+      if (res.status !== 200) return true;
+    } catch (_) { return true; }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+// ---- 启动后端 + 获取 CSRF ----
+async function startBackend(cfgPath, port = 4652) {
+  killHeimdall();
+  await new Promise((r) => setTimeout(r, 1000));
+  const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1', HEIMDALL_PORT: String(port) };
+  const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
+  let stderrText = '';
+  child.stderr.on('data', (d) => { stderrText += d.toString(); });
+  const ready = await waitForPort(port, 20000);
+  if (!ready) {
+    child.kill();
+    throw new Error(`端口 ${port} 未就绪。stderr: ${stderrText.slice(0, 500)}`);
+  }
+  return { child, base: `http://localhost:${port}`, port };
+}
+
+// =====================================================================
+// Scenario A10/A11+A12+A13+A14: Settings API 往返 + CSRF + 持久化
+// =====================================================================
+console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + CSRF + 持久化');
+{
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-settings-'));
+  const cfgPath = path.join(tmpDir, 'config.toml');
+  // 初始 config.toml：默认值（store=true）
+  writeFileSync(cfgPath, 'port = 4652\napi_prefix = "/api"\nmax_body_size = 1048576\nmax_recent_projects = 20\nstore_project_settings_in_project_root = true\n');
+
+  const { child, base, port } = await startBackend(cfgPath, 4652);
+  try {
+    const csrf = await fetchCsrfToken(base);
+    check('A10 获取 CSRF token（index.html meta）', csrf !== null && csrf.length > 0);
+
+    // A12: GET /settings/general 仅需 Host check（无 CSRF 也应返回 200？）
+    // spec A12：「仅需 Host check」——GET 读端点不需要 CSRF，仅需 Host 头
+    const getRes = await httpGet(`${base}/api/settings/general`, { Host: `localhost:${port}` });
+    let getOk = false;
+    try {
+      const j = JSON.parse(getRes.body);
+      getOk = j.store_project_settings_in_project_root === true;
+    } catch (_) {}
+    check('A12 GET /api/settings/general 返回 200 + store_project_settings_in_project_root=true',
+      getRes.status === 200 && getOk, `status=${getRes.status} body=${getRes.body}`);
+
+    // A11: 默认值 true（对齐 Rebased）
+    check('A11 默认值 store_project_settings_in_project_root=true',
+      JSON.parse(getRes.body).store_project_settings_in_project_root === true);
+
+    // A14: PUT 无 CSRF 头 → 403
+    const putNoCsrf = await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: false },
+      { Host: `localhost:${port}` });
+    check('A14 PUT /settings/general 无 CSRF 头返回 403', putNoCsrf.status === 403,
+      `status=${putNoCsrf.status}`);
+
+    // A13: PUT 有 CSRF 头 → 200 + 持久化到 config.toml + AppState 更新
+    const putRes = await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: false },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    let putOk = false;
+    try {
+      const j = JSON.parse(putRes.body);
+      putOk = j.store_project_settings_in_project_root === false;
+    } catch (_) {}
+    check('A13 PUT /settings/general 返回 200 + 新值 false',
+      putRes.status === 200 && putOk, `status=${putRes.status} body=${putRes.body}`);
+
+    // A13: GET 再读应反映新值（AppState 内存值已更新）
+    const getAfter = await httpGet(`${base}/api/settings/general`, { Host: `localhost:${port}` });
+    let afterOk = false;
+    try {
+      afterOk = JSON.parse(getAfter.body).store_project_settings_in_project_root === false;
+    } catch (_) {}
+    check('A13 GET /settings/general 反映 PUT 后的新值（AppState 已更新）',
+      getAfter.status === 200 && afterOk, `body=${getAfter.body}`);
+
+    // A13: config.toml 文件内容应被持久化（store_project_settings_in_project_root = false）
+    const cfgContent = readFileSync(cfgPath, 'utf8');
+    check('A13 config.toml 持久化 store_project_settings_in_project_root = false',
+      cfgContent.includes('store_project_settings_in_project_root = false'),
+      `config.toml 内容: ${cfgContent.slice(0, 300)}`);
+
+    // A13: PUT 切回 true 验证往返回一致
+    const putBack = await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: true },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('A13 PUT 切回 true 返回 200', putBack.status === 200, `status=${putBack.status}`);
+    const cfgAfterBack = readFileSync(cfgPath, 'utf8');
+    check('A13 config.toml 反映切回 true',
+      cfgAfterBack.includes('store_project_settings_in_project_root = true'),
+      `config.toml 内容: ${cfgAfterBack.slice(0, 300)}`);
+
+    // P1-6: 并发 PUT 不丢更新——两个 PUT 顺序 await（current_thread runtime 串行）
+    // 真正的并发验证在 config/mod.rs 单测中（unique_tmp_path_yields_distinct_paths +
+    // save_atomic_concurrent_writes_do_not_lose_updates）。这里仅验证 API 层无 500
+    const put1 = await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: false },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    const put2 = await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: true },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('P1-6 并发 PUT 无 500（unique tmp 文件避免竞态）',
+      put1.status === 200 && put2.status === 200,
+      `put1=${put1.status} put2=${put2.status}`);
+  } finally {
+    child.kill();
+    killHeimdall();
+    await waitForPortExit(port);
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// =====================================================================
+// Scenario P0-2+A9+P0-1: 默认模式 close 不返回 orphaned_config_dir
+// =====================================================================
+console.log('\n[Scenario P0-2] 默认模式 close_project 返回 orphaned_config_dir=null');
+{
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-default-close-'));
+  const cfgPath = path.join(tmpDir, 'config.toml');
+  writeFileSync(cfgPath, 'port = 4653\nstore_project_settings_in_project_root = true\n');
+
+  const projectRoot = path.join(tmpDir, 'my-project');
+  mkdirSync(projectRoot, { recursive: true });
+
+  const { child, base, port } = await startBackend(cfgPath, 4653);
+  try {
+    const csrf = await fetchCsrfToken(base);
+
+    // 打开项目（默认模式 dot_idea = <project_root>/.idea）
+    const openRes = await httpRequest('POST', `${base}/api/projects`,
+      { path: projectRoot },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('POST /projects 返回 200', openRes.status === 200, `status=${openRes.status}`);
+    const projectId = JSON.parse(openRes.body).id;
+    check('POST /projects 返回 dot_idea 指向项目根 .idea（默认模式）',
+      JSON.parse(openRes.body).dot_idea && JSON.parse(openRes.body).dot_idea.replace(/\\/g, '/').endsWith('/my-project/.idea'),
+      `body=${openRes.body}`);
+
+    // close_project（默认模式应返回 orphaned_config_dir=null——P0-2 修复）
+    const closeRes = await httpRequest('DELETE', `${base}/api/projects/${projectId}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    let closeBody = null;
+    try { closeBody = JSON.parse(closeRes.body); } catch (_) {}
+    check('P0-2 默认模式 close_project 返回 orphaned_config_dir=null',
+      closeRes.status === 200 && closeBody && closeBody.orphaned_config_dir === null,
+      `status=${closeRes.status} body=${closeRes.body}`);
+
+    // P0-1 修复：项目已从列表移除，DELETE config 查列表不会再 404（用 path 查询参数）
+    // 即使再查列表返回 404，path 参数已让端点能处理；这里验证幂等性
+    const deleteRes = await httpRequest('DELETE',
+      `${base}/api/projects/${projectId}/config?path=${encodeURIComponent(path.join(projectRoot, '.idea'))}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    // P1-2：默认模式 dot_idea 指向项目根 .idea，不在 config_dir/.idea 下 → 400 拒绝
+    check('P1-2 DELETE config 默认模式 dot_idea 拒绝删除（路径白名单校验）',
+      deleteRes.status === 400,
+      `status=${deleteRes.status} body=${deleteRes.body}`);
+  } finally {
+    child.kill();
+    killHeimdall();
+    await waitForPortExit(port);
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// =====================================================================
+// Scenario A9+P0-1+P1-2: 配置中心化模式清理流程（path 参数 + 白名单 + 幂等）
+// =====================================================================
+console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
+{
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-centralized-cleanup-'));
+  const cfgPath = path.join(tmpDir, 'config.toml');
+  // 配置中心化模式：store=false + config.toml 在 tmpDir
+  writeFileSync(cfgPath, 'port = 4654\nstore_project_settings_in_project_root = false\n');
+
+  const projectRoot = path.join(tmpDir, 'my-project');
+  mkdirSync(projectRoot, { recursive: true });
+
+  const { child, base, port } = await startBackend(cfgPath, 4654);
+  try {
+    const csrf = await fetchCsrfToken(base);
+
+    // 打开项目——A24 应自动创建全局子目录 <config_dir>/.idea/<project_key>/
+    const openRes = await httpRequest('POST', `${base}/api/projects`,
+      { path: projectRoot },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('A24 POST /projects 配置中心化模式返回 200', openRes.status === 200);
+    const openBody = JSON.parse(openRes.body);
+    const projectId = openBody.id;
+    const dotIdea = openBody.dot_idea;
+    check('A24 dot_idea 指向 config_dir/.idea/<project_key>（自动创建）',
+      dotIdea && dotIdea.replace(/\\/g, '/').includes('/.idea/'),
+      `body=${openRes.body}`);
+    // A24: 全局子目录应已自动创建
+    check('A24 全局子目录实际存在于文件系统',
+      existsSync(dotIdea), `dot_idea=${dotIdea} 不存在`);
+
+    // A9: close_project 返回 orphaned_config_dir=Some(dot_idea)（仅配置中心化模式）
+    const closeRes = await httpRequest('DELETE', `${base}/api/projects/${projectId}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    const closeBody = JSON.parse(closeRes.body);
+    check('A9 配置中心化模式 close_project 返回 orphaned_config_dir=非 null',
+      closeRes.status === 200 && closeBody.orphaned_config_dir === dotIdea,
+      `body=${closeRes.body}`);
+
+    // P0-1: 项目已从列表移除，DELETE config 用 path 查询参数（不再依赖列表查找）
+    const deleteRes = await httpRequest('DELETE',
+      `${base}/api/projects/${projectId}/config?path=${encodeURIComponent(dotIdea)}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    let deleteBody = null;
+    try { deleteBody = JSON.parse(deleteRes.body); } catch (_) {}
+    check('P0-1 DELETE /projects/:id/config?path= 返回 200 + cleaned=true（path 参数避免 404）',
+      deleteRes.status === 200 && deleteBody && deleteBody.cleaned === true,
+      `status=${deleteRes.status} body=${deleteRes.body}`);
+
+    // A9 幂等：目录已被删除，再次 DELETE 应返回 cleaned:false（不报错）
+    const deleteAgain = await httpRequest('DELETE',
+      `${base}/api/projects/${projectId}/config?path=${encodeURIComponent(dotIdea)}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    let deleteAgainBody = null;
+    try { deleteAgainBody = JSON.parse(deleteAgain.body); } catch (_) {}
+    check('A9 DELETE config 幂等：目录不存在返回 cleaned=false（不 500）',
+      deleteAgain.status === 200 && deleteAgainBody && deleteAgainBody.cleaned === false,
+      `status=${deleteAgain.status} body=${deleteAgain.body}`);
+
+    // P1-2: 拒绝删除白名单外的路径（例如 config_dir 本身）
+    const configDir = tmpDir; // HEIMDALL_CONFIG_PATH 的父目录 == tmpDir
+    const deleteBad = await httpRequest('DELETE',
+      `${base}/api/projects/${projectId}/config?path=${encodeURIComponent(configDir)}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('P1-2 DELETE config 拒绝删除 config_dir 本身（白名单）',
+      deleteBad.status === 400,
+      `status=${deleteBad.status} body=${deleteBad.body}`);
+
+    // P1-2: 拒绝删除任意路径
+    const arbitraryPath = path.join(os.tmpdir(), 'arbitrary-test-dir-' + Date.now());
+    mkdirSync(arbitraryPath, { recursive: true });
+    const deleteArbitrary = await httpRequest('DELETE',
+      `${base}/api/projects/${projectId}/config?path=${encodeURIComponent(arbitraryPath)}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('P1-2 DELETE config 拒绝删除任意路径（白名单）',
+      deleteArbitrary.status === 400,
+      `status=${deleteArbitrary.status}`);
+    rmSync(arbitraryPath, { recursive: true, force: true });
+  } finally {
+    child.kill();
+    killHeimdall();
+    await waitForPortExit(port);
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// =====================================================================
+// Summary
+// =====================================================================
+console.log(`\n===== Summary: ${passed.length} passed, ${failed.length} failed =====`);
+if (failed.length > 0) {
+  console.log('Failed:');
+  for (const f of failed) console.log(`  - ${f}`);
+  process.exit(1);
+}

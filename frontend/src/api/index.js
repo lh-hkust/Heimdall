@@ -145,7 +145,9 @@ export const searchCommits = (id, q, type = 'message', page = 1, per_page = 50) 
 export const getGeneralSettings = () => client.get('/settings/general')
 export const updateGeneralSettings = (storeProjectSettingsInProjectRoot) =>
   client.put('/settings/general', { store_project_settings_in_project_root: storeProjectSettingsInProjectRoot })
-export const deleteProjectConfig = (id) => client.delete(`/projects/${id}/config`)
+// DELETE /projects/:id/config?path=<dot_idea> —— P0-1 修复：path 查询参数避免 close 后 404
+export const deleteProjectConfig = (id, dotIdeaPath) =>
+  client.delete(`/projects/${id}/config`, { params: { path: dotIdeaPath } })
 
 // VFS（3.2.3）—— 文件树 / 文件内容 / 缓存刷新
 export const getVfsTree = (projectId, depth = 1) =>

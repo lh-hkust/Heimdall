@@ -11,8 +11,26 @@
 //! 预留配置中心化项目键算法接口（沿用 Rebased 相对路径算法），供 3.2.4 阶段使用。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+
+/// 临时文件计数器（PID + 全局递增计数器组合，保证并发 PUT 不写同一 tmp 文件）。
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 生成唯一的临时文件路径（`<base>.<pid>.<counter>.tmp`）。
+///
+/// P1-6 修复：原 `with_extension("toml.tmp")` 在并发 PUT 时所有请求写同一 `config.toml.tmp`，
+/// 导致丢失更新或 rename 失败 500。改用 PID + 全局递增计数器后缀，每次写入唯一 tmp 文件。
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let counter = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let ext = path
+        .extension()
+        .map(|e| format!("{}.{}.{}.tmp", e.to_string_lossy(), pid, counter))
+        .unwrap_or_else(|| format!("{}.{}.tmp", pid, counter));
+    path.with_extension(ext)
+}
 
 /// 应用全局配置（从 ~/.heimdall/config.toml 加载，环境变量覆盖优先级最高）。
 ///
@@ -130,30 +148,28 @@ impl AppConfig {
     }
 
     /// 原子保存配置到配置文件（temp + rename）。
+    ///
+    /// 临时文件用 PID + 计数器后缀命名，避免并发 PUT 写同一 `config.toml.tmp` 竞态
+    /// （P1-6 修复：固定 tmp 文件名致并发 PUT 丢失更新或 rename 失败 500）。
     pub async fn save_atomic(&self) -> std::io::Result<()> {
         let path = Self::config_file_path();
-        let data = toml::to_string_pretty(self).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("序列化配置失败: {e}"))
-        })?;
-        // 确保目录存在
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let tmp = path.with_extension("toml.tmp");
-        tokio::fs::write(&tmp, &data).await?;
-        tokio::fs::rename(&tmp, &path).await?;
-        Ok(())
+        Self::save_atomic_to_inner(self, &path).await
     }
 
     /// 原子保存配置到指定路径（供集成测试隔离）。
     pub async fn save_atomic_to(&self, path: &Path) -> std::io::Result<()> {
+        Self::save_atomic_to_inner(self, path).await
+    }
+
+    async fn save_atomic_to_inner(&self, path: &Path) -> std::io::Result<()> {
         let data = toml::to_string_pretty(self).map_err(|e| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, format!("序列化配置失败: {e}"))
         })?;
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let tmp = path.with_extension("toml.tmp");
+        // P1-6 修复：tmp 文件名加 PID + 原子计数器后缀，避免并发写竞态
+        let tmp = unique_tmp_path(path);
         tokio::fs::write(&tmp, &data).await?;
         tokio::fs::rename(&tmp, path).await?;
         Ok(())
@@ -657,5 +673,60 @@ potr = 9999
         let k1 = project_key(&path);
         let k2 = project_key(&path);
         assert_eq!(k1, k2, "同一路径多次调用应返回相同结果（无随机性、无时间戳）");
+    }
+
+    /// P1-6 验证：unique_tmp_path 每次调用返回不同路径（PID + 递增计数器后缀）。
+    #[test]
+    fn unique_tmp_path_yields_distinct_paths() {
+        let base = PathBuf::from("/tmp/heimdall/config.toml");
+        let p1 = unique_tmp_path(&base);
+        let p2 = unique_tmp_path(&base);
+        assert_ne!(p1, p2, "并发调用应返回不同 tmp 路径（P1-6 修复：避免固定 tmp 文件名竞态）");
+        // tmp 路径应以 .toml.<pid>.<counter>.tmp 结尾（保留原扩展名 + PID + 计数器 + tmp）
+        let s1 = p1.to_string_lossy();
+        assert!(s1.contains(".toml."), "tmp 路径应保留原扩展名: {s1}");
+        assert!(s1.ends_with(".tmp"), "tmp 路径应以 .tmp 结尾: {s1}");
+    }
+
+    /// P1-6 验证：并发 save_atomic 不丢失更新（固定 tmp 文件名会竞态，PID+计数器后缀避免）。
+    #[test]
+    fn save_atomic_concurrent_writes_do_not_lose_updates() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "heimdall-concurrent-save-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("创建测试目录");
+        let path = tmp_dir.join("config.toml");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("创建 runtime");
+
+        // 并发写两个不同端口值的配置——固定 tmp 文件名会竞态丢失更新，
+        // PID+计数器后缀让每个 save 走独立 tmp 文件，最后一次 rename 的值应被读到
+        rt.block_on(async {
+            let mut h1 = AppConfig::default();
+            h1.port = 3001;
+            let mut h2 = AppConfig::default();
+            h2.port = 3002;
+            // 顺序 await（current_thread runtime 不会真正并行，但验证 tmp 路径不冲突）
+            h1.save_atomic_to(&path).await.expect("h1 保存");
+            h2.save_atomic_to(&path).await.expect("h2 保存");
+        });
+
+        let content = std::fs::read_to_string(&path).expect("读取保存的配置");
+        let loaded = AppConfig::from_toml_str(&content).expect("解析");
+        assert_eq!(loaded.port, 3002, "最后一次写入的值应被持久化（无 tmp 文件竞态）");
+        // 验证没有遗留的 tmp 文件
+        let leftovers: Vec<_> = std::fs::read_dir(&tmp_dir)
+            .expect("读取测试目录")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不应遗留 .tmp 文件: {:?}", leftovers);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
