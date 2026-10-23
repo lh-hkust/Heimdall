@@ -3,7 +3,7 @@
     <h3>Appearance</h3>
     <div class="settings-row">
       <label>Theme</label>
-      <select v-model="currentTheme" @change="onThemeChange">
+      <select v-model="settings.theme" @change="onThemeChange">
         <option v-for="t in theme.themes" :key="t" :value="t">
           {{ t === 'light' ? '经典亮色' : t === 'dark' ? 'Darcula' : 'GitHub' }}
         </option>
@@ -11,22 +11,22 @@
     </div>
     <div class="settings-row">
       <label>Use non-modal welcome screen</label>
-      <input type="checkbox" v-model="nonModalWelcome" disabled />
+      <input type="checkbox" v-model="settings.nonModalWelcome" disabled />
       <span class="settings-rebased-hint">Rebased setting</span>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
 import { useThemeStore } from '../../stores/theme'
+import { useSettingsStore } from '../../stores/settings'
 
 const theme = useThemeStore()
-const currentTheme = ref(theme.theme)
-const nonModalWelcome = ref(true)
+const settings = useSettingsStore()
 
+// 主题变更时同步到 theme store（立即生效）+ settings store（持久化）
 function onThemeChange() {
-  theme.set(currentTheme.value)
+  theme.set(settings.theme)
 }
 </script>
 

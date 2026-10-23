@@ -27,6 +27,10 @@ function saveState(state) {
   }
 }
 
+// debounce 计时器——resize 时每帧触发 setLeftWidth/setRightWidth/setBottomHeight，
+// 直接写 localStorage 会高频 I/O，延迟 500ms 合并写入
+let persistTimer = null
+
 export const useToolWindowStore = defineStore('toolwindow', {
   state: () => {
     const saved = loadState()
@@ -117,17 +121,22 @@ export const useToolWindowStore = defineStore('toolwindow', {
     setRightWidth(w) { this.rightWidth = w; this.persist() },
     setBottomHeight(h) { this.bottomHeight = h; this.persist() },
     persist() {
-      saveState({
-        activeLeft: this.activeLeft,
-        activeRight: this.activeRight,
-        activeBottom: this.activeBottom,
-        leftExpanded: this.leftExpanded,
-        rightExpanded: this.rightExpanded,
-        bottomExpanded: this.bottomExpanded,
-        leftWidth: this.leftWidth,
-        rightWidth: this.rightWidth,
-        bottomHeight: this.bottomHeight,
-      })
+      // debounce 500ms——resize 拖拽时每帧触发 setLeftWidth/setRightWidth/setBottomHeight，
+      // 直接写 localStorage 会高频 I/O，延迟合并为单次写入
+      if (persistTimer) clearTimeout(persistTimer)
+      persistTimer = setTimeout(() => {
+        saveState({
+          activeLeft: this.activeLeft,
+          activeRight: this.activeRight,
+          activeBottom: this.activeBottom,
+          leftExpanded: this.leftExpanded,
+          rightExpanded: this.rightExpanded,
+          bottomExpanded: this.bottomExpanded,
+          leftWidth: this.leftWidth,
+          rightWidth: this.rightWidth,
+          bottomHeight: this.bottomHeight,
+        })
+      }, 500)
     },
   },
 })

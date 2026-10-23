@@ -40,6 +40,9 @@ check('onDragOver/onDragLeave/onDrop 处理函数存在',
   welcomeSrc.includes('function onDrop'));
 check('onDrop 读取 dataTransfer items 处理文件', welcomeSrc.includes('e.dataTransfer?.items'));
 check('声明 drop-folder 事件出口', welcomeSrc.includes("'drop-folder'"));
+// P0-3 修复验证：onDrop 真正 emit drop-folder（而非死代码注释）
+check('onDrop 真正调用 emit drop-folder', welcomeSrc.includes("emit('drop-folder'") || welcomeSrc.includes('emit("drop-folder"'));
+check('onDrop 非 drop-folder 死代码注释', !welcomeSrc.includes('// emit drop-folder'));
 
 // --- 品牌显示 ---
 console.log('\n[A33] Welcome 品牌显示');
@@ -56,6 +59,10 @@ check('WelcomeTab 组件已接线', appSrc.includes('WelcomeTab'));
 check('App.vue 有打开项目处理 handleOpen', appSrc.includes('handleOpen'));
 check('App.vue 有文件夹选择器 FolderPickerModal', appSrc.includes('FolderPickerModal'));
 check('App.vue 有克隆对话框 CloneDialog', appSrc.includes('CloneDialog'));
+// P0-3 修复验证：App.vue 监听 @drop-folder 事件并触发 handleOpen
+check('App.vue 监听 @drop-folder 事件', appSrc.includes('@drop-folder'));
+check('App.vue 有 onDropFolder 处理函数', appSrc.includes('onDropFolder'));
+check('App.vue onDropFolder 调用 handleOpen', appSrc.includes('handleOpen(path)') || appSrc.includes("handleOpen(path)"));
 
 console.log(`\n===== A33 static check: ${passed} passed, ${failed} failed =====`);
 process.exit(failed > 0 ? 1 : 0);

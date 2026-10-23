@@ -63,9 +63,12 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { SearchIcon, CloseIcon } from '../icons'
+import { useSettingsStore } from '../stores/settings'
 import AppearanceSettings from './pages/AppearanceSettings.vue'
 import EditorSettings from './pages/EditorSettings.vue'
 import VersionControlSettings from './pages/VersionControlSettings.vue'
+
+const settings = useSettingsStore()
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -134,11 +137,15 @@ function onClose() {
 }
 
 function onApply() {
+  // 持久化设置项到 localStorage（键 heimdall-settings）
+  settings.persist()
   ElMessage.success('设置已应用')
   emit('apply')
 }
 
 function onOk() {
+  // OK 同样持久化设置项
+  settings.persist()
   emit('ok')
   emit('update:visible', false)
 }

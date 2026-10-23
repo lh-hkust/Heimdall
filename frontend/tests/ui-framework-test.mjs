@@ -147,10 +147,11 @@ await page.waitForTimeout(300);
 await page.locator('.el-dialog .toolbar .el-button--primary').click();
 await page.waitForTimeout(3000);
 
-// After opening project, should see GitWorkspace
+// After opening project, should see GitWorkspace (now embeds RepoView)
 check('GitWorkspace 存在', await page.locator('.git-workspace').count() > 0);
+check('RepoView 存在', await page.locator('.repo-view').count() > 0);
 check('项目树存在', await page.locator('.project-tree').count() > 0);
-check('变更区域存在', await page.locator('.gw-changes-section').count() > 0);
+check('变更区域存在', await page.locator('.change-list').count() > 0);
 
 // --- A6: 项目树显示 ---
 console.log('\n[A6] 项目树显示');
@@ -176,12 +177,29 @@ await page.waitForTimeout(300);
 
 // --- A16: 现有 Git 功能不回退 ---
 console.log('\n[A16] 现有 Git 功能不回退');
-// Check changes list shows files
-const changesText = await page.locator('.gw-changes-section').innerText().catch(() => '');
+// RepoView 恢复了全部 Git 功能——验证关键 Git 功能组件可达
+check('RepoView topbar 存在', await page.locator('.repo-view .topbar').count() > 0);
+check('BranchSelector 存在', await page.locator('.repo-view .topbar .el-button').count() > 0 || await page.locator('.repo-view .topbar .el-dropdown').count() > 0);
+// 变更列表（ChangeFileList）显示文件
+const changesText = await page.locator('.change-list').innerText().catch(() => '');
 check('变更区域显示文件', changesText.includes('file1.txt') || changesText.includes('untracked.txt'));
-// Check commit history
-const historyText = await page.locator('.gw-right').innerText().catch(() => '');
+// 提交历史区域（CommitHistory 组件）存在
+const historyText = await page.locator('.commit-history').innerText().catch(() => '');
 check('提交历史区域存在', historyText.length > 0);
+// Git 功能可达性：验证关键 Git 操作入口存在
+check('分支选择器可达', await page.locator('.repo-view .topbar').count() > 0);
+check('变更 Tab 可达', await page.locator('.el-tabs__item', { hasText: '变更' }).count() > 0);
+check('提交 Tab 可达', await page.locator('.el-tabs__item', { hasText: '提交' }).count() > 0);
+check('远程 Tab 可达', await page.locator('.el-tabs__item', { hasText: '远程' }).count() > 0);
+// Diff 查看功能可达：点击变更文件后 DiffViewer 可渲染
+const changeFile = page.locator('.change-list .file-row', { hasText: 'file1.txt' }).first();
+if (await changeFile.count() > 0) {
+  await changeFile.click();
+  await page.waitForTimeout(800);
+  check('Diff 查看功能可达', await page.locator('.diff-body').count() > 0 || await page.locator('.diff-area').count() > 0);
+} else {
+  check('Diff 查看功能可达', false);
+}
 
 // --- A4: 工具窗口 stripe ---
 console.log('\n[A4] 工具窗口 stripe');

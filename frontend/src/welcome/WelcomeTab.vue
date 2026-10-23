@@ -79,10 +79,10 @@ import { computed, ref } from 'vue'
 import { useThemeStore } from '../stores/theme'
 import { HeimdallIcon, FolderIcon, GitBranchIcon, OpenProjectIcon, CloneIcon } from '../icons'
 
-const props = defineProps({
+defineProps({
   projects: { type: Array, default: () => [] },
 })
-defineEmits(['open-project', 'open-recent', 'clone-repo', 'drop-folder'])
+const emit = defineEmits(['open-project', 'open-recent', 'clone-repo', 'drop-folder'])
 
 const theme = useThemeStore()
 const themeModel = ref(theme.theme)
@@ -107,22 +107,29 @@ function onDrop(e) {
   if (items) {
     for (const item of items) {
       if (item.kind === 'file') {
+        // 优先用 webkitGetAsEntry 判断是否为文件夹并提取路径
+        const entry = item.webkitGetAsEntry?.()
+        if (entry && entry.isDirectory) {
+          // entry.fullPath 形如 "/path/to/folder"，去掉前导斜杠
+          const path = entry.fullPath.replace(/^\/+/, '')
+          if (path) {
+            emit('drop-folder', path)
+            return
+          }
+        }
         const file = item.getAsFile()
         if (file) {
           // Web API 的 file.path 在浏览器中不可用，
           // 但 Heimdall 是嵌入式前端，后端可能注入了路径
           const path = file.path || file.name
           if (path) {
-            // emit drop-folder 事件，由父组件处理打开
-            // eslint-disable-next-line vue/require-explicit-emits
-            props // suppress unused warning
+            emit('drop-folder', path)
+            return
           }
         }
       }
     }
   }
-  // 通过 emit 通知父组件处理拖放
-  // 由于浏览器安全限制，文件拖放路径可能不可用
 }
 </script>
 

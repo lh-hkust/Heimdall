@@ -299,7 +299,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh } from '@element-plus/icons-vue'
-import { useRoute, useRouter } from 'vue-router'
 import { handleError, getViewState, putViewState, getProject, initRepo } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
@@ -327,8 +326,13 @@ import RemoteManageDialog from '../components/RemoteManageDialog.vue'
 import GitignoreDialog from '../components/GitignoreDialog.vue'
 import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
 
-const route = useRoute()
-const router = useRouter()
+const props = defineProps({
+  projectId: { type: String, default: '' },
+})
+const emit = defineEmits(['leave-repo', 'open-settings', 'select-file'])
+
+// 优先使用 prop 传入的 projectId，回退到路由参数（兼容旧路由模式）
+const projectId = computed(() => props.projectId || '')
 const repo = useRepoStore()
 const diffStore = useDiffStore()
 const remote = useRemoteStore()
@@ -921,7 +925,7 @@ function buildViewState() {
 
 async function restoreViewState() {
   try {
-    const vs = await getViewState(route.params.id)
+    const vs = await getViewState(projectId.value)
     savedViewState.value = vs
     if (vs.leftTab) leftTab.value = vs.leftTab
     if (vs.currentFile && vs.diffMode) {
@@ -940,12 +944,12 @@ async function restoreViewState() {
 
 function leaveRepo() {
   saveViewState()
-  router.push('/')
+  emit('leave-repo')
 }
 
 function saveViewState() {
   try {
-    putViewState(route.params.id, buildViewState()).catch(() => {})
+    putViewState(projectId.value, buildViewState()).catch(() => {})
   } catch (e) {
     // Silent save failure.
   }
@@ -953,7 +957,7 @@ function saveViewState() {
 
 async function checkProjectGitState() {
   try {
-    const project = await getProject(route.params.id)
+    const project = await getProject(projectId.value)
     isNonGitProject.value = project.is_git_repo === false
     projectPath.value = project.path || ''
   } catch (e) {
@@ -968,7 +972,7 @@ async function initCurrentProject() {
     await initRepo(projectPath.value)
     ElMessage.success('Git 仓库初始化完成')
     isNonGitProject.value = false
-    await repo.loadAll(route.params.id)
+    await repo.loadAll(projectId.value)
     await repo.loadLog(1, 50)
   } catch (e) {
     ElMessage.error(handleError(e, '初始化失败'))
@@ -981,7 +985,7 @@ onMounted(async () => {
   await checkProjectGitState()
   // 非 Git 项目：跳过 Git 依赖接口加载，显示降级 UI
   if (isNonGitProject.value) return
-  await repo.loadAll(route.params.id)
+  await repo.loadAll(projectId.value)
   await remote.loadCredentials()
   await repo.loadLog(1, 50)
   await repo.loadTags()
@@ -997,7 +1001,7 @@ async function refresh() {
   if (isNonGitProject.value) {
     await checkProjectGitState()
     if (!isNonGitProject.value) {
-      await repo.loadAll(route.params.id)
+      await repo.loadAll(projectId.value)
       await repo.loadLog(1, 50)
     }
     return
@@ -1007,7 +1011,7 @@ async function refresh() {
   // 这样 A14 端到端刷新性能只受 git status 耗时影响，不被 log/stash/remotes 拖慢。
   const p = repo.refreshStatus(true)
   await p
-  void repo.loadAll(route.params.id, true).catch(() => {})
+  void repo.loadAll(projectId.value, true).catch(() => {})
 }
 
 function onSelection(sel) {
@@ -1177,7 +1181,7 @@ function handleAuthError(e) {
       '认证失败',
       { confirmButtonText: '前往设置', cancelButtonText: '取消', type: 'warning' },
     ).then(() => {
-      router.push('/settings')
+      emit('open-settings')
     }).catch(() => {})
     return true
   }

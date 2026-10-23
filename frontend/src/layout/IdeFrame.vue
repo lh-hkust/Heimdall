@@ -15,7 +15,7 @@
         class="ide-left-pane"
         :style="{ width: tw.leftWidth + 'px' }"
       >
-        <IdeToolWindowPane side="left" />
+        <IdeToolWindowPane side="left" :project-id="projectId" :project-name="projectName" />
         <div class="ide-resizer-h" @mousedown="startResizeLeft"></div>
       </div>
       <IdeStripe side="left" />
@@ -67,6 +67,7 @@ import IdeStripe from './IdeStripe.vue'
 import IdeToolWindowPane from './IdeToolWindowPane.vue'
 
 const props = defineProps({
+  projectId: { type: String, default: '' },
   projectName: { type: String, default: '' },
   branch: { type: String, default: '' },
   gitStatus: { type: String, default: '' },

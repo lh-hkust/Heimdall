@@ -422,16 +422,21 @@ async fn save_view_state(
 
 // ---- ui ----
 
-async fn get_window_bounds() -> Json<serde_json::Value> {
+async fn get_window_bounds(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 save_window_bounds）
+    check_host(&headers)?;
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let path = home.join(".heimdall").join("ui-config.json");
     match tokio::fs::read_to_string(path).await {
         Ok(s) => {
             let value: serde_json::Value =
                 serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}));
-            Json(value)
+            Ok(Json(value))
         }
-        Err(_) => Json(serde_json::json!({})),
+        Err(_) => Ok(Json(serde_json::json!({}))),
     }
 }
 
@@ -441,6 +446,10 @@ async fn save_window_bounds(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
+    // 限制 body 大小——窗口边界 JSON 远小于 4KB，超限视为 DoS 攻击
+    if body.len() > 4096 {
+        return Err(AppError::bad_request("窗口边界数据过大"));
+    }
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = home.join(".heimdall");
     tokio::fs::create_dir_all(&dir)

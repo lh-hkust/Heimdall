@@ -18,7 +18,12 @@
         </button>
       </div>
       <div class="ide-tw-content">
-        <component :is="activeWindow.component" v-if="activeWindow.component" />
+        <component
+          :is="activeWindow.component"
+          v-if="activeWindow.component"
+          :project-id="projectId"
+          :project-name="projectName"
+        />
         <div v-else class="ide-tw-empty">{{ activeWindow.title }}</div>
       </div>
     </template>
@@ -33,6 +38,8 @@ import { CloseIcon } from '../icons'
 
 const props = defineProps({
   side: { type: String, required: true },
+  projectId: { type: String, default: '' },
+  projectName: { type: String, default: '' },
 })
 
 const tw = useToolWindowStore()

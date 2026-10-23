@@ -18,11 +18,11 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useSettingsStore } from '../../stores/settings'
 
-const showLogInEditor = ref(true)
-const autoFetch = ref(false)
-const maxCommitLength = ref(72)
+const settings = useSettingsStore()
+const { showLogInEditor, autoFetch, maxCommitLength } = storeToRefs(settings)
 </script>
 
 <style scoped>

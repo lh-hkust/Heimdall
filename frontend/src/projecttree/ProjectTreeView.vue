@@ -5,28 +5,36 @@
       <span class="pt-root-label">{{ projectName || 'Project' }}</span>
     </div>
 
-    <!-- 树形视图 -->
+    <!-- 树形视图（虚拟列表：占位 div 撑开总高度，visibleNodes 用 translateY 定位） -->
     <div class="pt-tree-container" ref="containerRef">
       <template v-if="visibleNodes.length">
+        <!-- 总高度占位——撑开滚动条，让虚拟列表生效 -->
+        <div class="pt-virtual-spacer" :style="{ height: containerHeight }"></div>
+        <!-- 可视区域节点——绝对定位 + translateY 偏移到对应滚动位置 -->
         <div
-          v-for="node in visibleNodes"
-          :key="node.path"
-          class="pt-node"
-          :class="{ selected: selectedPath === node.path, dir: node.is_dir }"
-          :style="{ paddingLeft: node.depth * 16 + 8 + 'px' }"
-          @click="onNodeClick(node)"
-          @contextmenu.prevent.stop="onNodeContextMenu($event, node)"
+          class="pt-virtual-viewport"
+          :style="{ transform: 'translateY(' + viewportOffset + 'px)' }"
         >
-          <span class="pt-arrow" v-if="node.is_dir">
-            <ExpandIcon v-if="!expanded[node.path]" :size="12" />
-            <CollapseIcon v-else :size="12" />
-          </span>
-          <span class="pt-arrow" v-else></span>
-          <span class="pt-icon">
-            <FolderIcon v-if="node.is_dir" :size="16" />
-            <FileIcon v-else :size="16" />
-          </span>
-          <span class="pt-name" :class="gitStatusClass(node.git_status)">{{ node.name }}</span>
+          <div
+            v-for="node in visibleNodes"
+            :key="node.path"
+            class="pt-node"
+            :class="{ selected: selectedPath === node.path, dir: node.is_dir }"
+            :style="{ paddingLeft: node.depth * 16 + 8 + 'px' }"
+            @click="onNodeClick(node)"
+            @contextmenu.prevent.stop="onNodeContextMenu($event, node)"
+          >
+            <span class="pt-arrow" v-if="node.is_dir">
+              <ExpandIcon v-if="!expanded[node.path]" :size="12" />
+              <CollapseIcon v-else :size="12" />
+            </span>
+            <span class="pt-arrow" v-else></span>
+            <span class="pt-icon">
+              <FolderIcon v-if="node.is_dir" :size="16" />
+              <FileIcon v-else :size="16" />
+            </span>
+            <span class="pt-name" :class="gitStatusClass(node.git_status)">{{ node.name }}</span>
+          </div>
         </div>
       </template>
       <div v-else class="pt-loading">加载中...</div>
@@ -97,8 +105,18 @@ const visibleNodes = computed(() => {
   return all.slice(Math.max(0, start), Math.min(all.length, end))
 })
 
+// 虚拟列表总高度——撑开滚动条
 const containerHeight = computed(() => {
   return flatNodes.value.length * itemHeight + 'px'
+})
+
+// 可视区域节点在总列表中的偏移量——用于 translateY 定位
+// 节点数 ≤ maxVisible 时不偏移（非虚拟模式，节点按常规流布局）
+const viewportOffset = computed(() => {
+  const all = flatNodes.value
+  if (all.length <= maxVisible) return 0
+  const start = Math.floor(scrollTop.value / itemHeight) - 20
+  return Math.max(0, start) * itemHeight
 })
 
 function gitStatusClass(status) {
@@ -270,6 +288,24 @@ defineExpose({ refresh })
   flex: 1;
   overflow: auto;
   position: relative;
+}
+
+/* 虚拟列表总高度占位——绝对定位撑开滚动条 */
+.pt-virtual-spacer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+/* 可视区域节点容器——绝对定位 + translateY 偏移到对应滚动位置 */
+.pt-virtual-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
 }
 
 .pt-node {

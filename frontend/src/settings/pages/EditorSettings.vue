@@ -17,11 +17,11 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useSettingsStore } from '../../stores/settings'
 
-const fontSize = ref(13)
-const lineNumbers = ref(true)
-const softWrap = ref(false)
+const settings = useSettingsStore()
+const { fontSize, lineNumbers, softWrap } = storeToRefs(settings)
 </script>
 
 <style scoped>

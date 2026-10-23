@@ -1,6 +1,7 @@
 <template>
   <div class="app-root">
     <IdeFrame
+      :project-id="currentProject?.id || ''"
       :project-name="currentProjectName"
       :branch="currentBranch"
       :git-status="gitStatusSummary"
@@ -15,6 +16,8 @@
           :project-id="currentProject.id"
           :is-git-repo="currentProject.is_git_repo"
           @select-file="onSelectFile"
+          @leave-repo="onLeaveRepo"
+          @open-settings="settingsVisible = true"
         />
         <WelcomeTab
           v-else
@@ -22,6 +25,7 @@
           @open-project="onOpenProject"
           @open-recent="onOpenRecent"
           @clone-repo="onCloneRepo"
+          @drop-folder="onDropFolder"
         />
       </template>
     </IdeFrame>
@@ -33,23 +37,26 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useThemeStore } from './stores/theme'
 import { useProjectStore } from './stores/project'
 import { useToolWindowStore } from './stores/toolwindow'
+import { useRepoStore } from './stores/repo'
 import IdeFrame from './layout/IdeFrame.vue'
 import WelcomeTab from './welcome/WelcomeTab.vue'
 import SettingsDialog from './settings/SettingsDialog.vue'
 import GitWorkspace from './toolwindow/GitWorkspace.vue'
+import ProjectTreeView from './projecttree/ProjectTreeView.vue'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
-import { initRepo, handleError } from './api'
+import { initRepo, handleError, getWindowBounds, saveWindowBounds } from './api'
 
 const themeStore = useThemeStore()
 const projectStore = useProjectStore()
 const tw = useToolWindowStore()
+const repo = useRepoStore()
 
 const currentProject = ref(null)
 const settingsVisible = ref(false)
@@ -58,10 +65,16 @@ const cloneVisible = ref(false)
 
 const currentProjectName = computed(() => currentProject.value?.name || '')
 const currentBranch = computed(() => currentProject.value?.branch || '')
+// 状态栏 Git 状态摘要——从 repo store 读取 status，反映 staged/unstaged/conflicted
+// repo store 在 GitWorkspace 挂载后加载数据，App.vue 响应式引用自动更新
 const gitStatusSummary = computed(() => {
   if (!currentProject.value) return ''
   if (currentProject.value.is_git_repo === false) return '非 Git 目录'
-  return ''
+  const s = repo.status
+  if (!s) return ''
+  if (s.conflicted?.length) return '有冲突'
+  if (s.clean) return '干净'
+  return '有变更'
 })
 
 function onToggleTheme() {
@@ -77,6 +90,10 @@ function onOpenRecent(project) {
   registerToolWindows()
 }
 
+function onDropFolder(path) {
+  handleOpen(path)
+}
+
 function onCloneRepo() {
   cloneVisible.value = true
 }
@@ -87,6 +104,11 @@ function onRefresh() {
 
 function onSelectFile() {
   // 文件选择事件由 GitWorkspace 内部处理
+}
+
+function onLeaveRepo() {
+  // 返回 Welcome 屏：关闭当前项目，显示 Welcome Tab
+  currentProject.value = null
 }
 
 async function handleOpen(path) {
@@ -132,6 +154,7 @@ function registerToolWindows() {
     icon: ProjectViewIcon,
     side: 'left',
     order: 1,
+    component: ProjectTreeView,
   })
   tw.register({
     id: 'changes',
@@ -149,13 +172,53 @@ watch(currentProject, (val) => {
   }
 })
 
+function currentBounds() {
+  return {
+    x: window.screenX,
+    y: window.screenY,
+    width: window.innerWidth,
+    height: window.innerHeight,
+    maximized: window.outerWidth >= window.screen.availWidth,
+  }
+}
+
+function persistBounds() {
+  saveWindowBounds(currentBounds()).catch(() => {
+    // 后端不可达时忽略，关闭流程不应阻塞
+  })
+}
+
+// Ctrl+Alt+S 打开设置对话框（与菜单项 "Settings... Ctrl+Alt+S" 对应）
+function onKeydown(e) {
+  if (e.ctrlKey && e.altKey && (e.key === 's' || e.key === 'S')) {
+    e.preventDefault()
+    settingsVisible.value = true
+  }
+}
+
 onMounted(async () => {
   themeStore.apply()
+  document.addEventListener('keydown', onKeydown)
+  // 恢复窗口边界：前端无法直接控制窗口大小（由 Rust 后端管理），
+  // 此处仅调用 API 验证可达性并读取已存储数据，供后端启动时应用。
+  try {
+    await getWindowBounds()
+  } catch {
+    // 后端不可达时忽略
+  }
   try {
     await projectStore.loadProjects()
   } catch {
     // backend not reachable
   }
+})
+
+window.addEventListener('beforeunload', persistBounds)
+
+onBeforeUnmount(() => {
+  persistBounds()
+  window.removeEventListener('beforeunload', persistBounds)
+  document.removeEventListener('keydown', onKeydown)
 })
 </script>
 
