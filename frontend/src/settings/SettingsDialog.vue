@@ -1,0 +1,327 @@
+<template>
+  <div v-if="visible" class="settings-dialog-overlay" @click.self="onClose">
+    <div class="settings-dialog">
+      <div class="settings-header">
+        <span class="settings-title">Settings</span>
+        <div class="settings-search">
+          <SearchIcon :size="14" />
+          <input
+            v-model="searchQuery"
+            class="settings-search-input"
+            placeholder="Search..."
+          />
+        </div>
+        <button class="settings-close" @click="onClose">
+          <CloseIcon :size="16" />
+        </button>
+      </div>
+
+      <div class="settings-body">
+        <div class="settings-tree">
+          <div
+            v-for="group in filteredTree"
+            :key="group.id"
+            class="settings-group"
+          >
+            <div
+              class="settings-group-title"
+              :class="{ active: selectedId === group.id }"
+              @click="selectGroup(group.id)"
+            >
+              {{ group.title }}
+            </div>
+            <div
+              v-for="page in group.pages"
+              :key="page.id"
+              v-show="!searchQuery || matchesSearch(page)"
+              class="settings-page"
+              :class="{ active: selectedId === page.id }"
+              @click="selectPage(page.id)"
+            >
+              {{ page.title }}
+              <span v-if="page.rebased" class="settings-rebased-badge">Rebased</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-content">
+          <component :is="currentPage.component" v-if="currentPage" />
+          <div v-else class="settings-empty">选择左侧设置项</div>
+        </div>
+      </div>
+
+      <div class="settings-footer">
+        <button class="settings-btn" @click="onClose">Cancel</button>
+        <button class="settings-btn settings-btn-ok" @click="onApply">Apply</button>
+        <button class="settings-btn settings-btn-ok" @click="onOk">OK</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { SearchIcon, CloseIcon } from '../icons'
+import AppearanceSettings from './pages/AppearanceSettings.vue'
+import EditorSettings from './pages/EditorSettings.vue'
+import VersionControlSettings from './pages/VersionControlSettings.vue'
+
+const props = defineProps({
+  visible: { type: Boolean, default: false },
+})
+const emit = defineEmits(['update:visible', 'apply', 'ok'])
+
+const searchQuery = ref('')
+const selectedId = ref('appearance')
+
+const settingsTree = [
+  {
+    id: 'appearance',
+    title: 'Appearance & Behavior',
+    pages: [
+      { id: 'appearance', title: 'Appearance', component: AppearanceSettings },
+    ],
+  },
+  {
+    id: 'editor',
+    title: 'Editor',
+    pages: [
+      { id: 'editor', title: 'General', component: EditorSettings },
+    ],
+  },
+  {
+    id: 'vcs',
+    title: 'Version Control',
+    pages: [
+      { id: 'vcs', title: 'VCS Settings', component: VersionControlSettings, rebased: true },
+    ],
+  },
+]
+
+const filteredTree = computed(() => {
+  if (!searchQuery.value) return settingsTree
+  return settingsTree
+    .map((group) => ({
+      ...group,
+      pages: group.pages.filter((p) => matchesSearch(p)),
+    }))
+    .filter((g) => g.pages.length > 0)
+})
+
+const currentPage = computed(() => {
+  for (const group of settingsTree) {
+    const page = group.pages.find((p) => p.id === selectedId.value)
+    if (page) return page
+  }
+  return null
+})
+
+function matchesSearch(page) {
+  return page.title.toLowerCase().includes(searchQuery.value.toLowerCase())
+}
+
+function selectGroup(id) {
+  selectedId.value = id
+}
+
+function selectPage(id) {
+  selectedId.value = id
+}
+
+function onClose() {
+  emit('update:visible', false)
+}
+
+function onApply() {
+  ElMessage.success('设置已应用')
+  emit('apply')
+}
+
+function onOk() {
+  emit('ok')
+  emit('update:visible', false)
+}
+</script>
+
+<style scoped>
+.settings-dialog-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10000;
+}
+
+.settings-dialog {
+  width: 700px;
+  height: 500px;
+  background: var(--ide-bg-panel);
+  border: 1px solid var(--ide-border);
+  box-shadow: var(--ide-shadow-dialog);
+  display: flex;
+  flex-direction: column;
+  border-radius: 2px;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ide-border-light);
+}
+
+.settings-title {
+  font-size: var(--ide-font-size);
+  font-weight: 500;
+  color: var(--ide-fg);
+}
+
+.settings-search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--ide-bg-input);
+  border: 1px solid var(--ide-border);
+  padding: 2px 8px;
+  border-radius: 2px;
+  color: var(--ide-fg-secondary);
+}
+
+.settings-search-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ide-fg);
+  font-size: var(--ide-font-size-small);
+}
+
+.settings-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: var(--ide-fg-secondary);
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.settings-close:hover {
+  background: var(--ide-bg-stripe-hover);
+  color: var(--ide-fg);
+}
+
+.settings-body {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+.settings-tree {
+  width: 220px;
+  border-right: 1px solid var(--ide-border-light);
+  overflow: auto;
+  padding: 4px 0;
+}
+
+.settings-group-title {
+  padding: 4px 16px;
+  font-size: var(--ide-font-size-small);
+  font-weight: 600;
+  color: var(--ide-fg);
+  cursor: pointer;
+}
+
+.settings-group-title:hover {
+  background: var(--ide-bg-tree-hover);
+}
+
+.settings-group-title.active {
+  background: var(--ide-bg-tree-selected);
+  color: var(--ide-fg-tree-selected);
+}
+
+.settings-page {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 16px 3px 28px;
+  font-size: var(--ide-font-size-small);
+  color: var(--ide-fg-secondary);
+  cursor: pointer;
+}
+
+.settings-page:hover {
+  background: var(--ide-bg-tree-hover);
+}
+
+.settings-page.active {
+  background: var(--ide-bg-tree-selected);
+  color: var(--ide-fg-tree-selected);
+}
+
+.settings-rebased-badge {
+  font-size: 10px;
+  background: var(--ide-fg-secondary);
+  color: var(--ide-bg-panel);
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+
+.settings-content {
+  flex: 1;
+  padding: 16px;
+  overflow: auto;
+}
+
+.settings-empty {
+  color: var(--ide-fg-secondary);
+  font-size: var(--ide-font-size);
+  text-align: center;
+  padding-top: 40px;
+}
+
+.settings-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--ide-border-light);
+}
+
+.settings-btn {
+  padding: 4px 16px;
+  border: 1px solid var(--ide-border);
+  background: var(--ide-bg-panel);
+  color: var(--ide-fg);
+  cursor: pointer;
+  font-size: var(--ide-font-size-small);
+  border-radius: 2px;
+}
+
+.settings-btn:hover {
+  background: var(--ide-bg-stripe-hover);
+}
+
+.settings-btn-ok {
+  background: var(--ide-accent);
+  color: #fff;
+  border-color: var(--ide-accent);
+}
+
+.settings-btn-ok:hover {
+  opacity: 0.9;
+  background: var(--ide-accent);
+}
+</style>

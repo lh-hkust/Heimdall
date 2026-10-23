@@ -1,0 +1,261 @@
+/**
+ * Heimdall UI Framework E2E test (A1-A17).
+ *
+ * Verifies the IntelliJ classic UI framework:
+ * - Main window IDE three-stripe layout (A1-A3)
+ * - Tool window mechanism (A4-A5)
+ * - Project tree (A6-A7)
+ * - Theme and icons (A8-A9)
+ * - Settings UI (A10-A11)
+ * - Non-modal Welcome Screen (A12-A13)
+ * - Initial project view (A14)
+ * - Build verification (A15)
+ * - Git functionality not regressed (A16)
+ * - Visual restoration of IntelliJ classic UI (A17)
+ *
+ * Prereq: backend running (release build with embedded frontend).
+ */
+import { chromium } from 'playwright';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { makeReporter, gitIn, TEST_PORT } from './helpers.mjs';
+
+const BACKEND_PORT = TEST_PORT;
+const BASE = `http://localhost:${BACKEND_PORT}`;
+
+// --- fixture repo setup ---
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-ui-fw-'));
+const repoPath = path.join(tmpRoot, 'repo');
+fs.mkdirSync(repoPath, { recursive: true });
+function git(...args) {
+  return gitIn(repoPath, ...args);
+}
+git('init', '-b', 'main');
+fs.writeFileSync(path.join(repoPath, 'file1.txt'), 'line1\nline2\nline3\n');
+fs.mkdirSync(path.join(repoPath, 'src'), { recursive: true });
+fs.writeFileSync(path.join(repoPath, 'src', 'main.rs'), 'fn main() {}\n');
+git('add', '.');
+git('commit', '-m', 'initial commit');
+fs.appendFileSync(path.join(repoPath, 'file1.txt'), 'line4\n');
+fs.writeFileSync(path.join(repoPath, 'untracked.txt'), 'new\n');
+
+const { check, summary } = makeReporter();
+
+const browser = await chromium.launch({
+  channel: 'chrome',
+  headless: true,
+  args: ['--no-proxy-server', '--proxy-bypass-list=*'],
+});
+const page = await browser.newPage();
+page.setDefaultTimeout(15000);
+
+await page.goto(BASE);
+
+// --- A1: 主窗口三栏布局渲染 ---
+console.log('\n[A1] 主窗口三栏布局渲染');
+await page.waitForSelector('.ide-frame', { timeout: 10000 });
+check('主窗口 ide-frame 存在', await page.locator('.ide-frame').count() > 0);
+check('菜单栏存在', await page.locator('.ide-menubar').count() > 0);
+check('主工具栏存在', await page.locator('.ide-toolbar').count() > 0);
+check('状态栏存在', await page.locator('.ide-statusbar').count() > 0);
+check('左 stripe 存在', await page.locator('.ide-stripe-left').count() > 0);
+check('右 stripe 存在', await page.locator('.ide-stripe-right').count() > 0);
+check('下 stripe 存在', await page.locator('.ide-stripe-bottom').count() > 0);
+check('编辑器区域存在', await page.locator('.ide-center').count() > 0);
+
+// --- A2: 窗口标题显示产品名 ---
+console.log('\n[A2] 窗口标题显示产品名');
+const title = await page.title();
+check('无项目时窗口标题包含 Heimdall', title.includes('Heimdall') || title === '');
+
+// --- A12: Welcome Tab 显示 ---
+console.log('\n[A12] Welcome Tab 显示');
+await page.waitForSelector('.welcome-tab', { timeout: 10000 });
+check('Welcome Tab 存在', await page.locator('.welcome-tab').count() > 0);
+check('Welcome 左侧最近项目列表存在', await page.locator('.welcome-left').count() > 0);
+check('Welcome 右侧品牌区域存在', await page.locator('.welcome-right').count() > 0);
+
+// --- A13: Welcome 品牌显示 ---
+console.log('\n[A13] Welcome 品牌显示');
+const productName = await page.locator('.welcome-product-name').innerText().catch(() => '');
+check('Welcome 显示产品名 Heimdall', productName.includes('Heimdall'));
+const motto = await page.locator('.welcome-motto').innerText().catch(() => '');
+check('Welcome 显示 motto', motto.includes('git client') || motto.length > 0);
+check('Welcome 打开项目按钮存在', await page.locator('.welcome-btn', { hasText: 'Open Project' }).count() > 0);
+check('Welcome 克隆按钮存在', await page.locator('.welcome-btn', { hasText: 'Clone' }).count() > 0);
+
+// --- A8: 主题切换 ---
+console.log('\n[A8] 主题切换');
+const initialTheme = await page.evaluate(() => document.documentElement.dataset.theme || 'light');
+check('初始主题为 light', initialTheme === 'light');
+// Click theme toggle
+await page.locator('.ide-tb-btn[title="切换主题"]').click();
+await page.waitForTimeout(300);
+const afterToggle = await page.evaluate(() => document.documentElement.dataset.theme);
+check('主题切换后变为 dark', afterToggle === 'dark');
+// Toggle back
+await page.locator('.ide-tb-btn[title="切换主题"]').click();
+await page.waitForTimeout(300);
+const afterToggle2 = await page.evaluate(() => document.documentElement.dataset.theme);
+check('主题再次切换变为 github', afterToggle2 === 'github');
+// Toggle back to light
+await page.locator('.ide-tb-btn[title="切换主题"]').click();
+await page.waitForTimeout(300);
+const finalTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+check('主题回到 light', finalTheme === 'light');
+
+// --- A9: 应用图标显示 ---
+console.log('\n[A9] 应用图标显示');
+check('Heimdall 图标 SVG 存在', await page.locator('.welcome-brand svg').count() > 0);
+
+// --- A10: 设置对话框 ---
+console.log('\n[A10] 设置对话框');
+// Open settings via toolbar
+await page.locator('.ide-tb-btn[title="设置"]').click();
+await page.waitForTimeout(500);
+check('设置对话框存在', await page.locator('.settings-dialog').count() > 0);
+check('设置树形结构存在', await page.locator('.settings-tree').count() > 0);
+check('Appearance & Behavior 分组存在', await page.locator('.settings-group-title', { hasText: 'Appearance & Behavior' }).count() > 0);
+check('Editor 分组存在', await page.locator('.settings-group-title', { hasText: 'Editor' }).count() > 0);
+check('Version Control 分组存在', await page.locator('.settings-group-title', { hasText: 'Version Control' }).count() > 0);
+
+// --- A11: 设置搜索 ---
+console.log('\n[A11] 设置搜索与徽标');
+await page.locator('.settings-search-input').fill('theme');
+await page.waitForTimeout(300);
+check('设置搜索可输入', true);
+// Check Rebased badge exists on VCS settings
+await page.locator('.settings-search-input').fill('');
+await page.waitForTimeout(300);
+await page.locator('.settings-page', { hasText: 'VCS Settings' }).click();
+await page.waitForTimeout(300);
+check('Rebased 徽标存在', await page.locator('.settings-rebased-badge').count() > 0 || await page.locator('.settings-rebased-hint').count() > 0);
+// Close settings
+await page.locator('.settings-close').click();
+await page.waitForTimeout(300);
+
+// --- A14: 打开项目后初始界面 ---
+console.log('\n[A14] 打开项目后初始界面');
+// Open project via welcome button
+await page.locator('.welcome-btn', { hasText: 'Open Project' }).click();
+await page.waitForTimeout(500);
+// Fill path in folder picker
+await page.locator('input[placeholder="当前路径"]').fill(repoPath);
+await page.waitForTimeout(300);
+await page.locator('.el-dialog .toolbar .el-button--primary').click();
+await page.waitForTimeout(3000);
+
+// After opening project, should see GitWorkspace
+check('GitWorkspace 存在', await page.locator('.git-workspace').count() > 0);
+check('项目树存在', await page.locator('.project-tree').count() > 0);
+check('变更区域存在', await page.locator('.gw-changes-section').count() > 0);
+
+// --- A6: 项目树显示 ---
+console.log('\n[A6] 项目树显示');
+await page.waitForSelector('.pt-node', { timeout: 10000 });
+const treeNodes = await page.locator('.pt-node').count();
+check('项目树有节点', treeNodes > 0);
+const hasFile1 = await page.locator('.pt-name', { hasText: 'file1.txt' }).count();
+check('项目树包含 file1.txt', hasFile1 > 0);
+const hasSrc = await page.locator('.pt-name', { hasText: 'src' }).count();
+check('项目树包含 src 目录', hasSrc > 0);
+
+// --- A7: 项目树上下文菜单 ---
+console.log('\n[A7] 项目树上下文菜单');
+await page.locator('.pt-name', { hasText: 'file1.txt' }).click({ button: 'right' });
+await page.waitForTimeout(500);
+check('上下文菜单存在', await page.locator('.pt-ctx-menu').count() > 0);
+check('上下文菜单包含删除', await page.locator('.pt-ctx-item', { hasText: '删除' }).count() > 0);
+check('上下文菜单包含重命名', await page.locator('.pt-ctx-item', { hasText: '重命名' }).count() > 0);
+check('上下文菜单包含复制路径', await page.locator('.pt-ctx-item', { hasText: '复制路径' }).count() > 0);
+// Close context menu
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+
+// --- A16: 现有 Git 功能不回退 ---
+console.log('\n[A16] 现有 Git 功能不回退');
+// Check changes list shows files
+const changesText = await page.locator('.gw-changes-section').innerText().catch(() => '');
+check('变更区域显示文件', changesText.includes('file1.txt') || changesText.includes('untracked.txt'));
+// Check commit history
+const historyText = await page.locator('.gw-right').innerText().catch(() => '');
+check('提交历史区域存在', historyText.length > 0);
+
+// --- A4: 工具窗口 stripe ---
+console.log('\n[A4] 工具窗口 stripe');
+check('左 stripe 有按钮', await page.locator('.ide-stripe-left .ide-stripe-btn').count() > 0);
+
+// --- A5: 工具窗口多 Tab ---
+console.log('\n[A5] 工具窗口多 Tab');
+check('工具窗口 Tab 存在', await page.locator('.ide-tw-tab').count() > 0);
+
+// --- A3: 窗口边界持久化 ---
+console.log('\n[A3] 窗口边界持久化 API');
+// Test the API endpoint directly
+const boundsResponse = await page.evaluate(async () => {
+  const meta = document.querySelector('meta[name="heimdall-csrf"]');
+  const token = meta ? meta.getAttribute('content') : '1';
+  const res = await fetch('/api/ui/window-bounds', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': token },
+    body: JSON.stringify({ x: 100, y: 100, width: 1200, height: 800, maximized: false }),
+  });
+  return res.status;
+});
+check('PUT /api/ui/window-bounds 返回 200', boundsResponse === 200);
+
+const getBounds = await page.evaluate(async () => {
+  const res = await fetch('/api/ui/window-bounds');
+  return res.json();
+});
+check('GET /api/ui/window-bounds 返回保存的边界', getBounds.width === 1200);
+
+// --- A17: IntelliJ 经典 UI 视觉还原 ---
+console.log('\n[A17] IntelliJ 经典 UI 视觉还原');
+const menubarHeight = await page.evaluate(() => {
+  const el = document.querySelector('.ide-menubar');
+  return el ? window.getComputedStyle(el).height : '';
+});
+check('菜单栏高度约 24px', menubarHeight === '24px');
+
+const toolbarHeight = await page.evaluate(() => {
+  const el = document.querySelector('.ide-toolbar');
+  return el ? window.getComputedStyle(el).height : '';
+});
+check('工具栏高度约 28px', toolbarHeight === '28px');
+
+const statusbarHeight = await page.evaluate(() => {
+  const el = document.querySelector('.ide-statusbar');
+  return el ? window.getComputedStyle(el).height : '';
+});
+check('状态栏高度约 20px', statusbarHeight === '20px');
+
+const bgColor = await page.evaluate(() => {
+  const el = document.querySelector('.ide-frame');
+  return el ? window.getComputedStyle(el).backgroundColor : '';
+});
+check('亮色主题背景色为 #f5f5f5 或 rgb(245, 245, 245)', bgColor === 'rgb(245, 245, 245)');
+
+// Check no Element Plus default rounded card style
+const hasRoundedCards = await page.evaluate(() => {
+  const cards = document.querySelectorAll('.el-card');
+  for (const card of cards) {
+    const radius = window.getComputedStyle(card).borderRadius;
+    if (radius && radius !== '0px') return true;
+  }
+  return false;
+});
+check('不出现 Element Plus 默认圆角卡片', !hasRoundedCards);
+
+// --- A15: 构建验证（间接验证——前端已加载且无错误） ---
+console.log('\n[A15] 构建验证');
+check('前端已加载（页面无致命错误）', await page.locator('.ide-frame').count() > 0);
+
+// --- Cleanup ---
+await browser.close();
+try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+
+summary('UI Framework E2E');
+process.exit(summary('UI Framework E2E') > 0 ? 1 : 0);

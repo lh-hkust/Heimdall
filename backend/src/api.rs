@@ -110,6 +110,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/git/credentials", get(credentials))
         .route("/system", get(system_info))
         .route("/system/shutdown", post(system_shutdown))
+        .route("/ui/window-bounds", get(get_window_bounds).put(save_window_bounds))
         // VFS（T0: 3.1.3）—— 文件元数据缓存 + 变更监听
         .route("/vfs/:project_id/tree", get(vfs_tree))
         .route("/vfs/:project_id/file", get(vfs_file))
@@ -416,6 +417,41 @@ async fn save_view_state(
     tokio::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap_or_default())
         .await
         .map_err(|_| AppError::internal("保存视图状态失败"))?;
+    Ok(Json(serde_json::json!({ "saved": true })))
+}
+
+// ---- ui ----
+
+async fn get_window_bounds() -> Json<serde_json::Value> {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let path = home.join(".heimdall").join("ui-config.json");
+    match tokio::fs::read_to_string(path).await {
+        Ok(s) => {
+            let value: serde_json::Value =
+                serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}));
+            Json(value)
+        }
+        Err(_) => Json(serde_json::json!({})),
+    }
+}
+
+async fn save_window_bounds(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let dir = home.join(".heimdall");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| AppError::internal(format!("创建 UI 配置目录失败: {e}")))?;
+    let path = dir.join("ui-config.json");
+    let value: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| AppError::bad_request("窗口边界不是合法 JSON"))?;
+    tokio::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap_or_default())
+        .await
+        .map_err(|_| AppError::internal("保存窗口边界失败"))?;
     Ok(Json(serde_json::json!({ "saved": true })))
 }
 

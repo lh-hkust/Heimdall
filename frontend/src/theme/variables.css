@@ -1,0 +1,160 @@
+/**
+ * IntelliJ 经典 UI 主题 CSS 变量系统
+ *
+ * 还原桌面端 Rebased（IntelliJ IDEA 经典 UI）的视觉风格。
+ * 主题通过 CSS 自定义属性定义，切换主题只需修改 data-theme 属性。
+ */
+
+:root {
+  /* ===== 亮色主题（经典 IntelliJ IDEA） ===== */
+
+  /* 背景色 */
+  --ide-bg: #f5f5f5;
+  --ide-bg-panel: #ffffff;
+  --ide-bg-toolbar: #f0f0f0;
+  --ide-bg-stripe: #f0f0f0;
+  --ide-bg-stripe-hover: #e0e0e0;
+  --ide-bg-stripe-active: #d6e4f5;
+  --ide-bg-tree: #ffffff;
+  --ide-bg-tree-hover: #eef3fc;
+  --ide-bg-tree-selected: #4a87d6;
+  --ide-bg-menu: #ffffff;
+  --ide-bg-menu-hover: #eef3fc;
+  --ide-bg-statusbar: #f0f0f0;
+  --ide-bg-editor: #ffffff;
+  --ide-bg-editor-empty: #f5f5f5;
+  --ide-bg-input: #ffffff;
+
+  /* 前景色 */
+  --ide-fg: #000000;
+  --ide-fg-secondary: #808080;
+  --ide-fg-tree: #000000;
+  --ide-fg-tree-selected: #ffffff;
+  --ide-fg-menu: #000000;
+  --ide-fg-statusbar: #808080;
+  --ide-fg-editor-empty: #808080;
+  --ide-fg-link: #4a87d6;
+
+  /* 边框色 */
+  --ide-border: #d1d5d9;
+  --ide-border-light: #e0e0e0;
+  --ide-border-focus: #4a87d6;
+
+  /* 高亮色 */
+  --ide-highlight: #4a87d6;
+  --ide-highlight-light: #d6e4f5;
+  --ide-accent: #4a87d6;
+
+  /* Git 状态色 */
+  --ide-git-modified: #2a7fff;
+  --ide-git-added: #2ca05a;
+  --ide-git-deleted: #d63b3b;
+  --ide-git-conflict: #d63b3b;
+  --ide-git-untracked: #909090;
+
+  /* 尺寸 */
+  --ide-menubar-height: 24px;
+  --ide-toolbar-height: 28px;
+  --ide-statusbar-height: 20px;
+  --ide-stripe-width: 28px;
+  --ide-tree-indent: 16px;
+  --ide-icon-size: 16px;
+  --ide-stripe-icon-size: 16px;
+
+  /* 字体 */
+  --ide-font-family: 'Segoe UI', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  --ide-font-size: 13px;
+  --ide-font-size-small: 12px;
+  --ide-font-size-menubar: 13px;
+  --ide-font-size-statusbar: 12px;
+
+  /* 阴影 */
+  --ide-shadow-menu: 0 2px 8px rgba(0, 0, 0, 0.15);
+  --ide-shadow-dialog: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+[data-theme='dark'] {
+  /* ===== 暗色主题（Darcula 风格） ===== */
+
+  --ide-bg: #2b2b2b;
+  --ide-bg-panel: #3c3f41;
+  --ide-bg-toolbar: #3c3f41;
+  --ide-bg-stripe: #3c3f41;
+  --ide-bg-stripe-hover: #4a4d4f;
+  --ide-bg-stripe-active: #2d4f8a;
+  --ide-bg-tree: #3c3f41;
+  --ide-bg-tree-hover: #43474a;
+  --ide-bg-tree-selected: #2d4f8a;
+  --ide-bg-menu: #3c3f41;
+  --ide-bg-menu-hover: #43474a;
+  --ide-bg-statusbar: #3c3f41;
+  --ide-bg-editor: #2b2b2b;
+  --ide-bg-editor-empty: #2b2b2b;
+  --ide-bg-input: #45494a;
+
+  --ide-fg: #bbbbbb;
+  --ide-fg-secondary: #808080;
+  --ide-fg-tree: #bbbbbb;
+  --ide-fg-tree-selected: #ffffff;
+  --ide-fg-menu: #bbbbbb;
+  --ide-fg-statusbar: #808080;
+  --ide-fg-editor-empty: #808080;
+  --ide-fg-link: #589df6;
+
+  --ide-border: #323232;
+  --ide-border-light: #3c3f41;
+  --ide-border-focus: #2d4f8a;
+
+  --ide-highlight: #2d4f8a;
+  --ide-highlight-light: #2d4f8a;
+  --ide-accent: #589df6;
+
+  --ide-git-modified: #589df6;
+  --ide-git-added: #629755;
+  --ide-git-deleted: #c75b5b;
+  --ide-git-conflict: #c75b5b;
+  --ide-git-untracked: #909090;
+}
+
+[data-theme='github'] {
+  /* ===== GitHub 风格 ===== */
+
+  --ide-bg: #ffffff;
+  --ide-bg-panel: #f6f8fa;
+  --ide-bg-toolbar: #f6f8fa;
+  --ide-bg-stripe: #f6f8fa;
+  --ide-bg-stripe-hover: #e1e4e8;
+  --ide-bg-stripe-active: #dbe9f9;
+  --ide-bg-tree: #ffffff;
+  --ide-bg-tree-hover: #f1f8ff;
+  --ide-bg-tree-selected: #0366d6;
+  --ide-bg-menu: #ffffff;
+  --ide-bg-menu-hover: #f1f8ff;
+  --ide-bg-statusbar: #f6f8fa;
+  --ide-bg-editor: #ffffff;
+  --ide-bg-editor-empty: #f6f8fa;
+  --ide-bg-input: #ffffff;
+
+  --ide-fg: #24292e;
+  --ide-fg-secondary: #6a737d;
+  --ide-fg-tree: #24292e;
+  --ide-fg-tree-selected: #ffffff;
+  --ide-fg-menu: #24292e;
+  --ide-fg-statusbar: #6a737d;
+  --ide-fg-editor-empty: #6a737d;
+  --ide-fg-link: #0366d6;
+
+  --ide-border: #e1e4e8;
+  --ide-border-light: #eaecef;
+  --ide-border-focus: #0366d6;
+
+  --ide-highlight: #0366d6;
+  --ide-highlight-light: #f1f8ff;
+  --ide-accent: #0366d6;
+
+  --ide-git-modified: #dbab09;
+  --ide-git-added: #28a745;
+  --ide-git-deleted: #d73a49;
+  --ide-git-conflict: #d73a49;
+  --ide-git-untracked: #6a737d;
+}

@@ -5,6 +5,12 @@ export const listProjects = () => client.get('/projects')
 export const openProject = (path) => client.post('/projects', { path })
 export const getProject = (id) => client.get(`/projects/${id}`)
 export const closeProject = (id) => client.delete(`/projects/${id}`)
+export const getProjectTree = (id, path = '.') =>
+  client.get(`/projects/${id}/tree`, { params: { path } })
+
+// ---- ui ----
+export const getWindowBounds = () => client.get('/ui/window-bounds')
+export const saveWindowBounds = (bounds) => client.put('/ui/window-bounds', bounds)
 
 // ---- error helpers ----
 export { handleError }
