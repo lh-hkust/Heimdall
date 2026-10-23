@@ -9,6 +9,7 @@ use crate::model::ProjectInfo;
 use crate::process::GitExecutor;
 use crate::credential::CredentialStoreManager;
 use crate::vfs::VirtualFileSystem;
+use crate::indexing::IndexingService;
 
 /// Shared application state.
 pub struct AppState {
@@ -29,6 +30,10 @@ pub struct AppState {
     /// 是否将项目级配置存储到项目根目录的 .idea/（3.2.4 配置中心化）。
     /// 从 AppConfig 初始化，PUT /api/settings/general 时运行时更新（AtomicBool 支持并发读）。
     pub store_project_settings_in_project_root: Arc<AtomicBool>,
+    /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
+    pub indexing_service: Arc<IndexingService>,
+    /// 是否启用文件索引（从 AppConfig.indexing 读取，运行时可改）。
+    pub indexing_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -50,6 +55,8 @@ impl AppState {
         let locks = LockRegistry::new();
         let git_executor = Arc::new(GitExecutor::new());
         let credential_store = Arc::new(CredentialStoreManager::new());
+        let indexing_service = IndexingService::new(config.indexing);
+        let indexing_enabled = Arc::new(std::sync::atomic::AtomicBool::new(config.indexing));
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -62,6 +69,8 @@ impl AppState {
             store_project_settings_in_project_root: Arc::new(AtomicBool::new(
                 config.store_project_settings_in_project_root,
             )),
+            indexing_service,
+            indexing_enabled,
         })
     }
 

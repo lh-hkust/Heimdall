@@ -24,6 +24,7 @@ mod credential;
 mod error;
 mod fsutil;
 mod git;
+mod indexing;
 mod lifecycle;
 mod locks;
 mod model;

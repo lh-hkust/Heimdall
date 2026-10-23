@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -117,6 +118,12 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/vfs/:project_id/tree", get(vfs_tree))
         .route("/vfs/:project_id/file", get(vfs_file).put(vfs_file_put))
         .route("/vfs/:project_id/refresh", post(vfs_refresh))
+        // 文件索引（3.2.3）—— 索引进度 + 文件搜索
+        .route("/indexing/progress", get(indexing_progress))
+        .route("/search/filename", get(search_filename))
+        .route("/search/content", get(search_content))
+        // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
+        .route("/settings", get(get_settings).put(update_settings))
 }
 
 // ---- helpers ----
@@ -219,6 +226,11 @@ async fn open_project(
     if let Err(e) = state.vfs.start_watcher(&root) {
         eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
     }
+    // 启动索引扫描（仅当 indexing=true 时——VFS 刷新无论 indexing 值都执行）
+    if state.indexing_service.is_enabled() {
+        let pk = crate::config::project_key(&root);
+        state.indexing_service.start_scan(&root, &pk);
+    }
     Ok(Json(project))
 }
 
@@ -264,13 +276,16 @@ async fn close_project(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    // 停止 VFS 监听器（best-effort）—— 需先查到项目路径再移除
+    // 停止 VFS 监听器 + 取消索引扫描（best-effort）—— 需先查到项目路径再移除
     let projects = state.read_projects().await;
     if let Some(p) = projects.iter().find(|p| p.id == id) {
         let root = PathBuf::from(&p.path);
         if let Err(e) = state.vfs.stop_watcher(&root) {
             eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
         }
+        // 取消索引扫描 + 清理索引数据
+        let pk = crate::config::project_key(&root);
+        state.indexing_service.cancel_and_clear(&pk);
     }
     // 3.2.4 配置中心化：移除项目并返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
     let orphaned_config_dir = state.remove_project(&id).await?;
@@ -498,11 +513,11 @@ fn default_root() -> String {
     }
 }
 
-// ---- vfs（T0: 3.1.3）----
+// ---- VFS（T0: 3.1.3）----
 
-/// 解析项目根路径——通过 project_id 从最近项目列表查找。
-///
-/// 与 `resolve_repo_root` 区别：不要求 `.git` 存在（VFS 支持非 git 目录）。
+/// Resolve a project id to its root path (from recent projects file).
+/// Unlike `resolve_repo_root`, this does NOT require `.git` to exist
+/// (VFS supports non-Git directories).
 async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
     let projects = state.read_projects().await;
     let project = projects
@@ -512,8 +527,6 @@ async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> 
     Ok(PathBuf::from(&project.path))
 }
 
-/// `GET /api/vfs/:project_id/tree?depth=N&path=<relative>`
-///
 /// 返回项目根下文件树（带深度限制）。`depth` 默认 1，上限 5。
 /// `path` 默认为项目根（相对路径）；受 `ensure_within` 路径遍历保护。
 #[derive(Debug, Deserialize)]
@@ -528,12 +541,10 @@ async fn vfs_tree(
     AxumPath(project_id): AxumPath<String>,
     Query(params): Query<VfsTreeQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
     check_host(&headers)?;
     let root = resolve_project_root(&state, &project_id).await?;
     let depth = params.depth.unwrap_or_else(crate::vfs::default_tree_depth);
     let entries = if let Some(path_str) = &params.path {
-        // 显式指定 path——做路径遍历保护
         let candidate = Path::new(path_str);
         if candidate
             .components()
@@ -541,7 +552,6 @@ async fn vfs_tree(
         {
             return Err(AppError::invalid_path("路径包含 .. 遍历"));
         }
-        // 限制为项目根下子路径
         let abs = root.join(candidate);
         crate::ensure_within(&root, &abs)?;
         crate::vfs::collect_tree(&state.vfs, &root, depth)
@@ -556,9 +566,6 @@ async fn vfs_tree(
 }
 
 /// `GET /api/vfs/:project_id/file?path=<relative>`
-///
-/// 返回文件元数据 + 内容（≤1MB 文本/二进制；>1MB 返回 413）。
-/// 受 `ensure_within` 路径遍历保护。
 #[derive(Debug, Deserialize)]
 struct VfsFileQuery {
     path: String,
@@ -570,7 +577,6 @@ async fn vfs_file(
     AxumPath(project_id): AxumPath<String>,
     Query(params): Query<VfsFileQuery>,
 ) -> Result<Json<crate::vfs::VirtualFileContent>, AppError> {
-    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 vfs_refresh）
     check_host(&headers)?;
     let root = resolve_project_root(&state, &project_id).await?;
     let relative = Path::new(&params.path);
@@ -587,9 +593,6 @@ async fn vfs_file(
 }
 
 /// `PUT /api/vfs/:project_id/file?path=<relative>`——保存文件内容到工作区
-///
-/// 请求体：`{ "content": "<UTF-8 文本内容>" }`（编辑器保存端点）。
-/// 需 CSRF + Host 校验（写端点）；写入成功后刷新 VFS 缓存使监听器保持一致。
 #[derive(Debug, Deserialize)]
 struct VfsFilePutReq {
     content: String,
@@ -613,7 +616,6 @@ async fn vfs_file_put(
     }
     let abs = root.join(relative);
     crate::ensure_within(&root, &abs)?;
-    // 目标必须是已存在的文件（不隐式创建新文件——编辑器保存语义）
     let meta = std::fs::metadata(&abs).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             AppError::not_found("文件不存在")
@@ -624,7 +626,6 @@ async fn vfs_file_put(
     if meta.is_dir() {
         return Err(AppError::invalid_path("路径是目录，非文件"));
     }
-    // 写入前检查大小限制（与 max_body_size 一致，防止超大内容写盘）
     let max_size = crate::config::DEFAULT_MAX_BODY_SIZE;
     if req.content.len() as u64 > max_size as u64 {
         return Err(AppError::bad_request(format!(
@@ -633,7 +634,6 @@ async fn vfs_file_put(
             max_size
         )));
     }
-    // 原子写入：temp 文件 + rename（复用 state.rs 原子写模式，避免部分写入）
     let parent = abs.parent().ok_or_else(|| AppError::invalid_path("路径无父目录"))?;
     let tmp_path = parent.join(format!(
         ".heimdall-tmp-{}-{}",
@@ -649,15 +649,11 @@ async fn vfs_file_put(
         let _ = std::fs::remove_file(&tmp_path);
         return Err(AppError::internal(format!("替换文件失败: {e}")));
     }
-    // 刷新 VFS 缓存，使文件变更监听器与缓存保持一致
     state.vfs.refresh(&root, relative)?;
     Ok(Json(serde_json::json!({ "saved": true, "path": params.path })))
 }
 
 /// `POST /api/vfs/:project_id/refresh`
-///
-/// 强制刷新整个项目缓存（停止并重启监听器为可选项，本次只清缓存）。
-/// 需 CSRF + Host 校验。
 async fn vfs_refresh(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3317,4 +3313,164 @@ async fn search_commits(
         .max(1);
     let git = state.git_executor.clone();
     Ok(Json(git.search(&root, &q, &search_type, page, per_page).await?))
+}
+
+// ---- 文件索引 / 搜索 / 设置（3.2.3）----
+
+/// GET /indexing/progress?project_id=<id> —— 获取索引进度。
+async fn indexing_progress(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<crate::indexing::IndexingProgress>, AppError> {
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == *project_id)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+    let root = PathBuf::from(&project.path);
+    let pk = crate::config::project_key(&root);
+    Ok(Json(state.indexing_service.get_progress(&pk)))
+}
+
+/// GET /search/filename?project_id=<id>&q=<query> —— 文件名搜索（基于 VFS 遍历，不依赖索引）。
+async fn search_filename(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let q = params
+        .get("q")
+        .ok_or_else(|| AppError::bad_request("缺少 q 参数"))?;
+    if q.is_empty() {
+        return Ok(Json(serde_json::json!({ "results": [] })));
+    }
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == *project_id)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+    let root = PathBuf::from(&project.path);
+    // 遍历 VFS 文件树（深度 5），模糊匹配文件名
+    let tree = crate::vfs::collect_tree(&state.vfs, &root, 5)?;
+    let q_lower = q.to_lowercase();
+    let results: Vec<serde_json::Value> = tree
+        .iter()
+        .filter(|n| !n.is_dir && n.name.to_lowercase().contains(&q_lower))
+        .map(|n| {
+            serde_json::json!({
+                "path": n.path,
+                "name": n.name,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "results": results })))
+}
+
+/// GET /search/content?project_id=<id>&q=<query> —— 全文搜索。
+/// 索引启用时基于 trigram 索引快速定位；索引禁用时遍历 VFS 文件树逐文件搜索。
+async fn search_content(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let q = params
+        .get("q")
+        .ok_or_else(|| AppError::bad_request("缺少 q 参数"))?;
+    if q.is_empty() {
+        return Ok(Json(serde_json::json!({ "results": [] })));
+    }
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == *project_id)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+    let root = PathBuf::from(&project.path);
+    let pk = crate::config::project_key(&root);
+
+    if state.indexing_service.is_enabled() {
+        // 索引启用——基于 trigram 索引搜索
+        let results = state.indexing_service.search_content(&pk, &root, q);
+        let json_results: Vec<serde_json::Value> = results
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "path": r.path,
+                    "line": r.line,
+                    "snippet": r.snippet,
+                })
+            })
+            .collect();
+        Ok(Json(serde_json::json!({ "results": json_results, "mode": "indexed" })))
+    } else {
+        // 索引禁用——遍历 VFS 文件树逐文件搜索
+        let tree = crate::vfs::collect_tree(&state.vfs, &root, 5)?;
+        let mut results: Vec<serde_json::Value> = Vec::new();
+        for node in tree.iter().filter(|n| !n.is_dir) {
+            // 排除目录
+            if crate::config::is_excluded_dir(&node.path) {
+                continue;
+            }
+            let abs = root.join(&node.path);
+            // 大文件跳过
+            if let Ok(meta) = std::fs::metadata(&abs) {
+                if meta.len() > 1024 * 1024 {
+                    continue;
+                }
+            }
+            if let Ok(content) = std::fs::read_to_string(&abs) {
+                for (line_num, line) in content.lines().enumerate() {
+                    if line.contains(q.as_str()) {
+                        let snippet = if line.len() > 200 {
+                            format!("{}...", &line[..200])
+                        } else {
+                            line.to_string()
+                        };
+                        results.push(serde_json::json!({
+                            "path": node.path,
+                            "line": line_num + 1,
+                            "snippet": snippet,
+                        }));
+                    }
+                }
+            }
+        }
+        Ok(Json(serde_json::json!({ "results": results, "mode": "traversal" })))
+    }
+}
+
+/// GET /settings —— 获取运行时设置（仅 indexing）。
+async fn get_settings(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::config::Settings>, AppError> {
+    Ok(Json(crate::config::Settings {
+        indexing: state.indexing_service.is_enabled(),
+    }))
+}
+
+/// PUT /settings —— 更新运行时设置（仅 indexing）。
+async fn update_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<crate::config::Settings>,
+) -> Result<Json<crate::config::Settings>, AppError> {
+    check_host(&headers)?;
+    // 更新内存中的索引启用状态
+    state.indexing_service.set_enabled(req.indexing);
+    state
+        .indexing_enabled
+        .store(req.indexing, std::sync::atomic::Ordering::SeqCst);
+    // 持久化到 config.toml（读取现有配置 + 更新 indexing + 保存）
+    let (mut config, _) = crate::config::AppConfig::load();
+    config.indexing = req.indexing;
+    if let Err(e) = config.save_atomic().await {
+        eprintln!("Heimdall: 持久化设置失败: {e}");
+    }
+    Ok(Json(req))
 }

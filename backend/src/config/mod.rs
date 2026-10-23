@@ -34,6 +34,9 @@ pub struct AppConfig {
     /// 是否将项目级配置存储到项目根目录的 .idea/（默认 true，对齐 Rebased 默认值）。
     /// false 时配置中心化到全局目录 ~/.heimdall/.idea/<project_key>/。
     pub store_project_settings_in_project_root: bool,
+    /// 是否启用文件索引（默认 true，对齐 Rebased GeneralSettings.indexing）。
+    /// 索引禁用时跳过 trigram 全量扫描，但 VFS 初始刷新仍执行。
+    pub indexing: bool,
 }
 
 /// 默认端口：2652。
@@ -61,6 +64,24 @@ pub const DEFAULT_CSRF_TOKEN_HEADER: &str = "x-heimdall-csrf";
 /// 默认最近项目列表最大长度
 pub const DEFAULT_MAX_RECENT_PROJECTS: usize = 20;
 
+/// 默认启用文件索引（对齐 Rebased GeneralSettings.indexing 默认值 true）
+pub const DEFAULT_INDEXING: bool = true;
+
+/// 索引/搜索扫描排除目录（单一来源常量，扫描和搜索共用）。
+/// 覆盖主流语言构建产物与 VCS 目录。
+pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".gradle",
+    "__pycache__",
+    ".venv",
+    ".idea",
+    ".vscode",
+];
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -69,6 +90,7 @@ impl Default for AppConfig {
             max_body_size: DEFAULT_MAX_BODY_SIZE,
             max_recent_projects: DEFAULT_MAX_RECENT_PROJECTS,
             store_project_settings_in_project_root: true,
+            indexing: DEFAULT_INDEXING,
         }
     }
 }
@@ -250,6 +272,45 @@ fn merge_separators(s: &str) -> String {
         prev_sep = is_sep;
     }
     out
+}
+
+/// 运行时可修改的设置（与 `AppConfig` 启动配置分离）。
+///
+/// `AppConfig` 含 `port`/`api_prefix` 等启动时确定的字段，不应通过 REST API 修改。
+/// `Settings` 仅含运行时可改字段（如 `indexing`），通过 `GET/PUT /api/settings` 读写。
+/// 持久化到同一 `config.toml`（`indexing` 字段同时存在于 `AppConfig` 和 `Settings`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    /// 是否启用文件索引（与 `AppConfig.indexing` 同一字段，运行时可改）
+    pub indexing: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            indexing: DEFAULT_INDEXING,
+        }
+    }
+}
+
+impl Settings {
+    /// 从 `AppConfig` 提取运行时设置。
+    pub fn from_config(config: &AppConfig) -> Self {
+        Self {
+            indexing: config.indexing,
+        }
+    }
+}
+
+/// 判定相对路径是否在排除目录中（扫描和搜索共用，单一来源）。
+///
+/// `rel_path` 是相对项目根的路径（使用 `/` 分隔符）。
+/// 匹配规则：路径第一段等于任一排除目录，或以 `<排除目录>/` 为前缀。
+pub fn is_excluded_dir(rel_path: &str) -> bool {
+    let first_segment = rel_path.split('/').next().unwrap_or("");
+    DEFAULT_EXCLUDED_DIRS
+        .iter()
+        .any(|dir| first_segment == *dir)
 }
 
 #[cfg(test)]

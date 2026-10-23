@@ -15,6 +15,18 @@
           <el-tag v-if="remote.credentials?.configured" type="success">已配置</el-tag>
           <el-tag v-else type="warning">未配置</el-tag>
         </el-form-item>
+        <el-form-item label="文件索引">
+          <el-switch :model-value="indexingEnabled" @change="toggleIndexing" :loading="indexingSaving" />
+          <span style="margin-left: 8px">{{ indexingEnabled ? '启用' : '禁用' }}</span>
+          <el-tag size="small" type="info" style="margin-left: 8px">Rebased setting</el-tag>
+          <el-tag size="small" type="primary" style="margin-left: 4px">NEW</el-tag>
+          <el-tooltip
+            content="Disable this if Heimdall is causing performance issues when indexing. Useful if you use a separate IDE and don't need Heimdall's search features."
+            placement="top"
+          >
+            <el-icon style="margin-left: 8px; cursor: help; color: var(--el-text-color-secondary)"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </el-form-item>
       </el-form>
     </el-card>
 
@@ -108,9 +120,10 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { QuestionFilled } from '@element-plus/icons-vue'
 import { useUiStore } from '../stores/ui'
 import { useRemoteStore } from '../stores/remote'
-import { listStoredCredentials, storeCredential, deleteCredential, getCredential, getGeneralSettings, updateGeneralSettings, deleteProjectConfig } from '../api'
+import { listStoredCredentials, storeCredential, deleteCredential, getCredential, getGeneralSettings, updateGeneralSettings, deleteProjectConfig, getSettings, updateSettings } from '../api'
 
 const ui = useUiStore()
 const remote = useRemoteStore()
@@ -126,6 +139,33 @@ const newCred = ref({ account: '', username: '', password: '' })
 // 3.2.4 配置中心化
 const storeInProjectRoot = ref(true)
 const loadingSettings = ref(false)
+
+// 3.2.3 文件索引
+const indexingEnabled = ref(true)
+const indexingSaving = ref(false)
+
+async function loadSettings() {
+  try {
+    const res = await getSettings()
+    indexingEnabled.value = res.data?.indexing ?? true
+  } catch {
+    indexingEnabled.value = true
+  }
+}
+
+async function toggleIndexing(val) {
+  indexingSaving.value = true
+  try {
+    await updateSettings({ indexing: val })
+    indexingEnabled.value = val
+    ElMessage.success(val ? '文件索引已启用' : '文件索引已禁用')
+  } catch {
+    ElMessage.error('更新设置失败')
+    indexingEnabled.value = !val
+  } finally {
+    indexingSaving.value = false
+  }
+}
 
 async function loadStoredCredentials() {
   loadingCreds.value = true
@@ -234,6 +274,7 @@ onMounted(async () => {
   await remote.loadCredentials()
   await loadStoredCredentials()
   await loadGeneralSettings()
+  await loadSettings()
 })
 </script>
 

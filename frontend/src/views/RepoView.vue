@@ -176,6 +176,42 @@
               </span>
             </el-tooltip>
           </el-tab-pane>
+          <el-tab-pane label="搜索" name="search">
+            <div class="search-panel">
+              <el-input
+                v-model="searchQuery"
+                placeholder="搜索文件名..."
+                size="small"
+                clearable
+                @input="onSearchInput"
+                @clear="searchResults = []"
+              >
+                <template #prepend>
+                  <el-select v-model="searchMode" style="width: 90px">
+                    <el-option label="文件名" value="filename" />
+                    <el-option label="全文" value="content" />
+                  </el-select>
+                </template>
+              </el-input>
+              <div v-if="searchLoading" class="search-loading">
+                <el-icon class="is-loading"><Loading /></el-icon>&nbsp;搜索中...
+              </div>
+              <div v-else-if="searchResults.length === 0 && searchQuery" class="search-empty">
+                无匹配结果
+              </div>
+              <div v-else class="search-results">
+                <div
+                  v-for="(item, idx) in searchResults"
+                  :key="idx"
+                  class="search-result-item"
+                >
+                  <span class="result-path">{{ item.path }}</span>
+                  <span v-if="item.line" class="result-line">:{{ item.line }}</span>
+                  <div v-if="item.snippet" class="result-snippet">{{ item.snippet }}</div>
+                </div>
+              </div>
+            </div>
+          </el-tab-pane>
         </el-tabs>
       </el-aside>
 
@@ -305,8 +341,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Coin, EditPen, MapLocation, PriceTag, Refresh } from '@element-plus/icons-vue'
-import { handleError, getViewState, putViewState, getProject, initRepo } from '../api'
+import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
+import { handleError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
@@ -365,6 +401,44 @@ const rebaseVisible = ref(false)
 const worktreeVisible = ref(false)
 const submoduleVisible = ref(false)
 const remoteManageVisible = ref(false)
+
+// 文件搜索状态（3.2.3）
+const searchQuery = ref('')
+const searchMode = ref('filename')
+const searchResults = ref([])
+const searchLoading = ref(false)
+let searchDebounce = null
+
+function onSearchInput() {
+  if (searchDebounce) clearTimeout(searchDebounce)
+  if (!searchQuery.value.trim()) {
+    searchResults.value = []
+    return
+  }
+  searchDebounce = setTimeout(doSearch, 300)
+}
+
+async function doSearch() {
+  const q = searchQuery.value.trim()
+  if (!q) {
+    searchResults.value = []
+    return
+  }
+  searchLoading.value = true
+  try {
+    if (searchMode.value === 'filename') {
+      const res = await searchFilename(projectId.value, q)
+      searchResults.value = (res.data?.results || []).map((r) => ({ path: r.path, line: null, snippet: null }))
+    } else {
+      const res = await searchContent(projectId.value, q)
+      searchResults.value = res.data?.results || []
+    }
+  } catch {
+    searchResults.value = []
+  } finally {
+    searchLoading.value = false
+  }
+}
 const gitignoreVisible = ref(false)
 const commitDetailVisible = ref(false)
 const commitDetailData = ref(null)
@@ -1269,4 +1343,13 @@ async function handleReset({ mode, ref }) {
 .sidebar .ops { padding: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
 .diff-area { overflow: hidden; padding: 0; }
 .diff-hint { padding: 6px 12px; font-size: 12px; color: var(--el-color-warning); background: var(--el-color-warning-light-9); border-bottom: 1px solid var(--el-color-warning-light-8); }
+.search-panel { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.search-loading { padding: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.search-empty { padding: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.search-results { overflow-y: auto; }
+.search-result-item { padding: 4px 8px; border-bottom: 1px solid var(--el-border-color-lighter); cursor: pointer; }
+.search-result-item:hover { background: var(--el-fill-color-light); }
+.result-path { font-size: 13px; color: var(--el-text-color-primary); }
+.result-line { font-size: 12px; color: var(--el-color-primary); }
+.result-snippet { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
 </style>

@@ -138,3 +138,23 @@ export const getGeneralSettings = () => client.get('/settings/general')
 export const updateGeneralSettings = (storeProjectSettingsInProjectRoot) =>
   client.put('/settings/general', { store_project_settings_in_project_root: storeProjectSettingsInProjectRoot })
 export const deleteProjectConfig = (id) => client.delete(`/projects/${id}/config`)
+
+// VFS（3.2.3）—— 文件树 / 文件内容 / 缓存刷新
+export const getVfsTree = (projectId, depth = 1) =>
+  client.get(`/vfs/${projectId}/tree`, { params: { depth } })
+export const getVfsFile = (projectId, path) =>
+  client.get(`/vfs/${projectId}/file`, { params: { path } })
+export const refreshVfs = (projectId, path = null) =>
+  client.post(`/vfs/${projectId}/refresh`, {}, { params: path ? { path } : {} })
+
+// 文件索引 / 搜索（3.2.3）
+export const getIndexingProgress = (projectId) =>
+  client.get('/indexing/progress', { params: { project_id: projectId } })
+export const searchFilename = (projectId, q) =>
+  client.get('/search/filename', { params: { project_id: projectId, q } })
+export const searchContent = (projectId, q) =>
+  client.get('/search/content', { params: { project_id: projectId, q } })
+
+// 设置（3.2.3）—— 运行时可改设置（indexing 开关）
+export const getSettings = () => client.get('/settings')
+export const updateSettings = (settings) => client.put('/settings', settings)
