@@ -58,6 +58,12 @@ const GIT_ENV_SETS: &[(&str, &str)] = &[
         "GIT_SSH_COMMAND",
         "ssh -o BatchMode=yes -o ConnectTimeout=5",
     ),
+    // T0: 3.1.5——忽略系统级 /etc/gitconfig 中的 credential.helper 配置，
+    // 避免与 Heimdall 的 GIT_ASKPASS 机制冲突导致弹窗。
+    // 注意：仅忽略系统级配置，用户级 ~/.gitconfig 中的 credential.helper 仍生效。
+    // 完整禁用需在 git 命令中加 -c credential.helper=（当前环境 credential.helper
+    // 配置在系统级，故 GIT_CONFIG_NOSYSTEM=1 有效）。
+    ("GIT_CONFIG_NOSYSTEM", "1"),
 ];
 
 pub(crate) const GIT_ENV_REMOVES: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
@@ -151,12 +157,42 @@ impl GitExecutor {
         let mut full_args: Vec<&str> = vec!["git"];
         full_args.extend_from_slice(args);
 
+        // T0: 3.1.5 凭证存储——注入 GIT_ASKPASS 环境变量。
+        // Heimdall 自身二进制作为 ASKPASS 程序，git 遇到 401 时调用它。
+        // ASKPASS 子进程直接通过 keyring crate 读取 keychain（不经 HTTP 回调）。
+        // GIT_TERMINAL_PROMPT=0 保持设置——git 检测到 GIT_ASKPASS 设置后仍会调用它。
+        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
+            .ok()
+            .map(|exe| {
+                let exe_str = exe.to_string_lossy().into_owned();
+                let quoted = format!("\"{}\"", exe_str);
+                vec![
+                    ("GIT_ASKPASS".to_string(), quoted),
+                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                ]
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+
+        // 合并静态 envs 和动态 ASKPASS envs
+        let static_envs: Vec<(String, String)> = GIT_ENV_SETS
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut all_envs = static_envs;
+        all_envs.extend(askpass_envs);
+        let env_refs: Vec<(&str, &str)> = all_envs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+
         let config = ProcessConfig {
             working_dir: repo_root,
             args: &full_args,
             stdin_data,
             timeout: budget,
-            envs: GIT_ENV_SETS,
+            envs: &env_refs,
             env_removes: GIT_ENV_REMOVES,
         };
 
@@ -246,9 +282,27 @@ impl GitExecutor {
         let mut full_args: Vec<&str> = vec!["git"];
         full_args.extend_from_slice(args);
 
-        // Merge git env hardening + caller-provided envs into a single Vec.
-        // Caller envs take precedence (set after GIT_ENV_SETS).
+        // T0: 3.1.5——注入 GIT_ASKPASS（与 run_raw 保持一致）
+        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
+            .ok()
+            .map(|exe| {
+                let exe_str = exe.to_string_lossy().into_owned();
+                let quoted = format!("\"{}\"", exe_str);
+                vec![
+                    ("GIT_ASKPASS".to_string(), quoted),
+                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                ]
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+
+        // Merge git env hardening + ASKPASS + caller-provided envs.
+        // Caller envs take precedence (set after GIT_ENV_SETS + ASKPASS).
         let mut all_envs: Vec<(&str, &str)> = GIT_ENV_SETS.to_vec();
+        for (k, v) in &askpass_envs {
+            all_envs.push((k.as_str(), v.as_str()));
+        }
         for (k, v) in envs {
             all_envs.push((k, v.as_str()));
         }

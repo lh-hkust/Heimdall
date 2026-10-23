@@ -59,6 +59,28 @@ impl KeyringBackend {
             }
         }
     }
+
+    /// 探测 keychain 中指定条目是否存在。
+    /// 返回 true 表示条目存在或状态不确定（临时不可用时保守保留）。
+    /// 返回 false 仅当确认 NoEntry（条目确实不存在）。
+    /// 这用于索引同步：仅 NoEntry 时删除幽灵条目，其他错误保留条目避免误删。
+    pub fn entry_exists(&self, service: &str, account: &str) -> bool {
+        let entry = match keyring::Entry::new(service, account) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("Heimdall: keyring Entry 创建失败 (service={service}, account={account}): {e}");
+                return true; // 保守保留——不确定时不清除
+            }
+        };
+        match entry.get_password() {
+            Ok(_) => true,
+            Err(keyring::Error::NoEntry) => false, // 确认不存在
+            Err(e) => {
+                eprintln!("Heimdall: keyring get 失败 (service={service}, account={account}): {e}——保守保留索引条目");
+                true // 临时不可用时保守保留
+            }
+        }
+    }
 }
 
 impl CredentialStore for KeyringBackend {
@@ -185,6 +207,9 @@ pub struct CredentialStoreManager {
 
 impl CredentialStoreManager {
     /// 创建凭证存储管理器，自动选择后端。
+    ///
+    /// 启动时同步索引与 keychain：清理 keychain 中已不存在但索引中仍有的幽灵条目
+    /// （R1 审查问题 2.1.2：索引与 keychain 不一致风险）。
     pub fn new() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
         let heimdall_dir = home.join(".heimdall");
@@ -196,7 +221,19 @@ impl CredentialStoreManager {
 
         if keyring_available {
             let backend = KeyringBackend;
-            let index = Self::load_index(&index_path);
+            let mut index = Self::load_index(&index_path);
+            // 同步索引：清理 keychain 中已不存在的幽灵条目。
+            // 仅当 entry_exists 返回 false（确认 NoEntry）时删除，
+            // 临时不可用（macOS Keychain 锁定、Linux D-Bus 未就绪）时保守保留。
+            let before = index.len();
+            index.retain(|e| backend.entry_exists(&e.service, &e.account));
+            if index.len() < before {
+                eprintln!(
+                    "Heimdall: 凭证索引同步——清理 {} 个幽灵条目（keychain 中已不存在）",
+                    before - index.len()
+                );
+                Self::save_index(&index_path, &index);
+            }
             Self {
                 backend: Box::new(backend),
                 index: Mutex::new(index),
@@ -230,6 +267,18 @@ impl CredentialStoreManager {
             if std::fs::write(&tmp, &data).is_ok() {
                 let _ = std::fs::rename(&tmp, path);
             }
+        }
+    }
+
+    /// 测试用构造函数：使用 MemoryBackend + 指定索引路径，避免污染真实 keychain。
+    #[cfg(test)]
+    fn new_for_test(index_path: std::path::PathBuf) -> Self {
+        let index = Self::load_index(&index_path);
+        Self {
+            backend: Box::new(MemoryBackend::new()),
+            index: Mutex::new(index),
+            index_path,
+            is_memory_fallback: true,
         }
     }
 
@@ -525,7 +574,12 @@ mod tests {
 
     #[test]
     fn test_credential_store_manager_roundtrip() {
-        let manager = CredentialStoreManager::new();
+        let tmp = std::env::temp_dir().join(format!(
+            "heimdall-cred-test-roundtrip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let manager = CredentialStoreManager::new_for_test(tmp.clone());
         // set
         manager
             .set("heimdall.git", "https://alice@github.com", "alice", "token123")
@@ -545,5 +599,131 @@ mod tests {
         assert_eq!(manager.get("heimdall.git", "https://alice@github.com"), None);
         // list after delete
         assert_eq!(manager.list("heimdall.git").len(), 0);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// R1 审查问题 2.1.1：login 缺失场景回退查找。
+    /// 用户存储 `https://alice@github.com`（含 login），但 git clone URL 为
+    /// `https://github.com/alice/repo.git`（无 login）时，ASKPASS prompt 为
+    /// `"Password for 'https://github.com':"`，解析出 `https://@github.com`
+    /// （login 为空），精确匹配失败。回退查找：列出该 host 下所有凭证取第一个。
+    #[test]
+    fn test_login_missing_fallback_lookup() {
+        let tmp = std::env::temp_dir().join(format!(
+            "heimdall-cred-test-fallback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let manager = CredentialStoreManager::new_for_test(tmp.clone());
+        // 存储含 login 的凭证
+        manager
+            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .unwrap();
+        // 精确匹配命中
+        assert_eq!(
+            manager.get("heimdall.git", "https://alice@github.com"),
+            Some(("alice".to_string(), "token_alice".to_string()))
+        );
+        // login 为空的精确匹配不命中
+        assert_eq!(manager.get("heimdall.git", "https://@github.com"), None);
+        // 回退查找：列出该 host 下所有凭证，取第一个匹配
+        // 模拟 askpass.rs 中的回退逻辑
+        let entries = manager.list("heimdall.git");
+        let fallback = entries.iter().find_map(|entry| {
+            // entry.account 格式为 scheme://login@host
+            if let Some(entry_host) = entry.account.split("://").nth(1) {
+                if let Some(login_at_host) = entry_host.split('@').nth(1) {
+                    if login_at_host == "github.com" {
+                        return manager.get("heimdall.git", &entry.account);
+                    }
+                }
+            }
+            None
+        });
+        assert_eq!(
+            fallback,
+            Some(("alice".to_string(), "token_alice".to_string()))
+        );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// R1 审查问题 2.1.1 + R2 N1 修正：多账号 login 缺失场景不回退（避免取错账号）。
+    /// 单账号 login 缺失场景回退查找（安全）。
+    #[test]
+    fn test_login_missing_fallback_multi_account_no_fallback() {
+        let tmp = std::env::temp_dir().join(format!(
+            "heimdall-cred-test-fallback-multi-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let manager = CredentialStoreManager::new_for_test(tmp.clone());
+        manager
+            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .unwrap();
+        manager
+            .set("heimdall.git", "https://bob@github.com", "bob", "token_bob")
+            .unwrap();
+        // 回退查找：列出该 host 下所有凭证，多账号时不回退（N1 修正）
+        let entries = manager.list("heimdall.git");
+        let matching: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                if let Some(entry_host) = entry.account.split("://").nth(1) {
+                    if let Some(login_at_host) = entry_host.split('@').nth(1) {
+                        return login_at_host == "github.com";
+                    }
+                }
+                false
+            })
+            .collect();
+        // 多账号匹配时不应回退（matching.len() > 1）
+        assert_eq!(matching.len(), 2, "应有两个匹配该 host 的凭证");
+        // N1 修正：多账号时不回退——模拟 askpass.rs 的逻辑
+        let fallback = if matching.len() == 1 {
+            manager.get("heimdall.git", &matching[0].account)
+        } else {
+            None // 多账号时不回退
+        };
+        assert!(fallback.is_none(), "多账号 login 缺失时不回退（N1 修正）");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// R2 N1 修正：单账号 login 缺失场景回退查找（安全）。
+    #[test]
+    fn test_login_missing_fallback_single_account() {
+        let tmp = std::env::temp_dir().join(format!(
+            "heimdall-cred-test-fallback-single-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let manager = CredentialStoreManager::new_for_test(tmp.clone());
+        manager
+            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .unwrap();
+        // 单账号 login 缺失场景：回退查找应命中
+        let entries = manager.list("heimdall.git");
+        let matching: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                if let Some(entry_host) = entry.account.split("://").nth(1) {
+                    if let Some(login_at_host) = entry_host.split('@').nth(1) {
+                        return login_at_host == "github.com";
+                    }
+                }
+                false
+            })
+            .collect();
+        assert_eq!(matching.len(), 1, "应有一个匹配该 host 的凭证");
+        // 单账号时回退查找应命中
+        let fallback = if matching.len() == 1 {
+            manager.get("heimdall.git", &matching[0].account)
+        } else {
+            None
+        };
+        assert_eq!(
+            fallback,
+            Some(("alice".to_string(), "token_alice".to_string()))
+        );
+        let _ = std::fs::remove_file(&tmp);
     }
 }

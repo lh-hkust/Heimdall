@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::locks::LockRegistry;
 use crate::model::ProjectInfo;
 use crate::process::GitExecutor;
+use crate::credential::CredentialStoreManager;
 use crate::vfs::VirtualFileSystem;
 
 /// Shared application state.
@@ -23,6 +24,8 @@ pub struct AppState {
     pub vfs: Arc<VirtualFileSystem>,
     /// Git 命令执行器（T0: 3.1.4）—— 持有信号量与 ProcessExecutor。
     pub git_executor: Arc<GitExecutor>,
+    /// 凭证存储管理器（T0: 3.1.5）—— OS keychain 集成 + GIT_ASKPASS 回调。
+    pub credential_store: Arc<CredentialStoreManager>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -43,6 +46,7 @@ impl AppState {
         let vfs = VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
         let locks = LockRegistry::new();
         let git_executor = Arc::new(GitExecutor::new());
+        let credential_store = Arc::new(CredentialStoreManager::new());
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -51,6 +55,7 @@ impl AppState {
             phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
             vfs,
             git_executor,
+            credential_store,
         })
     }
 
@@ -94,6 +99,13 @@ impl AppState {
         list.retain(|p| p.id != project.id);
         list.insert(0, project);
         list.truncate(self.max_recent_projects);
+        self.save_projects(list).await
+    }
+
+    /// 从最近列表中移除指定项目。
+    pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<()> {
+        let mut list = self.read_projects().await;
+        list.retain(|p| p.id != id);
         self.save_projects(list).await
     }
 }
