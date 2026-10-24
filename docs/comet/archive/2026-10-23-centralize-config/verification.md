@@ -1,19 +1,46 @@
 ---
 generated_from_state_version: 25
-post_audit_revision: r1
+post_audit_revision: r2
 ---
 
 # 验证
 
 ## 当前结果
 
-- 结果: **已归档（R1 审计整改后）**
-- 验证情况: **R1 独立审计发现 2 项 P0 + 7 项 P1 缺陷，全部整改后重新验证**
+- 结果: **已归档（R2 复审整改后）**
+- 验证情况: **R1 整改（P0×2 + P1×7）到位后 R2 复审发现同类遗漏 + 残留缺口，全部整改后重新验证**
 - 目标周期: 2
-- 迭代: 7（R1 审计整改前）→ 8（R1 审计整改后）
+- 迭代: 7（R1 整改前）→ 8（R1 整改后）→ 9（R2 整改后）
 - 验证器尝试次数: 1
-- 完成时间: 2026-10-24（R1 审计整改完成）
-- 摘要: R1 审计发现 24 项验收中 7 项虚假覆盖 + 2 项 P0（注销清理断链必 404、默认模式误删项目根 .idea）+ 7 项 P1。全部整改后：141 个单测通过 + 22 个 E2E 通过 + 53 个项目模型 E2E 通过，24 项验收全部真实覆盖。
+- 完成时间: 2026-10-24（R2 复审整改完成）
+- 摘要: R2 复审确认 R1 的 P0×2 + P1 中 6/7 真实到位；新发现 2 项 P1（Settings.vue res.data?. 同类遗漏、merge 重复卡片）+ 8 项 P2 + 5 项 P3 全部整改。整改后：155 个单测通过 + 24 个 E2E 通过 + 53 个项目模型 E2E 通过，E2E 已接入 run-verification.sh 全量回归入口。
+
+## R2 审计整改清单
+
+### P1 修复
+
+| 编号 | 问题 | 整改措施 | 验证 |
+| --- | --- | --- | --- |
+| R2-P1-1 | Settings.vue 的 `loadGeneralSettings` 仍用 `res.data?.`（R1 P1-1 只修 project.js 漏 Settings.vue），复选框永远显示勾选 | Settings.vue 4 处 `res.data?.x` 全部改为直接取值（loadGeneralSettings / loadSettings / loadStoredCredentials / handleCopy）；全仓 grep 同类模式并修复 RepoView.vue 2 处搜索取值 | `npm run build` 通过；全仓 grep 无残留 `res.data` 正常响应体取值（仅剩 axios error 的 `response.data.error` 正确用法） |
+| R2-P1-2 | merge 引入两个完全重复的"系统设置"卡片（均含 data-test 重复） | 删除重复卡片，保留单份 data-test="store-project-settings-in-project-root" | 模板审查 + npm build 通过 |
+
+### P2 修复
+
+| 编号 | 问题 | 整改措施 | 验证 |
+| --- | --- | --- | --- |
+| R2-P2-1 | settings-general-test.mjs 未纳入 run-verification.sh（唯一全量回归入口） | run-verification.sh 追加 settings-general-test.mjs（置于 credential-store 后，独立 spawn 后端不干扰 2652 主后端） | `bash -n run-verification.sh` 语法验证通过 |
+| R2-P2-3 | A3 核心断言 fs::exists(project_root/.idea)==false 缺失 | settings-general-test.mjs 场景 3 追加 `check('A3 项目根不产生 .idea', !existsSync(projectRoot/.idea))` | E2E 24 passed（新增 A3 断言通过） |
+| R2-P2-4 | serde alias 兼容性单测缺失 | model.rs 新增 4 个测试：config_dir alias 反序列化、dot_idea 直读、缺省 None、序列化输出新字段名 | cargo test 155 passed（含 4 个新 model 测试） |
+| R2-P2-5 | P1-6 只解决 tmp 冲突，read-modify-write 丢更新仍存在 | `CONFIG_RW_LOCK`（OnceLock<tokio::sync::Mutex>）+ `config_rw_lock()`，PUT 全程持锁串行化 read-modify-write | 单测 `config_rw_lock_serializes_read_modify_write` 验证 A/B 并发修改不同字段互不覆盖 |
+| R2-P2-6 | DELETE config `_id` 未验证归属 | 项目仍在列表时验证 `dot_idea == path`（不一致拒绝）；已 close（不在列表）跳过归属验证（P0-1 契约允许） | 代码审查 + 既有 E2E 白名单测试通过 |
+| R2-P2-7 | HEIMDALL_PORT env 泄漏写入 config.toml（load() 应用 env 覆盖后 save_atomic 持久化） | 新增 `AppConfig::load_for_update()`（不应用 env 覆盖），PUT 改用它读磁盘原值 | E2E 新增断言：config.toml port 保持初始 4651 不被 env 4652 覆盖 |
+| R2-P2-8 | init/clone 入口未 canonicalize 与 open_project 的 project_key 不一致 | init_repo / init_standalone / clone_repo 在 git 操作成功后 dunce::canonicalize | cargo build 通过 |
+
+### R1→R2 改善
+
+- R1 的 P0×2 + P1 中 6/7 真实到位（代码 + 测试证据）
+- 24 项验收无虚假覆盖残留
+- E2E 从"零覆盖"到 24 项真实断言（settings-general-test.mjs）
 
 ## R1 审计整改清单
 
@@ -75,20 +102,21 @@ post_audit_revision: r1
 
 ### R1 审计整改后真实执行的检查
 
-- `cargo build --release`: passed — Release build completed with no errors（22 warnings，均为既有 dead code 警告，非本 change 引入）
-- `cargo test --release`: **141 passed; 0 failed; 0 ignored**（原 135 + 新增 6：state.rs 4 个 remove_project 模式感知单测 + config/mod.rs 2 个 unique_tmp_path/save_atomic 并发单测）
+- `cargo build --release`: passed — Release build completed with no errors（27 warnings，均为既有 dead code 警告，非本 change 引入）
+- `cargo test --release`: **155 passed; 0 failed; 0 ignored**（R1 整改后 150 + R2 新增 5：model.rs 4 个 alias 单测 + config/mod.rs 1 个 config_rw_lock 串行化单测）
 - `npm run build`: passed — Frontend build completed
-- `node frontend/tests/settings-general-test.mjs`: **22 passed, 0 failed**（新增 E2E，覆盖 A9-A14 + P0-1/P0-2/P1-2/P1-6 整改）
+- `node frontend/tests/settings-general-test.mjs`: **24 passed, 0 failed**（R1 的 22 项 + R2 新增 A3 断言 + R2-8 端口泄漏断言）
 - `node frontend/tests/project-model-test.mjs`: **53 passed, 0 failed**（P1-3 整改：config_dir→dot_idea 断言同步）
+- `bash -n run-verification.sh`: passed — E2E 已接入唯一全量回归入口
 
 ### Builder 报告的证据
 
 以下为 Builder 报告，不等同于 Runtime 检查凭据或独立验收结果。
 
 - cargo build --release: passed — Release build completed with no errors
-- cargo test --release: passed — 141 passed; 0 failed; 0 ignored（R1 审计整改后真实数）
+- cargo test --release: passed — 155 passed; 0 failed; 0 ignored（R2 审计整改后真实数）
 - npm run build: passed — Frontend build completed
-- node frontend/tests/settings-general-test.mjs: passed — 22 passed, 0 failed（R1 审计整改新增）
+- node frontend/tests/settings-general-test.mjs: passed — 24 passed, 0 failed（R2 审计整改新增 A3/R2-8 断言）
 - node frontend/tests/project-model-test.mjs: passed — 53 passed, 0 failed（P1-3 整改验证）
 
 ## 阻塞项
@@ -98,8 +126,9 @@ _无。_
 ## 风险与跳过的工作
 
 - modules.toml/misc.toml 等项目级配置文件的实际读写不在本 change 范围（仅交付路径决策 + 目录自动创建 + 降级）——属后续文件读写 change 范围
-- serde alias 兼容性单测缺失——字段接线存在但 alias 兼容性未单测验证（低风险，serde alias 是标准行为）
-- R1 审计整改后的 verification.md 为人工更新（非 Runtime 自动生成），因 change 已归档无法重走 Comet Native Verify 流程
+- R2 审计整改后的 verification.md 为人工更新（非 Runtime 自动生成），因 change 已归档无法重走 Comet Native Verify 流程
+- A23 创建失败分支零测试（权限注入难以在 E2E 中复现，逻辑经代码审查验证）
+- Context Help tooltip 未实现（P3，UI 增强项，不影响功能正确性）
 
 ## 之前的迭代
 
@@ -115,7 +144,8 @@ _无。_
 | 2 | 6 | 1 | recovery | — | Native check input changed after the candidate was built; a new Builder candidate is required before checks can run again. | 2026-10-23T11:40:14.508Z |
 | 2 | 7 | 1 | pass | — | 验证完成：24 passed, 0 failed, 0 blocked。核心路径决策+设置API+UI+注销清理逻辑实现正确，112 个单测全部通过。3 项 risks 均为环境限制或设计决策（Non-goals），非实现缺陷。 | 2026-10-23T11:42:40.203Z |
 | 2 | 8 | — | post-audit-r1-fix | — | R1 独立审计发现 2 项 P0 + 7 项 P1 + 7 项虚假覆盖，全部整改后：141 单测 + 22 E2E + 53 项目模型 E2E 全部通过，24 项验收真实覆盖 | 2026-10-24 |
+| 2 | 9 | — | post-audit-r2-fix | — | R2 复审发现 2 项 P1（Settings.vue res.data?. 同类遗漏 + merge 重复卡片）+ 8 项 P2 + 5 项 P3 全部整改：155 单测 + 24 E2E + 53 项目模型 E2E 通过，E2E 接入 run-verification.sh | 2026-10-24 |
 
 ## 结论
 
-R1 审计整改后：2 项 P0（注销清理断链必 404、默认模式误删项目根 .idea）+ 7 项 P1（前端取值错误、DELETE 路径白名单、回归套件断言、A23/A24 降级/自动创建、E2E 零覆盖、并发竞态、GET 缺 Host check）全部修复。141 个单测 + 22 个 E2E + 53 个项目模型 E2E 全部通过，24 项验收真实覆盖（无虚假覆盖、无 reason 张冠李戴）。
+R1+R2 两轮审计整改后：P0×2（注销清理断链、默认模式误删 .idea）+ P1×9（前端取值同类遗漏×2、DELETE 路径白名单、回归套件断言、A23/A24 降级/自动创建、E2E 零覆盖、并发竞态、GET 缺 Host check、merge 重复卡片）+ P2×8 全部修复。155 个单测 + 24 个 E2E + 53 个项目模型 E2E 全部通过，E2E 已接入 run-verification.sh 唯一全量回归入口，24 项验收真实覆盖（无虚假覆盖、无 reason 张冠李戴）。

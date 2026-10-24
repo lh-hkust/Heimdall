@@ -132,8 +132,10 @@ console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + 
 {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-settings-'));
   const cfgPath = path.join(tmpDir, 'config.toml');
-  // 初始 config.toml：默认值（store=true）
-  writeFileSync(cfgPath, 'port = 4652\napi_prefix = "/api"\nmax_body_size = 1048576\nmax_recent_projects = 20\nstore_project_settings_in_project_root = true\n');
+  // 初始 config.toml：默认值（store=true）。
+  // R2-8：config.toml 的 port=4651 与 HEIMDALL_PORT env 的 4652 不同，
+  // 用于验证 PUT 后 config.toml 不被 env 端口值泄漏覆盖（load_for_update 不应用 env 覆盖）。
+  writeFileSync(cfgPath, 'port = 4651\napi_prefix = "/api"\nmax_body_size = 1048576\nmax_recent_projects = 20\nstore_project_settings_in_project_root = true\n');
 
   const { child, base, port } = await startBackend(cfgPath, 4652);
   try {
@@ -197,6 +199,12 @@ console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + 
     const cfgAfterBack = readFileSync(cfgPath, 'utf8');
     check('A13 config.toml 反映切回 true',
       cfgAfterBack.includes('store_project_settings_in_project_root = true'),
+      `config.toml 内容: ${cfgAfterBack.slice(0, 300)}`);
+
+    // R2-8：PUT 后 config.toml 不应被 HEIMDALL_PORT env 值（4652）泄漏覆盖——
+    // load_for_update 不应用 env 覆盖，config.toml 的 port 应保持初始值 4651
+    check('R2-8 config.toml port 未被 HEIMDALL_PORT env 泄漏覆盖',
+      cfgAfterBack.includes('port = 4651') && !cfgAfterBack.includes('port = 4652'),
       `config.toml 内容: ${cfgAfterBack.slice(0, 300)}`);
 
     // P1-6: 并发 PUT 不丢更新——两个 PUT 顺序 await（current_thread runtime 串行）
@@ -304,6 +312,11 @@ console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
     // A24: 全局子目录应已自动创建
     check('A24 全局子目录实际存在于文件系统',
       existsSync(dotIdea), `dot_idea=${dotIdea} 不存在`);
+
+    // A3 核心断言（R2 补齐）：配置中心化模式下项目根不产生 .idea 目录
+    check('A3 配置中心化模式下项目根不产生 .idea 目录',
+      !existsSync(path.join(projectRoot, '.idea')),
+      `项目根意外创建了 .idea: ${path.join(projectRoot, '.idea')}`);
 
     // A9: close_project 返回 orphaned_config_dir=Some(dot_idea)（仅配置中心化模式）
     const closeRes = await httpRequest('DELETE', `${base}/api/projects/${projectId}`,

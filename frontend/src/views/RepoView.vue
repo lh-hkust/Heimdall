@@ -428,10 +428,10 @@ async function doSearch() {
   try {
     if (searchMode.value === 'filename') {
       const res = await searchFilename(projectId.value, q)
-      searchResults.value = (res.data?.results || []).map((r) => ({ path: r.path, line: null, snippet: null }))
+      searchResults.value = (res?.results || []).map((r) => ({ path: r.path, line: null, snippet: null }))
     } else {
       const res = await searchContent(projectId.value, q)
-      searchResults.value = res.data?.results || []
+      searchResults.value = res?.results || []
     }
   } catch {
     searchResults.value = []

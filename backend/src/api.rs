@@ -1751,6 +1751,9 @@ async fn init_repo(
     let git = state.git_executor.clone();
     let result = git.init(&root).await;
     result?;
+    // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea，
+    // 避免 init 用未规范化路径导致与 open_project 的全局子目录不一致（残留重复目录）。
+    let root = dunce::canonicalize(&root).map_err(|_| AppError::invalid_path("路径无法解析"))?;
     let id = fsutil::project_id(&root);
     let name = root
         .file_name()
@@ -1793,6 +1796,8 @@ async fn init_standalone(
     let git = state.git_executor.clone();
     let result = git.init(&root).await;
     result?;
+    // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea。
+    let root = dunce::canonicalize(&root).map_err(|_| AppError::invalid_path("路径无法解析"))?;
     let id = fsutil::project_id(&root);
     let name = root
         .file_name()
@@ -1957,6 +1962,8 @@ async fn clone_repo(
     let git = state.git_executor.clone();
     let result = (*git).clone(&req.url, &target).await;
     result?;
+    // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea。
+    let target = dunce::canonicalize(&target).map_err(|_| AppError::invalid_path("路径无法解析"))?;
     let id = fsutil::project_id(&target);
     let name = target
         .file_name()
@@ -2445,8 +2452,13 @@ async fn update_general_settings(
     Json(req): Json<GeneralSettingsReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     check_csrf_and_host(&state, &headers)?;
-    // 读取当前完整 AppConfig → 修改字段 → 原子保存 → 更新 AppState 内存值
-    let (mut config, _) = crate::config::AppConfig::load();
+    // R2-6 修复：read-modify-write 全程持 config_rw_lock 串行化，
+    // 避免并发 PUT 读到同一旧值后各自覆盖（丢更新）。
+    let _rw_guard = crate::config::config_rw_lock().lock().await;
+    // 读取当前完整 AppConfig → 修改字段 → 原子保存 → 更新 AppState 内存值。
+    // R2-8 修复：用 load_for_update()（不应用 HEIMDALL_PORT env 覆盖），
+    // 避免 save_atomic 把 env 端口值泄漏写入 config.toml。
+    let (mut config, _) = crate::config::AppConfig::load_for_update();
     config.store_project_settings_in_project_root = req.store_project_settings_in_project_root;
     config.save_atomic().await.map_err(|e| {
         AppError::internal(format!("保存配置失败: {e}"))
@@ -2478,7 +2490,7 @@ pub struct GeneralSettingsReq {
 async fn delete_project_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    AxumPath(_id): AxumPath<String>,
+    AxumPath(id): AxumPath<String>,
     axum::extract::Query(params): axum::extract::Query<DeleteConfigQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     check_csrf_and_host(&state, &headers)?;
@@ -2487,6 +2499,27 @@ async fn delete_project_config(
         return Err(AppError::bad_request("path 查询参数必填"));
     }
     let path = crate::sanitize_path(raw_path)?;
+    // R2-7 修复（_id 归属验证）：当项目仍存在于最近列表时，验证其 dot_idea 与传入 path 一致，
+    // 防止用合法 path 删除其他项目的全局配置。项目已 close（不在列表）时跳过归属验证
+    // （P0-1 契约允许 close 后凭 path 清理）。
+    let projects = state.read_projects().await;
+    if let Some(project) = projects.iter().find(|p| p.id == id) {
+        match project.dot_idea.as_ref() {
+            Some(dot_idea) if *dot_idea == path => {}
+            Some(dot_idea) => {
+                return Err(AppError::bad_request(format!(
+                    "拒绝删除：path 与项目 {} 的 dot_idea 不一致（期望 {:?}）",
+                    id, dot_idea
+                )));
+            }
+            None => {
+                return Err(AppError::bad_request(format!(
+                    "拒绝删除：项目 {} 无全局配置目录（默认模式或降级）",
+                    id
+                )));
+            }
+        }
+    }
     // 路径白名单校验：仅允许删除 <config_dir>/.idea/ 下的全局配置子目录。
     let config_dir = crate::config::AppConfig::config_dir();
     let allowed_root = config_dir.join(crate::project::store::DIRECTORY_STORE_FOLDER);

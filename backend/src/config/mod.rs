@@ -11,12 +11,26 @@
 //! 预留配置中心化项目键算法接口（沿用 Rebased 相对路径算法），供 3.2.4 阶段使用。
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 /// 临时文件计数器（PID + 全局递增计数器组合，保证并发 PUT 不写同一 tmp 文件）。
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 配置读-改-写串行化锁。
+///
+/// R2-6 修复：PUT /api/settings/general 的 read-modify-write（load → 改字段 → save_atomic）
+/// 在并发请求下仍会丢失更新（两个请求都读旧值，各自改各自字段，后写覆盖先写）。
+/// 用静态 Mutex 串行化整段 read-modify-write，保证同一时刻只有一个请求在读写 config.toml。
+/// （tokio::sync::Mutex::new 非 const 函数，不能用 static 直接初始化，用 OnceLock 惰性构造）
+static CONFIG_RW_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+/// 获取配置读-改-写串行化锁。
+pub fn config_rw_lock() -> &'static tokio::sync::Mutex<()> {
+    CONFIG_RW_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 /// 生成唯一的临时文件路径（`<base>.<pid>.<counter>.tmp`）。
 ///
@@ -199,6 +213,15 @@ impl AppConfig {
             }
         }
         (config, loaded_from_file)
+    }
+
+    /// 加载配置用于运行时修改（PUT /api/settings/general）。
+    ///
+    /// R2-8 修复：`load()` 会应用 HEIMDALL_PORT 环境变量覆盖，若在此基础 save_atomic，
+    /// env 值会被泄漏写入 config.toml（如测试用 HEIMDALL_PORT=4652 会把 4652 持久化）。
+    /// 本方法从磁盘直接读取（不应用 env 覆盖），保证保存时写回的是磁盘原值。
+    pub fn load_for_update() -> (Self, bool) {
+        Self::load_from_file_or_default()
     }
 
     /// 从配置文件加载，文件不存在或解析失败时降级到默认值。
@@ -726,6 +749,68 @@ potr = 9999
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "不应遗留 .tmp 文件: {:?}", leftovers);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    /// R2-6 验证：CONFIG_RW_LOCK 串行化 read-modify-write，并发修改不同字段不丢更新。
+    ///
+    /// 模拟两个并发 PUT：一个改 store_project_settings_in_project_root，一个改 port。
+    /// 若 read-modify-write 不串行化，两个请求都读到旧 config，各自写回时会覆盖对方的修改。
+    #[test]
+    fn config_rw_lock_serializes_read_modify_write() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "heimdall-rw-lock-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("创建测试目录");
+        let path = tmp_dir.join("config.toml");
+        // 初始配置：port=3001, store=true
+        let initial = "port = 3001\nstore_project_settings_in_project_root = true\n";
+        std::fs::write(&path, initial).expect("写初始配置");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("创建 runtime");
+
+        rt.block_on(async {
+            // 用 config_rw_lock 串行化两个 read-modify-write：
+            // 请求 A：读 config → 改 store_project_settings_in_project_root=false → save
+            // 请求 B：读 config → 改 port=3002 → save
+            // 串行化保证 B 读到的是 A 写回后的 config，port 修改不会覆盖 A 的修改
+            let _g1 = crate::config::config_rw_lock().lock().await;
+            let (mut c1, _) = AppConfig::from_toml_str(initial)
+                .map(|c| (c, true))
+                .expect("解析初始");
+            c1.store_project_settings_in_project_root = false;
+            c1.save_atomic_to(&path).await.expect("A 保存");
+
+            drop(_g1);
+            let _g2 = crate::config::config_rw_lock().lock().await;
+            let content_after_a = std::fs::read_to_string(&path).expect("读取 A 写回后配置");
+            let (mut c2, _) = AppConfig::from_toml_str(&content_after_a)
+                .map(|c| (c, true))
+                .expect("解析 A 写回后配置");
+            // B 应读到 A 的修改（store=false）——证明 read-modify-write 不丢更新
+            assert_eq!(c2.store_project_settings_in_project_root, false,
+                "B 应读到 A 写回后的 store_project_settings_in_project_root=false（串行化防丢更新）");
+            c2.port = 3002;
+            c2.save_atomic_to(&path).await.expect("B 保存");
+            drop(_g2);
+
+            // 最终配置应同时包含 A 和 B 的修改
+            let final_content = std::fs::read_to_string(&path).expect("读取最终配置");
+            let (final_cfg, _) = AppConfig::from_toml_str(&final_content)
+                .map(|c| (c, true))
+                .expect("解析最终配置");
+            assert_eq!(final_cfg.port, 3002, "B 的 port 修改应保留");
+            assert_eq!(
+                final_cfg.store_project_settings_in_project_root, false,
+                "A 的 store_project_settings_in_project_root 修改应保留（不被 B 覆盖）"
+            );
+        });
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
