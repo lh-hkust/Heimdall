@@ -570,6 +570,11 @@ impl VirtualFileSystem {
                                 .unwrap_or(&path)
                                 .to_path_buf();
                             cache.invalidate(&pk_for_debounce, &rel);
+                            // P1-2 修复：投递前过滤排除目录（与 collect_indexable_files 共用 is_excluded_dir）
+                            let rel_str = rel.to_string_lossy().replace('\\', "/");
+                            if crate::config::is_excluded_dir(&rel_str) {
+                                continue;
+                            }
                             // P0-1 修复：投递文件变更事件给 indexing 模块（增量更新接线）
                             if let Some(sink) = &change_sink {
                                 sink(&pk_for_debounce, &rel, kind);

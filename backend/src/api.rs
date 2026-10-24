@@ -3579,7 +3579,12 @@ async fn search_filename(
     let q_lower = q.to_lowercase();
     let results: Vec<serde_json::Value> = tree
         .iter()
-        .filter(|n| !n.is_dir && n.name.to_lowercase().contains(&q_lower))
+        .filter(|n| {
+            // P2 修复：排除 .git/node_modules 等目录下的文件
+            !n.is_dir
+                && n.name.to_lowercase().contains(&q_lower)
+                && !crate::config::is_excluded_dir(&n.path)
+        })
         .map(|n| {
             serde_json::json!({
                 "path": n.path,
@@ -3615,7 +3620,8 @@ async fn search_content(
 
     if state.indexing_service.is_enabled() {
         // 索引启用——基于 trigram 索引搜索
-        let results = state.indexing_service.search_content(&pk, &root, q);
+        // P0 修复：search_content 改为 async，异步读取文件内容
+        let results = state.indexing_service.search_content(&pk, &root, q).await;
         let json_results: Vec<serde_json::Value> = results
             .iter()
             .map(|r| {
@@ -3637,13 +3643,17 @@ async fn search_content(
                 continue;
             }
             let abs = root.join(&node.path);
-            // 大文件跳过
-            if let Ok(meta) = std::fs::metadata(&abs) {
-                if meta.len() > 1024 * 1024 {
-                    continue;
-                }
+            // 大文件跳过——P0 修复：改用 tokio::fs::metadata 异步
+            let skip = match tokio::fs::metadata(&abs).await {
+                Ok(meta) => meta.len() > 1024 * 1024,
+                Err(_) => true,
+            };
+            if skip {
+                tokio::task::yield_now().await;
+                continue;
             }
-            if let Ok(content) = std::fs::read_to_string(&abs) {
+            // P0 修复：异步读取文件内容（原 std::fs::read_to_string 同步阻塞 reactor）
+            if let Ok(content) = tokio::fs::read_to_string(&abs).await {
                 for (line_num, line) in content.lines().enumerate() {
                     if line.contains(q.as_str()) {
                         let snippet = if line.len() > 200 {
@@ -3665,6 +3675,8 @@ async fn search_content(
                     }
                 }
             }
+            // 每文件 yield 确保不饿死 reactor
+            tokio::task::yield_now().await;
         }
         Ok(Json(serde_json::json!({ "results": results, "mode": "traversal" })))
     }
@@ -3687,13 +3699,16 @@ async fn update_settings(
 ) -> Result<Json<crate::config::Settings>, AppError> {
     // P1 修复：写端点须 CSRF + Host 校验（原仅 check_host，缺 CSRF）
     check_csrf_and_host(&state, &headers)?;
+    // P2 修复：区分"从 false 切换到 true"与"重复 true"——避免重复全量重建
+    let was_enabled = state.indexing_service.is_enabled();
     // 更新内存中的索引启用状态
     state.indexing_service.set_enabled(req.indexing);
     state
         .indexing_enabled
         .store(req.indexing, std::sync::atomic::Ordering::SeqCst);
     // P1 修复：indexing=false→true 切换后，已打开项目需重新扫描
-    if req.indexing {
+    // P2 修复：仅当实际从 false→true 切换时才触发重扫（重复 true 不重扫）
+    if req.indexing && !was_enabled {
         let projects = state.read_projects().await;
         for p in &projects {
             let root = PathBuf::from(&p.path);
