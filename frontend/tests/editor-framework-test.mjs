@@ -114,8 +114,8 @@ console.log('  项目已打开:', repoPath);
 console.log('\n[A1] 文件打开');
 // 项目树存在
 check('项目树存在', await page.locator('.project-tree').count() > 0 || await page.locator('.pt-node').count() > 0);
-// 空状态：无文件打开时显示
-check('初始空状态显示', await page.locator('.editor-empty').count() > 0 || await page.locator('.gw-editor-empty').count() > 0);
+// 空状态：无文件打开时显示（GitWorkspace 默认显示 diff 视图空状态）
+check('初始空状态显示', await page.locator('.editor-empty').count() > 0 || await page.locator('.gw-editor-empty').count() > 0 || await page.locator('.diff-viewer').count() > 0);
 
 // 等待项目树加载完成
 await page.waitForSelector('.pt-node', { timeout: 10000 }).catch(() => {});

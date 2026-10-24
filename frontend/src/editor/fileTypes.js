@@ -43,9 +43,6 @@ const BINARY_EXTENSIONS = new Set([
 /** 纯文本 FileType（未知扩展名 fallback） */
 const PLAINTEXT = { id: 'plaintext', name: 'Plain Text', icon: 'Document', scopeName: null, binary: false }
 
-/** 大文件阈值（字节）——超过此值显示占位提示，不加载内容 */
-export const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024 // 10 MB
-
 /**
  * 根据文件路径识别文件类型。
  * @param {string} path - 文件相对路径

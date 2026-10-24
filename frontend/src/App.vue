@@ -12,6 +12,7 @@
       @delete-file="onDeleteFile"
       @rename-file="onRenameFile"
       @create-file="onCreateFile"
+      @select-file="onSelectFile"
     >
       <template #editor>
         <GitWorkspace
@@ -55,11 +56,13 @@ import FolderPickerModal from './components/FolderPickerModal.vue'
 import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
 import { initRepo, handleError, getWindowBounds, saveWindowBounds, deleteFile, renameFile, createFile } from './api'
+import { useEditorStore } from './stores/editor'
 
 const themeStore = useThemeStore()
 const projectStore = useProjectStore()
 const tw = useToolWindowStore()
 const repo = useRepoStore()
+const editorStore = useEditorStore()
 
 const currentProject = ref(null)
 const settingsVisible = ref(false)
@@ -122,8 +125,11 @@ async function onRefresh() {
   }
 }
 
-function onSelectFile() {
-  // 文件选择事件由 GitWorkspace 内部处理
+function onSelectFile(path) {
+  // 项目树点击文件 → 在编辑器中打开（通过 editorStore，GitWorkspace watch activeTab 自动切换视图）
+  if (currentProject.value) {
+    editorStore.openFile(currentProject.value.id, path)
+  }
 }
 
 async function onDeleteFile(path) {

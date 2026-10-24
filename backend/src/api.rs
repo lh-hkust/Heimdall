@@ -776,7 +776,7 @@ async fn vfs_file_put(
     }
     let max_size = crate::config::DEFAULT_MAX_BODY_SIZE;
     if req.content.len() as u64 > max_size as u64 {
-        return Err(AppError::bad_request(format!(
+        return Err(AppError::payload_too_large(format!(
             "文件内容大小 {} 超过上限 {} 字节",
             req.content.len(),
             max_size

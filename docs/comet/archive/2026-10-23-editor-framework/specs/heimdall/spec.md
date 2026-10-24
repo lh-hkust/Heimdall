@@ -23,7 +23,7 @@ TextMate 语法高亮使用前端 **vscode-textmate**（npm 包 `vscode-textmate
 ### 编辑器视图
 
 - **单一编辑器**：`EditorPane.vue` 渲染单个 CodeMirror 6 编辑器实例，含文本区、Gutter（行号）、折叠标记。
-- **分屏**：支持水平/垂直拆分。分屏时 `EditorTabBar` 下挂多个 `EditorPane`，每个 pane 独立维护 Tab 列表。用 CSS Flexbox 实现分屏布局（`flex-direction: row/column`），拖拽分隔条调整比例。分屏动作通过工具栏按钮触发。
+- **分屏**：支持水平/垂直拆分。分屏时 `EditorTabBar` 下挂多个 `EditorPane`，共享同一 Tab 列表（`store.openTabs`），每个 pane 独立激活 Tab（`activeTab` / `activeTab2`），允许在两个 pane 中查看不同文件。用 CSS Flexbox 实现分屏布局（`flex-direction: row/column`）。分屏动作通过工具栏按钮触发。
 - **标签页**：`EditorTabBar.vue` 渲染 Tab 列表，每个 Tab 显示文件名 + 文件类型图标 + 修改标记（dirty dot）+ 关闭按钮。Tab 切换点击切换，Tab 关闭点击关闭按钮或中键关闭。
 - **编辑器骨架**：加载文件内容时（异步请求中），先显示编辑器骨架（占位 DOM——灰色行条 + 闪烁动画），内容加载完成后渲染真实编辑器。
 
@@ -63,7 +63,7 @@ TextMate 语法高亮使用前端 **vscode-textmate**（npm 包 `vscode-textmate
 | 其他 | plaintext | — | 纯文本（无高亮） |
 
 - **二进制文件**：VFS API 返回 `encoding: "hex"` 时，编辑器显示占位提示（「二进制文件，无法渲染」+ 文件大小信息），不渲染内容。
-- **大文件**：VFS API 返回 400（文件超过 `MAX_FILE_CONTENT_SIZE` 1 MiB，`AppError::bad_request`）时，编辑器显示占位提示（「文件过大（<size>），请使用外部编辑器打开」），不加载内容。前端兼容检查 400 和 413 状态码。
+- **大文件**：VFS API 返回 413（文件超过 `MAX_FILE_CONTENT_SIZE` 1 MiB，`AppError::payload_too_large`）时，编辑器显示占位提示（「文件过大（<size>），请使用外部编辑器打开」），不加载内容。前端兼容检查 400 和 413 状态码。
 - **文件编码**：VFS `read_file_content` 尝试 UTF-8 解码，成功返回 `encoding: "text"`；失败返回 `encoding: "hex"`（二进制）。编辑器仅处理 `encoding: "text"` 的文件。UTF-8 BOM 由 VFS 显式剥离（`String::from_utf8` 后 `strip_prefix('\u{FEFF}')`——`String::from_utf8` 本身不剥离 BOM，需显式处理）。
 
 ### TextMate 语法高亮
@@ -155,7 +155,7 @@ AND 空状态显示提示文案「未打开文件」和操作提示
 
 ### Scenario: 大文件占位
 
-WHEN 用户尝试打开一个超过 10MB 的文件
+WHEN 用户尝试打开一个超过 1 MiB 的文件
 THEN VFS API 返回 413 错误
 AND 编辑器显示占位提示「文件过大（<size>），请使用外部编辑器打开」
 AND 不加载文件内容

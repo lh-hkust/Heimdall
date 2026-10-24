@@ -76,10 +76,18 @@ export function initTextMate() {
       // vscode-oniguruma 的 loadWASM 需要传入 WASM 二进制数据
       const wasmResp = await fetch('/onig.wasm')
       if (!wasmResp.ok) {
+        // P2-NEW-3 修复：失败后清除 registryPromise 允许重试（避免永久拒绝）
+        registryPromise = null
         throw new Error('WASM fetch failed: ' + wasmResp.status)
       }
       const wasmBin = await wasmResp.arrayBuffer()
-      await oniguruma.loadWASM(wasmBin)
+      try {
+        await oniguruma.loadWASM(wasmBin)
+      } catch (e) {
+        // WASM 加载失败——清除 promise 允许重试
+        registryPromise = null
+        throw e
+      }
       const onigLib = {
         createOnigScanner: (sources) => new oniguruma.OnigScanner(sources),
         createOnigString: (s) => new oniguruma.OnigString(s),
