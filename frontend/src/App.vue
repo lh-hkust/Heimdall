@@ -40,7 +40,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useThemeStore } from './stores/theme'
 import { useProjectStore } from './stores/project'
@@ -66,8 +66,18 @@ const settingsVisible = ref(false)
 const pickerVisible = ref(false)
 const cloneVisible = ref(false)
 
+// 项目树刷新键——App.vue 文件操作（delete/rename/create）成功后递增此值，
+// ProjectTreeView 通过 inject + watch 触发 refresh()
+const projectTreeRefreshKey = ref(0)
+provide('project-tree-refresh-key', projectTreeRefreshKey)
+function triggerProjectTreeRefresh() {
+  projectTreeRefreshKey.value++
+}
+
 const currentProjectName = computed(() => currentProject.value?.name || '')
-const currentBranch = computed(() => currentProject.value?.branch || '')
+// 优先读 repo store 的响应式 current 分支名（checkout 后会更新），
+// ProjectInfo.branch 是打开项目时的快照，会陈旧
+const currentBranch = computed(() => repo.current || currentProject.value?.branch || '')
 // 状态栏 Git 状态摘要——从 repo store 读取 status，反映 staged/unstaged/conflicted
 // repo store 在 GitWorkspace 挂载后加载数据，App.vue 响应式引用自动更新
 const gitStatusSummary = computed(() => {
@@ -104,9 +114,9 @@ function onCloneRepo() {
 async function onRefresh() {
   if (!currentProject.value) return
   try {
-    // 强制刷新 Git 状态（绕过 2s 缓存），再后台加载其余数据
-    await repo.refreshStatus(true)
-    void repo.loadAll(currentProject.value.id, true).catch(() => {})
+    // 仅调用 loadAll（内部已包含 status 请求）——避免重复请求 + 乱序覆盖
+    // loadAll 内的重入保护会自动拦截快速连点
+    await repo.loadAll(currentProject.value.id, true)
   } catch {
     // 静默失败——刷新不应阻塞用户
   }
@@ -121,6 +131,7 @@ async function onDeleteFile(path) {
   try {
     await deleteFile(currentProject.value.id, path)
     ElMessage.success(`已删除 ${path}`)
+    triggerProjectTreeRefresh()
   } catch (e) {
     ElMessage.error(handleError(e, '删除失败'))
   }
@@ -131,6 +142,7 @@ async function onRenameFile({ oldPath, newName }) {
   try {
     await renameFile(currentProject.value.id, oldPath, newName)
     ElMessage.success(`已重命名为 ${newName}`)
+    triggerProjectTreeRefresh()
   } catch (e) {
     ElMessage.error(handleError(e, '重命名失败'))
   }
@@ -141,6 +153,7 @@ async function onCreateFile({ path, isDir }) {
   try {
     await createFile(currentProject.value.id, path, isDir)
     ElMessage.success(`已创建 ${path}`)
+    triggerProjectTreeRefresh()
   } catch (e) {
     ElMessage.error(handleError(e, '创建失败'))
   }
@@ -231,6 +244,9 @@ function persistBounds() {
 // Ctrl+Alt+S 打开设置对话框（与菜单项 "Settings... Ctrl+Alt+S" 对应）
 function onKeydown(e) {
   if (e.ctrlKey && e.altKey && (e.key === 's' || e.key === 'S')) {
+    // 输入框/文本域/可编辑元素中不触发快捷键，避免影响用户编辑
+    const tag = e.target?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
     e.preventDefault()
     settingsVisible.value = true
   }

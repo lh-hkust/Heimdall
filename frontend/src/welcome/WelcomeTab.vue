@@ -76,6 +76,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useThemeStore } from '../stores/theme'
 import { HeimdallIcon, FolderIcon, GitBranchIcon, OpenProjectIcon, CloneIcon } from '../icons'
 
@@ -119,9 +120,10 @@ function onDrop(e) {
         }
         const file = item.getAsFile()
         if (file) {
-          // Web API 的 file.path 在浏览器中不可用，
-          // 但 Heimdall 是嵌入式前端，后端可能注入了路径
-          const path = file.path || file.name
+          // 浏览器安全限制：file.path 通常不可用（仅 Electron/嵌入式环境可能注入）
+          // 不用 file.name 作为 fallback——仅文件名无路径，handleOpen(file.name)
+          // 会尝试打开无效路径导致失败
+          const path = file.path
           if (path) {
             emit('drop-folder', path)
             return
@@ -130,6 +132,8 @@ function onDrop(e) {
       }
     }
   }
+  // 无可用路径时提示用户——浏览器安全限制下拖放打开需要桌面应用模式
+  ElMessage.info('浏览器安全限制：拖放打开需要桌面应用模式')
 }
 </script>
 

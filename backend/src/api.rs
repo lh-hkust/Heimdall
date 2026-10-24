@@ -476,6 +476,10 @@ async fn ensure_within_project(root: &Path, target: &Path) -> AppResult<()> {
     if !canon_target.starts_with(&canon_root) {
         return Err(AppError::bad_request("路径超出项目根目录"));
     }
+    // 拒绝 target 等于 root 本身——防止空路径/`.`/`./` 删除整个项目根目录
+    if canon_target == canon_root {
+        return Err(AppError::bad_request("不能操作项目根目录本身"));
+    }
     Ok(())
 }
 
@@ -487,6 +491,11 @@ async fn create_file(
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
     let root = resolve_project_root(&state, &id).await?;
+    // 拒绝空路径/`.`/`./`——这些会导致 target = root 本身
+    let trimmed = body.path.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
+        return Err(AppError::bad_request("路径不能为空或项目根目录"));
+    }
     // 新建文件可能不存在，无法 canonicalize——用父目录的 canonicalize 校验
     let raw_target = root.join(&body.path);
     if raw_target.components().any(|c| c == std::path::Component::ParentDir) {

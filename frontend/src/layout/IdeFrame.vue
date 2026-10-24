@@ -165,7 +165,7 @@ function stopResize() {
 }
 
 onMounted(() => {
-  theme.apply()
+  // theme.apply() 由 App.vue 统一调用，子组件不重复
 })
 
 onUnmounted(() => {

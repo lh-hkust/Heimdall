@@ -185,7 +185,8 @@ check('项目树包含 src 目录', hasSrc > 0);
 
 // --- A7: 项目树上下文菜单 ---
 console.log('\n[A7] 项目树上下文菜单');
-await page.locator('.pt-name', { hasText: 'file1.txt' }).click({ button: 'right' });
+// 使用 .first() 避免 strict-mode 崩溃（多节点匹配时取第一个）
+await page.locator('.pt-name', { hasText: 'file1.txt' }).first().click({ button: 'right' });
 await page.waitForTimeout(500);
 check('上下文菜单存在', await page.locator('.pt-ctx-menu').count() > 0);
 check('上下文菜单包含删除', await page.locator('.pt-ctx-item', { hasText: '删除' }).count() > 0);
@@ -194,6 +195,17 @@ check('上下文菜单包含复制路径', await page.locator('.pt-ctx-item', { 
 // Close context menu
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
+
+// P1-NEW-5: 刷新按钮点击断言
+console.log('\n[P1-NEW-5] 刷新按钮点击');
+const refreshBtn = page.locator('.ide-tb-btn[title="刷新"]');
+if (await refreshBtn.count() > 0) {
+  await refreshBtn.click();
+  await page.waitForTimeout(1000);
+  check('刷新按钮点击后无崩溃', await page.locator('.ide-frame').count() > 0);
+} else {
+  check('刷新按钮存在', false);
+}
 
 // A7 强化：文件操作 API 真实可用（右键菜单对应的 create/rename/delete + 路径穿越防护）
 console.log('\n[A7] 文件操作 API 真实行为');

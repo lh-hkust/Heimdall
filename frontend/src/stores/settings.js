@@ -59,5 +59,18 @@ export const useSettingsStore = defineStore('settings', {
         maxCommitLength: this.maxCommitLength,
       })
     },
+    // 保存当前 settings state 的快照——SettingsDialog 打开时调用
+    // 用于 Cancel 时回滚已修改但未 Apply 的设置项
+    snapshot() {
+      this._snapshot = JSON.parse(JSON.stringify(this.$state))
+    },
+    // 从快照恢复 settings state——SettingsDialog Cancel 时调用
+    // 若无快照（如未调用过 snapshot）则不做任何操作
+    restore() {
+      if (this._snapshot) {
+        this.$patch(this._snapshot)
+        this._snapshot = null
+      }
+    },
   },
 })

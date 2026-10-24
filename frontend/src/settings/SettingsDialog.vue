@@ -60,7 +60,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { SearchIcon, CloseIcon } from '../icons'
 import { useSettingsStore } from '../stores/settings'
@@ -77,6 +77,18 @@ const emit = defineEmits(['update:visible', 'apply', 'ok'])
 
 const searchQuery = ref('')
 const selectedId = ref('appearance')
+
+// 打开对话框时保存 settings 快照——Cancel 时可回滚到打开前的状态
+// Apply/OK 已 persist 落盘，无需 restore
+watch(
+  () => props.visible,
+  (val) => {
+    if (val) {
+      settings.snapshot()
+    }
+  },
+  { immediate: true }
+)
 
 const settingsTree = [
   {
@@ -133,12 +145,16 @@ function selectPage(id) {
 }
 
 function onClose() {
+  // Cancel：恢复到打开对话框时的快照，丢弃用户已修改但未 Apply 的设置项
+  settings.restore()
   emit('update:visible', false)
 }
 
 function onApply() {
   // 持久化设置项到 localStorage（键 heimdall-settings）
   settings.persist()
+  // Apply 后更新快照基准——后续 Cancel 不再回滚到 Apply 前的状态
+  settings.snapshot()
   ElMessage.success('设置已应用')
   emit('apply')
 }
@@ -146,6 +162,8 @@ function onApply() {
 function onOk() {
   // OK 同样持久化设置项
   settings.persist()
+  // OK 后清空快照——已落盘，关闭对话框无需 restore
+  settings.restore()
   emit('ok')
   emit('update:visible', false)
 }

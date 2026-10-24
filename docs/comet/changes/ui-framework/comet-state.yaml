@@ -511,7 +511,7 @@ history:
       - A33
     summary:
       text: UI框架实现完成，E2E
-        50项全通过。34项验收通过，1项blocked（文件拖拽受浏览器安全限制）。IntelliJ经典UI视觉还原。GitWorkspace简化实现为已知限制。
+        50项全通过。34项验收通过，1项blocked（文件拖拽受浏览器安全限制）。IntelliJ经典UI视觉还原。GitWorkspace 嵌入 RepoView 恢复全部 Git 功能，RepoView 保留 el-container 布局后续迭代逐步拆分到工具窗口原生组件。
       truncated: false
     completed_at: 2026-10-22T17:11:11.935Z
   - goal_cycle: 2

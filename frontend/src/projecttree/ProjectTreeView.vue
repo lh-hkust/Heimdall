@@ -58,7 +58,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { FolderIcon, FileIcon, ExpandIcon, CollapseIcon } from '../icons'
 import { getProjectTree } from '../api'
@@ -67,7 +67,11 @@ const props = defineProps({
   projectId: { type: String, default: '' },
   projectName: { type: String, default: '' },
 })
-const emit = defineEmits(['select-file'])
+const emit = defineEmits(['select-file', 'delete-file', 'rename-file', 'create-file'])
+
+// inject 项目树刷新键——App.vue 文件操作（delete/rename/create）成功后会递增此值，
+// 触发项目树 refresh() 以反映最新文件系统状态
+const projectTreeRefreshKey = inject('project-tree-refresh-key', ref(0))
 
 const containerRef = ref(null)
 const rootEntries = ref([])
@@ -134,8 +138,9 @@ async function loadTree(path = '.') {
     } else {
       childrenCache[path] = res.entries || []
     }
-  } catch {
-    // 静默失败
+  } catch (e) {
+    // GET 失败时给用户提示——避免空白树无反馈
+    ElMessage.error('加载文件树失败')
   } finally {
     loading.value = false
   }
@@ -240,6 +245,13 @@ function refresh() {
 
 watch(() => props.projectId, () => {
   refresh()
+})
+
+// 监听 App.vue 的文件操作刷新键——delete/rename/create 成功后触发项目树刷新
+watch(projectTreeRefreshKey, (newVal, oldVal) => {
+  if (newVal !== oldVal && newVal > 0) {
+    refresh()
+  }
 })
 
 onMounted(() => {
