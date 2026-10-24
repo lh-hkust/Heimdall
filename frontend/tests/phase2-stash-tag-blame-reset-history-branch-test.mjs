@@ -57,6 +57,7 @@ function gitRaw(cwd, ...args) {
     cwd,
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
+    windowsHide: true,
   });
 }
 

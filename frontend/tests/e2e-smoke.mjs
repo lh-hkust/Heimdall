@@ -112,7 +112,7 @@ await page.waitForTimeout(3000);
 console.log('\n[Scenario A16] fetch 操作');
 // Setup bare remote in fixture
 const bareRepo = path.join(tmpRoot, 'remote.git');
-spawnSync('git', ['init', '--bare', bareRepo], { encoding: 'utf8' });
+spawnSync('git', ['init', '--bare', bareRepo], { encoding: 'utf8', windowsHide: true });
 git('remote', 'add', 'origin', bareRepo);
 git('push', 'origin', 'main');
 

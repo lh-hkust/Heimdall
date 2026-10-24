@@ -43,7 +43,7 @@ function setupRepo(prefix) {
   const repoPath = path.join(tmp, 'repo');
   fs.mkdirSync(repoPath, { recursive: true });
   const gitRaw = (...args) => spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
-    cwd: repoPath, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
+    cwd: repoPath, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true,
   });
   const git = (...args) => {
     const r = gitRaw(...args);

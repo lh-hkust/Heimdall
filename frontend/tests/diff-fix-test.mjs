@@ -21,7 +21,7 @@ function setupRepo(prefix) {
   const repoPath = path.join(tmp, 'repo')
   fs.mkdirSync(repoPath, { recursive: true })
   const git = (...args) => {
-    const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd: repoPath, encoding: 'utf8' })
+    const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd: repoPath, encoding: 'utf8', windowsHide: true })
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${(r.stderr || '').slice(0, 200)}`)
     return r.stdout.trim()
   }
@@ -72,7 +72,7 @@ let csrfToken = ''
   fs.writeFileSync(path.join(repoPath, 'f.txt'), 'line1\nline2-main\nline3\nline4-main\nline5\n')
   git('commit', '-am', 'main changes')
   // merge feature → conflict on line2 and line4
-  const merge = spawnSync('git', ['-c', 'core.autocrlf=false', 'merge', 'feature'], { cwd: repoPath, encoding: 'utf8' })
+  const merge = spawnSync('git', ['-c', 'core.autocrlf=false', 'merge', 'feature'], { cwd: repoPath, encoding: 'utf8', windowsHide: true })
   check('B1 merge produces conflict', merge.status !== 0)
 
   // Open repo

@@ -27,7 +27,7 @@ function makeRepo(name) {
 }
 function makeBare(name) {
   const p = path.join(tmpRoot, name);
-  spawnSync('git', ['init', '--bare', p], { encoding: 'utf8' });
+  spawnSync('git', ['init', '--bare', p], { encoding: 'utf8', windowsHide: true });
   return p;
 }
 

@@ -100,9 +100,9 @@ mkdirSync(repoPath, { recursive: true })
 writeFileSync(`${repoPath}/README.md`, 'hello indexing\n')
 mkdirSync(`${repoPath}/src`, { recursive: true })
 writeFileSync(`${repoPath}/src/main.rs`, 'fn main() { println!("hello"); }\n')
-spawnSync('git', ['init'], { cwd: repoPath })
-spawnSync('git', ['add', '-A'], { cwd: repoPath })
-spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@test.com', 'commit', '-m', 'init'], { cwd: repoPath })
+spawnSync('git', ['init'], { cwd: repoPath, windowsHide: true })
+spawnSync('git', ['add', '-A'], { cwd: repoPath, windowsHide: true })
+spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@test.com', 'commit', '-m', 'init'], { cwd: repoPath, windowsHide: true })
 
 // ---- V0 后端启动 ----
 const ready = await httpGet(`${BASE}/api/health`).catch(() => ({ status: 0 }))

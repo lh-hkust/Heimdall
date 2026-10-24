@@ -39,7 +39,7 @@ const lines2 = lines.map((l, i) => (i % 2 === 0 ? l.replace('base', 'changed') :
 fs.writeFileSync(filePath, lines2.join('\n') + '\n');
 
 // Direct git diff output size (sanity: must exceed 64KB to trigger the bug).
-const diffDirect = spawnSync('git', ['diff', '--no-color', '--', 'big.txt'], { cwd: repoPath, encoding: 'utf8' });
+const diffDirect = spawnSync('git', ['diff', '--no-color', '--', 'big.txt'], { cwd: repoPath, encoding: 'utf8', windowsHide: true });
 const diffBytes = diffDirect.stdout.length;
 console.log(`direct git diff output: ${diffBytes} bytes`);
 if (diffBytes < 70000) {

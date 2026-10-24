@@ -66,12 +66,12 @@ async function api(method, ep, body) {
 }
 
 function gitIn(cwd, ...args) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${(r.stderr || '').slice(0, 200)}`);
   return r.stdout.trim();
 }
 function gitRaw(cwd, ...args) {
-  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', windowsHide: true });
   return { status: r.status, stdout: r.stdout.trim(), stderr: (r.stderr || '').trim() };
 }
 
@@ -438,7 +438,7 @@ await (async () => {
   subGit('add', '.');
   subGit('commit', '-m', 'sub commit');
   const bare = path.join(tmp, 'sub.git');
-  spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8' });
+  spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8', windowsHide: true });
   // Push the submodule source into the bare so clone has content.
   const bareUrl = bare.split(path.sep).join('/');
   subGit('remote', 'add', 'origin', bareUrl);
@@ -460,7 +460,7 @@ await (async () => {
   const { repoPath, git, tmp } = setupRepo('s22');
   const id = await openRepo(repoPath);
   const bare = path.join(tmp, 'origin.git');
-  spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8' });
+  spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8', windowsHide: true });
   // S22 add + dup
   const r = await api('POST', `repos/${id}/remotes`, { name: 'origin', url: bare });
   check('S22 remote add', r.status === 200 && r.body?.added === true);

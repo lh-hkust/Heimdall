@@ -90,6 +90,7 @@ function gitRaw(cwd, ...args) {
     cwd,
     encoding: 'utf8',
     maxBuffer: GIT_MAX_BUFFER,
+    windowsHide: true,
   });
 }
 

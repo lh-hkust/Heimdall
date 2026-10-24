@@ -69,7 +69,7 @@ writeFileSync(join(conflictRepo, 'conflict.txt'), 'main-change\n');
 gitIn(conflictRepo, 'add', '.');
 gitIn(conflictRepo, 'commit', '-qm', 'main change');
 // merge feature → 冲突（merge 非零退出是预期：冲突状态）
-const mergeRes = spawnSync('git', ['merge', 'feature'], { cwd: conflictRepo, encoding: 'utf8' });
+const mergeRes = spawnSync('git', ['merge', 'feature'], { cwd: conflictRepo, encoding: 'utf8', windowsHide: true });
 if (mergeRes.status === 0) {
   throw new Error('期望 merge 产生冲突，但 merge 成功（fixture 构造错误）');
 }

@@ -113,13 +113,13 @@ function setupProject(prefix) {
   writeFileSync(path.join(repoPath, 'src', 'main.rs'), 'fn main() {}\n');
   // 初始化 git 仓库（open_project 要求 is_git_repo）
   const git = spawnSync('git', ['-c', 'core.autocrlf=false', 'init', '-b', 'main'], {
-    cwd: repoPath, encoding: 'utf8',
+    cwd: repoPath, encoding: 'utf8', windowsHide: true,
   });
   if (git.status !== 0) throw new Error(`git init 失败: ${git.stderr}`);
-  spawnSync('git', ['-c', 'core.autocrlf=false', 'config', 'user.email', 'test@test.com'], { cwd: repoPath, encoding: 'utf8' });
-  spawnSync('git', ['-c', 'core.autocrlf=false', 'config', 'user.name', 'Test'], { cwd: repoPath, encoding: 'utf8' });
-  spawnSync('git', ['-c', 'core.autocrlf=false', 'add', '.'], { cwd: repoPath, encoding: 'utf8' });
-  spawnSync('git', ['-c', 'core.autocrlf=false', 'commit', '-m', 'init'], { cwd: repoPath, encoding: 'utf8' });
+  spawnSync('git', ['-c', 'core.autocrlf=false', 'config', 'user.email', 'test@test.com'], { cwd: repoPath, encoding: 'utf8', windowsHide: true });
+  spawnSync('git', ['-c', 'core.autocrlf=false', 'config', 'user.name', 'Test'], { cwd: repoPath, encoding: 'utf8', windowsHide: true });
+  spawnSync('git', ['-c', 'core.autocrlf=false', 'add', '.'], { cwd: repoPath, encoding: 'utf8', windowsHide: true });
+  spawnSync('git', ['-c', 'core.autocrlf=false', 'commit', '-m', 'init'], { cwd: repoPath, encoding: 'utf8', windowsHide: true });
   return { repoPath, tmp };
 }
 

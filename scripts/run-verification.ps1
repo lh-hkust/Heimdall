@@ -206,6 +206,22 @@ Invoke-Suite 'phase2-conflict-graph-test.mjs' 180 -NoProxy
 Invoke-Suite 'phase2-stash-tag-blame-reset-history-branch-test.mjs' 120 -NoProxy
 Invoke-Suite 'phase2-ui-test.mjs' 180 -NoProxy
 
+# ---- Phase 3 套件（cherry-pick/rebase/worktree/submodule/remote/revert/gitignore/search）----
+# phase3-e2e-test.mjs：69 项 API 验收（operation-state + 8 功能核心场景）
+Invoke-Suite 'phase3-e2e-test.mjs' 300 -NoProxy
+# phase3-ui-smoke-test.mjs：Playwright DOM 断言（仓库管理下拉/交互式 Rebase 入口/
+# 管理远程/搜索框右键菜单/WorktreeDialog/冲突横幅 op_in_progress）
+Invoke-Suite 'phase3-ui-smoke-test.mjs' 150 -NoProxy
+
+# ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
+Invoke-Suite 'project-model-test.mjs' 120 -NoProxy
+
+# ---- file-indexing 专项套件（3.2.3 文件索引：索引禁用/启用/VFS/搜索/设置 + UTF-8 panic 回归）----
+Invoke-Suite 'file-indexing-test.mjs' 120 -NoProxy
+
+# ---- editor-framework 专项套件（3.2.2 编辑器框架：A1-A7 验收 + 分屏/标签页/高亮/大文件占位）----
+Invoke-Suite 'editor-framework-test.mjs' 300 -NoProxy
+
 # ---- 后台运行 + 托盘套件（独立子进程，需先关闭共享后端释放 2652）----
 Write-Step '关闭共享后端，释放 2652 端口（port-fallback/tray-smoke 需独立进程）'
 Invoke-Native @("taskkill", "/F", "/PID", "$backend.Id")
@@ -224,6 +240,14 @@ Invoke-Suite 'config-bootstrap-test.mjs' 180 -NoProxy
 # vfs-test.mjs：V1-V7 VFS 端到端验收（独立 spawn 后端，临时项目目录；V3 文件变更监听
 #   250ms~2s 窗口断言 + V5 去抖动 coalesce + V6 TTL 命中/失效 + V7 路径遍历 400/404）
 Invoke-Suite 'vfs-test.mjs' 180 -NoProxy
+# credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
+# A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
+# （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）
+Invoke-Suite 'credential-store-test.mjs' 180 -NoProxy
+# settings-general-test.mjs：3.2.4 配置中心化 Settings API 往返 + CSRF + 持久化 +
+# 注销清理端到端（close→?path→delete）+ 路径白名单 + 幂等 + A3/A24 文件系统断言
+# （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 4652-4654）
+Invoke-Suite 'settings-general-test.mjs' 180 -NoProxy
 
 # 注：build-dist-test.mjs（A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载）由
 # CI windows runner 单独执行（.github/workflows/ci.yml build-dist job），
