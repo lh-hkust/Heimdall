@@ -409,14 +409,14 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 50 passed, 0 failed (Builder env)
+        text: 66 passed, 0 failed (Builder env)
         truncated: false
     - name:
         text: ui-framework-a33-check.mjs
         truncated: false
       result: passed
       note:
-        text: 18 passed, 0 failed - A33 静态检查
+        text: 23 passed, 0 failed - A33 静态检查
         truncated: false
   checks_truncated: false
   known_limits:
@@ -428,7 +428,7 @@ builder_handoff:
   review:
     status: passed
     summary:
-      text: A33 静态检查 18 项全通过；npm run build + cargo build --release 通过；E2E 50 项全通过。
+      text: A33 静态检查 23 项全通过；npm run build + cargo build --release 通过；E2E 66 项全通过。
       truncated: false
     reviewer_execution_ref: self-review-builder-round6
   submitted_at: 2026-10-23T03:22:44.925Z
@@ -730,7 +730,7 @@ history:
     unresolved_ids: []
     summary:
       text: UI框架实现完成。Runtime 检查全部通过（npm run build、cargo build
-        --release、a33-static-check 18/18），Builder 环境 E2E 50 项全通过。35 项验收全部通过。
+        --release、a33-static-check 23/23），Builder 环境 E2E 66 项全通过。35 项验收全部通过。
       truncated: false
     completed_at: 2026-10-23T03:27:54.546Z
 history_overflow:

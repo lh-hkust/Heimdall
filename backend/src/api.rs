@@ -540,6 +540,15 @@ async fn delete_file(
     let root = resolve_project_root(&state, &id).await?;
     let target = root.join(&body.path);
     ensure_within_project(&root, &target).await?;
+    // 关键目录保护——拒绝删除 .git/.idea/.hg/.svn 等版本控制/IDE 元数据目录，
+    // 避免前端 DELETE /projects/:id/file body {path: ".git"} 一键摧毁仓库
+    const PROTECTED_DIRS: &[&str] = &[".git", ".idea", ".hg", ".svn"];
+    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if PROTECTED_DIRS.contains(&file_name) {
+        return Err(AppError::bad_request(&format!(
+            "不能删除关键目录: {file_name}"
+        )));
+    }
     if !target.exists() {
         return Err(AppError::not_found("文件或目录不存在"));
     }

@@ -3,7 +3,7 @@
     <h3>Appearance</h3>
     <div class="settings-row">
       <label>Theme</label>
-      <select v-model="settings.theme" @change="onThemeChange">
+      <select v-model="settings.theme">
         <option v-for="t in theme.themes" :key="t" :value="t">
           {{ t === 'light' ? '经典亮色' : t === 'dark' ? 'Darcula' : 'GitHub' }}
         </option>
@@ -21,13 +21,12 @@
 import { useThemeStore } from '../../stores/theme'
 import { useSettingsStore } from '../../stores/settings'
 
+// theme store 仅用于读取可选主题列表；设置项的 theme 值由 settings store 管理。
+// 编辑期间不立即同步到 theme store，避免 Cancel 时 settings.restore() 回滚
+// settings.theme 后 theme store 仍停留在编辑值导致状态分裂。
+// 主题统一在 SettingsDialog 的 Apply/OK 时应用（见 SettingsDialog.vue）。
 const theme = useThemeStore()
 const settings = useSettingsStore()
-
-// 主题变更时同步到 theme store（立即生效）+ settings store（持久化）
-function onThemeChange() {
-  theme.set(settings.theme)
-}
 </script>
 
 <style scoped>

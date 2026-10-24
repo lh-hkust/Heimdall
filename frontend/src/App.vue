@@ -17,9 +17,8 @@
       <template #editor>
         <GitWorkspace
           v-if="currentProject"
+          :key="currentProject.id"
           :project-id="currentProject.id"
-          :is-git-repo="currentProject.is_git_repo"
-          @select-file="onSelectFile"
           @leave-repo="onLeaveRepo"
           @open-settings="settingsVisible = true"
         />
@@ -126,7 +125,8 @@ async function onRefresh() {
 }
 
 function onSelectFile(path) {
-  // 项目树点击文件 → 在编辑器中打开（通过 editorStore，GitWorkspace watch activeTab 自动切换视图）
+  // 项目树点击文件 → editorStore.openFile 设置 activeTab →
+  // RepoView watch(editorStore.activeTab) 自动切换 mainView='editor'（3.2.2 编辑器框架协同）
   if (currentProject.value) {
     editorStore.openFile(currentProject.value.id, path)
   }

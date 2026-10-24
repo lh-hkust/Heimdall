@@ -339,13 +339,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
 import { handleError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
+import { useProjectStore } from '../stores/project'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
 import CommitHistory from '../components/CommitHistory.vue'
@@ -374,7 +375,7 @@ import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
 const props = defineProps({
   projectId: { type: String, default: '' },
 })
-const emit = defineEmits(['leave-repo', 'open-settings', 'select-file'])
+const emit = defineEmits(['leave-repo', 'open-settings'])
 
 // 优先使用 prop 传入的 projectId，回退到路由参数（兼容旧路由模式）
 const projectId = computed(() => props.projectId || '')
@@ -382,6 +383,7 @@ const repo = useRepoStore()
 const diffStore = useDiffStore()
 const remote = useRemoteStore()
 const editorStore = useEditorStore()
+const projectStore = useProjectStore()
 
 // 非 Git 项目降级状态（T0: 3.1.2）：基于 is_git_repo 显示提示 + init 按钮
 const isNonGitProject = ref(false)
@@ -452,6 +454,11 @@ const hasMoreLog = ref(true)
 
 // Phase 2: main view switching + line selection.
 const mainView = ref('diff') // diff | conflict | graph | blame | editor
+// 项目树点击文件 → editorStore.openFile 设置 activeTab → watch 自动切换到编辑器视图
+// 跨 change 协同：editor-framework 的 EditorArea 渲染在 mainView === 'editor' 时激活
+watch(() => editorStore.activeTab, (tab) => {
+  if (tab) mainView.value = 'editor'
+})
 const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
 const graphLoading = ref(false)
@@ -782,7 +789,7 @@ async function openInEditor(path) {
   mainView.value = 'editor'
   try {
     await editorStore.openFile(repo.id, path)
-    document.title = `${path.split('/').pop()} — Heimdall`
+    document.title = `${path.split('/').pop()} — ${projectStore.current?.name || 'Heimdall'}`
   } catch (e) {
     ElMessage.error(handleError(e, '打开文件失败'))
   }
@@ -1102,11 +1109,9 @@ async function refresh() {
     return
   }
   // force=true 绕过后端 2s 状态缓存，确保外部文件修改（编辑器/IDE/命令行）立即可见。
-  // 先只刷新 status（DOM 变更列表立即更新），再在后台刷新其余数据（分支/log/远程等），
-  // 这样 A14 端到端刷新性能只受 git status 耗时影响，不被 log/stash/remotes 拖慢。
-  const p = repo.refreshStatus(true)
-  await p
-  void repo.loadAll(projectId.value, true).catch(() => {})
+  // 仅调用 loadAll（内部已包含 status 请求）——避免 refreshStatus + loadAll 双请求
+  // 模式导致的乱序覆盖与原子性破坏（与 App.vue onRefresh 同一反模式修复）。
+  await repo.loadAll(projectId.value, true)
 }
 
 function onSelection(sel) {

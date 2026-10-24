@@ -64,11 +64,13 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { SearchIcon, CloseIcon } from '../icons'
 import { useSettingsStore } from '../stores/settings'
+import { useThemeStore } from '../stores/theme'
 import AppearanceSettings from './pages/AppearanceSettings.vue'
 import EditorSettings from './pages/EditorSettings.vue'
 import VersionControlSettings from './pages/VersionControlSettings.vue'
 
 const settings = useSettingsStore()
+const themeStore = useThemeStore()
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -153,6 +155,9 @@ function onClose() {
 function onApply() {
   // 持久化设置项到 localStorage（键 heimdall-settings）
   settings.persist()
+  // 统一应用主题——AppearanceSettings 编辑期间只改 settings.theme，不即时生效；
+  // 在 Apply/OK 时同步到 theme store（更新 localStorage + documentElement.dataset.theme）
+  themeStore.set(settings.theme)
   // Apply 后更新快照基准——后续 Cancel 不再回滚到 Apply 前的状态
   settings.snapshot()
   ElMessage.success('设置已应用')
@@ -162,6 +167,8 @@ function onApply() {
 function onOk() {
   // OK 同样持久化设置项
   settings.persist()
+  // 统一应用主题（同 onApply）
+  themeStore.set(settings.theme)
   // OK 后清空快照——已落盘，关闭对话框无需 restore
   settings.restore()
   emit('ok')
