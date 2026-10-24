@@ -73,34 +73,32 @@ const VUE_INJECTIONS = {
 export function initTextMate() {
   if (!registryPromise) {
     registryPromise = (async () => {
-      // vscode-oniguruma 的 loadWASM 需要传入 WASM 二进制数据
-      const wasmResp = await fetch('/onig.wasm')
-      if (!wasmResp.ok) {
-        // P2-NEW-3 修复：失败后清除 registryPromise 允许重试（避免永久拒绝）
-        registryPromise = null
-        throw new Error('WASM fetch failed: ' + wasmResp.status)
-      }
-      const wasmBin = await wasmResp.arrayBuffer()
       try {
+        // vscode-oniguruma 的 loadWASM 需要传入 WASM 二进制数据
+        const wasmResp = await fetch('/onig.wasm')
+        if (!wasmResp.ok) {
+          throw new Error('WASM fetch failed: ' + wasmResp.status)
+        }
+        const wasmBin = await wasmResp.arrayBuffer()
         await oniguruma.loadWASM(wasmBin)
+        const onigLib = {
+          createOnigScanner: (sources) => new oniguruma.OnigScanner(sources),
+          createOnigString: (s) => new oniguruma.OnigString(s),
+        }
+        const registry = new Registry({
+          onigLib: Promise.resolve(onigLib),
+          loadGrammar: (scopeName) => loadGrammarByScope(scopeName),
+          // 实现 injectTo 机制：返回应注入到 scopeName 的子 grammar scope 列表。
+          // vscode-textmate 的 IRawGrammar 无 injectTo 字段（仅 VSCode package.json 有），
+          // 需通过此回调告知 Registry 注入关系。
+          getInjections: (scopeName) => VUE_INJECTIONS[scopeName],
+        })
+        return registry
       } catch (e) {
-        // WASM 加载失败——清除 promise 允许重试
+        // 任何失败（fetch 网络异常 / !ok / loadWASM 失败）——清除 promise 允许重试
         registryPromise = null
         throw e
       }
-      const onigLib = {
-        createOnigScanner: (sources) => new oniguruma.OnigScanner(sources),
-        createOnigString: (s) => new oniguruma.OnigString(s),
-      }
-      const registry = new Registry({
-        onigLib: Promise.resolve(onigLib),
-        loadGrammar: (scopeName) => loadGrammarByScope(scopeName),
-        // 实现 injectTo 机制：返回应注入到 scopeName 的子 grammar scope 列表。
-        // vscode-textmate 的 IRawGrammar 无 injectTo 字段（仅 VSCode package.json 有），
-        // 需通过此回调告知 Registry 注入关系。
-        getInjections: (scopeName) => VUE_INJECTIONS[scopeName],
-      })
-      return registry
     })()
   }
   return registryPromise
@@ -120,7 +118,7 @@ export async function preloadGrammar(scopeName) {
     grammarCache.set(scopeName, grammar)
     return grammar
   } catch (e) {
-    grammarCache.set(scopeName, null)
+    // 失败时不写 null 缓存——允许重试时重新加载（避免 null 缓存使重试失效）
     return null
   }
 }

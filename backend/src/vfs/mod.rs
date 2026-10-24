@@ -854,7 +854,7 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
     }
     if meta.len() > MAX_FILE_CONTENT_SIZE {
         return Err(AppError::payload_too_large(format!(
-            "文件大小 {} 超过上限 {} 字节，请用 /raw 端点流式读取",
+            "文件大小 {} 超过上限 {} 字节，请使用外部编辑器打开",
             meta.len(),
             MAX_FILE_CONTENT_SIZE
         )));

@@ -3,11 +3,11 @@
  * All rights reserved.
  *
  * CodeMirror 6 TextMate 高亮插件——监听文档变更，
- * 逐行调用 vscode-textmate tokenizeLine2（同步）获取 token + scope，
+ * 逐行调用 vscode-textmate tokenizeLine（同步）获取 token + scope，
  * 通过 scope → tag 映射生成 Decoration.mark 高亮。
  *
  * 设计约束：EditorPane 在创建 CodeMirror 前必须先 await initTextMate()
- * 并预加载 grammar，此后 tokenizeLine2 为同步调用（vscode-textmate 特性）。
+ * 并预加载 grammar，此后 tokenizeLine 为同步调用（vscode-textmate 特性）。
  *
  * 实例化约束：createTextMateExtension() 每次调用返回独立的扩展 + 状态闭包，
  * 避免模块级单例导致分屏多 EditorPane 共享状态互相覆盖。
