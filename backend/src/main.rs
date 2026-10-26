@@ -21,6 +21,7 @@ mod api;
 mod brand;
 mod config;
 mod credential;
+mod diff;
 mod error;
 mod fsutil;
 mod git;

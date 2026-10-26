@@ -12,6 +12,8 @@ frontend/dist/
 # 发行产物（便携版 zip、安装包、sha256）
 release/
 *.log
+# 3.3.3 Diff 内容缓存（用户工作区 SHA-256 内容，不入库）
+.heimdall/diff-cache/
 
 # 常见系统/编辑器文件
 .DS_Store

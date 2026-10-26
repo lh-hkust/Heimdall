@@ -1991,6 +1991,7 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
                     left_number: Some(left_no),
                     right_number: None,
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 left_no += 1;
             }
@@ -2000,6 +2001,7 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
                     left_number: None,
                     right_number: Some(right_no),
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 right_no += 1;
             }
@@ -2009,12 +2011,14 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
                     left_number: Some(left_no),
                     right_number: None,
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 right_lines.push(DiffLine {
                     kind,
                     left_number: None,
                     right_number: Some(right_no),
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 left_no += 1;
                 right_no += 1;

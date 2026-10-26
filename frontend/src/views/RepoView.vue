@@ -287,11 +287,14 @@
             </template>
           </MainAreaHeader>
           <div v-if="diffMultiHint" class="diff-hint">{{ diffMultiHint }}</div>
-          <DiffViewer
+          <!-- 3.3.3：双栏 Diff Viewer（纯 DOM 虚拟滚动 + word 级高亮 + 折叠未变更 + 同步滚动） -->
+          <SimpleDiffViewer
             :diff="diffView"
             :empty-text="diffEmptyText"
             :selectable="lineOpsEnabled"
             :selected-keys="selectedKeys"
+            :highlight="diffHighlight"
+            :collapse-threshold="6"
             @select="onLineSelect"
           />
         </template>
@@ -351,7 +354,9 @@ import { useProjectStore } from '../stores/project'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
 import CommitHistory from '../components/CommitHistory.vue'
-import DiffViewer from '../components/DiffViewer.vue'
+// 3.3.3：双栏 Diff Viewer（替代旧 DiffViewer，新增 word 级高亮 + 折叠 + 同步滚动）
+import SimpleDiffViewer from '../components/diff/SimpleDiffViewer.vue'
+import DiffChainNavigator from '../components/diff/DiffChainNavigator.vue'
 import BranchSelector from '../components/BranchSelector.vue'
 import RemotePanel from '../components/RemotePanel.vue'
 import MergeDialog from '../components/MergeDialog.vue'
@@ -642,6 +647,9 @@ const diffView = computed(() => {
   return diffStore.unstaged
 })
 
+// 3.3.3：HighlightPolicy 切换（by_line / by_word / by_char / none）
+const diffHighlight = ref('by_word')
+
 // F-02: Diff 空态文案——区分"无选择"、"多选提示"、"未跟踪文件"
 const diffEmptyText = computed(() => {
   if (diffStore.mode === 'untracked') return '新文件（未跟踪），尚未纳入版本控制'
@@ -772,11 +780,11 @@ async function doLineStage(action) {
     await repo.stageLines(diffStore.currentPath, action, selectedLines.value)
     ElMessage.success(action === 'stage' ? '行级暂存成功' : action === 'unstage' ? '行级取消暂存成功' : '行级回滚成功')
     selectedLineKeys.value = []
-    // Reload the diff for the current mode.
+    // Reload the diff for the current mode（3.3.3：传入 HighlightPolicy）
     if (diffStore.mode === 'staged') {
-      await diffStore.loadStaged(repo.id, diffStore.currentPath)
+      await diffStore.loadStaged(repo.id, diffStore.currentPath, diffHighlight.value)
     } else {
-      await diffStore.loadUnstaged(repo.id, diffStore.currentPath)
+      await diffStore.loadUnstaged(repo.id, diffStore.currentPath, diffHighlight.value)
     }
   } catch (e) {
     ElMessage.error(handleError(e, '行级操作失败'))
@@ -816,9 +824,9 @@ async function openFile(path, mode) {
     return
   }
   if (mode === 'staged') {
-    await diffStore.loadStaged(repo.id, path)
+    await diffStore.loadStaged(repo.id, path, diffHighlight.value)
   } else {
-    await diffStore.loadUnstaged(repo.id, path)
+    await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
   }
 }
 

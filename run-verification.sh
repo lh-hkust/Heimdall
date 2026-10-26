@@ -138,6 +138,11 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 30s node tests/ui-framework-a33-check.mjs
 
+# ---- diff-framework 专项套件（3.3.3 Diff 框架：diff/chain 多文件 + word 级高亮 + 缓存 + 大文件阈值）----
+# diff-framework.mjs：A1/A5/A9/A10/A11/A12/A13/A14/A15/A16/A20 验收
+#   （DiffResponse 结构 + inner_fragments word 级 + POST /diff/chain 多文件 + 重复请求缓存 + DiffTooBig 不 500）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/diff-framework.mjs
+
 # ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
 # 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），
 # 不能与第 39 行的共享后端实例（HEIMDALL_PORT=2652）竞争端口。

@@ -48,8 +48,13 @@ export const createBranch = (id, name, start_point = null, checkout = false) =>
 export const stageFiles = (id, files) => client.post(`/repos/${id}/stage`, { files })
 export const unstageFiles = (id, files) => client.post(`/repos/${id}/unstage`, { files })
 export const commit = (id, message, description = '') => client.post(`/repos/${id}/commit`, { message, description })
-export const diffUnstaged = (id, path) => client.get(`/repos/${id}/diff`, { params: { path } })
-export const diffStaged = (id, path) => client.get(`/repos/${id}/diff/staged`, { params: { path } })
+export const diffUnstaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff`, { params: { path, highlight } })
+export const diffStaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff/staged`, { params: { path, highlight } })
+// 3.3.3 DiffRequestChain 多文件浏览 + commit vs parent Diff
+export const diffChain = (id, paths, mode = 'unstaged', highlight = 'by_word') =>
+  client.post(`/repos/${id}/diff/chain`, { paths, mode, highlight })
+export const diffCommit = (id, sha, parent = null, highlight = 'by_word') =>
+  client.get(`/repos/${id}/diff/commit/${sha}`, { params: { ...(parent ? { parent } : {}), highlight } })
 export const discardFiles = (id, files, confirm = false) => client.post(`/repos/${id}/discard`, { files, confirm })
 export const repoLog = (id, page = 1, per_page = 50) => client.get(`/repos/${id}/log`, { params: { page, per_page } })
 export const repoHead = (id) => client.get(`/repos/${id}/head`)

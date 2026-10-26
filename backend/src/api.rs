@@ -50,6 +50,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/commit", post(commit))
         .route("/repos/:id/diff", get(diff_unstaged))
         .route("/repos/:id/diff/staged", get(diff_staged))
+        .route("/repos/:id/diff/chain", post(diff_chain))
+        .route("/repos/:id/diff/commit/:sha", get(diff_commit))
         .route("/repos/:id/discard", post(discard))
         .route("/repos/:id/log", get(log))
         .route("/repos/:id/head", get(head))
@@ -1364,10 +1366,11 @@ async fn diff_unstaged(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = state.git_executor.clone();
+    let highlight = parse_highlight_policy(params.get("highlight"));
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    let result = git.diff_unstaged(&root, &path).await?;
+    // 3.3.3：通过 DiffManager 调用算法层 + 缓存，向后兼容返回 DiffResponse
+    let result = state.diff_manager.diff_unstaged(&root, &path, highlight).await?;
     Ok(Json(result))
 }
 
@@ -1386,11 +1389,109 @@ async fn diff_staged(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = state.git_executor.clone();
+    let highlight = parse_highlight_policy(params.get("highlight"));
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    let result = git.diff_staged(&root, &path).await?;
+    // 3.3.3：通过 DiffManager 调用算法层 + 缓存，向后兼容返回 DiffResponse
+    let result = state.diff_manager.diff_staged(&root, &path, highlight).await?;
     Ok(Json(result))
+}
+
+/// 多文件 DiffRequestChain 浏览（3.3.3 新增端点）。
+///
+/// 接收 `{ "paths": [...], "mode": "unstaged" | "staged", "highlight": "by_line" | ... }`，
+/// 返回每个文件的 `DiffResponse` 列表。
+async fn diff_chain(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DiffChainRequest>,
+) -> Result<Json<Vec<DiffResponse>>, AppError> {
+    // 写端点必须 CSRF + Host 校验
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_repo_root(&state, &id).await?;
+    let paths = &body.paths;
+    if paths.is_empty() {
+        return Err(AppError::bad_request("paths 不能为空"));
+    }
+    // 路径遍历防护：任一 path 越界整体返回 400，不部分成功
+    for path in paths {
+        let _ = crate::sanitize_path(path)?;
+        let full_path = root.join(path);
+        if full_path.exists() {
+            crate::ensure_within(&root, &full_path)?;
+        }
+    }
+    let mode = if body.mode.as_deref() == Some("staged") {
+        "staged"
+    } else {
+        "unstaged"
+    };
+    let highlight = body.highlight.unwrap_or(crate::diff::HighlightPolicy::ByWord);
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let results = state
+        .diff_manager
+        .diff_chain(&root, paths, mode, highlight)
+        .await?;
+    Ok(Json(results))
+}
+
+/// commit vs parent 多文件 Diff（3.3.3 新增端点）。
+///
+/// 接收 commit SHA，返回 `Vec<DiffResponse>`（commit 与父 commit 的所有变更文件）。
+/// 供下游 3.4.10 Git Diff 集成使用，前端本次不接入。
+async fn diff_commit(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, sha)): AxumPath<(String, String)>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<DiffResponse>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    // SHA 校验：必须完整 SHA-256（40 字符十六进制）
+    if !crate::diff::is_full_sha(&sha) {
+        return Err(AppError::bad_request(format!(
+            "sha 必须为完整 SHA-256: {}",
+            sha
+        )));
+    }
+    let parent = params.get("parent").cloned();
+    if let Some(p) = &parent {
+        if !crate::diff::is_full_sha(p) {
+            return Err(AppError::bad_request(format!(
+                "parent 必须为完整 SHA-256: {}",
+                p
+            )));
+        }
+    }
+    let highlight = parse_highlight_policy(params.get("highlight"));
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let results = state
+        .diff_manager
+        .diff_commit(&root, &sha, parent.as_deref(), highlight)
+        .await?;
+    Ok(Json(results))
+}
+
+/// 解析 highlight query 参数为 HighlightPolicy（缺省 ByWord）。
+fn parse_highlight_policy(value: Option<&String>) -> crate::diff::HighlightPolicy {
+    match value.map(String::as_str) {
+        Some("by_line") => crate::diff::HighlightPolicy::ByLine,
+        Some("by_word") => crate::diff::HighlightPolicy::ByWord,
+        Some("by_char") => crate::diff::HighlightPolicy::ByChar,
+        Some("none") => crate::diff::HighlightPolicy::DoNotHighlight,
+        _ => crate::diff::HighlightPolicy::ByWord,
+    }
+}
+
+/// POST /diff/chain 请求体。
+#[derive(Debug, serde::Deserialize)]
+struct DiffChainRequest {
+    paths: Vec<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    highlight: Option<crate::diff::HighlightPolicy>,
 }
 
 async fn log(

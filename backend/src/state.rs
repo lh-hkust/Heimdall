@@ -10,6 +10,7 @@ use crate::process::GitExecutor;
 use crate::credential::CredentialStoreManager;
 use crate::vfs::VirtualFileSystem;
 use crate::indexing::IndexingService;
+use crate::diff::DiffManager;
 
 /// Shared application state.
 pub struct AppState {
@@ -32,6 +33,8 @@ pub struct AppState {
     pub store_project_settings_in_project_root: Arc<AtomicBool>,
     /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
     pub indexing_service: Arc<IndexingService>,
+    /// Diff 框架管理器（3.3.3）—— Diff 数据模型 / 算法 / 缓存协调。
+    pub diff_manager: Arc<DiffManager>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -54,6 +57,8 @@ impl AppState {
         let git_executor = Arc::new(GitExecutor::new());
         let credential_store = Arc::new(CredentialStoreManager::new());
         let indexing_service = IndexingService::new(config.indexing);
+        // 3.3.3 Diff 框架：DiffManager 接受 git_executor 共享
+        let diff_manager = Arc::new(DiffManager::new(git_executor.clone()));
         // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
         indexing_service.register_vfs_sink(&vfs);
         Arc::new(Self {
@@ -69,6 +74,7 @@ impl AppState {
                 config.store_project_settings_in_project_root,
             )),
             indexing_service,
+            diff_manager,
         })
     }
 
@@ -191,6 +197,9 @@ mod tests {
             credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
             store_project_settings_in_project_root: Arc::new(AtomicBool::new(store_in_root)),
             indexing_service,
+            diff_manager: Arc::new(crate::diff::DiffManager::new(
+                Arc::new(crate::process::GitExecutor::new()),
+            )),
         })
     }
 
