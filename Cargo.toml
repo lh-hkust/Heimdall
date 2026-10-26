@@ -1,0 +1,44 @@
+# Heimdall workspace 根 manifest（D1 + D6 修复）
+#
+# 本 change（git-repo-model）将 backend 从单 crate 重构为 Cargo workspace：
+#   - workspace members: backend (主 bin) + crates/git-repo + crates/git-discovery
+#     + crates/git-remote + crates/git-worktree（4 个 lib crate）
+#   - workspace 共享 Cargo.lock（从 backend/Cargo.lock 迁移而来）
+#   - workspace 共享 [profile.release]（从 backend/Cargo.toml 迁移而来，workspace root 独占 profile）
+#   - target-dir 显式声明为 "backend/target"，保持 backend/target/release/heimdall 路径不变
+#     （否则 workspace 默认 target-dir 是 workspace root 的 target/，破坏 run-verification.sh
+#     / scripts/build-dist.ps1 / scripts/build-dist.sh 所有断言——D6 修复 P0）
+
+[workspace]
+resolver = "2"
+members = [
+    "backend",
+    "crates/git-repo",
+    "crates/git-discovery",
+    "crates/git-remote",
+    "crates/git-worktree",
+]
+# 注意：`[workspace] target-dir` 不是 Cargo 支持的 manifest key（warning: unused manifest key）。
+# target-dir 通过 `.cargo/config.toml` 的 `[build] target-dir = "backend/target"` 设置，
+# 保持 backend/target/release/heimdall 路径不变（D6 修复 P0）。
+
+# workspace root 独占 [profile.release]（D6 修复 P0）。
+# Cargo 文档明确「profiles in non-workspace members are ignored」——若仅在 backend/Cargo.toml
+# 保留 profile 而 workspace root 不声明，实际编译会用 Cargo 默认 profile（opt-level=3 等），
+# 导致 run-verification.sh 的「二进制大小 ≤6MB」断言失败，体积可能膨胀到 20MB+。
+# 因此 [profile.release] 必须从 backend/Cargo.toml 整体迁移到此处，backend/Cargo.toml 移除该段。
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+# 使用默认 unwind（移除 panic="abort"）：catch_unwind 在 release 下真实有效，
+# 保证 shutdown 钩子/启动后事件的 panic 隔离（对齐 Rebased ShutDownTracker try/catch 惯例）。
+# 体积影响由验证脚本的二进制体积断言覆盖（见 run-verification.ps1）。
+
+# workspace 共享元信息（D6）
+[workspace.package]
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/heimdall-project/heimdall"
