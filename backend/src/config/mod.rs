@@ -285,6 +285,9 @@ pub fn project_key(project_root: &Path) -> String {
     };
     // 去掉开头分隔符（Linux 的 `/` 或 Windows 的 `\`）
     let trimmed = s.trim_start_matches(['/', '\\']);
+    // P3 修复：去掉尾部斜杠（`/home/user/projects/foo/` 与 `/home/user/projects/foo` 应映射同一 key，
+    // 避免残留重复全局子目录——对齐 Java Paths.get 规范化）
+    let trimmed = trimmed.trim_end_matches(['/', '\\']);
     // 合并连续分隔符（对齐 Java Paths.get 规范化：`D\\dev\foo` → `D\dev\foo`）
     merge_separators(trimmed)
 }
@@ -427,6 +430,19 @@ csrf_token_header = "x-custom"
     fn project_key_linux_path() {
         let path = PathBuf::from("/home/user/projects/foo");
         assert_eq!(project_key(&path), "home/user/projects/foo");
+    }
+
+    /// P3 修复：尾部斜杠剥离——`foo/` 与 `foo` 应映射同一 key（避免残留重复全局子目录）。
+    #[test]
+    fn project_key_strips_trailing_separator() {
+        let with_trailing = PathBuf::from("/home/user/projects/foo/");
+        let without = PathBuf::from("/home/user/projects/foo");
+        assert_eq!(
+            project_key(&with_trailing),
+            project_key(&without),
+            "尾部斜杠不应产生不同 project_key"
+        );
+        assert_eq!(project_key(&with_trailing), "home/user/projects/foo");
     }
 
     #[test]
@@ -757,6 +773,8 @@ potr = 9999
     ///
     /// 模拟两个并发 PUT：一个改 store_project_settings_in_project_root，一个改 port。
     /// 若 read-modify-write 不串行化，两个请求都读到旧 config，各自写回时会覆盖对方的修改。
+    /// R3-P2 修复：用两个 std::thread 真正并发（各自跑 current_thread runtime），
+    /// 取代 drop(_g1) 串行假并发。项目 tokio 仅启用 rt（current_thread），无 rt-multi-thread。
     #[test]
     fn config_rw_lock_serializes_read_modify_write() {
         let tmp_dir = std::env::temp_dir().join(format!(
@@ -770,47 +788,62 @@ potr = 9999
         let initial = "port = 3001\nstore_project_settings_in_project_root = true\n";
         std::fs::write(&path, initial).expect("写初始配置");
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("创建 runtime");
-
-        rt.block_on(async {
-            // 用 config_rw_lock 串行化两个 read-modify-write：
-            // 请求 A：读 config → 改 store_project_settings_in_project_root=false → save
-            // 请求 B：读 config → 改 port=3002 → save
-            // 串行化保证 B 读到的是 A 写回后的 config，port 修改不会覆盖 A 的修改
-            let _g1 = crate::config::config_rw_lock().lock().await;
-            let (mut c1, _) = AppConfig::from_toml_str(initial)
-                .map(|c| (c, true))
-                .expect("解析初始");
-            c1.store_project_settings_in_project_root = false;
-            c1.save_atomic_to(&path).await.expect("A 保存");
-
-            drop(_g1);
-            let _g2 = crate::config::config_rw_lock().lock().await;
-            let content_after_a = std::fs::read_to_string(&path).expect("读取 A 写回后配置");
-            let (mut c2, _) = AppConfig::from_toml_str(&content_after_a)
-                .map(|c| (c, true))
-                .expect("解析 A 写回后配置");
-            // B 应读到 A 的修改（store=false）——证明 read-modify-write 不丢更新
-            assert_eq!(c2.store_project_settings_in_project_root, false,
-                "B 应读到 A 写回后的 store_project_settings_in_project_root=false（串行化防丢更新）");
-            c2.port = 3002;
-            c2.save_atomic_to(&path).await.expect("B 保存");
-            drop(_g2);
-
-            // 最终配置应同时包含 A 和 B 的修改
-            let final_content = std::fs::read_to_string(&path).expect("读取最终配置");
-            let (final_cfg, _) = AppConfig::from_toml_str(&final_content)
-                .map(|c| (c, true))
-                .expect("解析最终配置");
-            assert_eq!(final_cfg.port, 3002, "B 的 port 修改应保留");
-            assert_eq!(
-                final_cfg.store_project_settings_in_project_root, false,
-                "A 的 store_project_settings_in_project_root 修改应保留（不被 B 覆盖）"
-            );
+        // R3-P2 修复：两个 OS 线程真正并发执行 read-modify-write。
+        // task_a: 读 config → 改 store_project_settings_in_project_root=false → save
+        // task_b: 读 config → 改 port=3002 → save
+        // 串行化保证后执行的 task 读到的是先执行的 task 写回后的 config，最终两个修改都保留。
+        let path_a = path.clone();
+        let path_b = path.clone();
+        let handle_a = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("创建 A runtime");
+            rt.block_on(async {
+                let _g = crate::config::config_rw_lock().lock().await;
+                let content = std::fs::read_to_string(&path_a).expect("A 读取");
+                let (mut c, _) = AppConfig::from_toml_str(&content)
+                    .map(|c| (c, true))
+                    .expect("A 解析");
+                c.store_project_settings_in_project_root = false;
+                c.save_atomic_to(&path_a).await.expect("A 保存");
+                c.store_project_settings_in_project_root
+            })
         });
+        let handle_b = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("创建 B runtime");
+            rt.block_on(async {
+                let _g = crate::config::config_rw_lock().lock().await;
+                let content = std::fs::read_to_string(&path_b).expect("B 读取");
+                let (mut c, _) = AppConfig::from_toml_str(&content)
+                    .map(|c| (c, true))
+                    .expect("B 解析");
+                c.port = 3002;
+                c.save_atomic_to(&path_b).await.expect("B 保存");
+                c.port
+            })
+        });
+
+        let res_a = handle_a.join().expect("A 线程 join");
+        let res_b = handle_b.join().expect("B 线程 join");
+
+        // 两个 task 各自看到自己写入的值
+        assert_eq!(res_a, false, "A 应成功写入 store_project_settings_in_project_root=false");
+        assert_eq!(res_b, 3002, "B 应成功写入 port=3002");
+
+        // 最终配置应同时包含 A 和 B 的修改（串行化保证不丢更新）
+        let final_content = std::fs::read_to_string(&path).expect("读取最终配置");
+        let (final_cfg, _) = AppConfig::from_toml_str(&final_content)
+            .map(|c| (c, true))
+            .expect("解析最终配置");
+        assert_eq!(final_cfg.port, 3002, "B 的 port 修改应保留");
+        assert_eq!(
+            final_cfg.store_project_settings_in_project_root, false,
+            "A 的 store_project_settings_in_project_root 修改应保留（不被 B 覆盖）"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

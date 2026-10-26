@@ -81,7 +81,8 @@ async function fetchCsrfToken(base) {
 
 // ---- 辅助：kill heimdall.exe ----
 function killHeimdall() {
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8' });
+  // windowsHide: 无控制台父进程下 taskkill 会弹 CMD 窗口（fe32993 修复同类问题）
+  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
 }
 
 // ---- 辅助：等待端口可达 ----
@@ -370,6 +371,33 @@ console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
       deleteArbitrary.status === 400,
       `status=${deleteArbitrary.status}`);
     rmSync(arbitraryPath, { recursive: true, force: true });
+
+    // R3-P2 归属验证：项目仍在列表时，用合法 path 但与该项目 dot_idea 不一致去 DELETE，断言 400。
+    // 先打开第二个项目（仍在列表），它的 dot_idea 与已 close 的 projectId 的 dot_idea 不同。
+    const projectRoot2 = path.join(tmpDir, 'my-project-2');
+    mkdirSync(projectRoot2, { recursive: true });
+    const openRes2 = await httpRequest('POST', `${base}/api/projects`,
+      { path: projectRoot2 },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('R3-P2 打开第二个项目返回 200', openRes2.status === 200, `status=${openRes2.status}`);
+    const project2Id = JSON.parse(openRes2.body).id;
+    const project2DotIdea = JSON.parse(openRes2.body).dot_idea;
+    // 用 project2 的 id 但传 project1 的 dotIdea（不一致）——应被归属验证拒绝
+    const deleteMismatch = await httpRequest('DELETE',
+      `${base}/api/projects/${project2Id}/config?path=${encodeURIComponent(dotIdea)}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('R3-P2 DELETE config 项目在列表但 path 与 dot_idea 不一致返回 400（归属验证）',
+      deleteMismatch.status === 400,
+      `status=${deleteMismatch.status} body=${deleteMismatch.body}`);
+    // 用 project2 的 id + project2 的 dot_idea（一致）——应通过归属验证（但目录存在则 cleaned:true）
+    const deleteMatch = await httpRequest('DELETE',
+      `${base}/api/projects/${project2Id}/config?path=${encodeURIComponent(project2DotIdea)}`,
+      null,
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('R3-P2 DELETE config 项目在列表且 path 与 dot_idea 一致返回 200（归属验证通过）',
+      deleteMatch.status === 200,
+      `status=${deleteMatch.status} body=${deleteMatch.body}`);
   } finally {
     child.kill();
     killHeimdall();

@@ -1762,7 +1762,18 @@ async fn init_repo(
     result?;
     // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea，
     // 避免 init 用未规范化路径导致与 open_project 的全局子目录不一致（残留重复目录）。
-    let root = dunce::canonicalize(&root).map_err(|_| AppError::invalid_path("路径无法解析"))?;
+    // R3-P2 修复：git init 成功后 canonicalize 失败时不返回错误（git 仓库已创建是事实，
+    // 返回错误会让用户以为 init 失败但实际仓库已存在）。改用原始 root 继续，记录 stderr 警告。
+    let root = match dunce::canonicalize(&root) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "Heimdall: init_repo canonicalize {:?} 失败（git 仓库已创建，使用原始路径）: {e}",
+                root
+            );
+            root
+        }
+    };
     let id = fsutil::project_id(&root);
     let name = root
         .file_name()
@@ -1806,7 +1817,17 @@ async fn init_standalone(
     let result = git.init(&root).await;
     result?;
     // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea。
-    let root = dunce::canonicalize(&root).map_err(|_| AppError::invalid_path("路径无法解析"))?;
+    // R3-P2 修复：git init 成功后 canonicalize 失败不返回错误（仓库已创建），用原始路径继续。
+    let root = match dunce::canonicalize(&root) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "Heimdall: init_standalone canonicalize {:?} 失败（git 仓库已创建，使用原始路径）: {e}",
+                root
+            );
+            root
+        }
+    };
     let id = fsutil::project_id(&root);
     let name = root
         .file_name()
@@ -1972,7 +1993,17 @@ async fn clone_repo(
     let result = (*git).clone(&req.url, &target).await;
     result?;
     // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea。
-    let target = dunce::canonicalize(&target).map_err(|_| AppError::invalid_path("路径无法解析"))?;
+    // R3-P2 修复：git clone 成功后 canonicalize 失败不返回错误（仓库已创建），用原始路径继续。
+    let target = match dunce::canonicalize(&target) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "Heimdall: clone_repo canonicalize {:?} 失败（git 仓库已克隆，使用原始路径）: {e}",
+                target
+            );
+            target
+        }
+    };
     let id = fsutil::project_id(&target);
     let name = target
         .file_name()
@@ -3763,8 +3794,12 @@ async fn update_settings(
             state.indexing_service.start_scan(&root, &pk);
         }
     }
-    // 持久化到 config.toml（读取现有配置 + 更新 indexing + 保存）
-    let (mut config, _) = crate::config::AppConfig::load();
+    // 持久化到 config.toml（读取现有配置 + 更新 indexing + 保存）。
+    // R3-P1 修复（同类遗漏）：与 update_general_settings 一致——
+    // 1) 用 load_for_update() 不应用 HEIMDALL_PORT env 覆盖，避免 env 值泄漏写入 config.toml
+    // 2) 全程持 config_rw_lock 串行化 read-modify-write，避免与 update_general_settings 并发丢更新
+    let _rw_guard = crate::config::config_rw_lock().lock().await;
+    let (mut config, _) = crate::config::AppConfig::load_for_update();
     config.indexing = req.indexing;
     if let Err(e) = config.save_atomic().await {
         eprintln!("Heimdall: 持久化设置失败: {e}");

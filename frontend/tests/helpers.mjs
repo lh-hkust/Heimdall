@@ -145,8 +145,9 @@ export async function injectCsrf(page) {
  */
 export function measureRss(pid) {
   if (!pid || pid < 0) return -1;
+  // windowsHide: 无控制台父进程下 tasklist 会弹 CMD 窗口（fe32993 修复同类问题）
   const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'LIST'], {
-    encoding: 'utf8',
+    encoding: 'utf8', windowsHide: true,
   });
   if (r.status !== 0) return -1;
   // tasklist LIST output: "Mem Usage: 11,716 K" (locale may vary slightly).

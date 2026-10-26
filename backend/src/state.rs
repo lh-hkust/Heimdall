@@ -177,18 +177,20 @@ mod tests {
         let projects_path = tmp_dir.join("projects.json");
         let config = AppConfig::default();
         let token = generate_token();
+        let vfs = crate::vfs::VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
+        let indexing_service = crate::indexing::IndexingService::new(config.indexing);
+        indexing_service.register_vfs_sink(&vfs);
         Arc::new(AppState {
             locks: crate::locks::LockRegistry::new(),
             csrf_token: token,
             max_recent_projects: config.max_recent_projects,
             projects_path,
             phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
-            vfs: crate::vfs::VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS),
+            vfs,
             git_executor: Arc::new(crate::process::GitExecutor::new()),
             credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
             store_project_settings_in_project_root: Arc::new(AtomicBool::new(store_in_root)),
-            indexing_service: crate::indexing::IndexingService::new(config.indexing),
-            indexing_enabled: Arc::new(std::sync::atomic::AtomicBool::new(config.indexing)),
+            indexing_service,
         })
     }
 

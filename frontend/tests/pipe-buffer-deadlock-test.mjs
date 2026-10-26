@@ -60,7 +60,7 @@ if (reusePort > 0) {
   console.log(`reusing existing backend on port ${backendPort}`);
 } else {
   backendPort = 28731;
-  proc = spawn(BACKEND_BIN, [], { env: { ...process.env, HEIMDALL_PORT: String(backendPort) }, stdio: 'ignore' });
+  proc = spawn(BACKEND_BIN, [], { env: { ...process.env, HEIMDALL_PORT: String(backendPort) }, stdio: 'ignore', windowsHide: true });
   process.on('exit', () => { try { proc.kill(); } catch {} });
 }
 

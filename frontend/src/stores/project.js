@@ -38,8 +38,13 @@ export const useProjectStore = defineStore('project', {
           await confirmFn(data.orphaned_config_dir)
           // P0-1 修复：传递 path 查询参数，避免 close 后再查列表必 404
           await deleteProjectConfig(id, data.orphaned_config_dir)
-        } catch {
-          // 用户取消清理，保留目录
+        } catch (e) {
+          // R3 修复：区分用户取消（confirmFn reject：'cancel'/'close'）与清理失败——
+          // 用户取消保留目录是预期行为；DELETE 失败是真实错误，向上抛出让调用方提示
+          const userCancelled = e === 'cancel' || e === 'close'
+          if (!userCancelled) {
+            throw e
+          }
         }
       }
     },

@@ -80,7 +80,8 @@ function httpRequest(method, url, body, csrfToken, timeoutMs = 5000) {
 
 // ---- 辅助：kill heimdall.exe ----
 function killHeimdall() {
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8' });
+  // windowsHide: 无控制台父进程下 taskkill 会弹 CMD 窗口（fe32993 修复同类问题）
+  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
 }
 
 // ---- 辅助：等待端口可访问 ----
