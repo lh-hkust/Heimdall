@@ -49,12 +49,14 @@ if (!existsSync(HEIMDALL_EXE)) {
 }
 
 function killHeimdall() {
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8' });
+  // R4 audit-sweep 模式 K 修复：补 windowsHide:true，无控制台父进程下 taskkill 会弹 CMD 窗口
+  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
 }
 
 function tasklistHeimdall() {
   const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq heimdall.exe', '/FO', 'CSV', '/NH'], {
     encoding: 'utf8',
+    windowsHide: true,
   });
   return r.stdout || '';
 }

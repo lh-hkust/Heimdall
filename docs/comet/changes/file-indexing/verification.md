@@ -29,7 +29,7 @@ generated_from_state_version: 8
 | A9 | passed | specs/heimdall/spec.md | close_project 取消扫描 + 清理索引 Given 项目已打开且 `indexing=true` 且扫描进行中，When 用户关闭项目，Then 扫描任务被取消（cancel flag 置位 + 等待退出带 5s 超时），且该项目的全部 trigram 索引项被清空，且无扫描任务泄漏。 | 代码审查确认 cancel_and_clear 置位 cancel flag+轮询等待 done（5s 超时）+清空索引+移除句柄。 |
 | A10 | passed | specs/heimdall/spec.md | 重复打开同一项目不重复扫描 Given 项目 A 已打开且扫描进行中，When 用户再次打开项目 A（刷新页面/重新点开），Then 不启动第二个扫描任务（`start_scan` 幂等），且返回已有扫描进度。 | 代码审查确认 start_scan 幂等——已有扫描在运行且 done=false 时直接 return。 |
 | A11 | passed | specs/heimdall/spec.md | 全文搜索——索引启用时快速（可后置） Given `indexing=true` 且索引扫描完成，When 前端调用 `GET /api/search/content?project_id=<id>&q=<query>`，Then 基于 trigram 索引返回结果，且返回匹配文件路径、匹配行号、匹配行内容片段（不跳转到文件查看器，结果项内嵌展示匹配行）。 | 代码审查确认 search_content 索引启用时基于 trigram 索引搜索。 |
-| A12 | passed | specs/heimdall/spec.md | 全文搜索——索引禁用时退化为遍历（可后置） Given `indexing=false`，When 前端调用 `GET /api/search/content?project_id=<id>&q=<query>`，Then 全文搜索退化为遍历 VFS 文件树逐文件搜索，速度慢但结果不丢失，且搜索结果展示匹配行内容片段。 | 代码审查确认 search_content 索引禁用时遍历 VFS 文件树逐文件搜索。 |
+| A12 | passed | specs/heimdall/spec.md | 全文搜索——索引禁用时退化为遍历（可后置） Given `indexing=false`，When 前端调用 `GET /api/search/content?project_id=<id>&q=<query>`，Then 全文搜索退化为遍历 VFS 文件树逐文件搜索，速度慢但结果不丢失，且搜索结果展示匹配行内容片段。 | 代码审查确认 search_content 索引禁用时遍历 VFS 文件树逐文件搜索。（R4 audit-sweep 补充：A12 traversal 分支已由 `frontend/tests/audit-sweep-test.mjs` AS-A12traversal 实证——indexing=false 时 mode=traversal + 结果不丢失，详见下方「R4 audit-sweep 补充」） |
 
 ## 检查
 
@@ -70,3 +70,40 @@ generated_from_state_version: 8
 ## 结论
 
 6 项验收通过（A3/A8/A9/A10/A11/A12），6 项验收暂时无法验证（A1/A2/A4/A5/A6/A7）——因 E2E 测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。
+
+## R4 audit-sweep 补充（2026-10-26，不重跑 Comet 流程）
+
+> 本节由 `audit-sweep` hotfix change 补充（`docs/openspec/changes/audit-sweep/`）。
+> file-indexing 已归档，不重跑 Comet 流程；按提案 1.3「范围（不含）」仅更新 verification.md 记录。
+
+### A12 traversal 分支实证（修正原"代码审查确认"reason）
+
+| 验收项 | 分支维度 | 分支 | 测试证据 | 覆盖状态 |
+|--------|---------|------|---------|---------|
+| A12 | 模式开关 | `indexing=true`（indexed） | E2E FI-11e（已有） | ✅ 覆盖 |
+| A12 | 模式开关 | `indexing=false`（traversal） | E2E audit-sweep-test.mjs AS-A12traversal（新增） | ✅ 覆盖（原 🔶 虚假，R4 修正） |
+
+新增 `frontend/tests/audit-sweep-test.mjs` AS-A12traversal：indexing=false 时
+`/api/search/content` 返回 `mode=traversal` + 结果不丢失（`results.length > 0`）+ 含 path/snippet。
+已接入 `run-verification.sh`（唯一全量入口）。
+
+### 测试数修正
+
+| 数据点 | 原值 | R4 修正 | 来源 |
+|--------|------|---------|------|
+| 单测数（cargo test --release） | 126 | 164 | 163 原有 + 1 新增（collect_indexable_files_depth_limit_skips_deep_dirs） |
+| E2E 套件数 | 未列 | 含 file-indexing-test.mjs + audit-sweep-test.mjs（新增） | run-verification.sh |
+
+### 同类模式扩散排查（见 docs/same-pattern-sweep.md）
+
+audit-sweep change 在 file-indexing 模块修复 2 项同类遗漏（本 verification.md 不展开，
+详见 `docs/openspec/changes/audit-sweep/proposal.md`）：
+- 模式 C：collect_indexable_files_recursive 加深度限制（MAX_INDEX_SCAN_DEPTH=32）+ 符号链接跳过
+- 模式 E：cancel_and_clear 锁顺序统一为 dirty → indices → handles → roots（与 start_scan 一致）
+
+### 分支覆盖矩阵（见 docs/verification-matrix.md）
+
+audit-sweep change 在 file-indexing 相关路径首次落地分支覆盖矩阵：
+- A12 模式开关两分支均有真实 E2E 证据（修正原 🔶 虚假覆盖）
+- A3/A8/A9/A10 成功路径由 cargo test 实证（保持）
+- A1/A2/A4/A5/A6/A7 仍 blocked（需手动启动后端 E2E，未变）

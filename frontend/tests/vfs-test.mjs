@@ -80,7 +80,8 @@ function httpPost(url, body, headers = {}, timeoutMs = 3000) {
 
 // ---- 辅助：kill heimdall.exe ----
 function killHeimdall() {
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8' });
+  // R4 audit-sweep 模式 K 修复：补 windowsHide:true，无控制台父进程下 taskkill 会弹 CMD 窗口
+  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
 }
 
 // ---- 辅助：等待端口可访问 ----
