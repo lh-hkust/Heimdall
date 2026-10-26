@@ -330,11 +330,28 @@
 
 **理由**：spec 当前 13 个 Scenario 仅覆盖 happy path，10 个 P0 边界场景未覆盖任一发生均导致 UI panic 或功能不可用。复用现有代码库的 cancel/dirty/canonicalize/chars().take(N) 模式。
 
-## D19: 3.3.3 Diff 框架未交付——Diff 预览占位提示 + props 契约
+## D19: 3.3.3 Diff 框架未交付——Diff 预览占位提示 + props 契约（嵌套渲染 + 复用 editor-framework）
 
-**决定**：3.3.3 Diff 框架未交付前，详情面板 Diff 预览显示占位提示"Diff 框架未就绪"。本提案产出 Diff 预览组件的 props 契约（`<VcsLogDiffPreview :commitHash :parentHash :projectId>`），3.3.3 交付后按契约接入 FrameDiffPreview。merge commit 多 parent 默认选择 first parent（对齐 Rebased），详情面板提供"切换父 commit"下拉框。
+**决定**：3.3.3 Diff 框架未交付前，详情面板 Diff 预览显示占位提示"Diff 框架未就绪"（带 info 图标，不可点击）。3.3.3 交付后按 props 契约接入 **VcsLogDiffPreview**（统一命名，非 FrameDiffPreview）。
 
-**理由**：3.3.3 与 3.3.4 并行，3.3.3 未交付前 vcslog-framework 不应阻塞。占位提示 + props 契约避免双向阻塞，3.3.3 交付后按契约对接。
+**Diff 预览渲染路径**（D19-b）：**嵌套在 VcsLogDetailPanel 内**（非独立 editor Tab），避免扩展 D5 tabType 枚举 + editor store API + mainView 切换冲突。CodeMirror 实例生命周期由 VcsLogDetailPanel 自行管理（onBeforeUnmount view.destroy），与 EditorPane 的实例管理逻辑独立。
+
+**Diff 预览技术栈**（D19-a）：3.3.3 交付时 **复用 editor-framework 的 CodeMirror 6 + vscode-textmate 高亮体系**（`frontend/src/editor/textmate` + `textmateHighlight` + `theme`），commit 间代码 Diff 需语法高亮提升可读性。
+
+**文件内容获取 API**（D19-c）：3.3.3 交付时新增 `GET /api/vcslog/:project_id/commit/:hash/file/:path` 端点获取 commit 版本文件内容（before/after），路径经 sanitize_path + ensure_within 校验。本提案不实现此端点（3.3.3 范围），D24 预留。
+
+**props/emits 契约**（D19-d）：
+- props: `commitHash, parentHash, projectId, fileType, isBinary, changes, selectedFile`
+- emits: `parent-change, file-select`
+- VcsChange.is_binary 通过 props.isBinary 传递给 VcsLogDiffPreview
+
+**性能策略**（D19-e）：Diff 预览分页加载（与 changes 分页一致，> 1000 分页）+ CodeMirror 实例懒加载（仅用户点击文件时初始化）。
+
+**op_in_progress 关系**（D19-f）：Diff 预览在 op_in_progress 时不禁用（仅读操作，不修改仓库状态）。
+
+**切换父 commit 下拉框 UI**（D19-g）：位置在修改文件列表上方，样式自定义 `.vcslog-parent-select`（禁用 el-select），选项为 parent hash + short message。
+
+**理由**：3.3.3 与 3.3.4 并行，3.3.3 未交付前 vcslog-framework 不应阻塞。嵌套渲染避免 D5 tabType 枚举扩展。复用 editor-framework CodeMirror + TextMate 确保语法高亮一致性。3.3.3 交付后按契约对接。
 
 ## D20: VcsChange 独立类型——与 3.3.2 工作区 Change 区分
 
@@ -424,9 +441,106 @@
 
 **理由**：CSS 变量自动响应避免手动重绘。滚动位置/Welcome/状态栏/深链接后置避免范围蔓延。
 
+## D30: VcsLog CSS 变量定义与命名归一化——用现有 variables.css 变量名
+
+**决定**：VcsLog 组件**归一化用现有 variables.css 已定义的变量名**（非新增 20+ 变量）：
+- `--ide-text` → `--ide-fg`
+- `--ide-text-secondary` → `--ide-fg-secondary`
+- `--ide-hover-bg` → `--ide-bg-stripe-hover`
+- `--ide-accent-bg` → `--ide-highlight-light`
+- `--ide-toolbar-bg` → `--ide-bg-toolbar`
+- `--ide-bg-secondary` → `--ide-bg-content`
+- `--ide-text-disabled` → `--ide-fg-disabled`
+- `--ide-error` → `--ide-fg-error`
+- `--ide-accent-hover` → `--ide-highlight`
+- VcsLog 专用新增变量（仅 4 个）：`--ide-vcslog-row-height: 28px`、`--ide-vcslog-node-radius: 4px`、`--ide-vcslog-edge-width: 1.5px`、`--ide-vcslog-branch-color-N`（N=0..7，8 色循环色板）
+
+**理由**：CSS 变量大范围未定义 + 命名漂移导致主题切换失效（P0 风险）。归一化用现有变量名避免新增 20+ 变量，仅新增 4 个 VcsLog 专用变量。
+
+## D31: 分支线多色着色算法——8 色循环色板 + branch head 分配
+
+**决定**：单 root 内多分支用 8 色循环色板（蓝/绿/红/紫/橙/青/粉/黄，CSS 变量 `--ide-vcslog-branch-color-0` 至 `--ide-vcslog-branch-color-7`），branch head commit 按出现顺序分配色板颜色，子 commit 继承 first parent 颜色，merge commit 用 first parent 颜色。GraphColorGetter JS 实现按 branch head 索引 mod 8 取色。
+
+**理由**：spec 仅说"按 root 着色"（多 root 后置），单 root 内多分支如何着色完全未定义（P0）。IntelliJ VcsLog 核心视觉特征是每条分支一种颜色。
+
+## D32: 节点圆点形状差异化——normal 实心圆/merge 空心圆/root 方块
+
+**决定**：节点圆点形状按 commit 类型差异化：
+- normal commit = 实心圆 `<circle fill>`
+- merge commit = 空心圆带边框 `<circle fill="none" stroke>`
+- root commit（无 parent）= 方块 `<rect>`
+
+**理由**：spec 仅说"节点圆点 r=4"，未定义 normal/merge/root 不同形状（P1）。IntelliJ VcsLog 用不同形状区分 commit 类型。
+
+## D33: VcsLogContextMenu 分组分隔线 + 快捷键 + 图标
+
+**决定**：VcsLogContextMenu 8 项分 5 组用 `<hr>` 分隔：
+1. Copy SHA
+2. Compare / Show Diff with Local
+3. GoTo Parent / GoTo Child
+4. Cherry-pick / Revert / Reset
+5. Create Branch From Here
+
+每项右侧显示快捷键（Cherry-pick=Ctrl+Shift+C、Revert=Ctrl+Alt+Z、Reset=Ctrl+Alt+H、Create Branch=Ctrl+Alt+B）。每项左侧 SVG inline 图标（Copy=剪贴板、Compare=对比、Cherry-pick=樱桃、Revert=回退箭头、Reset=重置、Create Branch=分支）。
+
+**理由**：spec 列出 8 项但未定义分组/快捷键/图标（P1）。IntelliJ VcsLog 用分隔线分组 + 快捷键 + 图标提升视觉识别度。
+
+## D34: VcsLogTooltip 完整内容 + 延迟实现
+
+**决定**：VcsLogTooltip 补充 branches + tags 两行（共 6 行：hash + author + date + subject + branches + tags）。延迟显示 500ms + 延迟隐藏 200ms 用 setTimeout 实现（注释已承诺但代码缺失）。多行布局：hash 大字号 + author 小字号灰色 + subject 正常字号 + branches/tags chip 行。
+
+**理由**：spec tooltip 内容不完整（缺 branches + tags，P1）+ 延迟未实现（P1）。
+
+## D35: VcsLogRefLabel 紧凑模式 SimpleRefGroup + HEAD 标签
+
+**决定**：VcsLogRefLabel 紧凑模式（COMPACT_REFERENCES_VIEW=true）多个同 type ref 合并成 SimpleRefGroup，显示为 `branch1, branch2 (+N)` 折叠 chip + 点击展开。HEAD 标签用特殊金色边框 + "HEAD" 文字，排在 labels 首位。
+
+**理由**：spec 说"紧凑模式合并同 type ref"但未定义 UI 形态（P1）+ HEAD 特殊标识未实现（P1）。
+
+## D36: VcsLogFilterBar 8 类过滤完整实现 + chip 行 + 清除按钮
+
+**决定**：VcsLogFilterBar 补 6 类下拉（Branch 多选/Author 多选/Date 范围/Structure 文件选择器/Parent 单选/Range ref 表达式），自定义组件（不用 el-*）。过滤条件 chip 行（已应用过滤条件显示为 chip + × 按钮清除）。清除过滤按钮在过滤栏右侧。
+
+**理由**：spec A4 定义 8 类过滤，当前仅实现 2/8 类（P1）。IntelliJ VcsLog 过滤栏布局完整。
+
+## D37: 空状态/加载中/加载错误/git 未安装四态 UI 设计
+
+**决定**：四态 UI 设计：
+- 空仓库：SVG 图标（不用 emoji 📋）+ "仓库无提交"文案
+- 加载中：骨架屏（复用 EditorPane.vue 骨架屏模式）+ "加载中..."文案
+- 加载错误：错误图标 + 错误文案 + 重试按钮
+- git 未安装：引导图标 + "Git 未安装"文案 + 安装引导链接
+
+**理由**：spec D18 要求 git 未安装引导，当前组件无该状态（P1）+ 空状态用 emoji 与 IntelliJ 经典 SVG 图标风格不符（P1）+ 加载中无骨架屏（P1）。
+
+## D38: VcsLogGraphTable 实际渲染逻辑 + 边界场景补充
+
+**决定**：VcsLogGraphTable 替换 mock 数据，从 store.visibleGraph 读取真实 EdgePrintElement + NodePrintElement，edgesFor 实现分支线绘制。补充边界场景：
+- octopus merge（parents > 5）折叠为 "+N more" 标签 + GraphLayoutBuilder 列位置上限 20
+- 网络驱动器仓库降级（禁用 VFS watcher 改 60s 轮询 + git log 超时 30s）
+- 仓库锁定降级（.git/index.lock 重试 3 次 + 提示关闭其他 Git 工具）
+- VFS watcher 失效降级（fallback 60s 轮询 + UI 提示）
+- Range filter git rev-parse 语法（白名单扩展 `~` `^` `@{}` + 拒绝 `--` 子串）
+- 过滤无匹配空状态（"无匹配 commit" + "清除过滤"按钮）
+- 超大 commit message 内存保护（full_message 硬上限 64KB + MiniDetailsGetter 不缓存 > 4KB）
+- 多 root 仓库降级（检测 > 10 submodule 仅主 root + UI 提示）
+- 正则超时降级（100ms 超时 fallback 字面量搜索 + UI 提示）
+
+**理由**：VcsLogGraphTable 是 mock 简化版（P0）+ 6 个 P0 边界场景未覆盖（octopus merge/网络驱动器/仓库锁定/SQLite 权限/VFS watcher 失效/Range filter 语法）+ 4 个 P1 边界场景未覆盖。
+
+## D39: vcslog-provider-contract.md 接口契约文档 + Alt+G 快捷键 + RepoView mainView 切换 + E2E 选择器迁移
+
+**决定**：补充 4 项 P0 虚假承诺（scope 合理性审视发现）：
+1. **vcslog-provider-contract.md 创建**：含 trait 方法签名 + 行为契约 + Mock 实现示例 + 错误码 + 3.4.2 实现指引（含 repo_id 映射 + git log 流式读取要求）
+2. **Alt+G 应用级快捷键注册**：App.vue onKeydown 扩展 Alt+G 分支 + 路由到当前 RepoView.openVcsLogTab
+3. **RepoView mainView='graph' 切换**：RepoView.vue:227 切换渲染 VcsLogGraphTable.vue + 旧 LogGraph.vue 标记 deprecated
+4. **E2E 选择器迁移**：audit-fix-test.mjs A3/A6 + phase2-ui-test.mjs U2 选择器从 `.graph-body`/`.graph-row`/`.log-graph` 迁移到 `.vcslog-graph-body`/`.vcslog-graph-row`/`.vcslog-graph`
+
+**理由**：spec D11/D25/D28 声明但 worktree 未实现（P0 虚假承诺）。必须在 Shape 阶段补齐避免 Build 阶段发现是 dead commitment。
+
 # Open questions
 
-所有用户可见决定已确认（D1-D29）。无未解决问题。
+所有用户可见决定已确认（D1-D39）。无未解决问题。
 
 # Verification expectations
 

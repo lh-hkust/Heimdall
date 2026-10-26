@@ -483,3 +483,154 @@ AND 新 refs 触发可达 commits 加载
 AND 删除 refs 仅移除 ref 标签，不删 commit 节点
 AND 全量重建触发条件：commit 数增长 > 10% 或 PermanentGraph 内存超限
 AND refresh 任务带版本号，旧 refresh 结果（版本号不匹配）丢弃
+
+### Scenario: octopus merge 折叠显示
+
+WHEN commit 有超过 5 个 parents（octopus merge）
+THEN GraphLayoutBuilder 折叠多余 parents 为 "+N more" 标签
+AND 列位置上限 20，溢出时降级为单列布局
+AND UI 显示 "octopus merge，已折叠" 提示
+WHEN 用户点击 "+N more" 标签
+THEN 展开显示全部 parents
+
+### Scenario: 网络驱动器仓库降级
+
+WHEN 用户打开网络驱动器（SMB/NFS）上的 Git 仓库
+THEN 检测 root 在网络驱动器（Windows `\\` / Linux NFS mount）
+AND 标记仓库为 "remote drive"
+AND 禁用 VFS watcher 改用 60s 轮询
+AND git log 超时阈值降为 30s
+AND UI 显示 "网络驱动器，性能受限" 提示
+
+### Scenario: 仓库锁定降级
+
+WHEN git log 失败检测到 .git/index.lock 存在
+THEN 重试 3 次（每次间隔 500ms）
+WHEN 仍失败
+THEN UI 显示 "仓库被另一进程锁定，请关闭其他 Git 工具" 提示
+AND 降级到上次缓存的 PermanentGraph
+
+### Scenario: VFS watcher 失效降级
+
+WHEN VFS watcher 启动失败（inotify 不支持 NFS/CIFS）
+THEN fallback 60s 轮询 refresh
+AND UI 显示 "文件监听不可用，已降级为定时刷新" 提示
+AND refresh 仍按增量对齐算法执行
+
+### Scenario: Range filter git rev-parse 语法支持
+
+WHEN 用户输入 Range filter `HEAD~5..HEAD`
+THEN 白名单校验扩展为 `[a-zA-Z0-9._/~-]`（含 `~` `^` `@{}`）
+AND 拒绝 `--` 子串（防 git option 注入）
+AND 转义后传给 git log
+
+### Scenario: 过滤无匹配空状态
+
+WHEN 用户输入过滤条件无匹配 commit
+THEN VisibleGraph 空图
+AND UI 显示 "无匹配 commit，请调整过滤条件" 空状态
+AND 显示 "清除过滤" 按钮
+AND 区别于 "仓库无提交" 空状态
+
+### Scenario: 超大 commit message 内存保护
+
+WHEN commit message 超过 64KB
+THEN VcsCommitMetadata.full_message 截断为前 64KB + "..."
+AND tooltip 显示完整长度
+AND MiniDetailsGetter 不缓存 > 4KB 的 full_message
+AND TopCommitsCache 仅缓存前 1KB
+
+### Scenario: 多 root 仓库降级（本提案单 root）
+
+WHEN 用户打开 monorepo 含超过 10 个 submodule
+THEN 检测 .gitmodules 含 > 10 submodule
+AND 仅加载主 root
+AND UI 显示 "多 root 合并待 3.3.4-d 实现，当前仅显示主 root" 提示
+
+### Scenario: 正则超时降级
+
+WHEN Text search 正则匹配超过 100ms
+THEN fallback 字面量搜索（regex=false）
+AND UI 显示 "正则超时，已降级为字面量搜索" 提示
+
+### Scenario: VcsLog CSS 变量归一化 + 分支线多色着色
+
+WHEN 主题切换（亮色/暗色/github）
+THEN VcsLog 组件用归一化的 variables.css 变量名（--ide-fg/--ide-fg-secondary/--ide-bg-stripe-hover 等）
+AND 4 个 VcsLog 专用变量（--ide-vcslog-row-height/--ide-vcslog-node-radius/--ide-vcslog-edge-width/--ide-vcslog-branch-color-N）
+AND 分支线按 8 色循环色板着色（branch head 按出现顺序分配，子 commit 继承 first parent 颜色）
+AND 主题切换时 CSS 变量自动响应
+
+### Scenario: 节点圆点形状差异化
+
+WHEN VcsLogGraphTable 渲染 commit 节点
+THEN normal commit 渲染为实心圆 `<circle fill>`
+AND merge commit 渲染为空心圆带边框 `<circle fill="none" stroke>`
+AND root commit（无 parent）渲染为方块 `<rect>`
+
+### Scenario: VcsLogContextMenu 分组 + 快捷键 + 图标
+
+WHEN 用户右键 commit 节点
+THEN VcsLogContextMenu 显示 8 项分 5 组（用 `<hr>` 分隔）
+AND 每项右侧显示快捷键（Cherry-pick=Ctrl+Shift+C 等）
+AND 每项左侧显示 SVG inline 图标
+
+### Scenario: VcsLogTooltip 完整内容 + 延迟
+
+WHEN 用户 Hover commit 节点
+THEN 延迟 500ms 显示 tooltip
+AND tooltip 含 6 行（hash + author + date + subject + branches + tags）
+AND 鼠标移开延迟 200ms 隐藏
+
+### Scenario: VcsLogRefLabel 紧凑模式 + HEAD 标签
+
+WHEN 多个同 type ref 指向同一 commit
+THEN 紧凑模式合并为 SimpleRefGroup（显示 `branch1, branch2 (+N)` 折叠 chip）
+AND 点击展开显示全部 ref
+AND HEAD 标签用特殊金色边框 + "HEAD" 文字排在 labels 首位
+
+### Scenario: VcsLogFilterBar 8 类过滤完整 + chip 行 + 清除按钮
+
+WHEN 用户点击过滤栏
+THEN 显示 8 类过滤（Branch/Author/Date/Text/Structure/Parent/Range/Hash）
+AND 已应用过滤条件显示为 chip 行（`Branch: main ×`）
+AND 过滤栏右侧显示 "清除过滤" 按钮
+
+### Scenario: 空状态/加载中/加载错误/git 未安装四态 UI
+
+WHEN 仓库无 commit
+THEN 显示 SVG 图标 + "仓库无提交"文案（不用 emoji）
+WHEN 加载中
+THEN 显示骨架屏（复用 EditorPane.vue 模式）+ "加载中..."文案
+WHEN 加载错误
+THEN 显示错误图标 + 错误文案 + 重试按钮
+WHEN git 未安装
+THEN 显示引导图标 + "Git 未安装"文案 + 安装引导链接
+
+### Scenario: VcsLogGraphTable 实际渲染逻辑
+
+WHEN VcsLogGraphTable 渲染图表
+THEN 从 store.visibleGraph 读取真实 EdgePrintElement + NodePrintElement
+AND edgesFor 实现分支线绘制（SVG line/path）
+AND 节点圆点按 commit 类型差异化渲染
+AND 分支线按 8 色循环色板着色
+
+### Scenario: vcslog-provider-contract.md 接口契约文档
+
+WHEN vcslog-framework 交付
+THEN 创建 `docs/comet/changes/vcslog-framework/vcslog-provider-contract.md`
+AND 含 VcsLogProvider trait 方法签名 + 行为契约
+AND 含 MockVcsLogProvider 实现示例
+AND 含错误码（VCS_LOG_PERMANENT_GRAPH_OVERFLOW/VCS_LOG_REF_RESOLUTION_FAILED）
+AND 含 3.4.2 实现指引（repo_id 映射 + git log 流式读取要求）
+
+### Scenario: Alt+G 应用级快捷键 + RepoView mainView 切换 + E2E 选择器迁移
+
+WHEN 用户按 Alt+G
+THEN App.vue 应用级 keydown 注册响应
+AND 路由到当前激活项目的 editor.openVcsLogTab(projectId)
+AND 无项目（Welcome Tab）时 Alt+G 禁用
+WHEN vcslog-framework 交付
+THEN RepoView.vue mainView='graph' 切换渲染 VcsLogGraphTable.vue
+AND 旧 LogGraph.vue 标记 deprecated
+AND E2E 选择器从 .graph-body/.graph-row/.log-graph 迁移到 .vcslog-graph-body/.vcslog-graph-row/.vcslog-graph
