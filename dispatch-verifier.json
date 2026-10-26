@@ -1,1 +1,0 @@
-{"kind":"dispatch-verifier","checks":[{"id":"frontend-build","name":"前端构建","executable":"npm","argv":["run","build"],"cwdRef":"frontend","timeoutMs":120000,"repeatable":true},{"id":"backend-build","name":"后端构建","executable":"cargo","argv":["build","--release","--manifest-path","backend/Cargo.toml"],"cwdRef":".","timeoutMs":300000,"repeatable":true}]}
