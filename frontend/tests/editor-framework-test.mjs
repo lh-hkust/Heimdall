@@ -233,6 +233,16 @@ if (await binNode.count() > 0) {
   check('二进制文件显示占位提示', binPlaceholder > 0);
 }
 
+// 大文件（>1 MiB）413 占位提示
+const bigNode = page.locator('.pt-node:has-text("big.txt"), .project-tree-node:has-text("big.txt")').first();
+if (await bigNode.count() > 0) {
+  await bigNode.click();
+  await page.waitForTimeout(2000);
+  // 大文件占位提示——VFS API 返回 413，前端显示"文件过大"占位
+  const bigPlaceholder = await page.locator('.editor-placeholder:has-text("文件过大"), .editor-error:has-text("文件过大")').count();
+  check('大文件显示占位提示（413）', bigPlaceholder > 0);
+}
+
 // --- A3: 编辑器交互 ---
 console.log('\n[A3] 编辑器交互');
 // 打开 main.rs 编辑
@@ -252,8 +262,11 @@ if (await rsNode2.count() > 0) {
     check('编辑后 dirty 标记出现', dirtyDot > 0);
     // Ctrl+S 保存
     await page.keyboard.press('Control+s');
-    await page.waitForTimeout(3000);
-    check('保存后 dirty 标记消失', (await page.locator('.dirty-dot').count()) === 0);
+    // 等待 dirty 标记消失（saveFile 异步完成后响应式更新触发 EditorTabBar 重渲染）
+    // 只检查当前激活 Tab 的 dirty-dot——其他未保存 Tab 的 dirty-dot 不应消失
+    await page.waitForTimeout(2000);
+    const activeTabDirty = await page.locator('.editor-tab.active .dirty-dot').count();
+    check('保存后 dirty 标记消失', activeTabDirty === 0);
     // 验证文件内容已写入工作区
     const savedContent = fs.readFileSync(path.join(repoPath, 'src', 'main.rs'), 'utf8');
     check('文件内容已保存到工作区', savedContent.includes('fn second()'));
