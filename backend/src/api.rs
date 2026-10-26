@@ -3801,8 +3801,11 @@ async fn update_settings(
     let _rw_guard = crate::config::config_rw_lock().lock().await;
     let (mut config, _) = crate::config::AppConfig::load_for_update();
     config.indexing = req.indexing;
-    if let Err(e) = config.save_atomic().await {
+    // R4 audit-sweep 修复（同类遗漏）：与 update_general_settings 一致——
+    // save_atomic 失败必须 map_err 返回 500，禁止 if let Err 静默吞（原返回 200 让客户端误以为成功）
+    config.save_atomic().await.map_err(|e| {
         eprintln!("Heimdall: 持久化设置失败: {e}");
-    }
+        AppError::internal(format!("保存配置失败: {e}"))
+    })?;
     Ok(Json(req))
 }

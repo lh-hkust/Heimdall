@@ -119,8 +119,15 @@ async function handleRemove(row) {
       )
     })
     ElMessage.success('项目已移除')
-  } catch {
-    // 用户取消移除或清理
+  } catch (e) {
+    // R4 audit-sweep 模式 L 修复：区分用户取消与真实错误——
+    // ElMessageBox.confirm 用户取消 reject 'cancel'/'close'，预期行为静默；
+    // closeWithCleanupPrompt 内部已区分用户取消与 DELETE 失败，DELETE 失败会向上抛。
+    // 真实错误（如 DELETE 500）补 ElMessage.error 提示，不静默吞。
+    const userCancelled = e === 'cancel' || e === 'close'
+    if (!userCancelled) {
+      ElMessage.error(`移除项目失败：${e?.response?.data?.error?.message || e?.message || e}`)
+    }
   }
 }
 
