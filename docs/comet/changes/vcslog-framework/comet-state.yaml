@@ -1,0 +1,571 @@
+schema: comet.native.v4
+name: vcslog-framework
+language: zh-CN
+phase: build
+status: active
+state_version: 9
+brief: brief.md
+document_constraints_version: 1
+shape_confirmation_hash: 9df738b734608b8bb3231fc2d41603fcb9173e963319ac0c95d1dcad00a583a8
+spec_changes:
+  - capability: heimdall
+    operation: modify
+    source: specs/heimdall/spec.md
+workspace:
+  isolation: worktree
+  change_branch: feature/vcslog-framework
+  target_branch: feature/vcs-platform
+  finish: null
+loop:
+  stage: building
+  goal_cycle: 4
+  iteration: 1
+  attempt: 0
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: submit-builder-candidate
+acceptance:
+  - id: A1
+    source: brief.md
+    text: TimedVcsCommit 的 `eq`/`hash` 仅依据 hash（与 root、timestamp、parents 无关）。
+    result: pending
+    reason: null
+  - id: A2
+    source: brief.md
+    text: 同一 root 内 hash 唯一；不同 root 内同 hash 视为不同 CommitId（CommitId = hash + root）。
+    result: pending
+    reason: null
+  - id: A3
+    source: brief.md
+    text: VcsShortCommitDetails 继承 TimedVcsCommit，新增
+      root/subject/author/committer/authorTime/commitTime。
+    result: pending
+    reason: null
+  - id: A4
+    source: brief.md
+    text: VcsCommitMetadata 继承 VcsShortCommitDetails，新增 fullMessage。
+    result: pending
+    reason: null
+  - id: A5
+    source: brief.md
+    text: VcsFullCommitDetails 继承 VcsCommitMetadata，新增 changes 集合。
+    result: pending
+    reason: null
+  - id: A6
+    source: brief.md
+    text: VcsRef 含 commitHash/name/type/root；VcsRefType.isBranch() 区分
+      branch/tag/remote。
+    result: pending
+    reason: null
+  - id: A7
+    source: brief.md
+    text: "VcsUser 含 name/email；VcsUserRegistry 跨 root 收集与去重。 ## A2: VcsLogProvider
+      抽象与 RefsLoadingPolicy"
+    result: pending
+    reason: null
+  - id: A8
+    source: brief.md
+    text: VcsLogProvider trait 定义 async
+      方法：read_recent_commits、read_all_hashes、read_metadata、read_full_details、get_commits_matching_filter、get_current_user、get_current_branch、get_containing_branches、resolve_reference、is_full_hash、subscribe_to_root_refresh_events。
+    result: pending
+    reason: null
+  - id: A9
+    source: brief.md
+    text: RefsLoadingPolicy::FromLoadedCommits 仅加载与已加载 commits 相关的 refs（快速首屏）。
+    result: pending
+    reason: null
+  - id: A10
+    source: brief.md
+    text: RefsLoadingPolicy::LoadAllRefs 加载全部 refs，带 previously_loaded_refs 用于增量。
+    result: pending
+    reason: null
+  - id: A11
+    source: brief.md
+    text: VcsLogProvider
+      属性查询：LIGHTWEIGHT_BRANCHES、SUPPORTS_INDEXING、SUPPORTS_LOG_DIRECTORY_HISTORY、HAS_COMMITTER。
+    result: pending
+    reason: null
+  - id: A12
+    source: brief.md
+    text: "trait 对象须可被 Mock（3.4.2 GitLogProvider 实现前，本提案用 Mock VcsLogProvider 验证 UI
+      框架）。 ## A3: PermanentGraph 与 VisibleGraph 图表渲染"
+    result: pending
+    reason: null
+  - id: A13
+    source: brief.md
+    text: PermanentGraph 含节点（0..N-1）+ 有向边（子→父）+ 布局（每行列位置）+ 分支头集合。
+    result: pending
+    reason: null
+  - id: A14
+    source: brief.md
+    text: PermanentCommitsInfoImpl 维护外部 CommitId 与内部 nodeId 双向映射。
+    result: pending
+    reason: null
+  - id: A15
+    source: brief.md
+    text: GraphLayoutBuilder 计算分支线在每一行的列位置（复刻 Rebased 算法）。
+    result: pending
+    reason: null
+  - id: A16
+    source: brief.md
+    text: VisibleGraph 由 PermanentGraph + 过滤后的 matching_commits 生成，含
+      EdgePrintElement 与 NodePrintElement。
+    result: pending
+    reason: null
+  - id: A17
+    source: brief.md
+    text: GraphCommitCellRenderer 绘制 commit 节点圆点，颜色由 GraphColorGetter 提供。
+    result: pending
+    reason: null
+  - id: A18
+    source: brief.md
+    text: VcsLogLabelPainter 绘制 Ref 标签（Branch/Tag/RemoteBranch），紧凑模式合并同 type ref。
+    result: pending
+    reason: null
+  - id: A19
+    source: brief.md
+    text: 当前 HEAD 标识显示特殊图标，排在 labels 首位。
+    result: pending
+    reason: null
+  - id: A20
+    source: brief.md
+    text: "图表交互：点击节点刷新详情面板、右键节点弹出 ContextMenu、Hover 显示 tooltip、键盘 `Alt+G` 新开 Log
+      Tab。 ## A4: 过滤与三层降级"
+    result: pending
+    reason: null
+  - id: A21
+    source: brief.md
+    text: 支持 8 类过滤：Branch（多选本地/远端）、Author（从 VcsUserRegistry 列出）、Date（after/before
+      范围）、Text（`--grep` 模式，支持正则与大小写）、Structure（按文件/目录，转 `--
+      <path>`）、Parent（merge/普通
+      commit，`--min-parents`/`--max-parents`）、Range（`ref1..ref2`
+      表达式）、Hash（commit hash 前缀，支持 SHA-1/SHA-256）。
+    result: pending
+    reason: null
+  - id: A22
+    source: brief.md
+    text: 三层降级：Memory 阶段用 TopCommitsCache + commit_detailsGetter 内存过滤；Index 阶段用
+      SQLite 持久索引；VCS 阶段调 provider.get_commits_matching_filter 下推到 VCS 命令。
+    result: pending
+    reason: null
+  - id: A23
+    source: brief.md
+    text: FilterKind 性能分层：Memory → Index → Vcs → Mixed。
+    result: pending
+    reason: null
+  - id: A24
+    source: brief.md
+    text: "过滤响应：内存命中 < 500ms、索引命中 < 2s、VCS 命中取决于 VCS。 ## A5: SQLite 持久化索引"
+    result: pending
+    reason: null
+  - id: A25
+    source: brief.md
+    text: 索引位置：`<config_dir>/vcs-log/<project_name_hash>.<providers_hash>/vcs-log-v<DB_VERSION>-<INDEX_VERSION>.db`。
+    result: pending
+    reason: null
+  - id: A26
+    source: brief.md
+    text: 索引内容：commit hash、parent 关系、user（name/email）、修改文件 path 与变更类型、rename、message
+      trigram。
+    result: pending
+    reason: null
+  - id: A27
+    source: brief.md
+    text: VcsLogPersistentIndex.VERSION（当前 1）与 SQLite 文件名绑定，版本升级自动失效旧索引。
+    result: pending
+    reason: null
+  - id: A28
+    source: brief.md
+    text: VcsLogBigRepositoriesList：commit 数超过阈值（默认 100000）的仓库跳过索引，只走 VCS 过滤。
+    result: pending
+    reason: null
+  - id: A29
+    source: brief.md
+    text: VcsLogCachesInvalidator：提供"清除所有缓存"端点，清空 SQLite + 内存缓存。
+    result: pending
+    reason: null
+  - id: A30
+    source: brief.md
+    text: message trigram：采用与 file-indexing 一致的 trigram 算法（复用现有 TrigramIndex 或新建
+      VcsLogMessagesTrigramIndex）。
+    result: pending
+    reason: null
+  - id: A31
+    source: brief.md
+    text: 索引构建不阻塞 UI（spawn_blocking + tokio::fs）。
+    result: pending
+    reason: null
+  - id: A32
+    source: brief.md
+    text: "索引版本升级自动失效旧索引（删除旧 db 文件 + 创建新 db）。 ## A6: 编辑器窗口模式（Rebased 定制）"
+    result: pending
+    reason: null
+  - id: A33
+    source: brief.md
+    text: 默认 `show_in_editor=true`（Rebased 行为），Log 显示在编辑器窗口 Tab。
+    result: pending
+    reason: null
+  - id: A34
+    source: brief.md
+    text: VcsLogVirtualFileSystem protocol = `vcs-log`，VcsLogFile 继承虚拟文件（路径
+      `vcs-log://<logId>`）。
+    result: pending
+    reason: null
+  - id: A35
+    source: brief.md
+    text: VcsLogEditor 把 VcsLogPanel 装入编辑器区域，与其他代码 Tab 共存。
+    result: pending
+    reason: null
+  - id: A36
+    source: brief.md
+    text: 多 Log Tab：每个 Tab 独立 logId（UUID），独立 MainVcsLogUi。
+    result: pending
+    reason: null
+  - id: A37
+    source: brief.md
+    text: 入口动作：`Alt+G` 新开 Log Tab（OpenAnotherLogTabAction）。
+    result: pending
+    reason: null
+  - id: A38
+    source: brief.md
+    text: 设置切换：Settings > Version Control > Log，选项 "Show the log in the editor
+      window"，默认开启。
+    result: pending
+    reason: null
+  - id: A39
+    source: brief.md
+    text: "切换设置后，旧 UI 被 dispose，新 UI 创建（不重启应用）。 ## A7: Log 详情面板"
+    result: pending
+    reason: null
+  - id: A40
+    source: brief.md
+    text: Hash 与作者面板：显示 commit hash、author、committer、authorTime、commitTime。
+    result: pending
+    reason: null
+  - id: A41
+    source: brief.md
+    text: Commit message 面板：显示 subject + fullMessage，支持 navigate 回调。
+    result: pending
+    reason: null
+  - id: A42
+    source: brief.md
+    text: Refs 面板：显示指向该 commit 的 Branch/Tag/RemoteBranch（受 max.branches.shown /
+      max.tags.shown 限制）。
+    result: pending
+    reason: null
+  - id: A43
+    source: brief.md
+    text: Containing Branches 面板：显示包含该 commit 的分支列表。
+    result: pending
+    reason: null
+  - id: A44
+    source: brief.md
+    text: 修改文件列表：基于 VcsFullCommitDetails.getChanges()，显示 path + 变更类型（M/A/D/R）。
+    result: pending
+    reason: null
+  - id: A45
+    source: brief.md
+    text: Diff 预览：复用 3.3.3 Diff 框架的 FrameDiffPreview，显示与父 commit 的 Diff。
+    result: pending
+    reason: null
+  - id: A46
+    source: brief.md
+    text: "GPG 签名状态：预留 UI 三态（Verified/Unverified/Unknown），完整状态码由 3.4.2 实现。 ## A8: 多
+      Log Tab 与多 root 合并"
+    result: pending
+    reason: null
+  - id: A47
+    source: brief.md
+    text: 多 Log Tab：每个 Tab 独立 logId + 独立过滤 + 独立 MainVcsLogUi，互不干扰。
+    result: pending
+    reason: null
+  - id: A48
+    source: brief.md
+    text: "`Alt+G` 新开 Log Tab，关闭 Tab 后清理对应 logId 的缓存与索引。"
+    result: pending
+    reason: null
+  - id: A49
+    source: brief.md
+    text: 多 root 合并：VcsLogMultiRepoJoiner 按 commit time 合并多仓库的 PermanentGraph。
+    result: pending
+    reason: null
+  - id: A50
+    source: brief.md
+    text: "合并后的图表显示统一时间线，分支线按 root 着色区分。 ## A9: Log 内存缓存与性能"
+    result: pending
+    reason: null
+  - id: A51
+    source: brief.md
+    text: TopCommitsCache：缓存最近 N 条 commit 的 metadata（默认 N=1000）。
+    result: pending
+    reason: null
+  - id: A52
+    source: brief.md
+    text: MiniDetailsGetter：VcsShortCommitDetails 内存缓存（LRU，默认 5000 条）。
+    result: pending
+    reason: null
+  - id: A53
+    source: brief.md
+    text: CommitDetailsGetter：VcsFullCommitDetails 缓存（LRU，默认 100 条）。
+    result: pending
+    reason: null
+  - id: A54
+    source: brief.md
+    text: 单仓库 Log 首次加载 < 2 秒（1000 commit）。
+    result: pending
+    reason: null
+  - id: A55
+    source: brief.md
+    text: 大仓库（100 万+ commit）Log 加载 < 5 秒（分页 + 持久索引命中）。
+    result: pending
+    reason: null
+  - id: A56
+    source: brief.md
+    text: 内存占用 < 200 MB（含 Log 缓存）。
+    result: pending
+    reason: null
+  - id: A57
+    source: brief.md
+    text: 滚动到底自动加载更多 commit（VisiblePackRefresher）。
+    result: pending
+    reason: null
+  - id: A58
+    source: specs/heimdall/spec.md
+    text: 打开项目自动加载 Log 并显示在编辑器窗口 Tab WHEN 用户打开一个含 `.git` 的项目 THEN 后端
+      VcsLogProvider.read_recent_commits 被调用加载首批 commits（默认 1000 条） AND 前端创建
+      VcsLogFile（路径 `vcs-log://<logId>`）并接入 editor store.openTabs AND 编辑器区域显示
+      Log Tab，Tab 标题为 "VCS Log" AND PermanentGraph 构建完成，图表显示分支线 + 节点圆点 + Ref 标签
+      AND 当前 HEAD commit 节点显示特殊图标，排在 labels 首位 AND 滚动到底自动加载更多
+      commit（VisiblePackRefresher）
+    result: pending
+    reason: null
+  - id: A59
+    source: specs/heimdall/spec.md
+    text: 点击 commit 节点刷新详情面板 WHEN 用户点击 Log 图表中的某个 commit 节点 THEN 右侧详情面板显示该 commit 的
+      hash、author、committer、author_time、commit_time AND Commit message 面板显示
+      subject + full_message AND Refs 面板显示指向该 commit 的 Branch/Tag/RemoteBranch（受
+      max_shown 限制） AND Containing Branches 面板显示包含该 commit 的分支列表 AND 修改文件列表显示
+      path + 变更类型（M/A/D/R） AND Diff 预览显示与父 commit 的 Diff（复用 3.3.3 Diff 框架） AND
+      GPG 签名状态显示三态占位（Verified/Unverified/Unknown）
+    result: pending
+    reason: null
+  - id: A60
+    source: specs/heimdall/spec.md
+    text: 文本过滤三层降级 WHEN 用户在过滤栏输入文本搜索词（如 "fix bug"） THEN VcsLogFilterer 首先尝试 Memory
+      阶段过滤（TopCommitsCache + MiniDetailsGetter） AND 若 Memory 命中（commit 数 <
+      1000），返回匹配 commit 列表，响应时间 < 500ms WHEN Memory 不足（commit 数 >= 1000） THEN
+      降级到 Index 阶段（SQLite + message trigram 查询） AND 若 Index 命中，返回匹配 commit
+      列表，响应时间 < 2s WHEN Index 不足（trigram 未覆盖，如新 commit 未索引） THEN 降级到 VCS
+      阶段（provider.get_commits_matching_filter 下推到 VCS 命令） AND 返回 VCS 命令匹配的
+      commit 列表
+    result: pending
+    reason: null
+  - id: A61
+    source: specs/heimdall/spec.md
+    text: Alt+G 新开 Log Tab WHEN 用户在 Log Tab 中按 `Alt+G` THEN 前端创建新 Log Tab，分配新 UUID
+      logId AND 新 Tab 独立过滤 + 独立 MainVcsLogUi，与原 Tab 互不干扰 AND 后端
+      VcsLogTabsManager 维护新 logId → VcsLogData 映射 WHEN 用户关闭 Log Tab THEN 前端清理对应
+      logId 的 VcsLogTabState AND 后端清理对应 logId 的缓存与索引
+    result: pending
+    reason: null
+  - id: A62
+    source: specs/heimdall/spec.md
+    text: 设置切换 Log 显示位置 WHEN 用户在 Settings > Version Control > Log 中切换 "Show the log
+      in the editor window" 选项 THEN `PUT /api/settings/general` 端点更新
+      `vcslog_show_in_editor` 值（须 CSRF + check_host 双校验） AND 若切换为 false，旧编辑器 Tab
+      被 dispose，工具窗口 UI 创建 AND 若切换为 true，工具窗口 UI 被 dispose，VcsLogFile 重新打开为编辑器
+      Tab AND 切换不重启应用
+    result: pending
+    reason: null
+  - id: A63
+    source: specs/heimdall/spec.md
+    text: 大仓库跳过索引（3.3.4-b 实现，本提案仅 VCS 过滤） WHEN 用户打开一个 commit 数超过
+      `vcslog_big_repo_threshold`（默认 100000，3.3.4-b 实现设置项）的仓库 THEN 所有过滤请求走 VCS
+      阶段降级（provider.get_commits_matching_filter） AND UI 显示提示 "大仓库，仅 VCS
+      过滤"（3.3.4-b 实现索引跳过后改为 "大仓库，索引已禁用"）
+    result: pending
+    reason: null
+  - id: A64
+    source: specs/heimdall/spec.md
+    text: 多 root 项目 Log 合并显示（3.3.4-d 实现，本提案仅单 root） WHEN 用户打开一个含多个 Git root
+      的项目（3.3.4-d 实现） THEN VcsLogMultiRepoJoiner 按 commit time 合并多仓库的
+      PermanentGraph AND 合并后的图表显示统一时间线 AND 分支线按 root 着色区分（不同 root 不同颜色） AND 边保持原
+      root 内的 parent 关系 AND 合并后 PermanentGraph 节点数超过
+      `MERGED_GRAPH_MAX_NODES=50000` 时按 root 优先级截断
+    result: pending
+    reason: null
+  - id: A65
+    source: specs/heimdall/spec.md
+    text: 清空所有 VcsLog 缓存（3.3.4-b 实现 SQLite 清空，本提案仅内存缓存） WHEN 用户调用 `POST
+      /api/vcslog/cache/invalidate` 端点（须 CSRF + check_host 双校验） THEN
+      清空所有内存缓存（TopCommitsCache、MiniDetailsGetter、CommitDetailsGetter） AND
+      3.3.4-b 实现后：关闭所有 db Connection（drop）→ 删除 .db 文件 → 下次访问时重建 AND 清理期间用 RwLock
+      保护，访问 Log 返回 "缓存重建中" 降级响应 AND 下次访问 Log 时重新加载
+    result: pending
+    reason: null
+  - id: A66
+    source: specs/heimdall/spec.md
+    text: TimedVcsCommit 不变量 eq/hash 仅看 hash WHEN 两个 TimedVcsCommit 实例的 hash 相同但
+      repo_id/timestamp/parents 不同 THEN 这两个实例 `eq` 返回 true AND 这两个实例的 hash
+      值相同（`hash` 一致） WHEN 两个 VcsShortCommitDetails 实例的 hash 相同但 repo_id 不同 THEN
+      这两个实例 `eq` 返回 true（TimedVcsCommit 层级） AND 但 CommitId（hash + repo_id）`eq`
+      返回 false（不同 repo 视为不同 CommitId） AND CommitId 的 repo_id 跨平台归一化（canonicalize
+      + merge_separators + 正斜杠序列化）
+    result: pending
+    reason: null
+  - id: A67
+    source: specs/heimdall/spec.md
+    text: 'PermanentGraph parent 引用完整性 WHEN PermanentGraph 构建时遇到一个 commit 的 parent
+      hash 不在已加载集合中 THEN 跳过该 parent 边（不 panic） AND 日志警告 "parent hash not found
+      in loaded commits: <hash>" AND 该 commit 仍加入 PermanentGraph（作为孤立节点） WHEN
+      shallow clone 的 grafted parent 不在已加载集合中 THEN 检测 `git rev-parse
+      --is-shallow-repository` 返回 true AND grafted parent 跳过不警告（区别于普通缺失 parent）
+      AND UI 提示 "shallow clone，历史不完整"'
+    result: pending
+    reason: null
+  - id: A68
+    source: specs/heimdall/spec.md
+    text: VcsLog 设置项切换 indexing_enabled（3.3.4-b 实现，本提案仅 show_in_editor） WHEN 用户切换
+      `vcslog_show_in_editor`（本提案实现） THEN `PUT /api/settings/general` 端点更新值（须
+      CSRF + check_host 双校验） AND 若切换为 false，旧编辑器 Tab 被 dispose（v-show 非
+      v-if），工具窗口 UI 创建 AND 若切换为 true，工具窗口 UI 被 dispose，VcsLog Tab 重新打开为编辑器 Tab
+      AND 切换不重启应用 WHEN 用户切换 `vcslog_indexing_enabled`（3.3.4-b 实现） THEN
+      取消所有正在进行的索引扫描 + 关闭 db Connection + 删除 .db 文件（true→false） OR 对所有已打开项目触发
+      VcsLogPersistentIndex::rebuild（false→true，与 file-indexing false→true 一致）
+    result: pending
+    reason: null
+  - id: A69
+    source: specs/heimdall/spec.md
+    text: 空仓库显示空状态 WHEN 用户打开一个刚 `git init` 的空仓库（0 commit） THEN
+      VcsLogProvider.read_recent_commits 返回空 DetailedLogData AND PermanentGraph
+      构建空图，VisibleGraph 空图 AND UI 显示 "仓库无提交" 空状态（图标 + 文本，不用 el-empty） AND 不报错、不
+      panic AND HEAD 标识隐藏，过滤栏禁用
+    result: pending
+    reason: null
+  - id: A70
+    source: specs/heimdall/spec.md
+    text: detached HEAD 标识显示 WHEN 用户处于 detached HEAD 状态（checkout 到 commit hash） THEN
+      VcsLogProvider.get_current_branch 返回 None AND HEAD 标识仅显示 hash + "detached"
+      提示，不显示分支 label AND 分支线绘制不受影响 AND 右键菜单 "Create Branch From Here" 高亮引导用户回到分支
+    result: pending
+    reason: null
+  - id: A71
+    source: specs/heimdall/spec.md
+    text: 非 UTF-8 commit message 降级 WHEN commit message 含非 UTF-8 字节（如旧 git 仓库
+      Latin-1 编码） THEN VcsLogProvider 用 `String::from_utf8_lossy` 降级（U+FFFD
+      替换无效字节） AND UI 显示乱码 + 提示 "编码非 UTF-8" AND full_message 截断用
+      `chars().take(N)` 而非字节切片（避免 panic，参考项目记忆
+      experience_rust-str-byte-slice-utf8-boundary-panic）
+    result: pending
+    reason: null
+  - id: A72
+    source: specs/heimdall/spec.md
+    text: 并发 refresh 取消机制 WHEN 用户快速切换分支（git checkout branch1 → branch2 → branch3）
+      THEN 旧 refresh 任务取消（CancellationToken 触发） AND PermanentGraph 用 RwLock
+      保护，refresh 完成后原子替换 AND 旧 refresh 结果（版本号不匹配）丢弃，避免覆盖新 HEAD 的 PermanentGraph
+      AND refresh 触发条件：VFS watcher 检测 .git/refs 变化 + debounce 防抖
+    result: pending
+    reason: null
+  - id: A73
+    source: specs/heimdall/spec.md
+    text: git log 超时降级 WHEN git log 子进程超时（COMPLEX_OP_TIMEOUT=120s） THEN 标记仓库为 "slow
+      repo" AND 后续请求用更小 `--max-count`（如 100）分页加载 AND UI 显示 "大仓库，加载缓慢" 提示 AND
+      索引构建在后台继续（3.3.4-b 实现，不阻塞 UI）
+    result: pending
+    reason: null
+  - id: A74
+    source: specs/heimdall/spec.md
+    text: SQLite 索引损坏自动重建（3.3.4-b 实现） WHEN SQLite 打开失败/查询返回 SQLITE_CORRUPT THEN
+      自动删除损坏 db 文件 AND 降级到 VCS 阶段过滤（Memory → VCS，Index 阶段跳过） AND 后台重建索引 AND UI
+      显示 "索引损坏，正在重建" 提示
+    result: pending
+    reason: null
+  - id: A75
+    source: specs/heimdall/spec.md
+    text: HEAD 移动期间详情面板取消 WHEN 用户点击 commit 节点 A → 详情加载中 → HEAD 移动到 B THEN 详情加载任务带版本号
+      AND HEAD 移动触发新 refresh（版本号递增） AND 旧详情加载任务取消（版本号不匹配） AND 详情面板清空或显示 "HEAD
+      已移动，请重新选择"
+    result: pending
+    reason: null
+  - id: A76
+    source: specs/heimdall/spec.md
+    text: git 未安装显示引导 WHEN 检测 git 可执行文件不存在（PATH 中无 git） THEN VcsLogProvider 所有方法返回
+      AppError::git_error AND UI 显示 "Git 未安装" 空状态 + 安装引导链接 AND 不报错、不 panic
+    result: pending
+    reason: null
+  - id: A77
+    source: specs/heimdall/spec.md
+    text: PermanentGraph 内存上限保护 WHEN PermanentGraph 节点数超过
+      `PERMANENT_GRAPH_MAX_NODES=10000`（~1MB 上限） THEN 滑动窗口淘汰：超出上限的旧 commit 从
+      PermanentGraph 移除 AND 仅保留可视区域 ±5 屏的 commit AND 日志警告 "PermanentGraph
+      超限，启用滑动窗口" AND UI 提示 "仓库过大，仅显示最近 N 条" WHEN vcslog 内存 + IndexingService
+      内存超过 `GLOBAL_INDEX_MEMORY_LIMIT_BYTES=200MB` THEN vcslog LRU
+      优先淘汰（CommitDetailsGetter → MiniDetailsGetter → TopCommitsCache） AND
+      IndexingService 标 dirty 全量重建
+    result: pending
+    reason: null
+  - id: A78
+    source: specs/heimdall/spec.md
+    text: worktree 子目录作为 root WHEN 用户打开 `git worktree add` 创建的子目录 THEN root 解析为
+      worktree 路径（非 .git 路径） AND VcsLogProvider 用 `--git-dir`/`--work-tree` 区分
+      AND 多 worktree 共享 PermanentGraph（按 .git 路径去重）但 HEAD 独立 AND UI 显示当前
+      worktree 名
+    result: pending
+    reason: null
+  - id: A79
+    source: specs/heimdall/spec.md
+    text: PermanentGraph refresh 增量对齐算法 WHEN refresh 触发（VFS watcher 检测 .git/refs 变化）
+      THEN 比较新旧 refs 的 commit_hash AND hash 变化的 ref 触发该 ref 可达 commits 的增量加载 AND
+      新 refs 触发可达 commits 加载 AND 删除 refs 仅移除 ref 标签，不删 commit 节点 AND
+      全量重建触发条件：commit 数增长 > 10% 或 PermanentGraph 内存超限 AND refresh 任务带版本号，旧
+      refresh 结果（版本号不匹配）丢弃
+    result: pending
+    reason: null
+builder_handoff: null
+blockers: []
+verification: null
+history:
+  - goal_cycle: 1
+    iteration: 0
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native Shape artifacts changed
+      truncated: false
+    completed_at: 2026-10-26T13:42:03.171Z
+  - goal_cycle: 2
+    iteration: 0
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-10-26T14:17:06.111Z
+  - goal_cycle: 3
+    iteration: 0
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native Shape artifacts changed
+      truncated: false
+    completed_at: 2026-10-26T15:26:05.213Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pending
+verification_report: null
+archived: false
+created_at: 2026-10-26T13:26:47.105Z

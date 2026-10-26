@@ -10,6 +10,7 @@ use crate::process::GitExecutor;
 use crate::credential::CredentialStoreManager;
 use crate::vfs::VirtualFileSystem;
 use crate::indexing::IndexingService;
+use crate::vcslog::VcsLogProvider;
 
 /// Shared application state.
 pub struct AppState {
@@ -32,6 +33,9 @@ pub struct AppState {
     pub store_project_settings_in_project_root: Arc<AtomicBool>,
     /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
     pub indexing_service: Arc<IndexingService>,
+    /// VcsLog 框架 Provider（3.3.4-a）—— 3.4.2 前 MockVcsLogProvider，3.4.2 后 GitLogProvider。
+    /// AppState 构造点单点修改（对齐 D25 决策）。
+    pub vcslog_provider: Arc<dyn VcsLogProvider>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -56,6 +60,9 @@ impl AppState {
         let indexing_service = IndexingService::new(config.indexing);
         // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
         indexing_service.register_vfs_sink(&vfs);
+        // 3.3.4-a VcsLog 框架：注入 MockVcsLogProvider（3.4.2 前用，对齐 D25 决策）。
+        // 3.4.2 交付时替换为 GitLogProvider 实例，AppState 构造点单点修改。
+        let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::from(crate::vcslog::mock_provider());
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -69,6 +76,7 @@ impl AppState {
                 config.store_project_settings_in_project_root,
             )),
             indexing_service,
+            vcslog_provider,
         })
     }
 
@@ -191,6 +199,7 @@ mod tests {
             credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
             store_project_settings_in_project_root: Arc::new(AtomicBool::new(store_in_root)),
             indexing_service,
+            vcslog_provider: Arc::from(crate::vcslog::mock_provider()),
         })
     }
 

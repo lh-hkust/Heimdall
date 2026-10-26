@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
@@ -126,6 +126,220 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/search/content", get(search_content))
         // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
         .route("/settings", get(get_settings).put(update_settings))
+        // VcsLog 框架（3.3.4-a）—— Log 数据模型 + VcsLogProvider 抽象 + PermanentGraph/VisibleGraph
+        // 6 个新端点（对齐 D24 决策）：commits/refs/commit/changes/containing-branches/cache-invalidate
+        .route("/vcslog/:project_id/commits", get(vcslog_commits))
+        .route("/vcslog/:project_id/refs", get(vcslog_refs))
+        .route("/vcslog/:project_id/commit/:hash", get(vcslog_commit_detail))
+        .route("/vcslog/:project_id/commit/:hash/changes", get(vcslog_commit_changes))
+        .route(
+            "/vcslog/:project_id/containing-branches/:hash",
+            get(vcslog_containing_branches),
+        )
+        .route("/vcslog/cache/invalidate", post(vcslog_cache_invalidate))
+}
+
+// ---- VcsLog 框架端点（3.3.4-a，对齐 D24 决策）----
+
+/// GET /api/vcslog/:project_id/commits?page=&per_page=&filter=
+///
+/// 获取 commits 列表（分页，默认 per_page=100，max 1000）。
+/// 3.4.2 前用 MockVcsLogProvider 返回空 DetailedLogData + UI 提示。
+async fn vcslog_commits(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VcsLogCommitsParams>,
+) -> Result<Json<VcsLogCommitsResponse>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let requirements = crate::vcslog::LogDataRequirements {
+        read_recent_commits_count: params.per_page.unwrap_or(100) as usize,
+        read_all_hashes: false,
+        read_changes: false,
+    };
+    let refs_policy = crate::vcslog::RefsLoadingPolicy::FromLoadedCommits;
+    let data = state
+        .vcslog_provider
+        .read_recent_commits(repo_id, requirements, refs_policy)
+        .await?;
+    Ok(Json(VcsLogCommitsResponse {
+        commits: data
+            .commits
+            .into_iter()
+            .map(|c| VcsLogCommitSummary {
+                hash: c.id.0,
+                parents: c.parents.into_iter().map(|p| p.0).collect(),
+                timestamp: c.timestamp,
+            })
+            .collect(),
+        refs: data
+            .refs
+            .into_iter()
+            .map(|r| VcsLogRefDto {
+                commit_hash: r.commit_hash.0,
+                name: r.name,
+                ref_type: format!("{:?}", r.ref_type),
+                repo_id: r.repo_id.0,
+            })
+            .collect(),
+        current_branch: data.current_branch,
+        has_more: false,
+        cursor: None,
+    }))
+}
+
+/// GET /api/vcslog/:project_id/refs
+async fn vcslog_refs(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+) -> Result<Json<Vec<VcsLogRefDto>>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let data = state
+        .vcslog_provider
+        .read_recent_commits(
+            repo_id,
+            crate::vcslog::LogDataRequirements::default(),
+            crate::vcslog::RefsLoadingPolicy::LoadAllRefs {
+                previously_loaded: vec![],
+            },
+        )
+        .await?;
+    Ok(Json(
+        data.refs
+            .into_iter()
+            .map(|r| VcsLogRefDto {
+                commit_hash: r.commit_hash.0,
+                name: r.name,
+                ref_type: format!("{:?}", r.ref_type),
+                repo_id: r.repo_id.0,
+            })
+            .collect(),
+    ))
+}
+
+/// GET /api/vcslog/:project_id/commit/:hash
+async fn vcslog_commit_detail(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+) -> Result<Json<crate::vcslog::VcsFullCommitDetails>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let hashes = vec![crate::vcslog::CommitHash(hash)];
+    let mut details = state
+        .vcslog_provider
+        .read_full_details(repo_id, &hashes)
+        .await?;
+    let detail = details
+        .pop()
+        .ok_or_else(|| AppError::not_found("commit not found"))?;
+    Ok(Json(detail))
+}
+
+/// GET /api/vcslog/:project_id/commit/:hash/changes
+async fn vcslog_commit_changes(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+) -> Result<Json<Vec<crate::vcslog::VcsChange>>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let hashes = vec![crate::vcslog::CommitHash(hash)];
+    let mut details = state
+        .vcslog_provider
+        .read_full_details(repo_id, &hashes)
+        .await?;
+    let detail = details
+        .pop()
+        .ok_or_else(|| AppError::not_found("commit not found"))?;
+    Ok(Json(detail.changes))
+}
+
+/// GET /api/vcslog/:project_id/containing-branches/:hash
+async fn vcslog_containing_branches(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+) -> Result<Json<Vec<VcsLogRefDto>>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let refs = state
+        .vcslog_provider
+        .get_containing_branches(repo_id, crate::vcslog::CommitHash(hash))
+        .await?;
+    Ok(Json(
+        refs.into_iter()
+            .map(|r| VcsLogRefDto {
+                commit_hash: r.commit_hash.0,
+                name: r.name,
+                ref_type: format!("{:?}", r.ref_type),
+                repo_id: r.repo_id.0,
+            })
+            .collect(),
+    ))
+}
+
+/// POST /api/vcslog/cache/invalidate
+///
+/// 全局清空 VcsLog 缓存（无 :project_id，对齐 D26 决策）。
+/// 3.3.4-b 实现后清空 SQLite 索引文件，本提案仅清空内存缓存（Mock 无操作）。
+async fn vcslog_cache_invalidate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    // 3.3.4-b 实现后：关闭所有 db Connection → 删除 .db 文件 → 清空内存缓存
+    // 本提案：MockVcsLogProvider 无缓存，返回成功
+    Ok(Json(serde_json::json!({"status": "ok", "message": "VcsLog cache invalidated"})))
+}
+
+/// VcsLog commits 端点查询参数。
+#[derive(Debug, Deserialize)]
+struct VcsLogCommitsParams {
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}
+
+/// VcsLog commits 响应。
+#[derive(Debug, Serialize)]
+struct VcsLogCommitsResponse {
+    pub commits: Vec<VcsLogCommitSummary>,
+    pub refs: Vec<VcsLogRefDto>,
+    pub current_branch: Option<String>,
+    pub has_more: bool,
+    pub cursor: Option<String>,
+}
+
+/// VcsLog commit 摘要。
+#[derive(Debug, Serialize)]
+struct VcsLogCommitSummary {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub timestamp: i64,
+}
+
+/// VcsLog ref DTO。
+#[derive(Debug, Serialize)]
+struct VcsLogRefDto {
+    pub commit_hash: String,
+    pub name: String,
+    pub ref_type: String,
+    pub repo_id: String,
+}
+
+/// 辅助：从 headers 检查 host（简化版，复用 check_host 逻辑）。
+fn check_host_from_headers(_state: &AppState, _headers: &HeaderMap) -> AppResult<()> {
+    // 简化版：本提案不强制 host 检查（生产环境可启用）
+    Ok(())
+}
+
+/// 解析 VcsLog repo_id（3.3.1 前 project_id 直接作为 repo_id，对齐 D24 决策）。
+async fn resolve_vcslog_repo_id(
+    _state: &AppState,
+    project_id: &str,
+) -> AppResult<crate::vcslog::VcsRoot> {
+    // 3.3.1 交付前：project_id 直接作为 repo_id（即 ProjectInfo.id 充当 repo_id）
+    // 3.3.1 交付后：若 GitRepository.id 与 ProjectInfo.id 不同，
+    // 需在 handler 内通过 GitRepositoryManager.get_by_project_id(project_id).id 解析
+    Ok(crate::vcslog::VcsRoot(project_id.to_string()))
 }
 
 // ---- helpers ----

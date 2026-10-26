@@ -28,6 +28,7 @@ mod indexing;
 mod lifecycle;
 mod locks;
 mod model;
+mod vcslog;
 mod project;
 mod process;
 mod state;

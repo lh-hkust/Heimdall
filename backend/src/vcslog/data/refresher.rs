@@ -1,0 +1,319 @@
+//! 3.3.4-a VcsLog 框架——VcsLogData + VcsLogRefresher（refresh 增量对齐算法 + CancellationToken）
+//!
+//! refresh 增量对齐算法（对齐 D17 决策）：
+//! 1. 比较新旧 refs 的 commit_hash，hash 变化的 ref 触发该 ref 可达 commits 的增量加载
+//! 2. 新 refs 触发可达 commits 加载
+//! 3. 删除 refs 仅移除 ref 标签，不删 commit 节点
+//! 4. 全量重建触发条件：commit 数增长 > 10% 或 PermanentGraph 内存超限
+//! 5. refresh 任务带版本号，旧 refresh 结果（版本号不匹配）丢弃
+//! 6. refresh 任务支持 CancellationToken，用户切换分支时旧 refresh 取消
+//!
+//! refresh 触发条件：VFS watcher 检测 .git/refs 变化 + debounce 防抖。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::vcslog::api::types::{CommitHash, VcsRef};
+use crate::vcslog::graph::permanent::PermanentGraph;
+
+/// VcsLogData：Log 数据容器（含 PermanentGraph + refs + current_branch）。
+#[derive(Debug, Clone)]
+pub struct VcsLogData {
+    pub permanent_graph: Option<Arc<PermanentGraph>>,
+    pub refs: Vec<VcsRef>,
+    pub current_branch: Option<String>,
+    /// refresh 版本号（旧 refresh 结果丢弃，对齐 D17 决策）
+    pub version: u64,
+}
+
+impl Default for VcsLogData {
+    fn default() -> Self {
+        Self {
+            permanent_graph: None,
+            refs: vec![],
+            current_branch: None,
+            version: 0,
+        }
+    }
+}
+
+impl VcsLogData {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 更新 PermanentGraph + 版本号递增。
+    pub fn update_permanent_graph(&mut self, graph: Arc<PermanentGraph>) {
+        self.permanent_graph = Some(graph);
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// 更新 refs（增量对齐，对齐 D17 决策）。
+    pub fn update_refs(&mut self, new_refs: Vec<VcsRef>) {
+        self.refs = new_refs;
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
+/// VcsLogRefresher：refresh 调度器（含 CancellationToken + 版本号比对）。
+///
+/// refresh 触发条件：VFS watcher 检测 .git/refs 变化 + debounce 防抖。
+/// 旧 refresh 任务取消（CancellationToken）+ 版本号比对丢弃旧结果。
+pub struct VcsLogRefresher {
+    /// 取消标志（AtomicBool，用户切换分支时置 true）
+    cancel_flag: Arc<AtomicBool>,
+    /// 当前 refresh 版本号
+    current_version: Arc<AtomicU64>,
+}
+
+impl VcsLogRefresher {
+    pub fn new() -> Self {
+        Self {
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            current_version: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// 触发新 refresh（取消旧 refresh + 版本号递增）。
+    ///
+    /// 返回新版本号，旧 refresh 结果（版本号不匹配）丢弃。
+    pub fn trigger_refresh(&self) -> u64 {
+        // 取消旧 refresh
+        self.cancel_flag.store(true, Ordering::SeqCst);
+        // 版本号递增
+        let new_version = self.current_version.fetch_add(1, Ordering::SeqCst) + 1;
+        // 重置取消标志（新 refresh 开始）
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        new_version
+    }
+
+    /// 检查是否被取消（旧 refresh 任务调用）。
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::SeqCst)
+    }
+
+    /// 获取当前版本号。
+    pub fn current_version(&self) -> u64 {
+        self.current_version.load(Ordering::SeqCst)
+    }
+
+    /// 检查 refresh 结果是否有效（版本号匹配）。
+    pub fn is_result_valid(&self, result_version: u64) -> bool {
+        result_version == self.current_version.load(Ordering::SeqCst)
+    }
+
+    /// 增量对齐算法（对齐 D17 决策）：
+    /// 1. 比较新旧 refs 的 commit_hash，hash 变化的 ref 触发该 ref 可达 commits 的增量加载
+    /// 2. 新 refs 触发可达 commits 加载
+    /// 3. 删除 refs 仅移除 ref 标签，不删 commit 节点
+    /// 4. 全量重建触发条件：commit 数增长 > 10% 或 PermanentGraph 内存超限
+    pub fn compute_incremental_refs(
+        &self,
+        old_refs: &[VcsRef],
+        new_refs: &[VcsRef],
+    ) -> IncrementalRefsResult {
+        let mut added_refs: Vec<VcsRef> = vec![];
+        let mut removed_refs: Vec<VcsRef> = vec![];
+        let mut changed_refs: Vec<VcsRef> = vec![]; // commit_hash 变化的 ref
+
+        // 新增 refs（new_refs 中有但 old_refs 中无）
+        for new_ref in new_refs {
+            let old_match = old_refs.iter().find(|old| old.name == new_ref.name);
+            match old_match {
+                None => added_refs.push(new_ref.clone()),
+                Some(old) => {
+                    // ref 名相同但 commit_hash 变化（branch fast-forward）
+                    if old.commit_hash != new_ref.commit_hash {
+                        changed_refs.push(new_ref.clone());
+                    }
+                }
+            }
+        }
+
+        // 删除 refs（old_refs 中有但 new_refs 中无）
+        for old_ref in old_refs {
+            if !new_refs.iter().any(|new| new.name == old_ref.name) {
+                removed_refs.push(old_ref.clone());
+            }
+        }
+
+        // 全量重建触发条件：新增 + 变化的 ref 数 > 10% 总 ref 数
+        let total_refs = old_refs.len().max(new_refs.len());
+        let changed_count = added_refs.len() + changed_refs.len();
+        let needs_full_rebuild = if total_refs > 0 {
+            changed_count * 10 > total_refs // > 10%
+        } else {
+            !new_refs.is_empty() // 首次加载触发全量
+        };
+
+        IncrementalRefsResult {
+            added_refs,
+            removed_refs,
+            changed_refs,
+            needs_full_rebuild,
+        }
+    }
+}
+
+impl Default for VcsLogRefresher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 增量对齐算法结果。
+#[derive(Debug, Clone)]
+pub struct IncrementalRefsResult {
+    /// 新增 refs（触发可达 commits 加载）
+    pub added_refs: Vec<VcsRef>,
+    /// 删除 refs（仅移除 ref 标签，不删 commit 节点）
+    pub removed_refs: Vec<VcsRef>,
+    /// commit_hash 变化的 refs（branch fast-forward，触发可达 commits 增量加载）
+    pub changed_refs: Vec<VcsRef>,
+    /// 是否需要全量重建（commit 数增长 > 10%）
+    pub needs_full_rebuild: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vcslog::api::types::{CommitHash, VcsRef, VcsRefType, VcsRoot};
+
+    fn make_ref(name: &str, hash: &str) -> VcsRef {
+        VcsRef {
+            commit_hash: CommitHash(hash.to_string()),
+            name: name.to_string(),
+            ref_type: VcsRefType::Branch,
+            repo_id: VcsRoot("repo".to_string()),
+        }
+    }
+
+    #[test]
+    fn vcs_log_data_default_empty() {
+        let data = VcsLogData::default();
+        assert!(data.permanent_graph.is_none());
+        assert!(data.refs.is_empty());
+        assert!(data.current_branch.is_none());
+        assert_eq!(data.version, 0);
+    }
+
+    #[test]
+    fn vcs_log_data_update_version_increments() {
+        let mut data = VcsLogData::new();
+        assert_eq!(data.version, 0);
+        data.update_refs(vec![]);
+        assert_eq!(data.version, 1);
+        data.update_refs(vec![]);
+        assert_eq!(data.version, 2);
+    }
+
+    #[test]
+    fn refresher_trigger_refresh_cancels_old() {
+        let refresher = VcsLogRefresher::new();
+        let v1 = refresher.trigger_refresh();
+        assert_eq!(v1, 1);
+
+        // 触发新 refresh，旧 refresh 被取消
+        let v2 = refresher.trigger_refresh();
+        assert_eq!(v2, 2);
+        assert!(!refresher.is_cancelled(), "新 refresh 启动后取消标志应重置");
+    }
+
+    #[test]
+    fn refresher_is_result_valid_version_match() {
+        let refresher = VcsLogRefresher::new();
+        let v1 = refresher.trigger_refresh();
+        assert!(refresher.is_result_valid(v1));
+
+        let v2 = refresher.trigger_refresh();
+        assert!(!refresher.is_result_valid(v1), "旧版本号应无效");
+        assert!(refresher.is_result_valid(v2));
+    }
+
+    #[test]
+    fn refresher_incremental_added_refs() {
+        // 新增 refs（new_refs 中有但 old_refs 中无）
+        let refresher = VcsLogRefresher::new();
+        let old_refs = vec![make_ref("main", "c1")];
+        let new_refs = vec![make_ref("main", "c1"), make_ref("dev", "c2")];
+
+        let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
+        assert_eq!(result.added_refs.len(), 1);
+        assert_eq!(result.added_refs[0].name, "dev");
+        assert!(result.removed_refs.is_empty());
+        assert!(result.changed_refs.is_empty());
+    }
+
+    #[test]
+    fn refresher_incremental_removed_refs() {
+        // 删除 refs（old_refs 中有但 new_refs 中无）
+        let refresher = VcsLogRefresher::new();
+        let old_refs = vec![make_ref("main", "c1"), make_ref("dev", "c2")];
+        let new_refs = vec![make_ref("main", "c1")];
+
+        let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
+        assert!(result.added_refs.is_empty());
+        assert_eq!(result.removed_refs.len(), 1);
+        assert_eq!(result.removed_refs[0].name, "dev");
+        assert!(result.changed_refs.is_empty());
+    }
+
+    #[test]
+    fn refresher_incremental_changed_refs_fast_forward() {
+        // branch fast-forward：ref 名相同但 commit_hash 变化
+        let refresher = VcsLogRefresher::new();
+        let old_refs = vec![make_ref("main", "c1")];
+        let new_refs = vec![make_ref("main", "c2")]; // fast-forward
+
+        let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
+        assert!(result.added_refs.is_empty());
+        assert!(result.removed_refs.is_empty());
+        assert_eq!(result.changed_refs.len(), 1);
+        assert_eq!(result.changed_refs[0].name, "main");
+        assert_eq!(result.changed_refs[0].commit_hash.as_str(), "c2");
+    }
+
+    #[test]
+    fn refresher_needs_full_rebuild_over_10_percent() {
+        // 全量重建触发条件：commit 数增长 > 10%
+        let refresher = VcsLogRefresher::new();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{}", i), "c1")).collect();
+        // 新增 2 个 ref（20% > 10%），触发全量重建
+        let new_refs: Vec<VcsRef> = old_refs
+            .iter()
+            .cloned()
+            .chain(std::iter::once(make_ref("new1", "c2")))
+            .chain(std::iter::once(make_ref("new2", "c3")))
+            .collect();
+
+        let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
+        assert!(result.needs_full_rebuild, "新增 > 10% 应触发全量重建");
+    }
+
+    #[test]
+    fn refresher_no_full_rebuild_under_10_percent() {
+        // 新增 <= 10% 不触发全量重建
+        let refresher = VcsLogRefresher::new();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{}", i), "c1")).collect();
+        // 新增 1 个 ref（10% = 10%，不 > 10%）
+        let new_refs: Vec<VcsRef> = old_refs
+            .iter()
+            .cloned()
+            .chain(std::iter::once(make_ref("new1", "c2")))
+            .collect();
+
+        let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
+        assert!(!result.needs_full_rebuild, "新增 = 10% 不应触发全量重建");
+    }
+
+    #[test]
+    fn refresher_first_load_triggers_full_rebuild() {
+        // 首次加载（old_refs 为空）触发全量重建
+        let refresher = VcsLogRefresher::new();
+        let new_refs = vec![make_ref("main", "c1")];
+
+        let result = refresher.compute_incremental_refs(&[], &new_refs);
+        assert!(result.needs_full_rebuild, "首次加载应触发全量重建");
+        assert_eq!(result.added_refs.len(), 1);
+    }
+}
