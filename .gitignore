@@ -29,6 +29,13 @@ debug*.tmp.mjs
 # Runtime artifacts
 .logs/
 .worktrees/
+# Comet local skill installs (per-platform, not project artifacts)
+.claude-code/
+.claude/
+.codex/
+.opencode/
+.qwen/
+.codebuddy/
 # >>> Comet managed project state >>>
 !/.comet/
 /.comet/*

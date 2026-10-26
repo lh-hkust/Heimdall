@@ -180,19 +180,22 @@ export const useEditorStore = defineStore('editor', () => {
     tab.saving = true
     try {
       await vfsSaveFile(projectId, path, tab.content)
-      tab.dirty = false
-      // 强制触发响应式更新——重新赋值 openTabs + activeTab
-      openTabs.value = [...openTabs.value]
-      const cur = activeTab.value
-      activeTab.value = null
-      activeTab.value = cur
+      // 用新对象替换数组元素（而非修改 proxy 属性）——确保 EditorTabBar 的 v-if="tab.dirty" 响应式触发
+      // 底层模式：ref([]) 数组元素属性修改不触发依赖于该属性的 v-if 重渲染；
+      // 用 map 创建新对象数组强制元素引用变化，触发 prop 变化重渲染
+      openTabs.value = openTabs.value.map((t) =>
+        t.path === path ? { ...t, dirty: false, saving: false } : t,
+      )
       ElMessage.success(`已保存 ${tab.name}`)
       return true
     } catch (e) {
       ElMessage.error((e?.response?.data?.error?.message) || '保存失败')
       return false
     } finally {
-      tab.saving = false
+      // saving 标志已在上面 map 中清除（新对象 saving: false）
+      // 但如果 catch 分支执行，tab 仍是旧 proxy，需手动清除
+      const currentTab = openTabs.value.find((t) => t.path === path)
+      if (currentTab) currentTab.saving = false
     }
   }
 

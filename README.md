@@ -153,7 +153,7 @@ backend/               Rust 后端（Axum REST API + Git CLI 封装）
 frontend/              Vue 3 + Element Plus 前端
   src/                 App / router / stores / components / views
   tests/               Playwright E2E 测试套件（对应各验收项，见 "测试组织"）
-docs/                  Comet 项目文档
+docs/                  Comet 项目文档 + 工程规范（验证原则 / 扩散排查 / 分支覆盖矩阵）
   comet/archive/2026-10-13-rebased-web-git-tool/   brief / spec / verification（Phase 1 归档）
   comet/specs/heimdall/                规格定义（spec.md）
   comet/archive/2026-10-15-heimdall-phase2/        Phase 2 验证证据
