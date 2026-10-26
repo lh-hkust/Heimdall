@@ -8,14 +8,6 @@ export const closeProject = (id) => client.delete(`/projects/${id}`)
 export const getProjectTree = (id, path = '.') =>
   client.get(`/projects/${id}/tree`, { params: { path } })
 
-// ---- file operations (project tree context menu) ----
-export const createFile = (id, path, isDir = false) =>
-  client.post(`/projects/${id}/file`, { path, is_dir: isDir })
-export const deleteFile = (id, path, isDir = false) =>
-  client.delete(`/projects/${id}/file`, { data: { path, is_dir: isDir } })
-export const renameFile = (id, oldPath, newName) =>
-  client.post(`/projects/${id}/file/rename`, { old_path: oldPath, new_name: newName })
-
 // ---- ui ----
 export const getWindowBounds = () => client.get('/ui/window-bounds')
 export const saveWindowBounds = (bounds) => client.put('/ui/window-bounds', bounds)
@@ -27,15 +19,6 @@ export { handleError }
 export const browseDir = (path, files = false) => client.get('/fs/browse', { params: { path, files: files ? '1' : '0' } })
 export const listDrives = () => client.get('/fs/drives')
 export const canonicalPath = (path) => client.get('/fs/canonical', { params: { path } })
-
-// ---- vfs（编辑器文件读写） ----
-export const vfsTree = (projectId, depth = 1, path = '') =>
-  client.get(`/vfs/${projectId}/tree`, { params: { depth, path } })
-export const vfsFile = (projectId, path) =>
-  client.get(`/vfs/${projectId}/file`, { params: { path } })
-export const vfsSaveFile = (projectId, path, content) =>
-  client.put(`/vfs/${projectId}/file`, { content }, { params: { path } })
-export const vfsRefresh = (projectId) => client.post(`/vfs/${projectId}/refresh`)
 
 // ---- repos ----
 export const repoStatus = (id, force = false) => client.get(`/repos/${id}/status`, { params: force ? { force: 'true' } : {} })
@@ -140,14 +123,6 @@ export const putGitignore = (id, content, target = '') =>
 export const addGitignoreRules = (id, rules) => client.post(`/repos/${id}/gitignore/add`, { rules })
 export const searchCommits = (id, q, type = 'message', page = 1, per_page = 50) =>
   client.get(`/repos/${id}/search`, { params: { q, type, page, per_page } })
-
-// ---- 3.2.4 配置中心化 Settings API ----
-export const getGeneralSettings = () => client.get('/settings/general')
-export const updateGeneralSettings = (storeProjectSettingsInProjectRoot) =>
-  client.put('/settings/general', { store_project_settings_in_project_root: storeProjectSettingsInProjectRoot })
-// DELETE /projects/:id/config?path=<dot_idea> —— P0-1 修复：path 查询参数避免 close 后 404
-export const deleteProjectConfig = (id, dotIdeaPath) =>
-  client.delete(`/projects/${id}/config`, { params: { path: dotIdeaPath } })
 
 // VFS（3.2.3）—— 文件树 / 文件内容 / 缓存刷新
 export const getVfsTree = (projectId, depth = 1) =>

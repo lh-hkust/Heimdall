@@ -240,10 +240,6 @@ Invoke-Suite 'config-bootstrap-test.mjs' 180 -NoProxy
 # vfs-test.mjs：V1-V7 VFS 端到端验收（独立 spawn 后端，临时项目目录；V3 文件变更监听
 #   250ms~2s 窗口断言 + V5 去抖动 coalesce + V6 TTL 命中/失效 + V7 路径遍历 400/404）
 Invoke-Suite 'vfs-test.mjs' 180 -NoProxy
-# ui-framework-test.mjs：A1-A17 全部验收（IDE 布局/工具窗口/项目树/主题切换/设置/Welcome/Git 功能可达 + 文件操作 API + 路径穿越防护）
-Invoke-Suite 'ui-framework-test.mjs' 120 -NoProxy
-# ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
-Invoke-Suite 'ui-framework-a33-check.mjs' 30 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

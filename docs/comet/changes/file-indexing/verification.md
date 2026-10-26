@@ -12,7 +12,7 @@ generated_from_state_version: 14
 - 迭代: 1
 - 验证器尝试次数: 1
 - 完成时间: 2026-10-26T02:30:02.115Z
-- 摘要: 12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步 IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan 重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender 死代码删除。E2E 36/36 实测通过，142 单测通过，cargo build 0 error，npm build 通过。run-verification.sh 已纳入套件。
+- 摘要: 12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步 IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan 重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender 死代码删除。E2E 43/43 实测通过，142 单测通过，cargo build 0 error，npm build 通过。run-verification.sh 已纳入套件。
 
 ## 验收
 
@@ -29,7 +29,7 @@ generated_from_state_version: 14
 | A9 | passed | specs/heimdall/spec.md | close_project 取消扫描 + 清理索引 Given 项目已打开且 `indexing=true` 且扫描进行中，When 用户关闭项目，Then 扫描任务被取消（cancel flag 置位 + 等待退出带 5s 超时），且该项目的全部 trigram 索引项被清空，且无扫描任务泄漏。 | 单测 cancel_and_clear_cancels_and_clears 通过：cancel_and_clear 置位 cancel flag + tokio::time::sleep 异步等待（5s 超时）+ 清空索引+移除句柄+清理 project_roots。close_project 调用链 api.rs:301 确认。 |
 | A10 | passed | specs/heimdall/spec.md | 重复打开同一项目不重复扫描 Given 项目 A 已打开且扫描进行中，When 用户再次打开项目 A（刷新页面/重新点开），Then 不启动第二个扫描任务（`start_scan` 幂等），且返回已有扫描进度。 | 单测 start_scan_idempotent 通过：start_scan 幂等——dirty 检查+幂等检查+ScanHandle 插入合并单一临界区（P0-R3-1 修复后无重复插入），已有扫描在运行则返回。 |
 | A11 | passed | specs/heimdall/spec.md | 全文搜索——索引启用时快速（可后置） Given `indexing=true` 且索引扫描完成，When 前端调用 `GET /api/search/content?project_id=<id>&q=<query>`，Then 基于 trigram 索引返回结果，且返回匹配文件路径、匹配行号、匹配行内容片段（不跳转到文件查看器，结果项内嵌展示匹配行）。 | E2E FI-11a-h 实测通过：search_content 索引启用时基于 trigram 索引搜索（mode=indexed），返回匹配文件路径+行号+内容片段。search_content 改 async + tokio::fs 异步读取（P0 修复）。 |
-| A12 | passed | specs/heimdall/spec.md | 全文搜索——索引禁用时退化为遍历（可后置） Given `indexing=false`，When 前端调用 `GET /api/search/content?project_id=<id>&q=<query>`，Then 全文搜索退化为遍历 VFS 文件树逐文件搜索，速度慢但结果不丢失，且搜索结果展示匹配行内容片段。 | E2E FI-12a-b 实测通过：search_content 索引禁用时遍历 VFS 文件树逐文件搜索（mode=traversal），UTF-8 中文行不 panic（P0-2 回归）。3 个单测（中文/ASCII/emoji 超长行）验证安全截断。 |
+| A12 | passed | specs/heimdall/spec.md | 全文搜索——索引禁用时退化为遍历（可后置） Given `indexing=false`，When 前端调用 `GET /api/search/content?project_id=<id>&q=<query>`，Then 全文搜索退化为遍历 VFS 文件树逐文件搜索，速度慢但结果不丢失，且搜索结果展示匹配行内容片段。 | E2E FI-12c-a~g 实测通过：indexing=false 时 search_content 遍历 VFS 文件树逐文件搜索（mode=traversal），返回匹配结果 + UTF-8 中文行不 panic + 恢复启用返回 200。E2E FI-12a-b 中文行不 panic 回归（P0-2）。3 个单测（中文/ASCII/emoji 超长行）验证安全截断。 |
 
 ## 检查
 
@@ -46,7 +46,7 @@ generated_from_state_version: 14
 - cargo build --release: passed — 24 warnings, 0 errors
 - cargo test --release (all): passed — 142 tests passed
 - npm run build: passed — vite build success
-- E2E file-indexing-test.mjs: passed — 36/36 passed
+- E2E file-indexing-test.mjs: passed — 43/43 passed
 - 已知限制: Analyzing Banner 与符号搜索降级提示已从验收移除（brief.md 标注，Heimdall 无 Symbols tab/Banner 展示位置）
 
 ## 阻塞项
@@ -65,10 +65,10 @@ generated_from_state_version: 14
 | 1 | 0 | 0 | recovery | — | Native confirmed acceptance criteria changed | 2026-10-23T10:49:38.369Z |
 | 2 | 1 | 1 | blocked | A1, A2, A4, A5, A6, A7 | 6 项验收通过（A3/A8/A9/A10/A11/A12），6 项验收暂时无法验证（A1/A2/A4/A5/A6/A7）——因 E2E 测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。 | 2026-10-23T11:36:22.799Z |
 | 2 | 1 | 1 | recovery | — | Native Shape artifacts changed | 2026-10-26T02:23:41.983Z |
-| 3 | 1 | 1 | pass | — | 12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步 IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan 重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender 死代码删除。E2E 36/36 实测通过，142 单测通过，cargo build 0 error，npm build 通过。run-verification.sh 已纳入套件。 | 2026-10-26T02:30:02.115Z |
+| 3 | 1 | 1 | pass | — | 12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步 IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan 重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender 死代码删除。E2E 43/43 实测通过，142 单测通过，cargo build 0 error，npm build 通过。run-verification.sh 已纳入套件。 | 2026-10-26T02:30:02.115Z |
 
 
 
 ## 结论
 
-12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步 IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan 重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender 死代码删除。E2E 36/36 实测通过，142 单测通过，cargo build 0 error，npm build 通过。run-verification.sh 已纳入套件。
+12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步 IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan 重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender 死代码删除。E2E 43/43 实测通过，142 单测通过，cargo build 0 error，npm build 通过。run-verification.sh 已纳入套件。

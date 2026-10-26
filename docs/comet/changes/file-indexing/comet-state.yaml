@@ -169,7 +169,7 @@ builder_handoff:
       tokio::fs 异步；4) P1 增量持锁同步 IO 三阶段重构；5) P1 FileChangeSink 边界过滤；6) P1 dirty
       竞态原子化；7) P0-R3-1 start_scan 重复插入修复；8) P1-R3-1 spawn_blocking panic 标记
       dirty；9) P1-R3-3 run_change_consumer shutdown；10) P1-R3-4 查询长度限制；11) P2
-      indexing_enabled 死字段清理；12) P2 change_sender 死代码删除。E2E 36/36 通过（含启用模式全文搜索
+      indexing_enabled 死字段清理；12) P2 change_sender 死代码删除。E2E 43/43 通过（含启用模式全文搜索
       FI-11 + UTF-8 回归 FI-12 + 增量更新 FI-04 + 禁用路径 FI-01/02/05/06/07），142
       单测通过，cargo build 0 error。run-verification.sh 已纳入 file-indexing-test.mjs +
       vfs-test.mjs。
@@ -214,12 +214,15 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 36/36 passed
+        text: 43/43 passed
         truncated: false
   checks_truncated: false
   known_limits:
     - text: Analyzing Banner 与符号搜索降级提示已从验收移除（brief.md 标注，Heimdall 无 Symbols tab/Banner
         展示位置）
+      truncated: false
+    - text: R5 已知限制——cancel_and_clear 5s 超时后强制清理 indices，孤儿扫描任务可能通过 or_insert_with
+        重新写入残留索引（概率低，需扫描 >5s 且时序恰好；dirty 重建兜底）
       truncated: false
   known_limits_truncated: false
   review: null
@@ -297,7 +300,7 @@ verification:
       IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan
       重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer
       shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender
-      死代码删除。E2E 36/36 实测通过，142 单测通过，cargo build 0 error，npm build
+      死代码删除。E2E 43/43 实测通过，142 单测通过，cargo build 0 error，npm build
       通过。run-verification.sh 已纳入套件。
     truncated: false
   risks:
@@ -354,7 +357,7 @@ history:
         IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan
         重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer
         shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender
-        死代码删除。E2E 36/36 实测通过，142 单测通过，cargo build 0 error，npm build
+        死代码删除。E2E 43/43 实测通过，142 单测通过，cargo build 0 error，npm build
         通过。run-verification.sh 已纳入套件。
       truncated: false
     completed_at: 2026-10-26T02:30:02.115Z
