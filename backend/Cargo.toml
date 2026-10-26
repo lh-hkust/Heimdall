@@ -1,9 +1,9 @@
 [package]
 name = "heimdall-backend"
-version.workspace = true
-edition.workspace = true
+version = "0.2.1"
+edition = "2021"
 description = "Heimdall - low-memory Web Git management tool backend"
-license.workspace = true
+license = "MIT"
 
 [[bin]]
 name = "heimdall"
@@ -33,6 +33,7 @@ dirs = "5"
 toml = "0.8"
 notify = "6"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+async-trait = "0.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tray-icon = "0.21"

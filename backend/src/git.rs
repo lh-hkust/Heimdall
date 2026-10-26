@@ -166,6 +166,10 @@ impl GitExecutor {
         if gitdir.join("MERGE_HEAD").exists() {
             return Some("merge".to_string());
         }
+        // bisect: BISECT_LOG（D9 扩展，对齐 spec A3.9 + crates/git-repo/src/state.rs detect_state）
+        if gitdir.join("BISECT_LOG").exists() {
+            return Some("bisect".to_string());
+        }
         None
     }
 
