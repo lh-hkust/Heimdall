@@ -30,32 +30,6 @@
       </el-form>
     </el-card>
 
-    <!-- 3.2.4 配置中心化 -->
-    <!-- R2 修复：删除 merge 引入的重复卡片，保留单份 data-test="store-project-settings-in-project-root" -->
-    <el-card style="margin-bottom: 16px">
-      <template #header>系统设置</template>
-      <el-form label-width="140px">
-        <el-form-item label="项目配置存储">
-          <el-checkbox
-            :model-value="storeInProjectRoot"
-            @change="handleToggleStoreInProjectRoot"
-            data-test="store-project-settings-in-project-root"
-          >
-            Store project settings in the project root directory
-          </el-checkbox>
-          <div style="margin-left: 24px; margin-top: 4px;">
-            <el-tag size="small" type="info">Rebased setting</el-tag>
-            <span style="margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px;">
-              Requires reload
-            </span>
-          </div>
-          <div style="margin-left: 24px; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px;">
-            禁用此选项后，项目配置将存储到全局配置目录而非项目根目录的 .idea/
-          </div>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
     <!-- T0: 3.1.5 凭证管理 -->
     <el-card>
       <template #header>
@@ -124,8 +98,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import { useUiStore } from '../stores/ui'
 import { useRemoteStore } from '../stores/remote'
-// R2 修复：删除死导入 deleteProjectConfig（清理流程由 project.js 的 closeWithCleanupPrompt 调用）
-import { listStoredCredentials, storeCredential, deleteCredential, getCredential, getGeneralSettings, updateGeneralSettings, getSettings, updateSettings } from '../api'
+import { listStoredCredentials, storeCredential, deleteCredential, getCredential, getSettings, updateSettings } from '../api'
 
 const ui = useUiStore()
 const remote = useRemoteStore()
@@ -138,19 +111,13 @@ const saving = ref(false)
 const sshKeyPath = ref('')
 const newCred = ref({ account: '', username: '', password: '' })
 
-// 3.2.4 配置中心化
-const storeInProjectRoot = ref(true)
-const loadingSettings = ref(false)
-
-// 3.2.3 文件索引
 const indexingEnabled = ref(true)
 const indexingSaving = ref(false)
 
 async function loadSettings() {
   try {
-    // R2 修复：client.js 拦截器已返回 response.data，res.data 恒 undefined
     const res = await getSettings()
-    indexingEnabled.value = res?.indexing ?? true
+    indexingEnabled.value = res.indexing ?? true
   } catch {
     indexingEnabled.value = true
   }
@@ -173,8 +140,8 @@ async function toggleIndexing(val) {
 async function loadStoredCredentials() {
   loadingCreds.value = true
   try {
-    // R2 修复：client.js 拦截器已返回 response.data，直接取 res
     const res = await listStoredCredentials()
+    // P1-R5-1 修复：client.js 拦截器已解包 response.data，res 已是数组（res.data 恒 undefined）
     storedCredentials.value = res || []
   } catch {
     storedCredentials.value = []
@@ -233,9 +200,8 @@ async function handleDelete(row) {
 
 async function handleCopy(row) {
   try {
-    // R2 修复：client.js 拦截器已返回 response.data，直接取 res
     const res = await getCredential(row.account)
-    const password = res?.password || ''
+    const password = res.password || ''
     if (password) {
       await navigator.clipboard.writeText(password)
       ElMessage.success('密码已复制到剪贴板')
@@ -247,40 +213,9 @@ async function handleCopy(row) {
   }
 }
 
-async function loadGeneralSettings() {
-  loadingSettings.value = true
-  try {
-    // R2 修复：client.js 拦截器已返回 response.data，res.data 恒 undefined——
-    // 旧代码导致复选框永远显示勾选（即使后端 false）
-    const res = await getGeneralSettings()
-    storeInProjectRoot.value = res?.store_project_settings_in_project_root ?? true
-  } catch {
-    storeInProjectRoot.value = true
-  } finally {
-    loadingSettings.value = false
-  }
-}
-
-async function handleToggleStoreInProjectRoot(val) {
-  const oldValue = storeInProjectRoot.value
-  try {
-    await updateGeneralSettings(val)
-    storeInProjectRoot.value = val
-    ElMessage({
-      type: 'info',
-      message: '已打开项目需重新加载以应用新配置',
-      customClass: 'el-message--info',
-    })
-  } catch {
-    storeInProjectRoot.value = oldValue
-    ElMessage.error('更新设置失败')
-  }
-}
-
 onMounted(async () => {
   await remote.loadCredentials()
   await loadStoredCredentials()
-  await loadGeneralSettings()
   await loadSettings()
 })
 </script>

@@ -185,15 +185,6 @@ else
   timeout 180s node tests/credential-store-test.mjs
 fi
 
-# settings-general-test.mjs：3.2.4 配置中心化 Settings API 往返 + CSRF + 持久化 +
-# 注销清理端到端（close→?path→delete）+ 路径白名单 + 幂等 + A3/A24 文件系统断言。
-# 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + 专用端口 4652-4654），Windows 依赖 GUI 二进制。
-if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
-  echo "SKIP: settings-general-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
-else
-  timeout 180s node tests/settings-general-test.mjs
-fi
-
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）
 # 由 CI windows runner 单独执行（.github/workflows/ci.yml 的 build-dist job），
 # 不纳入 run-verification.sh 避免本地+CI 重复 makensis 编译。

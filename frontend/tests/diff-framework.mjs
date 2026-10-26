@@ -38,6 +38,15 @@ function setupRepo(prefix) {
   return { repoPath, git, tmp }
 }
 
+// Windows: git 进程可能仍持有 .git 文件锁，使用 force + maxRetries 容忍 EPERM
+function safeRmSync(target) {
+  try {
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch (e) {
+    // 测试清理失败不阻塞——临时目录在 OS tmpdir 中会被定期清理
+  }
+}
+
 async function api(method, ep, bodyOrQuery) {
   const headers = { 'Content-Type': 'application/json' }
   // GET：bodyOrQuery 作为 query 拼到 URL；POST：作为 JSON body
@@ -115,7 +124,7 @@ let csrfToken = ''
   check('A20 cache: repeat GET /diff 4x all 200', hits.every((h) => h), hits.join(','))
 
   // 清理
-  fs.rmSync(tmp, { recursive: true, force: true })
+  safeRmSync(tmp)
 }
 
 // A16: DiffTooBigException（>50000 行阈值）
@@ -140,7 +149,8 @@ let csrfToken = ''
   check('A16 big: GET /diff no 500', r.status !== 500, r.status)
   check('A16 big: response has left_lines array', r.body && Array.isArray(r.body.left_lines), JSON.stringify(r.body).slice(0, 200))
 
-  fs.rmSync(tmp, { recursive: true, force: true })
+  // Windows: git 进程可能仍持有 .git 文件锁，使用 force + maxRetries 容忍 EPERM
+  safeRmSync(tmp)
 }
 
 // A14: 双栏 Diff 完整流程（UI 渲染断言）
@@ -188,7 +198,7 @@ let csrfToken = ''
       check('A14 ui: word-level fragments in response', hasWordFrag, `inner present`)
     } finally {
       await browser.close()
-      fs.rmSync(tmp, { recursive: true, force: true })
+      safeRmSync(tmp)
     }
   } else {
     // 无 Playwright：后端 API 已验证，UI 渲染标注需人工验收
@@ -211,7 +221,7 @@ let csrfToken = ''
   // 重复请求验证缓存命中（第 2 次起走缓存，仍 200）
   const r2 = await api('GET', `repos/${id}/diff`, { path: 'c.txt', highlight: 'by_word' })
   check('A13 cache: repeat GET /diff 200', r2.status === 200, r2.status)
-  fs.rmSync(tmp, { recursive: true, force: true })
+  safeRmSync(tmp)
 }
 
 // 汇总
