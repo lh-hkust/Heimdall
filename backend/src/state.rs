@@ -32,8 +32,6 @@ pub struct AppState {
     pub store_project_settings_in_project_root: Arc<AtomicBool>,
     /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
     pub indexing_service: Arc<IndexingService>,
-    /// 是否启用文件索引（从 AppConfig.indexing 读取，运行时可改）。
-    pub indexing_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -56,7 +54,6 @@ impl AppState {
         let git_executor = Arc::new(GitExecutor::new());
         let credential_store = Arc::new(CredentialStoreManager::new());
         let indexing_service = IndexingService::new(config.indexing);
-        let indexing_enabled = Arc::new(std::sync::atomic::AtomicBool::new(config.indexing));
         // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
         indexing_service.register_vfs_sink(&vfs);
         Arc::new(Self {
@@ -72,7 +69,6 @@ impl AppState {
                 config.store_project_settings_in_project_root,
             )),
             indexing_service,
-            indexing_enabled,
         })
     }
 

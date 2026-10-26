@@ -60,7 +60,7 @@
 
 # 验收示例
 
-1. **FI-01：索引禁用模式——跳过扫描 + VFS 刷新仍执行**——Given 用户在设置中取消勾选 "Enable indexing files for search"（`indexing=false`），When 用户打开项目，Then 不启动索引扫描（无 Analyzing Banner、无进度条文案），且 VFS watcher 启动（`start_watcher` 被调用），且文件名搜索仍可用，且 Git 变更列表正常显示。
+1. **FI-01：索引禁用模式——跳过扫描 + VFS 刷新仍执行**——Given 用户在设置中取消勾选 "Enable indexing files for search"（`indexing=false`），When 用户打开项目，Then 不启动索引扫描（无进度条文案），且 VFS watcher 启动（`start_watcher` 被调用），且文件名搜索仍可用，且 Git 变更列表正常显示。
 
 2. **FI-02：索引禁用时 VFS REST 端点可用**——Given `indexing=false` 且打开项目，When 前端调用 `GET /api/vfs/:project_id/tree`，Then 返回 `{ "entries": [...] }` 格式的文件树；When 前端调用 `GET /api/vfs/:project_id/file?path=<relative>`，Then 返回文件内容与元数据；When 前端调用 `POST /api/vfs/:project_id/refresh`，Then 返回 `{ "refreshed": true }`。
 
@@ -89,7 +89,7 @@
 - C1: 严格保留"索引扫描"与"VFS 初始刷新"的解耦——索引禁用时仍执行 VFS 刷新（`start_watcher`），否则文件状态跟踪卡住
 - C2: 索引扫描异步执行，显示进度条与可取消按钮
 - C3: 索引存储在内存（HashMap），不写磁盘（对齐低资源目标 + 重启重建）
-- C4: 索引禁用时，符号搜索显示明确降级提示而非静默返回空结果
+- C4: 索引禁用时，符号搜索失效（Heimdall 无 Symbols tab，无降级提示展示位置——R2 审查后从验收移除）
 - C5: 保持 `tokio current_thread` flavor——索引扫描**不能使用同步 `std::fs::read`**，须用 `tokio::fs::read` 或 `spawn_blocking`，每文件读取后 `yield_now`，确保 reactor 不被饿死
 - C6: AppConfig 新增 `indexing` 字段需更新 Default impl（显式设 `true`）+ `deny_unknown_fields` 兼容（`#[serde(default)]` 已有）
 - C7: VFS REST 端点须路径遍历防护（`..` 返回 400）+ 未打开 project_id 返回 404

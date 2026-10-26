@@ -294,8 +294,9 @@ impl IndexingService {
     }
 
     /// 启动全量扫描（幂等——已有扫描在运行则返回已有进度）。
-    /// P1-3 修复：dirty 检查 + 幂等检查 + ScanHandle 插入原子化（消除竞态窗口）。
-    /// P3 修复：统一锁顺序 dirty→indices（与 process_file_changes 一致）。
+    /// P0-R3-1 修复：删除重复 ScanHandle 插入，将 dirty 检查 + 幂等检查 + ScanHandle 插入
+    /// 合并到单一临界区，真正消除竞态窗口。spawn 任务使用同一 handle。
+    /// P1-R3-1 修复：spawn_blocking panic 时标记 dirty 触发重建。
     pub fn start_scan(self: &Arc<Self>, project_root: &Path, project_key: &str) {
         if !self.is_enabled() {
             return;
@@ -306,11 +307,11 @@ impl IndexingService {
             roots.insert(project_key.to_string(), project_root.to_path_buf());
         }
         let handle = ScanHandle::new();
-        // P1-3 修复：dirty 检查 + 幂等检查 + ScanHandle 插入原子化
+        // P0-R3-1 修复：dirty 检查 + 幂等检查 + ScanHandle 插入合并到单一临界区
         // 统一锁顺序：dirty → indices → handles（消除竞态窗口）
         {
             let mut dirty = self.dirty.lock().unwrap();
-            // P1-3 修复：dirty 检查与 ScanHandle 插入原子化——消除竞态窗口
+            // dirty 检查——若 dirty 则清空索引触发全量重建
             if dirty.get(project_key).copied().unwrap_or(false) {
                 dirty.insert(project_key.to_string(), false);
                 // 持 dirty 锁获取 indices（统一锁顺序 dirty→indices）
@@ -319,30 +320,14 @@ impl IndexingService {
                     index.clear();
                 }
             }
-        }
-        {
+            // 幂等检查 + ScanHandle 插入（与 dirty 检查在同一临界区）
             let mut handles = self.scan_handles.lock().unwrap();
-            // 幂等：已有未完成扫描则返回
             if let Some(h) = handles.get(project_key) {
                 if !h.done.load(Ordering::SeqCst) {
-                    return;
+                    return; // 已有未完成扫描，幂等返回
                 }
             }
-            // 插入新 ScanHandle（原子——与 dirty 检查在同一临界区意图内）
-            handles.insert(
-                project_key.to_string(),
-                ScanHandle {
-                    cancel: handle.cancel.clone(),
-                    scanned: handle.scanned.clone(),
-                    total: handle.total.clone(),
-                    done: handle.done.clone(),
-                    cancelled: handle.cancelled.clone(),
-                },
-            );
-        }
-        let handle = ScanHandle::new();
-        {
-            let mut handles = self.scan_handles.lock().unwrap();
+            // 插入新 ScanHandle（原子——与 dirty 检查在同一临界区）
             handles.insert(
                 project_key.to_string(),
                 ScanHandle {
@@ -365,10 +350,22 @@ impl IndexingService {
         let total = handle.total.clone();
         tokio::spawn(async move {
             // P1-6 修复：collect_indexable_files 同步 read_dir 移入 spawn_blocking
-            // 不再阻塞 current_thread reactor（原在 spawn 前同步收集冻结整个服务）
-            let files = tokio::task::spawn_blocking(move || {
+            // P1-R3-1 修复：spawn_blocking panic 时标记 dirty 触发重建（原 unwrap_or_default 静默吞错）
+            let files = match tokio::task::spawn_blocking(move || {
                 collect_indexable_files(&project_root_owned)
-            }).await.unwrap_or_default();
+            }).await {
+                Ok(files) => files,
+                Err(join_err) => {
+                    eprintln!(
+                        "Heimdall Indexing: spawn_blocking panic（{}），标记 dirty 触发重建",
+                        join_err
+                    );
+                    let mut dirty = dirty.lock().unwrap();
+                    dirty.insert(project_key.clone(), true);
+                    done.store(true, Ordering::SeqCst);
+                    return;
+                }
+            };
             total.store(files.len() as u32, Ordering::SeqCst);
             if files.len() > INDEX_FILE_COUNT_LIMIT {
                 eprintln!(
@@ -419,7 +416,6 @@ impl IndexingService {
                 tokio::task::yield_now().await;
             }
             done.store(true, Ordering::SeqCst);
-            let _ = project_root_owned;
         });
     }
 
@@ -562,11 +558,23 @@ impl IndexingService {
         let mut pending: HashMap<String, Vec<FileChangeEvent>> = HashMap::new();
         loop {
             tokio::select! {
-                Some(event) = rx.recv() => {
-                    pending
-                        .entry(event.project_key.clone())
-                        .or_default()
-                        .push(event);
+                // P1-R3-3 修复：sender 全部 drop 时 rx.recv() 返回 None → 处理完 pending 后退出
+                event = rx.recv() => {
+                    match event {
+                        Some(event) => {
+                            pending
+                                .entry(event.project_key.clone())
+                                .or_default()
+                                .push(event);
+                        }
+                        None => {
+                            // sender 全部 drop——处理剩余 pending 后退出
+                            for (pk, events) in pending.drain() {
+                                self.process_file_changes(&pk, events).await;
+                            }
+                            return;
+                        }
+                    }
                 }
                 _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
                     for (pk, events) in pending.drain() {
@@ -952,8 +960,6 @@ mod tests {
         service.debug_send_event(&pk, "a.txt", FileChangeKind::Modify);
         // 等待 consumer debounce(250ms) + 余量
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        let after_direct = service.search_content_files(&pk, "world");
-        eprintln!("DEBUG direct-send after: world results = {:?}", after_direct);
 
         // 等待 watcher poll(500ms) + debounce(250ms) + indexing debounce(250ms) + 余量
         tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
@@ -963,7 +969,6 @@ mod tests {
             "增量更新后应能搜到 world");
         assert!(service.search_content_files(&pk, "hello").is_empty(),
             "增量更新后旧关键词 hello 应被移除");
-        let _ = after_direct; // 调试变量借用避免未使用警告
 
         let _ = vfs.stop_watcher(&dir);
         let _ = std::fs::remove_dir_all(&dir);

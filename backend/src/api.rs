@@ -3610,6 +3610,10 @@ async fn search_filename(
     if q.is_empty() {
         return Ok(Json(serde_json::json!({ "results": [] })));
     }
+    // P1-R3-4 修复：查询长度限制（对齐 search_commits 的 256 限制，防超长 query DoS）
+    if q.chars().count() > 256 {
+        return Err(AppError::bad_request("查询关键词过长（上限 256 字符）"));
+    }
     let projects = state.read_projects().await;
     let project = projects
         .iter()
@@ -3651,6 +3655,10 @@ async fn search_content(
         .ok_or_else(|| AppError::bad_request("缺少 q 参数"))?;
     if q.is_empty() {
         return Ok(Json(serde_json::json!({ "results": [] })));
+    }
+    // P1-R3-4 修复：查询长度限制（对齐 search_commits 的 256 限制，防超长 query DoS）
+    if q.chars().count() > 256 {
+        return Err(AppError::bad_request("查询关键词过长（上限 256 字符）"));
     }
     let projects = state.read_projects().await;
     let project = projects
@@ -3743,11 +3751,8 @@ async fn update_settings(
     check_csrf_and_host(&state, &headers)?;
     // P2 修复：区分"从 false 切换到 true"与"重复 true"——避免重复全量重建
     let was_enabled = state.indexing_service.is_enabled();
-    // 更新内存中的索引启用状态
+    // 更新内存中的索引启用状态（P2-R3 修复：删除 indexing_enabled 死字段，统一用 indexing_service）
     state.indexing_service.set_enabled(req.indexing);
-    state
-        .indexing_enabled
-        .store(req.indexing, std::sync::atomic::Ordering::SeqCst);
     // P1 修复：indexing=false→true 切换后，已打开项目需重新扫描
     // P2 修复：仅当实际从 false→true 切换时才触发重扫（重复 true 不重扫）
     if req.indexing && !was_enabled {
