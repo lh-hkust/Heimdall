@@ -1,8 +1,8 @@
 [package]
 name = "git-discovery"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
 description = "Git 仓库发现 + .gitmodules 解析 + worktree 识别（git-repo-model change，D9）"
 
 [dependencies]

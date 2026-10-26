@@ -126,6 +126,13 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/search/content", get(search_content))
         // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
         .route("/settings", get(get_settings).put(update_settings))
+        // 3.3.1 git-repo-model：新增 /api/repositories/* 只读路由（保持既有 /repos/:id/* 兼容）
+        .route("/api/repositories", get(list_repositories))
+        .route("/api/repositories/:repo_id", get(get_repository))
+        .route("/api/repositories/:repo_id/state", get(get_repository_state))
+        .route("/api/repositories/:repo_id/remotes", get(get_repository_remotes))
+        .route("/api/repositories/:repo_id/branches", get(get_repository_branches))
+        .route("/api/repositories/:repo_id/worktrees", get(get_repository_worktrees))
 }
 
 // ---- helpers ----
@@ -233,6 +240,10 @@ async fn open_project(
         let pk = crate::config::project_key(&root);
         state.indexing_service.start_scan(&root, &pk);
     }
+    // 3.3.1 git-repo-model：注册 GitRepository 到 GitRepositoryManager（仅 Git 仓库）
+    if is_git {
+        register_project_git_repos(state.as_ref(), &project.id, &root).await;
+    }
     Ok(Json(project))
 }
 
@@ -291,6 +302,8 @@ async fn close_project(
     }
     // 3.2.4 配置中心化：移除项目并返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
     let orphaned_config_dir = state.remove_project(&id).await?;
+    // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
+    unregister_project_git_repos(&state, &id);
     Ok(Json(serde_json::json!({
         "closed": true,
         "orphaned_config_dir": orphaned_config_dir.map(|p| p.to_string_lossy().to_string()),
@@ -3810,4 +3823,168 @@ async fn update_settings(
         AppError::internal(format!("保存配置失败: {e}"))
     })?;
     Ok(Json(req))
+}
+
+// ============================================================================
+// 3.3.1 git-repo-model：/api/repositories/* 只读路由 handler
+//
+// 路由前缀 /api/repositories 与既有 /repos/:id/* 区分（D2 兼容策略）：
+// - 既有 /repos/:id/* 用 project_id（SHA-256(project_path)）作为 :id
+// - 新增 /api/repositories/* 用 repo_id（SHA-256(repo_root_path)）作为 :repo_id
+// - 两者命名空间独立，路由前缀足够区分，不冲突
+// ============================================================================
+
+/// `GET /api/repositories?project_id=<id>` —— 列出项目下所有 GitRepository
+/// （spec A1：打开 Git 仓库 → GitRepositoryManager 注册一个 GitRepository 实体）
+async fn list_repositories(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let repos = state.git_repo_manager.list_repos(project_id);
+    // 序列化每个 GitRepository（持有 tokio 锁）
+    let mut arr: Vec<serde_json::Value> = Vec::with_capacity(repos.len());
+    for r in &repos {
+        let g = r.lock().await;
+        arr.push(serde_json::to_value(&*g).unwrap_or(serde_json::Value::Null));
+    }
+    Ok(Json(serde_json::Value::Array(arr)))
+}
+
+/// `GET /api/repositories/:repo_id` —— 获取单个 GitRepository 详情
+/// （spec A1.1：序列化字段 id/root/gitdir/kind/state/current_branch/...）
+async fn get_repository(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    // 在所有 project 中查找该 repo_id
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&*g).unwrap_or(serde_json::Value::Null)));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/state` —— 获取仓库状态
+/// （spec A3：状态机检测 MERGING/REBASING/REVERTING/CHERRY_PICKING/BISECTING/NORMAL）
+async fn get_repository_state(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::json!({
+                "state": g.state.as_str(),
+            })));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/remotes` —— 获取远程配置列表
+/// （spec A6：GitRemote{name, fetch_url, push_url}，URL 已脱敏 D10）
+async fn get_repository_remotes(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&g.remotes).unwrap_or(
+                serde_json::Value::Array(vec![]),
+            )));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/branches` —— 获取分支列表
+async fn get_repository_branches(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&g.branches).unwrap_or(
+                serde_json::Value::Array(vec![]),
+            )));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/worktrees` —— 获取 worktree 列表
+/// （spec A7：仅识别，不实现 add/remove）
+async fn get_repository_worktrees(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&g.worktrees).unwrap_or(
+                serde_json::Value::Array(vec![]),
+            )));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// 在 open_project 时注册 GitRepository 到 GitRepositoryManager（3.3.1 git-repo-model 接线）。
+///
+/// 调用 `git_discovery::discover(content_roots)` 识别 Git 仓库，
+/// 然后 `GitRepositoryManager::register_project(project_id, discovered)` 注册。
+/// 项目关闭时调用 `unregister_project`（已在 close_project 中调用）。
+async fn register_project_git_repos(
+    state: &AppState,
+    project_id: &str,
+    project_root: &Path,
+) {
+    // 用项目根作为内容根扫描 Git 仓库（单内容根，多内容根场景留给后续扩展）
+    let content_roots = vec![project_root.to_path_buf()];
+    let discovered = git_discovery::discover(&content_roots);
+    if discovered.is_empty() {
+        return;
+    }
+    let repo_ids = state.git_repo_manager.register_project(project_id, discovered);
+    // 对每个 GitRepository 调用 refresh_state 填充 state/current_branch/remotes/worktrees
+    for repo_id in &repo_ids {
+        if let Some(repo) = state.git_repo_manager.get_repo(project_id, repo_id) {
+            // GitExecutor 实现 GitCommandRunner trait（git_repo_adapter.rs）
+            crate::git_repo_adapter::refresh_repo_state(&repo, state.git_executor.as_ref()).await;
+        }
+    }
+}
+
+/// 在 close_project 时注销 GitRepository（3.3.1 git-repo-model 接线）。
+fn unregister_project_git_repos(state: &AppState, project_id: &str) {
+    state.git_repo_manager.unregister_project(project_id);
 }

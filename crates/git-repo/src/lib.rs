@@ -243,7 +243,7 @@ impl GitRepository {
 /// 一个项目可含多个 Git root（多内容根 + 子模块 + linked worktree）。
 pub struct GitRepositoryManager {
     /// ProjectId → GitRepository 列表映射
-    repos: std::sync::Mutex<std::collections::HashMap<String, Vec<Arc<std::sync::Mutex<GitRepository>>>>>,
+    repos: std::sync::Mutex<std::collections::HashMap<String, Vec<Arc<tokio::sync::Mutex<GitRepository>>>>>,
 }
 
 impl GitRepositoryManager {
@@ -261,12 +261,12 @@ impl GitRepositoryManager {
     ) -> Vec<String> {
         let mut repos = self.repos.lock().unwrap();
         let mut repo_ids = Vec::new();
-        let mut repo_list: Vec<Arc<std::sync::Mutex<GitRepository>>> = Vec::new();
+        let mut repo_list: Vec<Arc<tokio::sync::Mutex<GitRepository>>> = Vec::new();
         for disc in &discovered {
             let repo = GitRepository::from_discovered(disc);
             let repo_id = repo.id.clone();
             repo_ids.push(repo_id.clone());
-            repo_list.push(Arc::new(std::sync::Mutex::new(repo)));
+            repo_list.push(Arc::new(tokio::sync::Mutex::new(repo)));
         }
         repos.insert(project_id.to_string(), repo_list);
         repo_ids
@@ -279,7 +279,7 @@ impl GitRepositoryManager {
     }
 
     /// 列出项目下的所有 GitRepository（克隆 Arc 引用）。
-    pub fn list_repos(&self, project_id: &str) -> Vec<Arc<std::sync::Mutex<GitRepository>>> {
+    pub fn list_repos(&self, project_id: &str) -> Vec<Arc<tokio::sync::Mutex<GitRepository>>> {
         let repos = self.repos.lock().unwrap();
         repos
             .get(project_id)
@@ -292,13 +292,18 @@ impl GitRepositoryManager {
         &self,
         project_id: &str,
         repo_id: &str,
-    ) -> Option<Arc<std::sync::Mutex<GitRepository>>> {
+    ) -> Option<Arc<tokio::sync::Mutex<GitRepository>>> {
         let repos = self.repos.lock().unwrap();
-        repos
-            .get(project_id)?
-            .iter()
-            .find(|r| r.lock().unwrap().id == repo_id)
-            .cloned()
+        // 不能在 std::sync::Mutex guard 下阻塞 await tokio::sync::Mutex，先 clone Arc
+        let list = repos.get(project_id)?;
+        // 用 try_lock 避免阻塞；若锁被占用则跳过该 repo（find 时只比较 id，不长期持锁）
+        list.iter()
+            .find_map(|r| {
+                r.try_lock()
+                    .ok()
+                    .filter(|g| g.id == repo_id)
+                    .map(|_| r.clone())
+            })
     }
 
     /// 根据文件路径查找所属 GitRepository（spec A5.1）。
@@ -306,17 +311,19 @@ impl GitRepositoryManager {
         &self,
         project_id: &str,
         file_path: &Path,
-    ) -> Option<Arc<std::sync::Mutex<GitRepository>>> {
+    ) -> Option<Arc<tokio::sync::Mutex<GitRepository>>> {
         let repos = self.repos.lock().unwrap();
         let repo_list = repos.get(project_id)?;
         // canonicalize 后比较（D13 跨平台路径处理）
         let canon_file = dunce::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
         for repo in repo_list {
-            let repo_guard = repo.lock().unwrap();
-            let canon_root = dunce::canonicalize(&repo_guard.root)
-                .unwrap_or_else(|_| repo_guard.root.clone());
-            if canon_file.starts_with(&canon_root) {
-                return Some(repo.clone());
+            // 用 try_lock 避免阻塞
+            if let Ok(repo_guard) = repo.try_lock() {
+                let canon_root = dunce::canonicalize(&repo_guard.root)
+                    .unwrap_or_else(|_| repo_guard.root.clone());
+                if canon_file.starts_with(&canon_root) {
+                    return Some(repo.clone());
+                }
             }
         }
         None
@@ -326,7 +333,12 @@ impl GitRepositoryManager {
     pub fn unregister_repo(&self, project_id: &str, repo_id: &str) {
         let mut repos = self.repos.lock().unwrap();
         if let Some(repo_list) = repos.get_mut(project_id) {
-            repo_list.retain(|r| r.lock().unwrap().id != repo_id);
+            // 用 try_lock 比较 id（不长期持锁）
+            repo_list.retain(|r| {
+                r.try_lock()
+                    .map(|g| g.id != repo_id)
+                    .unwrap_or(true) // 锁被占用则保留（避免误删）
+            });
         }
     }
 }
@@ -394,7 +406,7 @@ mod tests {
 
         let repos = manager.list_repos("project-1");
         assert_eq!(repos.len(), 1);
-        assert_eq!(repos[0].lock().unwrap().id, repo_ids[0]);
+        assert_eq!(repos[0].try_lock().unwrap().id, repo_ids[0]);
     }
 
     #[test]
@@ -419,7 +431,7 @@ mod tests {
 
         let repo = manager.get_repo("project-1", repo_id);
         assert!(repo.is_some());
-        assert_eq!(repo.unwrap().lock().unwrap().id, *repo_id);
+        assert_eq!(repo.unwrap().try_lock().unwrap().id, *repo_id);
 
         // 不存在的 repo_id 返回 None
         assert!(manager.get_repo("project-1", "nonexistent").is_none());
@@ -462,7 +474,7 @@ mod tests {
         manager.unregister_repo("project-1", &repo_ids[0]);
         let repos = manager.list_repos("project-1");
         assert_eq!(repos.len(), 1);
-        assert_eq!(repos[0].lock().unwrap().id, repo_ids[1]);
+        assert_eq!(repos[0].try_lock().unwrap().id, repo_ids[1]);
     }
 
     #[test]

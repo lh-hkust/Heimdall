@@ -1,8 +1,8 @@
 [package]
 name = "git-remote"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
 description = "GitRemote / GitRemotes 远程配置模型与 URL 脱敏（git-repo-model change，D9）"
 
 [dependencies]

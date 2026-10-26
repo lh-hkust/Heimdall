@@ -1,8 +1,8 @@
 [package]
 name = "git-worktree"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
 description = "GitWorktree 识别（仅 list，不含 add/remove）（git-repo-model change，D9）"
 
 [dependencies]

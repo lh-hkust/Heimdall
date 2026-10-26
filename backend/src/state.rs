@@ -32,6 +32,8 @@ pub struct AppState {
     pub store_project_settings_in_project_root: Arc<AtomicBool>,
     /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
     pub indexing_service: Arc<IndexingService>,
+    /// GitRepository 多仓库管理器（3.3.1 git-repo-model）—— 维护 ProjectId → GitRepository 映射。
+    pub git_repo_manager: Arc<git_repo::GitRepositoryManager>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -56,6 +58,8 @@ impl AppState {
         let indexing_service = IndexingService::new(config.indexing);
         // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
         indexing_service.register_vfs_sink(&vfs);
+        // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
+        let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -69,6 +73,7 @@ impl AppState {
                 config.store_project_settings_in_project_root,
             )),
             indexing_service,
+            git_repo_manager,
         })
     }
 
@@ -191,6 +196,7 @@ mod tests {
             credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
             store_project_settings_in_project_root: Arc::new(AtomicBool::new(store_in_root)),
             indexing_service,
+            git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
         })
     }
 
