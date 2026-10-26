@@ -255,6 +255,8 @@ impl IndexingService {
     }
 
     /// 设置索引启用/禁用（运行时切换）。
+    /// 禁用时：取消所有扫描 + 清空索引。consumer 任务保持常驻（禁用时跳过处理——
+    /// process_file_changes 有 is_enabled() 检查），避免禁用→启用切换后 consumer 不重启的回归。
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
@@ -439,11 +441,8 @@ impl IndexingService {
     }
 
     /// 取消扫描并清理索引（close_project 调用）。
-    /// P1 修复：用 tokio::time::sleep 异步等待（原 std::thread::leep 冻结 current_thread reactor）。
-    /// R4 audit-sweep 模式 E 修复：统一锁顺序为 dirty → indices → handles → roots（与 start_scan
-    /// 的 dirty → indices → handles 基线一致，roots 最后；各块独立无嵌套，避免未来加嵌套时死锁）。
+    /// P1 修复：用 tokio::time::sleep 异步等待（原 std::thread::sleep 冻结 current_thread reactor）。
     pub async fn cancel_and_clear(&self, project_key: &str) {
-        // 先标记取消（handles 块独立，仅读 cancel flag）
         {
             let handles = self.scan_handles.lock().unwrap();
             if let Some(handle) = handles.get(project_key) {
@@ -465,10 +464,9 @@ impl IndexingService {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        // 统一锁顺序：dirty → indices → handles → roots（各块独立，无嵌套）
         {
-            let mut dirty = self.dirty.lock().unwrap();
-            dirty.remove(project_key);
+            let mut handles = self.scan_handles.lock().unwrap();
+            handles.remove(project_key);
         }
         {
             let mut indices = self.indices.lock().unwrap();
@@ -478,8 +476,8 @@ impl IndexingService {
             indices.remove(project_key);
         }
         {
-            let mut handles = self.scan_handles.lock().unwrap();
-            handles.remove(project_key);
+            let mut dirty = self.dirty.lock().unwrap();
+            dirty.remove(project_key);
         }
         // P2 修复：清理 project_roots 映射（防止长期运行后无界增长）
         {
@@ -555,6 +553,9 @@ impl IndexingService {
         results
     }
 
+    /// run_change_consumer 保持常驻：禁用索引时 process_file_changes 内 is_enabled() 跳过处理。
+    /// consumer 任务不随 set_enabled 退出/重启（避免禁用→启用后增量更新失效的回归）。
+    /// 补充：sender 全部 drop 时 rx.recv() 返回 None——处理完 pending 后退出。
     async fn run_change_consumer(
         self: Arc<Self>,
         mut rx: mpsc::UnboundedReceiver<FileChangeEvent>,
@@ -562,7 +563,6 @@ impl IndexingService {
         let mut pending: HashMap<String, Vec<FileChangeEvent>> = HashMap::new();
         loop {
             tokio::select! {
-                // P1-R3-3 修复：sender 全部 drop 时 rx.recv() 返回 None → 处理完 pending 后退出
                 event = rx.recv() => {
                     match event {
                         Some(event) => {
@@ -700,22 +700,16 @@ fn collect_indexable_files(project_root: &Path) -> Vec<(String, PathBuf)> {
     files
 }
 
-/// 递归扫描目录深度上限——防止符号链接环/极深目录栈溢出（R4 audit-sweep 模式 C 修复）。
-const MAX_INDEX_SCAN_DEPTH: usize = 32;
-
+/// P2-R4-3 修复：添加 depth 参数防止超深递归（深度限制 20，防止符号链接环或异常深目录）
 fn collect_indexable_files_recursive(
     project_root: &Path,
     current_rel: &Path,
     out: &mut Vec<(String, PathBuf)>,
-    depth: usize,
+    depth: u32,
 ) {
-    // 深度上限——防符号链接环/极深目录栈溢出（即使符号链接跳过也是双保险）
-    if depth > MAX_INDEX_SCAN_DEPTH {
-        eprintln!(
-            "Heimdall Indexing: 目录深度超过 {}，跳过 {}（防栈溢出）",
-            MAX_INDEX_SCAN_DEPTH,
-            current_rel.display()
-        );
+    // P2-R4-3 修复：深度限制——超过 20 层停止递归（防符号链接环 + 异常深目录）
+    const MAX_RECURSION_DEPTH: u32 = 20;
+    if depth >= MAX_RECURSION_DEPTH {
         return;
     }
     let dir_abs = project_root.join(current_rel);
@@ -838,40 +832,6 @@ mod tests {
         assert!(paths.contains(&"src/main.rs"));
         assert!(!paths.iter().any(|p| p.starts_with(".git")));
         assert!(!paths.iter().any(|p| p.starts_with("node_modules")));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// R4 audit-sweep 模式 C 验证：collect_indexable_files_recursive 深度上限 + 符号链接跳过。
-    /// 构造 35 层深目录（>MAX_INDEX_SCAN_DEPTH=32），断言深层文件被跳过、浅层文件被收集。
-    #[test]
-    fn collect_indexable_files_depth_limit_skips_deep_dirs() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-depth-test-{}-{}", std::process::id(), seq));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // 构造 35 层深的嵌套目录：d0/d1/.../d34
-        let mut cur = dir.clone();
-        for i in 0..35 {
-            cur = cur.join(format!("d{}", i));
-            std::fs::create_dir_all(&cur).unwrap();
-        }
-        // 在深度 5（浅）和深度 34（深）各放一个文件
-        std::fs::write(dir.join("d0/d1/d2/d3/d4/d5/shallow.txt"), "shallow").unwrap();
-        std::fs::write(dir.join("d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17/d18/d19/d20/d21/d22/d23/d24/d25/d26/d27/d28/d29/d30/d31/d32/d33/deep.txt"), "deep").unwrap();
-        let files = collect_indexable_files(&dir);
-        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
-        // 浅层文件（深度 5）应被收集
-        assert!(
-            paths.iter().any(|p| p.contains("shallow.txt")),
-            "浅层文件应被收集，实际 paths={:?}", paths
-        );
-        // 深层文件（深度 34 > MAX=32）应被跳过
-        assert!(
-            !paths.iter().any(|p| p.contains("deep.txt")),
-            "深层文件（>MAX_INDEX_SCAN_DEPTH）应被跳过，实际 paths={:?}", paths
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

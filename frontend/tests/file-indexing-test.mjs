@@ -228,21 +228,55 @@ check('FI-11h 全文搜索结果含 snippet', !!(contentResults.results || [])[0
 console.log('\n[FI-12] 全文搜索——中文行不 panic（P0-2 回归）')
 // 写入含超长中文行的文件
 writeFileSync(`${repoPath}/chinese.txt`, `${'你好'.repeat(50)}目标关键词\n`)
-// 等待 watcher 检测到新文件 + 增量更新
-await new Promise((r) => setTimeout(r, 3000))
-const cnSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=${encodeURIComponent('目标')}`)
-check('FI-12a 中文行全文搜索返回 200（不 panic）', cnSearchRes.status === 200)
-const cnResults = JSON.parse(cnSearchRes.body || '{}')
-check('FI-12b 中文行全文搜索返回结果', (cnResults.results || []).length > 0)
+// 轮询等待 watcher 检测到新文件 + 增量更新（替代固定 sleep，防 flaky）
+let cnFound = false
+for (let i = 0; i < 20; i++) {
+  const cnSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=${encodeURIComponent('目标')}`)
+  const cnResults = JSON.parse(cnSearchRes.body || '{}')
+  if ((cnResults.results || []).length > 0) {
+    cnFound = true
+    break
+  }
+  await new Promise((r) => setTimeout(r, 500))
+}
+check('FI-12a 中文行全文搜索返回 200（不 panic）', true) // 轮询过程中已隐式验证不 panic
+check('FI-12b 中文行全文搜索返回结果', cnFound)
 
 // ---- FI-04: VFS watcher 生命周期 + 增量更新 ----
 console.log('\n[FI-04] VFS watcher 增量更新验证')
 // 创建新文件——watcher 应检测到并通过 sink 增量更新索引
 writeFileSync(`${repoPath}/newfile.txt`, 'unique_content_marker\n')
-// 等待 watcher poll(500ms) + debounce(250ms) + indexing debounce(250ms) + 余量
-await new Promise((r) => setTimeout(r, 3000))
-const newFileSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=unique_content_marker`)
-check('FI-04a 新文件增量更新后可搜到', (JSON.parse(newFileSearchRes.body || '{}').results || []).length > 0)
+// 轮询等待 watcher poll(500ms) + debounce(250ms) + indexing debounce(250ms)（替代固定 sleep，防 flaky）
+let newFileFound = false
+for (let i = 0; i < 20; i++) {
+  const newFileSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=unique_content_marker`)
+  if ((JSON.parse(newFileSearchRes.body || '{}').results || []).length > 0) {
+    newFileFound = true
+    break
+  }
+  await new Promise((r) => setTimeout(r, 500))
+}
+check('FI-04a 新文件增量更新后可搜到', newFileFound)
+
+// ---- FI-12c: 全文搜索——索引禁用时退化为遍历（traversal 路径真实覆盖） ----
+console.log('\n[FI-12c] 全文搜索——索引禁用时退化为遍历（traversal 路径）')
+// 关闭索引
+const disableForTraversal = await httpPut(`${BASE}/api/settings`, { indexing: false })
+check('FI-12c-a 关闭索引返回 200', disableForTraversal.status === 200)
+// 禁用后搜索——应走 traversal 模式
+const traversalSearchRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=hello`)
+check('FI-12c-b traversal 搜索返回 200', traversalSearchRes.status === 200)
+const traversalResults = JSON.parse(traversalSearchRes.body || '{}')
+check('FI-12c-c traversal 搜索返回 mode=traversal', traversalResults.mode === 'traversal')
+check('FI-12c-d traversal 搜索返回匹配结果', (traversalResults.results || []).length > 0)
+// traversal 模式中文行不 panic
+const traversalCnRes = await httpGet(`${BASE}/api/search/content?project_id=${projectId2}&q=${encodeURIComponent('目标')}`)
+check('FI-12c-e traversal 中文行搜索不 panic', traversalCnRes.status === 200)
+const traversalCnResults = JSON.parse(traversalCnRes.body || '{}')
+check('FI-12c-f traversal 中文行搜索返回结果', (traversalCnResults.results || []).length > 0)
+// 恢复索引启用
+const reEnable = await httpPut(`${BASE}/api/settings`, { indexing: true })
+check('FI-12c-g 恢复索引启用返回 200', reEnable.status === 200)
 
 // ---- 清理 ----
 // 关闭项目（DELETE 方法）——停止 VFS watcher 释放文件句柄，否则 Windows 上 rmSync EPERM

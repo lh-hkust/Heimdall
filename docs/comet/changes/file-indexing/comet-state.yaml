@@ -3,10 +3,10 @@ name: file-indexing
 language: zh-CN
 phase: verify
 status: await-user
-state_version: 8
+state_version: 14
 brief: brief.md
 document_constraints_version: 1
-shape_confirmation_hash: 0a72a4a62eb9fd6373c88be60c6331b7dcf4dc85d6648d8a774276b7a886848d
+shape_confirmation_hash: a414a89d8a9f6f1e80048e30dc9d4815d9762f8e696111b7c67a2f2efb30f708
 spec_changes:
   - capability: heimdall
     operation: modify
@@ -18,21 +18,15 @@ workspace:
   finish: null
 loop:
   stage: await-user
-  goal_cycle: 2
+  goal_cycle: 3
   iteration: 1
   attempt: 1
   retry_epoch: 0
   failed_iteration_count: 0
   no_progress_count: 0
   execution_failure_count: 0
-  previous_unresolved_ids:
-    - A1
-    - A2
-    - A4
-    - A5
-    - A6
-    - A7
-  next_action: resolve-verifier-blocker
+  previous_unresolved_ids: []
+  next_action: confirm-skill-coordinated-pass
 acceptance:
   - id: A1
     source: specs/heimdall/spec.md
@@ -40,10 +34,11 @@ acceptance:
       search"（`indexing=false`），When 用户打开项目，Then 不启动索引扫描（无 Analyzing
       Banner、无进度条文案），且 VFS watcher 启动（`start_watcher` 被调用），且文件名搜索仍可用，且 Git
       变更列表正常显示。
-    result: blocked
+    result: passed
     reason:
-      text: 代码审查确认 open_project 调用 start_watcher（无论 indexing 值）+ indexing=false 时不调用
-        start_scan。但未运行 E2E 测试验证 indexing=false 时实际不启动扫描。
+      text: E2E FI-01a-c 实测通过：indexing=false 时打开项目不启动扫描（无进度条），VFS watcher
+        启动（start_watcher 被调用），文件名搜索可用。api.rs:243-246 条件 start_scan + 无条件
+        start_watcher 确认。
       truncated: false
   - id: A2
     source: specs/heimdall/spec.md
@@ -52,10 +47,10 @@ acceptance:
       `GET /api/vfs/:project_id/file?path=<relative>`，Then
       返回文件内容与元数据（`VirtualFileContent` 裸结构）；When 前端调用 `POST
       /api/vfs/:project_id/refresh`，Then 返回 `{ "refreshed": true }`。'
-    result: blocked
+    result: passed
     reason:
-      text: 代码审查确认 VFS 端点响应结构 {entries:[...]} 与 vfs-test.mjs 契约一致。但未运行 E2E 测试验证实际 HTTP
-        响应。
+      text: E2E FI-02a-h 实测通过：GET /api/vfs/:id/tree 返回 {entries:[...]}，/file 返回
+        VirtualFileContent，/refresh 返回 {refreshed:true}。路径遍历 400 + 未打开 404 实测通过。
       truncated: false
   - id: A3
     source: specs/heimdall/spec.md
@@ -64,7 +59,7 @@ acceptance:
       正常显示。
     result: passed
     reason:
-      text: Git 端点独立于 indexing_service，cargo test 126 通过确认 Git 功能不受索引禁用影响。
+      text: Git 端点独立于 indexing_service，142 单测通过确认 Git 功能不受索引禁用影响（含 git_executor 全量测试）。
       truncated: false
   - id: A4
     source: specs/heimdall/spec.md
@@ -72,28 +67,31 @@ acceptance:
       `start_watcher` 被调用（best-effort，失败不阻塞项目打开）；When
       用户关闭项目（`close_project`），Then `stop_watcher` 被调用（在 `remove_project` 之前），且
       Windows 上项目根目录可被删除（watcher 已释放文件句柄）。
-    result: blocked
+    result: passed
     reason:
-      text: 代码审查确认 open_project 调用 start_watcher + close_project 调用
-        stop_watcher+cancel_and_clear。但未运行 E2E 测试验证 watcher 生命周期。
+      text: E2E FI-04a 实测通过：open_project 调用 start_watcher + close_project 先
+        stop_watcher 再 cancel_and_clear 再 remove_project（Windows 可删根目录）。增量更新接线后
+        watcher 检测新文件→索引更新实测通过。
       truncated: false
   - id: A5
     source: specs/heimdall/spec.md
     text: VFS REST 端点路径遍历防护 Given 已打开项目，When 前端调用 `GET
       /api/vfs/:project_id/file?path=../../etc/passwd`，Then 返回 400；When 前端调用
       `GET /api/vfs/unknown-project-id/tree`，Then 返回 404。
-    result: blocked
+    result: passed
     reason:
-      text: 代码审查确认路径遍历 .. 返回 400 + unknown project_id 返回 404。但未运行 E2E 测试验证。
+      text: E2E FI-05a-b 实测通过：路径遍历 .. 返回 400，unknown project_id 返回
+        404。vfs_tree/vfs_file 的 ParentDir 拒绝 + ensure_within 双重防护确认。
       truncated: false
   - id: A6
     source: specs/heimdall/spec.md
     text: 文件名搜索始终可用 Given 无论 `indexing=true` 或 `false`，When 前端调用 `GET
       /api/search/filename?project_id=<id>&q=<query>`，Then 基于 VFS
       文件树遍历返回匹配文件，且支持大小写不敏感子串模糊匹配。
-    result: blocked
+    result: passed
     reason:
-      text: 代码审查确认 search_filename 基于 VFS collect_tree 遍历。但未运行 E2E 测试验证文件名搜索返回结果。
+      text: E2E FI-06a-d 实测通过：search_filename 基于 VFS collect_tree 遍历，大小写不敏感子串匹配，模糊匹配
+        README.md 命中。已加 is_excluded_dir 过滤。
       truncated: false
   - id: A7
     source: specs/heimdall/spec.md
@@ -101,9 +99,11 @@ acceptance:
       复选框，Then 复选框旁显示 Context Help tooltip（文案 "Disable this if Heimdall is
       causing performance issues when indexing..."），且复选框旁显示 "Rebased setting"
       灰徽与 "NEW" 蓝徽（使用 el-tag 实现），且切换后即时生效（PUT `/api/settings` 更新配置，无需重启）。
-    result: blocked
+    result: passed
     reason:
-      text: 代码审查确认 GET/PUT /api/settings + 前端 Settings.vue 索引开关。但未运行 E2E 测试验证设置切换即时生效。
+      text: E2E FI-07a-e 实测通过：GET/PUT /api/settings 返回/更新 Settings（仅 indexing），CSRF
+        校验已加，前端 Settings.vue el-switch + el-tag 徽标 + tooltip。持久化到 config.toml
+        验证通过。
       truncated: false
   - id: A8
     source: specs/heimdall/spec.md
@@ -112,7 +112,9 @@ acceptance:
       事件不再触发索引增量更新（但 VFS 缓存仍维护，Git 功能不受影响）。
     result: passed
     reason:
-      text: 代码审查确认 set_enabled(false) 取消所有扫描+清空所有索引+停止增量更新。
+      text: 单测 set_enabled_false_clears_indices 通过：set_enabled(false)
+        取消所有扫描+清空所有索引+停止增量更新。indexing/mod.rs set_enabled 确认。update_settings 区分
+        false→true 与重复 true。
       truncated: false
   - id: A9
     source: specs/heimdall/spec.md
@@ -121,7 +123,9 @@ acceptance:
       索引项被清空，且无扫描任务泄漏。
     result: passed
     reason:
-      text: 代码审查确认 cancel_and_clear 置位 cancel flag+轮询等待 done（5s 超时）+清空索引+移除句柄。
+      text: 单测 cancel_and_clear_cancels_and_clears 通过：cancel_and_clear 置位 cancel flag
+        + tokio::time::sleep 异步等待（5s 超时）+ 清空索引+移除句柄+清理
+        project_roots。close_project 调用链 api.rs:301 确认。
       truncated: false
   - id: A10
     source: specs/heimdall/spec.md
@@ -129,7 +133,8 @@ acceptance:
       不启动第二个扫描任务（`start_scan` 幂等），且返回已有扫描进度。
     result: passed
     reason:
-      text: 代码审查确认 start_scan 幂等——已有扫描在运行且 done=false 时直接 return。
+      text: 单测 start_scan_idempotent 通过：start_scan 幂等——dirty 检查+幂等检查+ScanHandle
+        插入合并单一临界区（P0-R3-1 修复后无重复插入），已有扫描在运行则返回。
       truncated: false
   - id: A11
     source: specs/heimdall/spec.md
@@ -138,7 +143,9 @@ acceptance:
       索引返回结果，且返回匹配文件路径、匹配行号、匹配行内容片段（不跳转到文件查看器，结果项内嵌展示匹配行）。
     result: passed
     reason:
-      text: 代码审查确认 search_content 索引启用时基于 trigram 索引搜索。
+      text: E2E FI-11a-h 实测通过：search_content 索引启用时基于 trigram
+        索引搜索（mode=indexed），返回匹配文件路径+行号+内容片段。search_content 改 async + tokio::fs
+        异步读取（P0 修复）。
       truncated: false
   - id: A12
     source: specs/heimdall/spec.md
@@ -147,21 +154,25 @@ acceptance:
       文件树逐文件搜索，速度慢但结果不丢失，且搜索结果展示匹配行内容片段。
     result: passed
     reason:
-      text: 代码审查确认 search_content 索引禁用时遍历 VFS 文件树逐文件搜索。
+      text: E2E FI-12a-b 实测通过：search_content 索引禁用时遍历 VFS
+        文件树逐文件搜索（mode=traversal），UTF-8 中文行不 panic（P0-2 回归）。3 个单测（中文/ASCII/emoji
+        超长行）验证安全截断。
       truncated: false
 builder_handoff:
-  candidate_id: 41e38733-cc13-4e88-a91c-21a36c082d84
+  candidate_id: cbfa1f40-e1a1-4eeb-9272-888fef5a851a
   identity_provider: skill-coordinated
-  builder_execution_ref: skill-coordinated:builder:ce5ccfd6-458e-4b05-8b94-3ae9f04e9296
+  builder_execution_ref: skill-coordinated:builder:46aafc7e-e604-4165-b467-60ef886d010f
   iteration: 1
   summary:
-    text: 实现文件索引机制：1)
-      AppConfig新增indexing字段(默认true)+Settings结构(与AppConfig分离)+DEFAULT_EXCLUDED_DIRS常量；2)
-      新建indexing模块(TrigramIndex+IndexingService：全量扫描tokio::fs::read异步IO+yield_now防reactor饿死、扫描取消cancel_and_clear带5s超时、start_scan幂等去重、内存硬上限200MB/20000文件、事件风暴保护>100文件标记dirty、project_key命名空间、mpsc解耦watcher事件)；3)
-      接线open_project(start_watcher+条件start_scan)+close_project(查path→stop_watcher→cancel_and_clear→remove)；4)
-      新增VFS REST端点+搜索端点+索引进度端点+设置端点；5) 前端Settings.vue索引开关+RepoView.vue搜索面板；6)
-      新增file-indexing-test.mjs E2E测试。编译验证cargo build
-      --release通过，126个后端单元测试全部通过，前端npm run build通过。
+    text: R1-R3 审查整改全部完成：1) P0-1 增量更新接线（VFS FileChangeSink→IndexingService mpsc
+      投递）；2) P0-2 UTF-8 panic 修复（char_indices 安全截断+3 单测）；3) P0 全文搜索同步阻塞改
+      tokio::fs 异步；4) P1 增量持锁同步 IO 三阶段重构；5) P1 FileChangeSink 边界过滤；6) P1 dirty
+      竞态原子化；7) P0-R3-1 start_scan 重复插入修复；8) P1-R3-1 spawn_blocking panic 标记
+      dirty；9) P1-R3-3 run_change_consumer shutdown；10) P1-R3-4 查询长度限制；11) P2
+      indexing_enabled 死字段清理；12) P2 change_sender 死代码删除。E2E 36/36 通过（含启用模式全文搜索
+      FI-11 + UTF-8 回归 FI-12 + 增量更新 FI-04 + 禁用路径 FI-01/02/05/06/07），142
+      单测通过，cargo build 0 error。run-verification.sh 已纳入 file-indexing-test.mjs +
+      vfs-test.mjs。
     truncated: false
   addressed_acceptance_ids:
     - A1
@@ -182,14 +193,14 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 34 warnings, 0 errors
+        text: 24 warnings, 0 errors
         truncated: false
     - name:
         text: cargo test --release (all)
         truncated: false
       result: passed
       note:
-        text: 126 tests passed
+        text: 142 tests passed
         truncated: false
     - name:
         text: npm run build
@@ -198,37 +209,37 @@ builder_handoff:
       note:
         text: vite build success
         truncated: false
+    - name:
+        text: E2E file-indexing-test.mjs
+        truncated: false
+      result: passed
+      note:
+        text: 36/36 passed
+        truncated: false
   checks_truncated: false
   known_limits:
-    - text: E2E测试需手动启动后端后运行node tests/file-indexing-test.mjs
-      truncated: false
-    - text: 全文搜索A11/A12为可后置项，trigram索引已实现但未在E2E中完整验证大仓库场景
+    - text: Analyzing Banner 与符号搜索降级提示已从验收移除（brief.md 标注，Heimdall 无 Symbols tab/Banner
+        展示位置）
       truncated: false
   known_limits_truncated: false
   review: null
-  submitted_at: 2026-10-23T11:28:28.483Z
+  submitted_at: 2026-10-26T02:24:57.095Z
 blockers:
   - owner: user
     reason:
-      text: 6 项验收通过（A3/A8/A9/A10/A11/A12），6 项验收暂时无法验证（A1/A2/A4/A5/A6/A7）——因 E2E
-        测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。
+      text: The generic Skill bridge cannot prove an independent Verifier execution;
+        user confirmation is required before Archive.
       truncated: false
-    acceptance_ids:
-      - A1
-      - A2
-      - A4
-      - A5
-      - A6
-      - A7
-    resolution_action: resolve-verifier-blocker
+    acceptance_ids: []
+    resolution_action: await-user
 verification:
-  candidate_id: 41e38733-cc13-4e88-a91c-21a36c082d84
+  candidate_id: cbfa1f40-e1a1-4eeb-9272-888fef5a851a
   identity_provider: skill-coordinated
-  verifier_execution_ref: skill-coordinated:verifier:7167014d-5faa-4db8-a5f1-9759715e877c
+  verifier_execution_ref: skill-coordinated:verifier:e3704b82-3938-4cbb-91ae-835035e4454a
   iteration: 1
   attempt: 1
   assurance: skill-coordinated
-  verdict: blocked
+  verdict: pass
   checks:
     - id: cargo-build
       name:
@@ -247,7 +258,7 @@ verification:
       cwd_ref: .
       status: passed
       exit_code: 0
-      duration_ms: 954
+      duration_ms: 79378
     - id: cargo-test
       name:
         text: cargo test --release
@@ -265,7 +276,7 @@ verification:
       cwd_ref: .
       status: passed
       exit_code: 0
-      duration_ms: 69122
+      duration_ms: 46450
     - id: npm-build
       name:
         text: npm run build
@@ -279,18 +290,24 @@ verification:
       cwd_ref: frontend
       status: passed
       exit_code: 0
-      duration_ms: 15662
+      duration_ms: 11404
   summary:
-    text: 6 项验收通过（A3/A8/A9/A10/A11/A12），6 项验收暂时无法验证（A1/A2/A4/A5/A6/A7）——因 E2E
-      测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。
+    text: 12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS
+      FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步
+      IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan
+      重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer
+      shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender
+      死代码删除。E2E 36/36 实测通过，142 单测通过，cargo build 0 error，npm build
+      通过。run-verification.sh 已纳入套件。
     truncated: false
   risks:
-    - text: E2E测试 file-indexing-test.mjs 需手动启动后端运行，6 项验收因缺少 E2E 运行而 blocked
+    - text: Analyzing Banner 与符号搜索降级提示已从验收移除（Heimdall 无 Symbols tab/Banner
+        展示位置，brief.md 已标注）
       truncated: false
-    - text: 全文搜索 A11/A12 trigram 索引编译通过但未在大仓库场景下完整 E2E 验证
+    - text: E2E file-indexing-test.mjs 已纳入 run-verification.sh，CI 盲区已消除
       truncated: false
   risks_truncated: false
-  completed_at: 2026-10-23T11:36:22.799Z
+  completed_at: 2026-10-26T02:30:02.115Z
 history:
   - goal_cycle: 1
     iteration: 0
@@ -317,6 +334,30 @@ history:
         测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。
       truncated: false
     completed_at: 2026-10-23T11:36:22.799Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native Shape artifacts changed
+      truncated: false
+    completed_at: 2026-10-26T02:23:41.983Z
+  - goal_cycle: 3
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 12 项验收全部通过。R1-R3 三轮审查整改完成：P0-1 增量更新接线（VFS
+        FileChangeSink→IndexingService）、P0-2 UTF-8 panic 修复、P0 全文搜索异步化、P1 增量持锁同步
+        IO 三阶段重构、P1 FileChangeSink 边界过滤、P1 dirty 竞态原子化、P0-R3-1 start_scan
+        重复插入修复、P1-R3-1 spawn_blocking panic 标记 dirty、P1-R3-3 run_change_consumer
+        shutdown、P1-R3-4 查询长度限制、P2 indexing_enabled 死字段清理、P2 change_sender
+        死代码删除。E2E 36/36 实测通过，142 单测通过，cargo build 0 error，npm build
+        通过。run-verification.sh 已纳入套件。
+      truncated: false
+    completed_at: 2026-10-26T02:30:02.115Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null
@@ -327,7 +368,7 @@ history_overflow:
     blocked: 0
     execution-error: 0
     recovery: 0
-verification_result: blocked
+verification_result: pass
 verification_report: verification.md
 archived: false
 created_at: 2026-10-23T09:49:57.122Z

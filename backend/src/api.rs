@@ -3642,8 +3642,9 @@ async fn search_filename(
         return Ok(Json(serde_json::json!({ "results": [] })));
     }
     // P1-R3-4 修复：查询长度限制（对齐 search_commits 的 256 限制，防超长 query DoS）
-    if q.chars().count() > 256 {
-        return Err(AppError::bad_request("查询关键词过长（上限 256 字符）"));
+    // P3-R4 修复：补 control 字符检查（与 search_commits 完全对齐）
+    if q.chars().count() > 256 || q.chars().any(|c| c.is_control()) {
+        return Err(AppError::bad_request("查询关键词过长或含控制字符"));
     }
     let projects = state.read_projects().await;
     let project = projects
@@ -3688,8 +3689,9 @@ async fn search_content(
         return Ok(Json(serde_json::json!({ "results": [] })));
     }
     // P1-R3-4 修复：查询长度限制（对齐 search_commits 的 256 限制，防超长 query DoS）
-    if q.chars().count() > 256 {
-        return Err(AppError::bad_request("查询关键词过长（上限 256 字符）"));
+    // P3-R4 修复：补 control 字符检查（与 search_commits 完全对齐）
+    if q.chars().count() > 256 || q.chars().any(|c| c.is_control()) {
+        return Err(AppError::bad_request("查询关键词过长或含控制字符"));
     }
     let projects = state.read_projects().await;
     let project = projects

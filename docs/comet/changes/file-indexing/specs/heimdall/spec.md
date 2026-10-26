@@ -4,7 +4,7 @@
 
 ### Scenario: 索引禁用模式——跳过扫描 + VFS 刷新仍执行
 
-Given 用户在设置中取消勾选 "Enable indexing files for search"（`indexing=false`），When 用户打开项目，Then 不启动索引扫描（无 Analyzing Banner、无进度条文案），且 VFS watcher 启动（`start_watcher` 被调用），且文件名搜索仍可用，且 Git 变更列表正常显示。
+Given 用户在设置中取消勾选 "Enable indexing files for search"（`indexing=false`），When 用户打开项目，Then 不启动索引扫描（无进度条文案），且 VFS watcher 启动（`start_watcher` 被调用），且文件名搜索仍可用，且 Git 变更列表正常显示。
 
 ### Scenario: 索引禁用时 VFS REST 端点可用
 
@@ -158,7 +158,7 @@ VFS 端点 handler 通过 `resolve_vfs_root(state, &project_id)` 查 `read_proje
 
 单一来源常量 `DEFAULT_EXCLUDED_DIRS`，扫描和搜索共用，覆盖主流语言构建产物：`.git`、`node_modules`、`target`、`dist`、`build`、`.gradle`、`__pycache__`、`.venv`、`.idea`、`.vscode`。
 
-### Analyzing Banner（可后置）
+### Analyzing Banner（已从验收移除——R2 审查后后置到后续 UI 完善 change）
 
 - **索引启用时**：扫描期间在 topbar 下方、diff-area 上方显示 `el-alert`（type=info，不可关闭，带进度百分比 + 取消按钮），扫描完成后自动消失。
 - **索引禁用时**：不显示 Analyzing Banner。
@@ -191,4 +191,4 @@ VFS 端点 handler 通过 `resolve_vfs_root(state, &project_id)` 查 `read_proje
 | Editor Gutter Line Diff | 不依赖 | 仍可用（基于 VCS diff） |
 | 文件状态跟踪 | 不依赖 | 仍可用（基于 VFS + VCS） |
 | VCS 变更列表 | 不依赖 | 仍可用（基于 Git） |
-| 符号搜索 | 依赖 | 失效（无符号索引，显示降级提示） |
+| 符号搜索 | 依赖 | 失效（无符号索引；Heimdall 无 Symbols tab，无降级提示展示位置） |

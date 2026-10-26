@@ -183,6 +183,7 @@
                 placeholder="搜索文件名..."
                 size="small"
                 clearable
+                :maxlength="256"
                 @input="onSearchInput"
                 @clear="searchResults = []"
               >

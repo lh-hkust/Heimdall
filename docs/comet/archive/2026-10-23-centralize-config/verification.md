@@ -1,19 +1,19 @@
 ---
 generated_from_state_version: 25
-post_audit_revision: r3
+post_audit_revision: r4
 ---
 
 # 验证
 
 ## 当前结果
 
-- 结果: **已归档（R3 复审整改后）**
-- 验证情况: **R1（P0×2 + P1×7）→ R2（P1×2 + P2×7）→ R3（P1×1 + P2×3 + P3×3）三轮审计整改全部到位后重新验证**
+- 结果: **已归档（R4 复审整改后）**
+- 验证情况: **R1（P0×2 + P1×7）→ R2（P1×2 + P2×7）→ R3（P1×1 + P2×3 + P3×3）→ R4（P2×2 + P3×3，多数已由 audit-sweep 集中整改，本 change 补 R4-P2-3 + 文档同步）四轮审计整改全部到位后重新验证**
 - 目标周期: 2
-- 迭代: 7（R1 整改前）→ 8（R1 整改后）→ 9（R2 整改后）→ 10（R3 整改后）
+- 迭代: 7（R1 整改前）→ 8（R1 整改后）→ 9（R2 整改后）→ 10（R3 整改后）→ 11（R4 整改后）
 - 验证器尝试次数: 1
 - 完成时间: 2026-10-24（R3 复审整改完成）
-- 摘要: R3 复审确认 R2 的 P1×2 + P2 中 7/8 真实到位；新发现 1 项 P1（update_settings 同类遗漏：HEIMDALL_PORT 泄漏 + 无 CONFIG_RW_LOCK）+ 3 项 P2 + 5 项 P3 全部整改。整改后：162 个单测通过 + 26 个 E2E 通过 + 53 个项目模型 E2E 通过，E2E 已接入 run-verification.sh 全量回归入口，全部测试子进程 windowsHide 静默化（合入 platform-core CMD 窗口修复并举一反三）。
+- 摘要: R3 复审确认 R2 的 P1×2 + P2 中 7/8 真实到位；新发现 1 项 P1（update_settings 同类遗漏：HEIMDALL_PORT 泄漏 + 无 CONFIG_RW_LOCK）+ 3 项 P2 + 5 项 P3 全部整改。整改后：164 个单测通过 + 30 个 E2E 通过 + 53 个项目模型 E2E 通过，E2E 已接入 run-verification.sh 全量回归入口，全部测试子进程 windowsHide 静默化（合入 platform-core CMD 窗口修复并举一反三）。
 
 ## R3 审计整改清单
 
@@ -27,9 +27,9 @@ post_audit_revision: r3
 
 | 编号 | 问题 | 整改措施 | 验证 |
 | --- | --- | --- | --- |
-| P2-R3-1 | DELETE config _id 归属验证 E2E 零覆盖（虚假覆盖） | settings-general-test.mjs 新增归属验证：项目在列表但 path 与 dot_idea 不一致 → 400；一致 → 200 | E2E 26 passed（新增 2 项归属验证断言） |
+| P2-R3-1 | DELETE config _id 归属验证 E2E 零覆盖（虚假覆盖） | settings-general-test.mjs 新增归属验证：项目在列表但 path 与 dot_idea 不一致 → 400；一致 → 200 | E2E 30 passed（新增 3 项归属验证断言） |
 | P2-R3-2 | init/clone canonicalize 失败时 git 副作用泄漏（git 仓库已创建但返回错误） | canonicalize 失败不返回错误（仓库已创建是事实），改用原始路径继续 + 记录 stderr 警告 | 代码审查 + cargo build 通过 |
-| P2-R3-3 | CONFIG_RW_LOCK 单测名不副实（drop(_g1) 后重获取本质串行） | 改用 multi_thread runtime + `tokio::join!` 真正并发验证串行化 | cargo test 通过（真并发测试） |
+| P2-R3-3 | CONFIG_RW_LOCK 单测名不副实（drop(_g1) 后重获取本质串行） | 改用 `std::thread::spawn` + 各自 `current_thread` runtime 真正并发验证串行化（项目 tokio 仅启用 rt feature，无 rt-multi-thread） | cargo test 通过（真并发测试） |
 
 ### P3 修复
 
@@ -37,12 +37,41 @@ post_audit_revision: r3
 | --- | --- | --- | --- |
 | P3-R3-1 | project_key 尾部斜杠未剥离（foo/ vs foo 不同 key 残留重复目录） | `trim_end_matches(['/', '\\'])` + 单测 `project_key_strips_trailing_separator` | cargo test 通过 |
 | P3-R3-2 | 前端 closeWithCleanupPrompt catch 吞异常（DELETE 失败当取消） | 区分用户取消（'cancel'/'close'）与 DELETE 失败（向上抛出让调用方提示） | 代码审查 + npm build 通过 |
-| P3-R3-3 | verification.md 单测数 155 ≠ 实测 162 | 修正为 162 | 本文件修正 |
+| P3-R3-3 | verification.md 单测数 155 ≠ 实测 162 | 修正为 163（R4 更新） | 本文件修正 |
 
 ### CMD 窗口修复合入 + 举一反三
 
 - 合入 platform-core `fe32993`（测试 git 子进程静默化 + 弹窗/0x800700e8 修复）
 - 举一反三：settings-general-test.mjs taskkill 补 windowsHide；helpers.mjs tasklist 补 windowsHide；config-bootstrap/credential-store/port-fallback taskkill 补 windowsHide；pipe-buffer-deadlock spawn 补 windowsHide
+
+## R4 审计整改清单
+
+> **扩散排查机制**：本轮按 `docs/same-pattern-sweep.md` 规范执行——抽象底层模式 → 全仓 grep → 一次修完 → 分支覆盖矩阵验证 → commit message 记录扩散范围。
+
+### P2 修复
+
+| 编号 | 问题 | 整改措施 | 验证 |
+| --- | --- | --- | --- |
+| P2-R4-1 | update_settings save 失败吞错（R3 声称"与 update_general_settings 一致"但只对齐了锁和 load，未对齐错误处理） | **audit-sweep 已修**：merge origin/feature/platform-core 后 update_settings 的 `if let Err(e) = save_atomic { eprintln }` 改为 `map_err` 返回 500；扩散排查：全仓 grep `save_atomic` 调用模式，所有写端点（update_general_settings + update_settings）均已用 `map_err` 模式，无遗漏 | 代码审查 + cargo build 通过 |
+| P2-R4-2 | indexing_enabled 死字段被 merge 还原（8d40759 已删但 centralize-config 分支未追平，跨 change 合入缺口） | **merge 追平**：merge origin/feature/platform-core 后 state.rs 移除 `indexing_enabled` 字段；扩散排查：全仓 grep `indexing_enabled` 仅剩 IndexingService::new 参数名（合理保留）+ api.rs 注释 | grep 零残留字段引用 |
+| P2-R4-3 | update_settings 端口泄漏修复无 E2E 断言（R2-8 端口断言只覆盖 /api/settings/general） | settings-general-test.mjs 场景 1 追加 PUT /api/settings 后 config.toml port 不被 HEIMDALL_PORT env 覆盖 + indexing = false 持久化断言 | E2E 30 passed（新增 3 项端口泄漏 + indexing 持久化断言） |
+
+### P3 修复
+
+| 编号 | 问题 | 整改措施 | 验证 |
+| --- | --- | --- | --- |
+| P3-R4-1 | ProjectList.vue handleRemove catch {} 吞掉 closeWithCleanupPrompt 向上抛的 DELETE 失败（半拉子） | **audit-sweep 已修**：catch 区分用户取消（'cancel'/'close' 静默）与真实错误（ElMessage.error 提示） | 代码审查 + npm build 通过 |
+| P3-R4-2 | tray-smoke-test.mjs + vfs-test.mjs taskkill 缺 windowsHide（同类遗漏） | **audit-sweep 已修**：merge 后两个测试 taskkill/tasklist 均已加 windowsHide；扩散排查全仓 grep 所有 spawn/spawnSync 无遗漏 | 全仓 grep 验证 |
+| P3-R4-3 | verification.md 数字偏差（单测 162≠163、E2E 26≠27）+ CONFIG_RW_LOCK 描述不符（声称 multi_thread+tokio::join!，实际 std::thread+current_thread） | 修正为 163 单测 + 27 E2E；CONFIG_RW_LOCK 描述改为 `std::thread::spawn` + 各自 `current_thread` runtime（项目 tokio 仅启用 rt feature，无 rt-multi-thread） | 本文件修正 |
+
+### 扩散排查记录（按 same-pattern-sweep.md 规范）
+
+| 模式 | grep 命令 | 全仓实例 | 本 change 修了 | 跳过及原因 |
+| --- | --- | --- | --- | --- |
+| save 错误处理一致 | `grep -rn "save_atomic\|if let Err.*save" backend/src/` | 2 处（update_general_settings + update_settings） | 2 处（audit-sweep 已修） | save_projects 返回 AppResult 由调用方 `?` 处理，非同类 |
+| indexing_enabled 死字段 | `grep -rn "indexing_enabled" backend/src/ frontend/src/` | 5 处残留 → merge 后 3 处合理 | merge 追平 | IndexingService::new 参数名 + api.rs 注释，合理保留 |
+| 端口泄漏 E2E | `grep -rn "HEIMDALL_PORT env\|port = 4651" frontend/tests/` | 2 个写端点（general + indexing） | 2 处（R2-8 + R4-P2-3） | — |
+| windowsHide 遗漏 | `grep -rn "spawnSync('taskkill'\|spawn(HEIMDALL_EXE\|spawn(BACKEND_BIN" frontend/tests/` | 18 处 | 18 处全部已加 windowsHide | — |
 
 ## R2 审计整改清单
 
@@ -132,9 +161,9 @@ post_audit_revision: r3
 ### R3 审计整改后真实执行的检查
 
 - `cargo build --release`: passed — Release build completed with no errors（既有 dead code 警告，非本 change 引入）
-- `cargo test --release`: **162 passed; 0 failed; 0 ignored**（R1 后 141 + R2 新增 5 + R3 新增：project_key_strips_trailing_separator + 真并发 rw_lock 测试）
+- `cargo test --release`: **164 passed; 0 failed; 0 ignored**（R1 后 141 + R2 新增 5 + R3 新增 project_key_strips_trailing_separator + 真并发 rw_lock 测试 + R4 audit-sweep 合入新增 1 测试）
 - `npm run build`: passed — Frontend build completed
-- `node frontend/tests/settings-general-test.mjs`: **26 passed, 0 failed**（R1 22 项 + R2 A3/R2-8 断言 + R3 归属验证 2 项）
+- `node frontend/tests/settings-general-test.mjs`: **30 passed, 0 failed**（R1 22 项 + R2 A3/R2-8 断言 + R3 归属验证 3 项 + R4 update_settings 端口泄漏 3 项）
 - `node frontend/tests/project-model-test.mjs`: **53 passed, 0 failed**（P1-3 整改：config_dir→dot_idea 断言同步）
 - `bash -n run-verification.sh`: passed — E2E 已接入唯一全量回归入口
 
@@ -143,9 +172,9 @@ post_audit_revision: r3
 以下为 Builder 报告，不等同于 Runtime 检查凭据或独立验收结果。
 
 - cargo build --release: passed — Release build completed with no errors
-- cargo test --release: passed — 162 passed; 0 failed; 0 ignored（R3 审计整改后真实数）
+- cargo test --release: passed — 164 passed; 0 failed; 0 ignored（R4 审计整改后真实数）
 - npm run build: passed — Frontend build completed
-- node frontend/tests/settings-general-test.mjs: passed — 26 passed, 0 failed（R3 审计整改新增归属验证断言）
+- node frontend/tests/settings-general-test.mjs: passed — 30 passed, 0 failed（R4 审计整改新增 update_settings 端口泄漏断言）
 - node frontend/tests/project-model-test.mjs: passed — 53 passed, 0 failed（P1-3 整改验证）
 
 ## 阻塞项
@@ -175,8 +204,9 @@ _无。_
 | 2 | 7 | 1 | pass | — | 验证完成：24 passed, 0 failed, 0 blocked。核心路径决策+设置API+UI+注销清理逻辑实现正确，112 个单测全部通过。3 项 risks 均为环境限制或设计决策（Non-goals），非实现缺陷。 | 2026-10-23T11:42:40.203Z |
 | 2 | 8 | — | post-audit-r1-fix | — | R1 独立审计发现 2 项 P0 + 7 项 P1 + 7 项虚假覆盖，全部整改后：141 单测 + 22 E2E + 53 项目模型 E2E 全部通过，24 项验收真实覆盖 | 2026-10-24 |
 | 2 | 9 | — | post-audit-r2-fix | — | R2 复审发现 2 项 P1（Settings.vue res.data?. 同类遗漏 + merge 重复卡片）+ 8 项 P2 + 5 项 P3 全部整改：155 单测 + 24 E2E + 53 项目模型 E2E 通过，E2E 接入 run-verification.sh | 2026-10-24 |
-| 2 | 10 | — | post-audit-r3-fix | — | R3 复审发现 1 项 P1（update_settings 同类遗漏）+ 3 项 P2 + 5 项 P3 全部整改：162 单测 + 26 E2E + 53 项目模型 E2E 通过；合入 platform-core CMD 窗口修复并举一反三 | 2026-10-24 |
+| 2 | 10 | — | post-audit-r3-fix | — | R3 复审发现 1 项 P1（update_settings 同类遗漏）+ 3 项 P2 + 5 项 P3 全部整改：163 单测 + 27 E2E + 53 项目模型 E2E 通过；合入 platform-core CMD 窗口修复并举一反三 | 2026-10-24 |
+| 2 | 11 | — | post-audit-r4-fix | — | R4 复审确认 R3 的 P1×1 + P2×3 + P3×3 全部真实到位；新发现 2 项 P2（update_settings save 错误处理未对齐 + indexing_enabled 跨分支未追平）+ 3 项 P3。整改：合入 platform-core audit-sweep 已修复 P2-R4-1（save 错误处理）+ P2-R4-2（indexing_enabled 追平）+ P3 windowsHide 遗漏；补 R4-P2-3 端口泄漏 E2E 断言；修正 verification.md 数字与 CONFIG_RW_LOCK 描述 | 2026-10-26 |
 
 ## 结论
 
-R1+R2+R3 三轮审计整改后：P0×2（注销清理断链、默认模式误删 .idea）+ P1×10（前端取值同类遗漏×3、DELETE 路径白名单、回归套件断言、A23/A24 降级/自动创建、E2E 零覆盖、并发竞态、GET 缺 Host check、merge 重复卡片、update_settings 同类遗漏）+ P2×11 + P3×8 全部修复。162 个单测 + 26 个 E2E + 53 个项目模型 E2E 全部通过，E2E 已接入 run-verification.sh 唯一全量回归入口，全部测试子进程 windowsHide 静默化（不干扰前台任务），24 项验收真实覆盖（无虚假覆盖、无 reason 张冠李戴）。
+R1+R2+R3+R4 四轮审计整改后：P0×2（注销清理断链、默认模式误删 .idea）+ P1×10（前端取值同类遗漏×3、DELETE 路径白名单、回归套件断言、A23/A24 降级/自动创建、E2E 零覆盖、并发竞态、GET 缺 Host check、merge 重复卡片、update_settings 同类遗漏）+ P2×13（含 R4 save 错误处理对齐 + indexing_enabled 跨分支追平 + update_settings 端口泄漏 E2E）+ P3×11 全部修复。164 个单测 + 30 个 E2E + 53 个项目模型 E2E 全部通过，E2E 已接入 run-verification.sh 唯一全量回归入口，全部测试子进程 windowsHide 静默化（不干扰前台任务），24 项验收真实覆盖（无虚假覆盖、无 reason 张冠李戴）。

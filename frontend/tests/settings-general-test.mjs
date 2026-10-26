@@ -220,6 +220,23 @@ console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + 
     check('P1-6 并发 PUT 无 500（unique tmp 文件避免竞态）',
       put1.status === 200 && put2.status === 200,
       `put1=${put1.status} put2=${put2.status}`);
+
+    // R4-P2-3：PUT /api/settings（indexing 端点）的端口泄漏断言——
+    // 与 R2-8 同模式扩散排查：update_settings 也用 load_for_update + config_rw_lock，
+    // 必须验证 PUT /api/settings 后 config.toml port 不被 HEIMDALL_PORT env 值（4652）泄漏覆盖。
+    // 这是 R3 update_settings 同类遗漏修复的回归保护，避免 load_for_update 修复被回退。
+    const putIndexing = await httpRequest('PUT', `${base}/api/settings`,
+      { indexing: false },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('R4-P2-3 PUT /api/settings 返回 200',
+      putIndexing.status === 200, `status=${putIndexing.status}`);
+    const cfgAfterIndexing = readFileSync(cfgPath, 'utf8');
+    check('R4-P2-3 PUT /api/settings 后 config.toml port 未被 HEIMDALL_PORT env 泄漏覆盖',
+      cfgAfterIndexing.includes('port = 4651') && !cfgAfterIndexing.includes('port = 4652'),
+      `config.toml 内容: ${cfgAfterIndexing.slice(0, 300)}`);
+    check('R4-P2-3 PUT /api/settings 后 config.toml 持久化 indexing = false',
+      cfgAfterIndexing.includes('indexing = false'),
+      `config.toml 内容: ${cfgAfterIndexing.slice(0, 300)}`);
   } finally {
     child.kill();
     killHeimdall();
