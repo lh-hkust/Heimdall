@@ -25,6 +25,7 @@ mod diff;
 mod error;
 mod fsutil;
 mod git;
+mod git_repo_adapter;
 mod indexing;
 mod lifecycle;
 mod locks;

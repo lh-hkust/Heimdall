@@ -1,0 +1,22 @@
+[package]
+name = "git-repo"
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+description = "GitRepository 抽象 + 状态机 + Manager（git-repo-model change，D9）"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+dunce = "1"
+async-trait = "0.1"
+tokio = { version = "1", features = ["sync"] }
+# workspace 内 lib crate 依赖（D9：避免循环依赖，git-discovery 返回 plain data）
+git-discovery = { path = "../git-discovery" }
+git-remote = { path = "../git-remote" }
+git-worktree = { path = "../git-worktree" }
+
+[dev-dependencies]
+tempfile = "3"

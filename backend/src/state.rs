@@ -35,6 +35,8 @@ pub struct AppState {
     pub indexing_service: Arc<IndexingService>,
     /// Diff 框架管理器（3.3.3）—— Diff 数据模型 / 算法 / 缓存协调。
     pub diff_manager: Arc<DiffManager>,
+    /// GitRepository 多仓库管理器（3.3.1 git-repo-model）—— 维护 ProjectId → GitRepository 映射。
+    pub git_repo_manager: Arc<git_repo::GitRepositoryManager>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -61,6 +63,8 @@ impl AppState {
         let diff_manager = Arc::new(DiffManager::new(git_executor.clone()));
         // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
         indexing_service.register_vfs_sink(&vfs);
+        // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
+        let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -75,6 +79,7 @@ impl AppState {
             )),
             indexing_service,
             diff_manager,
+            git_repo_manager,
         })
     }
 
@@ -200,6 +205,7 @@ mod tests {
             diff_manager: Arc::new(crate::diff::DiffManager::new(
                 Arc::new(crate::process::GitExecutor::new()),
             )),
+            git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
         })
     }
 

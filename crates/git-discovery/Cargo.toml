@@ -1,0 +1,14 @@
+[package]
+name = "git-discovery"
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+description = "Git 仓库发现 + .gitmodules 解析 + worktree 识别（git-repo-model change，D9）"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+git-remote = { path = "../git-remote" }
+git-worktree = { path = "../git-worktree" }
+
+[dev-dependencies]
+tempfile = "3"

@@ -95,6 +95,8 @@ timeout 120s node tests/pipe-buffer-deadlock-test.mjs
 timeout 120s node tests/audit3-discard-test.mjs
 timeout 120s node tests/audit3-reset-test.mjs
 timeout 180s node tests/coverage-gap-test.mjs
+# 3.3.1 git-repo-model：GitRepository 抽象 + /api/repositories/* REST API（180s timeout）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/git-repo-model.mjs
 
 # Phase 2 suites (line staging, conflict resolution, log graph, stash, tag,
 # blame, reset --hard, project history, branch delete).
