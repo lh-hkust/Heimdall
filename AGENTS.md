@@ -88,6 +88,8 @@ git config core.hooksPath githooks
 - 核心：验证必须可自动化、可断言、可重复；**禁止交互弹窗式自动化验证**（如 NSIS 安装器弹窗不自动关闭）、禁止静态断言替代真实编译、禁止测试与构建参数不一致、禁止把 blocked 项主观转为 passed。
 - 涉及编译器/打包器（makensis、cargo、npm build）必须真实编译并断言产物；安装/卸载验证一律静默模式（NSIS `/S`）+ 产物/注册表断言。
 - GUI 交互项（语言切换、路径选择、进程检测弹窗）明确标注「需人工验收」，不假装通过。
+- **同类模式扩散排查**：修复时必须抽象底层模式并全仓 grep 扩散排查，禁止只修被点名的行；规范见 [`docs/same-pattern-sweep.md`](docs/same-pattern-sweep.md)，**修复前必读**。
+- **分支覆盖矩阵**：验收项须标注实际覆盖的分支（启用/禁用、成功/失败/边界），杜绝"名字覆盖、分支未覆盖"的虚假通过；模板见 [`docs/verification-matrix.md`](docs/verification-matrix.md)。
 
 ## 验证执行规范（重要）
 
@@ -110,3 +112,23 @@ git config core.hooksPath githooks
 
 - 本机公司代理会拦截浏览器对 `127.0.0.1` 的回环访问。访问本地服务一律用 **`localhost`**（如 `http://localhost:2652`），**不要用 `127.0.0.1`**。
 - 启动浏览器/测试时如必要可附加 `--no-proxy-server` 参数避免代理拦截。
+
+<comet-ambient-resume>
+<!-- Managed by Comet. Edits inside this block may be replaced by comet init/update. -->
+<!-- Contract: comet.resume_probe.v2 -->
+
+## Comet Ambient Resume
+
+In this repository, before starting work that may need code changes or investigation, pass the current user request to the read-only probe when a Comet workflow may already be active: `comet resume-probe . --stdin --json`.
+
+- If the user explicitly invokes any Comet Skill through the host (for example, `@comet`, `/comet`, `@comet-native`, or `/comet-hotfix`), that explicit invocation takes precedence over this resume protocol; do not run the resume probe, and enter the invoked Skill directly.
+- If the user explicitly invokes a non-Comet skill or slash command through the host, the task intent is already explicit in that invocation: do not run the resume probe, and execute the invoked skill directly.
+- If you are already inside a Comet flow (including while waiting for the user to answer a question you asked in that flow), do not run the resume probe; treat replies such as option picks as continuation of the current change and proceed directly with the chosen option.
+- Trust only the returned `workflow`, `skill`, and `entrySource`; project configuration or the no-config compatibility fallback alone selects them. Do not scan or switch to the other workflow.
+- If the probe returns `auto_resume`, briefly state the selected active change and enter the permanent entry in `nextCommand`. Do not treat a state command as the resume entry or advance it blindly.
+- If the probe returns `ask_user`, ask one short question and wait.
+- If the current request did not explicitly invoke a Comet Skill and the probe returns `out_of_scope` or `none`, do not enter the Comet workflow.
+- An `out_of_scope` or `none` result only means do not enter the Comet workflow for this new request; it never pauses or exits a Comet flow that is already in progress.
+- If configuration or state is invalid and `nextCommand` is absent, stop and report the reason; do not guess another workflow.
+- Never attach unrelated work merely because an active change exists. The Native entry inspects uncommitted work; the probe does not attribute it automatically.
+</comet-ambient-resume>
