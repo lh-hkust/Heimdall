@@ -19,7 +19,7 @@ function git(...args) {
   return gitIn(repoPath, ...args);
 }
 function raw(...args) {
-  return spawnSync('git', args, { cwd: repoPath, encoding: 'utf8' });
+  return spawnSync('git', args, { cwd: repoPath, encoding: 'utf8', windowsHide: true });
 }
 
 git('init', '-b', 'main');

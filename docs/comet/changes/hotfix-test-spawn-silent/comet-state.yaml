@@ -1,0 +1,31 @@
+schema: comet.native.v4
+name: hotfix-test-spawn-silent
+language: zh-CN
+phase: verify
+status: await-user
+state_version: 1
+brief: brief.md
+document_constraints_version: 1
+spec_changes: []
+workspace:
+  isolation: worktree
+  change_branch: feature/hotfix-test-spawn-silent
+  target_branch: feature/platform-core
+  finish: null
+acceptance:
+  - id: A1
+    text: 前端全部 spawnSync('git') 显式 windowsHide:true，无控制台父进程下不再弹出 git 目录标题的 CMD 窗口
+    status: passed
+    evidence: process-exec 32 passed + phase2-conflict-graph 111 passed + phase2-stash 118 passed，测试期间无弹窗
+  - id: A2
+    text: 后端测试 git spawn 统一 CREATE_NO_WINDOW，规避 MSYS2 孙进程 0x800700e8 ERROR_NO_DATA
+    status: passed
+    evidence: cargo test 162 单测 dev+release 全绿（含 git_executor 7 项）
+  - id: A3
+    text: run-verification.ps1 与 run-verification.sh 镜像套件列表对齐（补全 7 个缺失套件）
+    status: passed
+    evidence: ps1/sh 套件集合一致，无重复
+  - id: A4
+    text: 删除调试残留 debug-probe.mjs / editor-framework-ipv4-tmp.mjs
+    status: passed
+    evidence: 文件已删除且不在提交中

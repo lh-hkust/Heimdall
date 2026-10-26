@@ -39,7 +39,7 @@ const lines2 = lines.map((l, i) => (i % 2 === 0 ? l.replace('base', 'changed') :
 fs.writeFileSync(filePath, lines2.join('\n') + '\n');
 
 // Direct git diff output size (sanity: must exceed 64KB to trigger the bug).
-const diffDirect = spawnSync('git', ['diff', '--no-color', '--', 'big.txt'], { cwd: repoPath, encoding: 'utf8' });
+const diffDirect = spawnSync('git', ['diff', '--no-color', '--', 'big.txt'], { cwd: repoPath, encoding: 'utf8', windowsHide: true });
 const diffBytes = diffDirect.stdout.length;
 console.log(`direct git diff output: ${diffBytes} bytes`);
 if (diffBytes < 70000) {
@@ -60,7 +60,7 @@ if (reusePort > 0) {
   console.log(`reusing existing backend on port ${backendPort}`);
 } else {
   backendPort = 28731;
-  proc = spawn(BACKEND_BIN, [], { env: { ...process.env, HEIMDALL_PORT: String(backendPort) }, stdio: 'ignore' });
+  proc = spawn(BACKEND_BIN, [], { env: { ...process.env, HEIMDALL_PORT: String(backendPort) }, stdio: 'ignore', windowsHide: true });
   process.on('exit', () => { try { proc.kill(); } catch {} });
 }
 

@@ -45,6 +45,11 @@ export const useRepoStore = defineStore('repo', {
   }),
   actions: {
     async loadAll(id, force = false) {
+      // 重入保护：快速连点刷新会触发并发请求，乱序响应覆盖
+      // 仅同一项目的重复 loadAll 被跳过——切换项目时新项目的 loadAll 正常执行，
+      // 避免旧项目 loading 标志位静默吞掉新项目的加载请求
+      // 返回 this.status（可能是上次结果或 null）让调用方拿到当前可用值
+      if (this.loading && this.id === id) return this.status
       this.id = id
       this.loading = true
       try {

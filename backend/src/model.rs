@@ -90,10 +90,11 @@ pub struct ProjectInfo {
     pub clean: bool,
     pub is_git_repo: bool,
     pub last_opened: u64,
-    /// 配置目录占位（3.2.4 配置中心化时填充，当前始终 None）。
-    /// 类型为 `Option<PathBuf>` 对齐 spec 字面。
-    #[serde(default)]
-    pub config_dir: Option<PathBuf>,
+    /// `.idea` 等价目录路径（3.2.4 配置中心化填充）。
+    /// 默认模式 = `<project_root>/.idea/`，配置中心化模式 = `<config_dir>/.idea/<project_key>/`。
+    /// `#[serde(alias = "config_dir")]` 保持与旧 `config_dir` 字段的序列化兼容。
+    #[serde(default, alias = "config_dir")]
+    pub dot_idea: Option<PathBuf>,
     /// Git 仓库根占位（3.3.1 GitRepository 时填充；当前 Git 项目等于 path，非 Git 项目为 None）。
     /// brief 承诺保留的占位字段（审计 1.3）。
     #[serde(default)]
@@ -113,7 +114,7 @@ impl Default for ProjectInfo {
             clean: true,
             is_git_repo: false,
             last_opened: 0,
-            config_dir: None,
+            dot_idea: None,
             git_repository_root: None,
             default_module: None,
         }
@@ -126,6 +127,93 @@ pub struct CredentialStatus {
     pub ssh_agent: bool,
     pub credential_helper: Option<String>,
     pub configured: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// R2-5 修复：ProjectInfo.dot_idea serde alias 兼容性单测——
+    /// 旧字段名 `config_dir` 应能被反序列化到新字段 `dot_idea`（迁移兼容）。
+    #[test]
+    fn dot_idea_accepts_legacy_config_dir_alias() {
+        let json = r#"{
+            "id": "abc123",
+            "path": "/tmp/project",
+            "name": "project",
+            "branch": null,
+            "clean": true,
+            "is_git_repo": false,
+            "last_opened": 0,
+            "config_dir": "/tmp/heimdall/.idea/home/tmp/project"
+        }"#;
+        let p: ProjectInfo = serde_json::from_str(json).expect("反序列化旧字段 config_dir 应成功");
+        assert_eq!(
+            p.dot_idea,
+            Some(PathBuf::from("/tmp/heimdall/.idea/home/tmp/project")),
+            "旧字段 config_dir 应映射到 dot_idea（serde alias）"
+        );
+    }
+
+    /// 新字段名 `dot_idea` 反序列化正常。
+    #[test]
+    fn dot_idea_deserializes_directly() {
+        let json = r#"{
+            "id": "abc123",
+            "path": "/tmp/project",
+            "name": "project",
+            "branch": null,
+            "clean": true,
+            "is_git_repo": false,
+            "last_opened": 0,
+            "dot_idea": "/tmp/heimdall/.idea/home/tmp/project"
+        }"#;
+        let p: ProjectInfo = serde_json::from_str(json).expect("反序列化新字段 dot_idea 应成功");
+        assert_eq!(
+            p.dot_idea,
+            Some(PathBuf::from("/tmp/heimdall/.idea/home/tmp/project"))
+        );
+    }
+
+    /// 两个字段都不存在时回退默认值 None（serde(default)）。
+    #[test]
+    fn dot_idea_defaults_to_none_when_missing() {
+        let json = r#"{
+            "id": "abc123",
+            "path": "/tmp/project",
+            "name": "project",
+            "branch": null,
+            "clean": true,
+            "is_git_repo": false,
+            "last_opened": 0
+        }"#;
+        let p: ProjectInfo = serde_json::from_str(json).expect("无 dot_idea 字段应反序列化成功");
+        assert_eq!(p.dot_idea, None, "缺省时 dot_idea 应为 None");
+    }
+
+    /// 序列化输出新字段名 `dot_idea`（不再输出旧名 config_dir）。
+    #[test]
+    fn dot_idea_serializes_as_new_field_name() {
+        let p = ProjectInfo {
+            id: "abc123".to_string(),
+            path: "/tmp/project".to_string(),
+            name: "project".to_string(),
+            branch: None,
+            clean: true,
+            is_git_repo: false,
+            last_opened: 0,
+            dot_idea: Some(PathBuf::from("/tmp/heimdall/.idea/home/tmp/project")),
+            git_repository_root: None,
+            default_module: None,
+        };
+        let json = serde_json::to_string(&p).expect("序列化");
+        assert!(json.contains("\"dot_idea\""), "应输出新字段名 dot_idea: {json}");
+        assert!(
+            !json.contains("\"config_dir\""),
+            "不应输出旧字段名 config_dir: {json}"
+        );
+    }
 }
 
 // Request bodies

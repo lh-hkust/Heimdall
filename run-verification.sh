@@ -118,6 +118,20 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-model-test.mjs
 
+# ---- file-indexing 专项套件（3.2.3 文件索引：索引禁用/启用/VFS/搜索/设置 + UTF-8 panic 回归）----
+# file-indexing-test.mjs：FI-01~FI-12 全部验收（索引禁用路径 + 启用模式全文搜索 + 增量更新 + 中文行不 panic）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/file-indexing-test.mjs
+
+# ---- vfs 专项套件（T0: 3.1.3 VFS：文件树/文件内容/缓存刷新/变更监听/去抖动）----
+# vfs-test.mjs：V1-V7 全部验收（find_file/list/tree/file/refresh + watcher + 缓存 TTL + 路径遍历）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vfs-test.mjs
+
+# ---- ui-framework 专项套件（3.2.1 UI 框架：三栏布局/工具窗口/项目树/主题图标/设置UI/Welcome屏）----
+# ui-framework-test.mjs：A1-A17 全部验收（IDE 布局/工具窗口/项目树/主题切换/设置/Welcome/Git 功能可达 + 文件操作 API + 路径穿越防护）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/ui-framework-test.mjs
+# ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 30s node tests/ui-framework-a33-check.mjs
+
 # ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
 # 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），
 # 不能与第 39 行的共享后端实例（HEIMDALL_PORT=2652）竞争端口。
@@ -156,6 +170,15 @@ if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: credential-store-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
   timeout 180s node tests/credential-store-test.mjs
+fi
+
+# settings-general-test.mjs：3.2.4 配置中心化 Settings API 往返 + CSRF + 持久化 +
+# 注销清理端到端（close→?path→delete）+ 路径白名单 + 幂等 + A3/A24 文件系统断言。
+# 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + 专用端口 4652-4654），Windows 依赖 GUI 二进制。
+if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
+  echo "SKIP: settings-general-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
+else
+  timeout 180s node tests/settings-general-test.mjs
 fi
 
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）

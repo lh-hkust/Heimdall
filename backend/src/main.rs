@@ -24,6 +24,7 @@ mod credential;
 mod error;
 mod fsutil;
 mod git;
+mod indexing;
 mod lifecycle;
 mod locks;
 mod model;
@@ -548,6 +549,8 @@ fn mime_for(path: &str) -> &'static str {
         "image/png"
     } else if path.ends_with(".woff2") {
         "font/woff2"
+    } else if path.ends_with(".wasm") {
+        "application/wasm"
     } else if path.ends_with(".map") {
         "application/json"
     } else {

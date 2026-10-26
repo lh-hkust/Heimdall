@@ -83,14 +83,14 @@ async function waitForBackend(timeoutMs = 10000) {
 // ---- Setup: create a temp git repo ----
 function setupTempRepo() {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-process-exec-'));
-  // git init
-  spawnSync('git', ['init'], { cwd: tmpDir });
-  spawnSync('git', ['config', 'user.email', 'test@test.com'], { cwd: tmpDir });
-  spawnSync('git', ['config', 'user.name', 'Test'], { cwd: tmpDir });
+  // git init（windowsHide: 无控制台父进程下 spawn console 程序会弹窗，显式静默）
+  spawnSync('git', ['init'], { cwd: tmpDir, windowsHide: true });
+  spawnSync('git', ['config', 'user.email', 'test@test.com'], { cwd: tmpDir, windowsHide: true });
+  spawnSync('git', ['config', 'user.name', 'Test'], { cwd: tmpDir, windowsHide: true });
   // Create initial commit
   writeFileSync(path.join(tmpDir, 'README.md'), 'hello process-exec\n');
-  spawnSync('git', ['add', 'README.md'], { cwd: tmpDir });
-  spawnSync('git', ['commit', '-m', 'initial'], { cwd: tmpDir });
+  spawnSync('git', ['add', 'README.md'], { cwd: tmpDir, windowsHide: true });
+  spawnSync('git', ['commit', '-m', 'initial'], { cwd: tmpDir, windowsHide: true });
   return tmpDir;
 }
 
@@ -195,8 +195,8 @@ async function main() {
     // 创建多个 commit 生成较大的 log 输出
     for (let i = 0; i < 20; i++) {
       writeFileSync(path.join(tmpDir, 'file.txt'), `content ${i}\n`);
-      spawnSync('git', ['add', 'file.txt'], { cwd: tmpDir });
-      spawnSync('git', ['commit', '-m', `commit ${i} ${'x'.repeat(200)}`], { cwd: tmpDir });
+      spawnSync('git', ['add', 'file.txt'], { cwd: tmpDir, windowsHide: true });
+      spawnSync('git', ['commit', '-m', `commit ${i} ${'x'.repeat(200)}`], { cwd: tmpDir, windowsHide: true });
     }
     const logRes2 = await api('GET', `/repos/${projectId}/log?page=1&per_page=100`);
     check('V9 大 log 输出返回 200', logRes2.status === 200, `status=${logRes2.status}`);
@@ -205,14 +205,14 @@ async function main() {
     // ---- V6: EventDetector 从 git stderr 检测合并冲突 ----
     console.log('\n[V6] EventDetector 从 git stderr 检测合并冲突');
     // 创建冲突分支
-    spawnSync('git', ['checkout', '-b', 'conflict-branch'], { cwd: tmpDir });
+    spawnSync('git', ['checkout', '-b', 'conflict-branch'], { cwd: tmpDir, windowsHide: true });
     writeFileSync(path.join(tmpDir, 'README.md'), 'conflict content\n');
-    spawnSync('git', ['add', 'README.md'], { cwd: tmpDir });
-    spawnSync('git', ['commit', '-m', 'conflict commit'], { cwd: tmpDir });
-    spawnSync('git', ['checkout', 'main'], { cwd: tmpDir });
+    spawnSync('git', ['add', 'README.md'], { cwd: tmpDir, windowsHide: true });
+    spawnSync('git', ['commit', '-m', 'conflict commit'], { cwd: tmpDir, windowsHide: true });
+    spawnSync('git', ['checkout', 'main'], { cwd: tmpDir, windowsHide: true });
     writeFileSync(path.join(tmpDir, 'README.md'), 'main content\n');
-    spawnSync('git', ['add', 'README.md'], { cwd: tmpDir });
-    spawnSync('git', ['commit', '-m', 'main commit'], { cwd: tmpDir });
+    spawnSync('git', ['add', 'README.md'], { cwd: tmpDir, windowsHide: true });
+    spawnSync('git', ['commit', '-m', 'main commit'], { cwd: tmpDir, windowsHide: true });
 
     const mergeRes = await api('POST', `/repos/${projectId}/merge`, { branch: 'conflict-branch', mode: 'no_ff' });
     check('V6 merge 冲突返回 409', mergeRes.status === 409, `status=${mergeRes.status}`);

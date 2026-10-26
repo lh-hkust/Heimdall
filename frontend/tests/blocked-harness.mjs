@@ -19,7 +19,7 @@ const { check, summary } = makeReporter();
 
 // --- A19/A20 fixtures: bare remote + two clones ---
 const bareRepo = path.join(tmpRoot, 'origin.git');
-spawnSync('git', ['init', '--bare', bareRepo], { encoding: 'utf8' });
+spawnSync('git', ['init', '--bare', bareRepo], { encoding: 'utf8', windowsHide: true });
 
 // --- A32 fixture: 5000-line file ---
 const bigRepo = path.join(tmpRoot, 'big-repo');
@@ -173,7 +173,7 @@ check('已修改文件数 >= 500', (st.body.unstaged.length + st.body.staged.len
 console.log('\n[A20] pull 操作（产生冲突）');
 // Setup: bare repo, clone X and Y. Y pushes, X pulls with conflict.
 const bare2 = path.join(tmpRoot, 'origin2.git');
-spawnSync('git', ['init', '--bare', bare2], { encoding: 'utf8' });
+spawnSync('git', ['init', '--bare', bare2], { encoding: 'utf8', windowsHide: true });
 const workX = path.join(tmpRoot, 'workX');
 const workY = path.join(tmpRoot, 'workY');
 gitIn('.', 'clone', bare2, workX);

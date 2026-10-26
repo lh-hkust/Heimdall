@@ -25,7 +25,7 @@ function setupRepo(prefix) {
   const repoPath = path.join(tmp, 'repo');
   fs.mkdirSync(repoPath, { recursive: true });
   const git = (...args) => {
-    const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd: repoPath, encoding: 'utf8' });
+    const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd: repoPath, encoding: 'utf8', windowsHide: true });
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${(r.stderr || '').slice(0, 200)}`);
     return r.stdout.trim();
   };

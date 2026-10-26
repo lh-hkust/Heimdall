@@ -96,9 +96,10 @@ pub struct VirtualFileTreeNode {
 pub struct VirtualFileContent {
     pub path: String,
     pub metadata: FileMetadata,
-    /// UTF-8 文本内容（非 UTF-8 返回 base64）
+    /// UTF-8 文本内容（非 UTF-8 返回 hex 编码内容）
     pub content: String,
-    /// 内容编码：`text` 或 `base64`
+    /// 内容编码：`text`（UTF-8 文本，已剥离 BOM）、`gbk`（GBK 文本，
+    /// 内容为 hex 编码供前端占位）、`hex`（二进制文件，hex 编码）
     pub encoding: &'static str,
 }
 
@@ -238,7 +239,7 @@ struct VfsEvent {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum VfsEventKind {
+pub enum VfsEventKind {
     Create,
     Modify,
     Remove,
@@ -310,6 +311,10 @@ impl WatcherHandle {
     }
 }
 
+/// 文件变更回调——VFS watcher 检测到文件变更后调用，供 indexing 模块增量更新。
+/// 用 `Arc<dyn Fn>` 避免 VFS 依赖 indexing 模块（避免循环依赖）。
+pub type FileChangeSink = Arc<dyn Fn(&str, &Path, VfsEventKind) + Send + Sync>;
+
 /// 虚拟文件系统入口——持有缓存、监听器句柄与配置。
 pub struct VirtualFileSystem {
     /// 文件状态缓存（所有项目共享一个缓存，键为 `(project_key, relative_path)`）
@@ -318,6 +323,8 @@ pub struct VirtualFileSystem {
     watchers: Mutex<HashMap<String, WatcherHandle>>,
     /// 缓存 TTL（从 AppConfig 读取，构造时确定）
     cache_ttl: Duration,
+    /// 文件变更回调（可选——indexing 模块注入，用于增量更新索引）
+    file_change_sink: Mutex<Option<FileChangeSink>>,
 }
 
 impl VirtualFileSystem {
@@ -332,7 +339,15 @@ impl VirtualFileSystem {
             cache: Arc::new(FileStateCache::with_max_entries(max_entries)),
             watchers: Mutex::new(HashMap::new()),
             cache_ttl: Duration::from_secs(cache_ttl_secs),
+            file_change_sink: Mutex::new(None),
         })
+    }
+
+    /// 注册文件变更回调（供 indexing 模块注入，用于增量更新索引）。
+    /// 在 `start_watcher` 之前调用，确保 debounce 任务捕获 sink。
+    pub fn set_file_change_sink(self: &Arc<Self>, sink: FileChangeSink) {
+        let mut s = self.file_change_sink.lock().unwrap_or_else(|p| p.into_inner());
+        *s = Some(sink);
     }
 
     /// 缓存 TTL——供单元测试断言。
@@ -499,8 +514,13 @@ impl VirtualFileSystem {
         let project_root_owned = project_root.to_path_buf();
         let cache = self.cache.clone();
         let pk_for_debounce = pk.clone();
+        // 克隆 file_change_sink 供 debounce 任务调用（P0-1 修复：增量更新接线）
+        let change_sink = {
+            let s = self.file_change_sink.lock().unwrap_or_else(|p| p.into_inner());
+            s.clone()
+        };
 
-        // tokio 任务：消费事件 + 250ms 去抖动 + 缓存失效
+        // tokio 任务：消费事件 + 250ms 去抖动 + 缓存失效 + 索引增量更新
         let debounce_task = tokio::spawn(async move {
             let mut pending: HashMap<PathBuf, (Instant, VfsEventKind)> = HashMap::new();
             loop {
@@ -543,11 +563,22 @@ impl VirtualFileSystem {
                             .map(|(p, _)| p.clone())
                             .collect();
                         for path in due_paths {
-                            pending.remove(&path);
+                            let kind = pending.remove(&path)
+                                .map(|(_, k)| k)
+                                .unwrap_or(VfsEventKind::Modify);
                             let rel = path.strip_prefix(&project_root_owned)
                                 .unwrap_or(&path)
                                 .to_path_buf();
                             cache.invalidate(&pk_for_debounce, &rel);
+                            // P1-2 修复：投递前过滤排除目录（与 collect_indexable_files 共用 is_excluded_dir）
+                            let rel_str = rel.to_string_lossy().replace('\\', "/");
+                            if crate::config::is_excluded_dir(&rel_str) {
+                                continue;
+                            }
+                            // P0-1 修复：投递文件变更事件给 indexing 模块（增量更新接线）
+                            if let Some(sink) = &change_sink {
+                                sink(&pk_for_debounce, &rel, kind);
+                            }
                         }
                     }
                 }
@@ -776,6 +807,38 @@ fn collect_tree_recursive(
     Ok(())
 }
 
+/// 启发式 GBK 检测——判断字节流是否可能是 GBK 编码文本（而非任意二进制）。
+///
+/// GBK 编码规则：单字节 ASCII（0x00-0x7F）或双字节（高字节 0x81-0xFE，低字节
+/// 0x40-0xFE 除 0x7F）。若字节流中所有非 ASCII 字节均符合 GBK 双字节序列，
+/// 判定为 GBK 文本。此检测不引入 encoding_rs 依赖，仅用于 encoding_hint 标记，
+/// 让前端提示"非 UTF-8 (GBK) 编码"而非"二进制文件"。
+///
+/// 返回 `false` 表示字节流包含不符合 GBK 模式的字节（视为二进制文件）。
+fn looks_like_gbk(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b <= 0x7F {
+            // ASCII 单字节
+            i += 1;
+        } else if (0x81..=0xFE).contains(&b) {
+            // GBK 双字节首字节——检查低字节
+            if i + 1 >= bytes.len() {
+                return false; // 尾部悬空高字节——非 GBK
+            }
+            let lo = bytes[i + 1];
+            if !(0x40..=0xFE).contains(&lo) || lo == 0x7F {
+                return false; // 低字节不在 GBK 范围——非 GBK
+            }
+            i += 2;
+        } else {
+            return false; // 高字节不在 GBK 首字节范围——非 GBK
+        }
+    }
+    true
+}
+
 /// 读取文件内容——小文件（≤1MB）直接返回内容；大文件返回 `AppError`（提示用 `/raw`）。
 pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult<VirtualFileContent> {
     let abs = project_root.join(relative_path);
@@ -790,8 +853,8 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
         return Err(AppError::invalid_path("路径是目录，非文件"));
     }
     if meta.len() > MAX_FILE_CONTENT_SIZE {
-        return Err(AppError::bad_request(format!(
-            "文件大小 {} 超过上限 {} 字节，请用 /raw 端点流式读取",
+        return Err(AppError::payload_too_large(format!(
+            "文件大小 {} 超过上限 {} 字节，请使用外部编辑器打开",
             meta.len(),
             MAX_FILE_CONTENT_SIZE
         )));
@@ -809,23 +872,47 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
         is_symlink,
         content_hash: None,
     };
-    // 尝试 UTF-8 解码——失败则 hex 编码（跨平台，不依赖 std::os::unix）
+    // 尝试 UTF-8 解码——失败则区分 GBK 文本与二进制文件（跨平台，不依赖 std::os::unix）
     match String::from_utf8(bytes.clone()) {
-        Ok(text) => Ok(VirtualFileContent {
-            path: relative_path.to_string_lossy().to_string(),
-            metadata,
-            content: text,
-            encoding: "text",
-        }),
-        Err(_) => {
-            // 二进制文件——hex 编码（不引入 base64 crate）
-            let hex_str: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+        Ok(mut text) => {
+            // P1-5：剥离 UTF-8 BOM（\u{FEFF}，3 字节 EF BB BF）——
+            // 部分编辑器（Windows Notepad 旧版）写入的文件带 BOM，
+            // 直接返回会让编辑器首行出现不可见字符 / 行号偏移。
+            if let Some(stripped) = text.strip_prefix('\u{FEFF}') {
+                text = stripped.to_string();
+            }
             Ok(VirtualFileContent {
                 path: relative_path.to_string_lossy().to_string(),
                 metadata,
-                content: hex_str,
-                encoding: "hex",
+                content: text,
+                encoding: "text",
             })
+        }
+        Err(_) => {
+            // P1-4：UTF-8 解码失败——区分 GBK 文本与二进制文件。
+            // 不引入 encoding_rs 依赖（避免 package-lock 问题），用启发式检测：
+            // GBK 高字节范围 0x81-0xFE，低字节 0x40-0xFE（除 0x7F）。
+            // 若全部非 ASCII 字节均符合 GBK 双字节序列，判定为 GBK 文本。
+            if looks_like_gbk(&bytes) {
+                // GBK 文件无法安全解码为 UTF-8——hex 编码内容供前端占位，
+                // encoding 标记 "gbk" 让前端提示"非 UTF-8 (GBK) 编码文件"而非"二进制文件"。
+                let hex_str: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+                Ok(VirtualFileContent {
+                    path: relative_path.to_string_lossy().to_string(),
+                    metadata,
+                    content: hex_str,
+                    encoding: "gbk",
+                })
+            } else {
+                // 二进制文件——hex 编码（不引入 base64 crate）
+                let hex_str: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+                Ok(VirtualFileContent {
+                    path: relative_path.to_string_lossy().to_string(),
+                    metadata,
+                    content: hex_str,
+                    encoding: "hex",
+                })
+            }
         }
     }
 }

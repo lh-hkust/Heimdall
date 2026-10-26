@@ -331,6 +331,26 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// 测试用 git 命令构造器：统一加 `CREATE_NO_WINDOW` 抑制无控制台父进程
+    /// （CI / 无窗口测试会话）下 spawn console 程序 git 弹出的可见控制台窗口，
+    /// 避免测试弹窗干扰前台任务 + 规避 MSYS2 孙进程 0x800700e8 ERROR_NO_DATA。
+    #[cfg(target_os = "windows")]
+    fn git_cmd(dir: &Path) -> std::process::Command {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(dir);
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn git_cmd(dir: &Path) -> std::process::Command {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(dir);
+        cmd
+    }
+
     /// 构造临时 Git 仓库用于测试。
     fn setup_temp_repo() -> tempfile_tempdir::TempDir {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -344,30 +364,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         // Initialize a git repo and make an initial commit
-        std::process::Command::new("git")
+        git_cmd(&dir)
             .args(["init"])
-            .current_dir(&dir)
             .output()
             .expect("git init");
-        std::process::Command::new("git")
+        git_cmd(&dir)
             .args(["config", "user.email", "test@test.com"])
-            .current_dir(&dir)
             .output()
             .expect("git config email");
-        std::process::Command::new("git")
+        git_cmd(&dir)
             .args(["config", "user.name", "Test"])
-            .current_dir(&dir)
             .output()
             .expect("git config name");
         std::fs::write(dir.join("README.md"), "hello\n").expect("write README");
-        std::process::Command::new("git")
+        git_cmd(&dir)
             .args(["add", "README.md"])
-            .current_dir(&dir)
             .output()
             .expect("git add");
-        std::process::Command::new("git")
+        git_cmd(&dir)
             .args(["commit", "-m", "initial"])
-            .current_dir(&dir)
             .output()
             .expect("git commit");
         tempfile_tempdir::TempDir { path: dir }
@@ -469,14 +484,12 @@ mod tests {
         for i in 0..20 {
             let large_msg = "x".repeat(4096);
             std::fs::write(tmp.path.join("file.txt"), format!("content {}\n", i)).expect("write");
-            std::process::Command::new("git")
+            git_cmd(&tmp.path)
                 .args(["add", "file.txt"])
-                .current_dir(&tmp.path)
                 .output()
                 .expect("git add");
-            std::process::Command::new("git")
+            git_cmd(&tmp.path)
                 .args(["commit", "-m", &large_msg])
-                .current_dir(&tmp.path)
                 .output()
                 .expect("git commit");
         }

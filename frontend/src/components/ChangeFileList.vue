@@ -6,7 +6,7 @@
         <el-button v-if="staged.length" size="small" text @click="$emit('unstage-all')">全部取消暂存</el-button>
       </div>
       <el-checkbox-group v-model="selectedStaged" @change="emitSelection">
-        <div v-for="f in pagedStaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'staged')">
+        <div v-for="f in pagedStaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'staged')" @dblclick="$emit('open-editor', f.path)">
           <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'staged')">
             <span :class="statusClass(f)">
               <el-icon v-if="statusIcon(f)"><component :is="statusIcon(f)" /></el-icon>
@@ -32,7 +32,7 @@
         <el-button v-if="unstaged.length" size="small" text @click="$emit('stage-all')">全部暂存</el-button>
       </div>
       <el-checkbox-group v-model="selectedUnstaged" @change="emitSelection">
-        <div v-for="f in pagedUnstaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'unstaged')">
+        <div v-for="f in pagedUnstaged" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'unstaged')" @dblclick="$emit('open-editor', f.path)">
           <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'unstaged')">
             <span :class="statusClass(f)">
               <el-icon v-if="statusIcon(f)"><component :is="statusIcon(f)" /></el-icon>
@@ -55,7 +55,7 @@
     <div class="group">
       <div class="group-title"><span>未跟踪 ({{ untracked.length }})</span></div>
       <el-checkbox-group v-model="selectedUntracked" @change="emitSelection">
-        <div v-for="f in pagedUntracked" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'untracked')">
+        <div v-for="f in pagedUntracked" :key="f.path" class="file-row" @click="$emit('open-file', f.path, 'untracked')" @dblclick="$emit('open-editor', f.path)">
           <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'untracked')">
             <span class="untracked">
               <el-icon v-if="statusIcon(f)"><component :is="statusIcon(f)" /></el-icon>
@@ -103,7 +103,7 @@ const props = defineProps({
   untracked: { type: Array, default: () => [] },
   conflicted: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['open-file', 'selection', 'stage-all', 'unstage-all', 'ignore'])
+const emit = defineEmits(['open-file', 'open-editor', 'selection', 'stage-all', 'unstage-all', 'ignore'])
 
 const pageSize = 100
 

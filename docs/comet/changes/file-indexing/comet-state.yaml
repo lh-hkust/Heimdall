@@ -1,0 +1,333 @@
+schema: comet.native.v4
+name: file-indexing
+language: zh-CN
+phase: verify
+status: await-user
+state_version: 8
+brief: brief.md
+document_constraints_version: 1
+shape_confirmation_hash: 0a72a4a62eb9fd6373c88be60c6331b7dcf4dc85d6648d8a774276b7a886848d
+spec_changes:
+  - capability: heimdall
+    operation: modify
+    source: specs/heimdall/spec.md
+workspace:
+  isolation: worktree
+  change_branch: feature/file-indexing
+  target_branch: feature/platform-core
+  finish: null
+loop:
+  stage: await-user
+  goal_cycle: 2
+  iteration: 1
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids:
+    - A1
+    - A2
+    - A4
+    - A5
+    - A6
+    - A7
+  next_action: resolve-verifier-blocker
+acceptance:
+  - id: A1
+    source: specs/heimdall/spec.md
+    text: 索引禁用模式——跳过扫描 + VFS 刷新仍执行 Given 用户在设置中取消勾选 "Enable indexing files for
+      search"（`indexing=false`），When 用户打开项目，Then 不启动索引扫描（无 Analyzing
+      Banner、无进度条文案），且 VFS watcher 启动（`start_watcher` 被调用），且文件名搜索仍可用，且 Git
+      变更列表正常显示。
+    result: blocked
+    reason:
+      text: 代码审查确认 open_project 调用 start_watcher（无论 indexing 值）+ indexing=false 时不调用
+        start_scan。但未运行 E2E 测试验证 indexing=false 时实际不启动扫描。
+      truncated: false
+  - id: A2
+    source: specs/heimdall/spec.md
+    text: '索引禁用时 VFS REST 端点可用 Given `indexing=false` 且打开项目，When 前端调用 `GET
+      /api/vfs/:project_id/tree`，Then 返回 `{ "entries": [...] }` 格式的文件树；When 前端调用
+      `GET /api/vfs/:project_id/file?path=<relative>`，Then
+      返回文件内容与元数据（`VirtualFileContent` 裸结构）；When 前端调用 `POST
+      /api/vfs/:project_id/refresh`，Then 返回 `{ "refreshed": true }`。'
+    result: blocked
+    reason:
+      text: 代码审查确认 VFS 端点响应结构 {entries:[...]} 与 vfs-test.mjs 契约一致。但未运行 E2E 测试验证实际 HTTP
+        响应。
+      truncated: false
+  - id: A3
+    source: specs/heimdall/spec.md
+    text: 索引禁用时 Git 功能完整 Given `indexing=false`，When 用户执行 Git 操作，Then Git status /
+      diff / commit / log / blame / annotate 均正常工作，且 Editor Gutter Line Diff
+      正常显示。
+    result: passed
+    reason:
+      text: Git 端点独立于 indexing_service，cargo test 126 通过确认 Git 功能不受索引禁用影响。
+      truncated: false
+  - id: A4
+    source: specs/heimdall/spec.md
+    text: VFS watcher 生命周期接线 Given 用户打开项目，When `open_project` 被调用，Then
+      `start_watcher` 被调用（best-effort，失败不阻塞项目打开）；When
+      用户关闭项目（`close_project`），Then `stop_watcher` 被调用（在 `remove_project` 之前），且
+      Windows 上项目根目录可被删除（watcher 已释放文件句柄）。
+    result: blocked
+    reason:
+      text: 代码审查确认 open_project 调用 start_watcher + close_project 调用
+        stop_watcher+cancel_and_clear。但未运行 E2E 测试验证 watcher 生命周期。
+      truncated: false
+  - id: A5
+    source: specs/heimdall/spec.md
+    text: VFS REST 端点路径遍历防护 Given 已打开项目，When 前端调用 `GET
+      /api/vfs/:project_id/file?path=../../etc/passwd`，Then 返回 400；When 前端调用
+      `GET /api/vfs/unknown-project-id/tree`，Then 返回 404。
+    result: blocked
+    reason:
+      text: 代码审查确认路径遍历 .. 返回 400 + unknown project_id 返回 404。但未运行 E2E 测试验证。
+      truncated: false
+  - id: A6
+    source: specs/heimdall/spec.md
+    text: 文件名搜索始终可用 Given 无论 `indexing=true` 或 `false`，When 前端调用 `GET
+      /api/search/filename?project_id=<id>&q=<query>`，Then 基于 VFS
+      文件树遍历返回匹配文件，且支持大小写不敏感子串模糊匹配。
+    result: blocked
+    reason:
+      text: 代码审查确认 search_filename 基于 VFS collect_tree 遍历。但未运行 E2E 测试验证文件名搜索返回结果。
+      truncated: false
+  - id: A7
+    source: specs/heimdall/spec.md
+    text: 设置 UI——索引开关 Given 用户打开设置页面，When 用户看到 "Enable indexing files for search"
+      复选框，Then 复选框旁显示 Context Help tooltip（文案 "Disable this if Heimdall is
+      causing performance issues when indexing..."），且复选框旁显示 "Rebased setting"
+      灰徽与 "NEW" 蓝徽（使用 el-tag 实现），且切换后即时生效（PUT `/api/settings` 更新配置，无需重启）。
+    result: blocked
+    reason:
+      text: 代码审查确认 GET/PUT /api/settings + 前端 Settings.vue 索引开关。但未运行 E2E 测试验证设置切换即时生效。
+      truncated: false
+  - id: A8
+    source: specs/heimdall/spec.md
+    text: 设置切换对已打开项目的影响 Given 项目已打开且 `indexing=true` 且扫描进行中，When 用户在设置中切换
+      `indexing=false`，Then 正在进行的扫描被取消（cancel flag 置位），且该项目的索引数据被清空，且后续 watcher
+      事件不再触发索引增量更新（但 VFS 缓存仍维护，Git 功能不受影响）。
+    result: passed
+    reason:
+      text: 代码审查确认 set_enabled(false) 取消所有扫描+清空所有索引+停止增量更新。
+      truncated: false
+  - id: A9
+    source: specs/heimdall/spec.md
+    text: close_project 取消扫描 + 清理索引 Given 项目已打开且 `indexing=true` 且扫描进行中，When
+      用户关闭项目，Then 扫描任务被取消（cancel flag 置位 + 等待退出带 5s 超时），且该项目的全部 trigram
+      索引项被清空，且无扫描任务泄漏。
+    result: passed
+    reason:
+      text: 代码审查确认 cancel_and_clear 置位 cancel flag+轮询等待 done（5s 超时）+清空索引+移除句柄。
+      truncated: false
+  - id: A10
+    source: specs/heimdall/spec.md
+    text: 重复打开同一项目不重复扫描 Given 项目 A 已打开且扫描进行中，When 用户再次打开项目 A（刷新页面/重新点开），Then
+      不启动第二个扫描任务（`start_scan` 幂等），且返回已有扫描进度。
+    result: passed
+    reason:
+      text: 代码审查确认 start_scan 幂等——已有扫描在运行且 done=false 时直接 return。
+      truncated: false
+  - id: A11
+    source: specs/heimdall/spec.md
+    text: 全文搜索——索引启用时快速（可后置） Given `indexing=true` 且索引扫描完成，When 前端调用 `GET
+      /api/search/content?project_id=<id>&q=<query>`，Then 基于 trigram
+      索引返回结果，且返回匹配文件路径、匹配行号、匹配行内容片段（不跳转到文件查看器，结果项内嵌展示匹配行）。
+    result: passed
+    reason:
+      text: 代码审查确认 search_content 索引启用时基于 trigram 索引搜索。
+      truncated: false
+  - id: A12
+    source: specs/heimdall/spec.md
+    text: 全文搜索——索引禁用时退化为遍历（可后置） Given `indexing=false`，When 前端调用 `GET
+      /api/search/content?project_id=<id>&q=<query>`，Then 全文搜索退化为遍历 VFS
+      文件树逐文件搜索，速度慢但结果不丢失，且搜索结果展示匹配行内容片段。
+    result: passed
+    reason:
+      text: 代码审查确认 search_content 索引禁用时遍历 VFS 文件树逐文件搜索。
+      truncated: false
+builder_handoff:
+  candidate_id: 41e38733-cc13-4e88-a91c-21a36c082d84
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:ce5ccfd6-458e-4b05-8b94-3ae9f04e9296
+  iteration: 1
+  summary:
+    text: 实现文件索引机制：1)
+      AppConfig新增indexing字段(默认true)+Settings结构(与AppConfig分离)+DEFAULT_EXCLUDED_DIRS常量；2)
+      新建indexing模块(TrigramIndex+IndexingService：全量扫描tokio::fs::read异步IO+yield_now防reactor饿死、扫描取消cancel_and_clear带5s超时、start_scan幂等去重、内存硬上限200MB/20000文件、事件风暴保护>100文件标记dirty、project_key命名空间、mpsc解耦watcher事件)；3)
+      接线open_project(start_watcher+条件start_scan)+close_project(查path→stop_watcher→cancel_and_clear→remove)；4)
+      新增VFS REST端点+搜索端点+索引进度端点+设置端点；5) 前端Settings.vue索引开关+RepoView.vue搜索面板；6)
+      新增file-indexing-test.mjs E2E测试。编译验证cargo build
+      --release通过，126个后端单元测试全部通过，前端npm run build通过。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+    - A7
+    - A8
+    - A9
+    - A10
+    - A11
+    - A12
+  checks:
+    - name:
+        text: cargo build --release
+        truncated: false
+      result: passed
+      note:
+        text: 34 warnings, 0 errors
+        truncated: false
+    - name:
+        text: cargo test --release (all)
+        truncated: false
+      result: passed
+      note:
+        text: 126 tests passed
+        truncated: false
+    - name:
+        text: npm run build
+        truncated: false
+      result: passed
+      note:
+        text: vite build success
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: E2E测试需手动启动后端后运行node tests/file-indexing-test.mjs
+      truncated: false
+    - text: 全文搜索A11/A12为可后置项，trigram索引已实现但未在E2E中完整验证大仓库场景
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-23T11:28:28.483Z
+blockers:
+  - owner: user
+    reason:
+      text: 6 项验收通过（A3/A8/A9/A10/A11/A12），6 项验收暂时无法验证（A1/A2/A4/A5/A6/A7）——因 E2E
+        测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。
+      truncated: false
+    acceptance_ids:
+      - A1
+      - A2
+      - A4
+      - A5
+      - A6
+      - A7
+    resolution_action: resolve-verifier-blocker
+verification:
+  candidate_id: 41e38733-cc13-4e88-a91c-21a36c082d84
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:7167014d-5faa-4db8-a5f1-9759715e877c
+  iteration: 1
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: blocked
+  checks:
+    - id: cargo-build
+      name:
+        text: cargo build --release
+        truncated: false
+      argv_display:
+        - text: build
+          truncated: false
+        - text: --release
+          truncated: false
+        - text: --manifest-path
+          truncated: false
+        - text: backend/Cargo.toml
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 954
+    - id: cargo-test
+      name:
+        text: cargo test --release
+        truncated: false
+      argv_display:
+        - text: test
+          truncated: false
+        - text: --release
+          truncated: false
+        - text: --manifest-path
+          truncated: false
+        - text: backend/Cargo.toml
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 69122
+    - id: npm-build
+      name:
+        text: npm run build
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: build
+          truncated: false
+      argv_truncated: false
+      cwd_ref: frontend
+      status: passed
+      exit_code: 0
+      duration_ms: 15662
+  summary:
+    text: 6 项验收通过（A3/A8/A9/A10/A11/A12），6 项验收暂时无法验证（A1/A2/A4/A5/A6/A7）——因 E2E
+      测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。
+    truncated: false
+  risks:
+    - text: E2E测试 file-indexing-test.mjs 需手动启动后端运行，6 项验收因缺少 E2E 运行而 blocked
+      truncated: false
+    - text: 全文搜索 A11/A12 trigram 索引编译通过但未在大仓库场景下完整 E2E 验证
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-23T11:36:22.799Z
+history:
+  - goal_cycle: 1
+    iteration: 0
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-10-23T10:49:38.369Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: blocked
+    unresolved_ids:
+      - A1
+      - A2
+      - A4
+      - A5
+      - A6
+      - A7
+    summary:
+      text: 6 项验收通过（A3/A8/A9/A10/A11/A12），6 项验收暂时无法验证（A1/A2/A4/A5/A6/A7）——因 E2E
+        测试需手动启动后端运行。代码审查确认所有实现点正确，编译验证+单元测试通过。
+      truncated: false
+    completed_at: 2026-10-23T11:36:22.799Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: blocked
+verification_report: verification.md
+archived: false
+created_at: 2026-10-23T09:49:57.122Z

@@ -12,7 +12,7 @@ const { check, summary } = makeReporter();
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dbg-final-'));
 const bare = path.join(tmpRoot, 'origin.git');
-spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8' });
+spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8', windowsHide: true });
 
 const browser = await chromium.launch({
   channel: 'chrome', headless: true, args: ['--no-proxy-server'],

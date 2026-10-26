@@ -95,6 +95,7 @@
               :untracked="repo.status?.untracked || []"
               :conflicted="repo.status?.conflicted || []"
               @open-file="openFile"
+              @open-editor="openInEditor"
               @selection="onSelection"
               @stage-all="stageAll"
               @unstage-all="unstageAll"
@@ -175,6 +176,42 @@
               </span>
             </el-tooltip>
           </el-tab-pane>
+          <el-tab-pane label="搜索" name="search">
+            <div class="search-panel">
+              <el-input
+                v-model="searchQuery"
+                placeholder="搜索文件名..."
+                size="small"
+                clearable
+                @input="onSearchInput"
+                @clear="searchResults = []"
+              >
+                <template #prepend>
+                  <el-select v-model="searchMode" style="width: 90px">
+                    <el-option label="文件名" value="filename" />
+                    <el-option label="全文" value="content" />
+                  </el-select>
+                </template>
+              </el-input>
+              <div v-if="searchLoading" class="search-loading">
+                <el-icon class="is-loading"><Loading /></el-icon>&nbsp;搜索中...
+              </div>
+              <div v-else-if="searchResults.length === 0 && searchQuery" class="search-empty">
+                无匹配结果
+              </div>
+              <div v-else class="search-results">
+                <div
+                  v-for="(item, idx) in searchResults"
+                  :key="idx"
+                  class="search-result-item"
+                >
+                  <span class="result-path">{{ item.path }}</span>
+                  <span v-if="item.line" class="result-line">:{{ item.line }}</span>
+                  <div v-if="item.snippet" class="result-snippet">{{ item.snippet }}</div>
+                </div>
+              </div>
+            </div>
+          </el-tab-pane>
         </el-tabs>
       </el-aside>
 
@@ -208,6 +245,12 @@
             :disabled-reason="blameDisabledReason"
             @load-more="loadMoreBlame"
             @back-diff="mainView = 'diff'"
+          />
+        </template>
+        <template v-else-if="mainView === 'editor'">
+          <EditorArea
+            :project-id="repo.id"
+            @empty="mainView = 'diff'"
           />
         </template>
         <template v-else>
@@ -296,14 +339,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Coin, EditPen, MapLocation, PriceTag, Refresh } from '@element-plus/icons-vue'
-import { useRoute, useRouter } from 'vue-router'
-import { handleError, getViewState, putViewState, getProject, initRepo } from '../api'
+import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
+import { handleError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
+import { useProjectStore } from '../stores/project'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
 import CommitHistory from '../components/CommitHistory.vue'
@@ -316,6 +359,8 @@ import MainAreaHeader from '../components/MainAreaHeader.vue'
 import ConflictViewer from '../components/ConflictViewer.vue'
 import LogGraph from '../components/LogGraph.vue'
 import BlameView from '../components/BlameView.vue'
+import EditorArea from '../components/editor/EditorArea.vue'
+import { useEditorStore } from '../stores/editor'
 import StashDialog from '../components/StashDialog.vue'
 import TagDialog from '../components/TagDialog.vue'
 import BranchDeleteDialog from '../components/BranchDeleteDialog.vue'
@@ -327,11 +372,18 @@ import RemoteManageDialog from '../components/RemoteManageDialog.vue'
 import GitignoreDialog from '../components/GitignoreDialog.vue'
 import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
 
-const route = useRoute()
-const router = useRouter()
+const props = defineProps({
+  projectId: { type: String, default: '' },
+})
+const emit = defineEmits(['leave-repo', 'open-settings'])
+
+// 优先使用 prop 传入的 projectId，回退到路由参数（兼容旧路由模式）
+const projectId = computed(() => props.projectId || '')
 const repo = useRepoStore()
 const diffStore = useDiffStore()
 const remote = useRemoteStore()
+const editorStore = useEditorStore()
+const projectStore = useProjectStore()
 
 // 非 Git 项目降级状态（T0: 3.1.2）：基于 is_git_repo 显示提示 + init 按钮
 const isNonGitProject = ref(false)
@@ -351,6 +403,44 @@ const rebaseVisible = ref(false)
 const worktreeVisible = ref(false)
 const submoduleVisible = ref(false)
 const remoteManageVisible = ref(false)
+
+// 文件搜索状态（3.2.3）
+const searchQuery = ref('')
+const searchMode = ref('filename')
+const searchResults = ref([])
+const searchLoading = ref(false)
+let searchDebounce = null
+
+function onSearchInput() {
+  if (searchDebounce) clearTimeout(searchDebounce)
+  if (!searchQuery.value.trim()) {
+    searchResults.value = []
+    return
+  }
+  searchDebounce = setTimeout(doSearch, 300)
+}
+
+async function doSearch() {
+  const q = searchQuery.value.trim()
+  if (!q) {
+    searchResults.value = []
+    return
+  }
+  searchLoading.value = true
+  try {
+    if (searchMode.value === 'filename') {
+      const res = await searchFilename(projectId.value, q)
+      searchResults.value = (res?.results || []).map((r) => ({ path: r.path, line: null, snippet: null }))
+    } else {
+      const res = await searchContent(projectId.value, q)
+      searchResults.value = res?.results || []
+    }
+  } catch {
+    searchResults.value = []
+  } finally {
+    searchLoading.value = false
+  }
+}
 const gitignoreVisible = ref(false)
 const commitDetailVisible = ref(false)
 const commitDetailData = ref(null)
@@ -363,7 +453,12 @@ const logPage = ref(1)
 const hasMoreLog = ref(true)
 
 // Phase 2: main view switching + line selection.
-const mainView = ref('diff') // diff | conflict | graph | blame
+const mainView = ref('diff') // diff | conflict | graph | blame | editor
+// 项目树点击文件 → editorStore.openFile 设置 activeTab → watch 自动切换到编辑器视图
+// 跨 change 协同：editor-framework 的 EditorArea 渲染在 mainView === 'editor' 时激活
+watch(() => editorStore.activeTab, (tab) => {
+  if (tab) mainView.value = 'editor'
+})
 const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
 const graphLoading = ref(false)
@@ -689,6 +784,17 @@ async function doLineStage(action) {
 
 // ---- Phase 2: conflict resolution ----
 
+/** 双击文件在编辑器中打开（编辑器框架 3.2.2） */
+async function openInEditor(path) {
+  mainView.value = 'editor'
+  try {
+    await editorStore.openFile(repo.id, path)
+    document.title = `${path.split('/').pop()} — ${projectStore.current?.name || 'Heimdall'}`
+  } catch (e) {
+    ElMessage.error(handleError(e, '打开文件失败'))
+  }
+}
+
 async function openFile(path, mode) {
   if (mode === 'conflict') {
     mainView.value = 'conflict'
@@ -921,7 +1027,7 @@ function buildViewState() {
 
 async function restoreViewState() {
   try {
-    const vs = await getViewState(route.params.id)
+    const vs = await getViewState(projectId.value)
     savedViewState.value = vs
     if (vs.leftTab) leftTab.value = vs.leftTab
     if (vs.currentFile && vs.diffMode) {
@@ -940,12 +1046,12 @@ async function restoreViewState() {
 
 function leaveRepo() {
   saveViewState()
-  router.push('/')
+  emit('leave-repo')
 }
 
 function saveViewState() {
   try {
-    putViewState(route.params.id, buildViewState()).catch(() => {})
+    putViewState(projectId.value, buildViewState()).catch(() => {})
   } catch (e) {
     // Silent save failure.
   }
@@ -953,7 +1059,7 @@ function saveViewState() {
 
 async function checkProjectGitState() {
   try {
-    const project = await getProject(route.params.id)
+    const project = await getProject(projectId.value)
     isNonGitProject.value = project.is_git_repo === false
     projectPath.value = project.path || ''
   } catch (e) {
@@ -968,7 +1074,7 @@ async function initCurrentProject() {
     await initRepo(projectPath.value)
     ElMessage.success('Git 仓库初始化完成')
     isNonGitProject.value = false
-    await repo.loadAll(route.params.id)
+    await repo.loadAll(projectId.value)
     await repo.loadLog(1, 50)
   } catch (e) {
     ElMessage.error(handleError(e, '初始化失败'))
@@ -981,7 +1087,7 @@ onMounted(async () => {
   await checkProjectGitState()
   // 非 Git 项目：跳过 Git 依赖接口加载，显示降级 UI
   if (isNonGitProject.value) return
-  await repo.loadAll(route.params.id)
+  await repo.loadAll(projectId.value)
   await remote.loadCredentials()
   await repo.loadLog(1, 50)
   await repo.loadTags()
@@ -997,17 +1103,15 @@ async function refresh() {
   if (isNonGitProject.value) {
     await checkProjectGitState()
     if (!isNonGitProject.value) {
-      await repo.loadAll(route.params.id)
+      await repo.loadAll(projectId.value)
       await repo.loadLog(1, 50)
     }
     return
   }
   // force=true 绕过后端 2s 状态缓存，确保外部文件修改（编辑器/IDE/命令行）立即可见。
-  // 先只刷新 status（DOM 变更列表立即更新），再在后台刷新其余数据（分支/log/远程等），
-  // 这样 A14 端到端刷新性能只受 git status 耗时影响，不被 log/stash/remotes 拖慢。
-  const p = repo.refreshStatus(true)
-  await p
-  void repo.loadAll(route.params.id, true).catch(() => {})
+  // 仅调用 loadAll（内部已包含 status 请求）——避免 refreshStatus + loadAll 双请求
+  // 模式导致的乱序覆盖与原子性破坏（与 App.vue onRefresh 同一反模式修复）。
+  await repo.loadAll(projectId.value, true)
 }
 
 function onSelection(sel) {
@@ -1177,7 +1281,7 @@ function handleAuthError(e) {
       '认证失败',
       { confirmButtonText: '前往设置', cancelButtonText: '取消', type: 'warning' },
     ).then(() => {
-      router.push('/settings')
+      emit('open-settings')
     }).catch(() => {})
     return true
   }
@@ -1244,4 +1348,13 @@ async function handleReset({ mode, ref }) {
 .sidebar .ops { padding: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
 .diff-area { overflow: hidden; padding: 0; }
 .diff-hint { padding: 6px 12px; font-size: 12px; color: var(--el-color-warning); background: var(--el-color-warning-light-9); border-bottom: 1px solid var(--el-color-warning-light-8); }
+.search-panel { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.search-loading { padding: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.search-empty { padding: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.search-results { overflow-y: auto; }
+.search-result-item { padding: 4px 8px; border-bottom: 1px solid var(--el-border-color-lighter); cursor: pointer; }
+.search-result-item:hover { background: var(--el-fill-color-light); }
+.result-path { font-size: 13px; color: var(--el-text-color-primary); }
+.result-line { font-size: 12px; color: var(--el-color-primary); }
+.result-snippet { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
 </style>

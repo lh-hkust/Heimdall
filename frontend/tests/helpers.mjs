@@ -56,7 +56,10 @@ const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 /** Run git in `cwd` (defaults to process cwd); returns trimmed stdout. */
 export function gitIn(cwd, ...args) {
   const r = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
-    cwd, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER,
+    // windowsHide: 无控制台父进程（CI/PowerShell Start-Job/GUI 子系统）下
+    // spawn console 程序 git 会新建可见控制台窗口（标题为 git 所在目录），
+    // 显式隐藏避免测试弹窗干扰前台任务（Node 默认 windowsHide:false）。
+    cwd, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER, windowsHide: true,
   });
   if (r.status !== 0) throw new Error(`git in ${cwd}: ${args.join(' ')}: ${(r.stderr || '').slice(0, 300)}`);
   return r.stdout.trim();
@@ -142,8 +145,9 @@ export async function injectCsrf(page) {
  */
 export function measureRss(pid) {
   if (!pid || pid < 0) return -1;
+  // windowsHide: 无控制台父进程下 tasklist 会弹 CMD 窗口（fe32993 修复同类问题）
   const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'LIST'], {
-    encoding: 'utf8',
+    encoding: 'utf8', windowsHide: true,
   });
   if (r.status !== 0) return -1;
   // tasklist LIST output: "Mem Usage: 11,716 K" (locale may vary slightly).

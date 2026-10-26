@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,12 +8,12 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
 use crate::git::{is_allowed_clone_url, GitExecutor, CONFLICT_SIGNALS};
-use crate::credential::{CredentialStore, CREDENTIAL_SERVICE, CredentialEntry};
 use crate::locks;
 use crate::model::*;
 use crate::state::AppState;
@@ -30,9 +31,13 @@ pub fn router() -> Router<Arc<AppState>> {
             "/projects/:id/view-state",
             get(get_view_state).put(save_view_state),
         )
+        .route("/projects/:id/config", delete(delete_project_config))
+        .route("/settings/general", get(get_general_settings).put(update_general_settings))
         .route("/fs/browse", get(browse_dir))
         .route("/fs/drives", get(list_drives))
         .route("/fs/canonical", get(canonical_path))
+        .route("/projects/:id/file", post(create_file).delete(delete_file))
+        .route("/projects/:id/file/rename", post(rename_file))
         .route("/repos/:id/status", get(repo_status))
         .route(
             "/repos/:id/branches",
@@ -108,12 +113,19 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/clone", post(clone_repo))
         .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
-        // T0: 3.1.5 凭证存储——凭证管理 CRUD
-        .route("/git/credentials/stored", get(list_stored_credentials))
-        .route("/git/credentials/store", post(store_credential))
-        .route("/git/credentials/stored/:account", get(get_credential).delete(delete_credential))
         .route("/system", get(system_info))
         .route("/system/shutdown", post(system_shutdown))
+        .route("/ui/window-bounds", get(get_window_bounds).put(save_window_bounds))
+        // VFS（T0: 3.1.3）—— 文件元数据缓存 + 变更监听
+        .route("/vfs/:project_id/tree", get(vfs_tree))
+        .route("/vfs/:project_id/file", get(vfs_file).put(vfs_file_put))
+        .route("/vfs/:project_id/refresh", post(vfs_refresh))
+        // 文件索引（3.2.3）—— 索引进度 + 文件搜索
+        .route("/indexing/progress", get(indexing_progress))
+        .route("/search/filename", get(search_filename))
+        .route("/search/content", get(search_content))
+        // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
+        .route("/settings", get(get_settings).put(update_settings))
 }
 
 // ---- helpers ----
@@ -175,16 +187,7 @@ async fn open_project(
 ) -> Result<Json<ProjectInfo>, AppError> {
     check_host(&headers)?;
     let path = crate::sanitize_path(&req.path)?;
-    // 区分不存在/无权限/无法解析，避免错误信息模糊（P2 审查问题 2.2.5）
-    let root = dunce::canonicalize(&path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => AppError::not_found("路径不存在"),
-        std::io::ErrorKind::PermissionDenied => AppError::forbidden("无权限访问该路径"),
-        _ => AppError::invalid_path("路径无法解析"),
-    })?;
-    // 只允许打开目录作为项目（P2 审查问题 2.2.3）
-    if !root.is_dir() {
-        return Err(AppError::invalid_path("路径不是目录"));
-    }
+    let root = dunce::canonicalize(&path).map_err(|_| AppError::invalid_path("路径无法解析"))?;
     let git = state.git_executor.clone();
     let is_git = git.is_git_repo(&root).await;
     let id = fsutil::project_id(&root);
@@ -206,21 +209,30 @@ async fn open_project(
 
     let project = ProjectInfo {
         id,
-        path: base_path_str.clone(),
+        path: base_path_str,
         name,
         branch,
         clean,
         is_git_repo: is_git,
         last_opened: now_unix(),
-        config_dir: None, // 3.2.4 配置中心化时填充
+        dot_idea: compute_dot_idea(&state, &root).await,
         git_repository_root: if is_git {
-            Some(base_path_str)
+            Some(root.to_string_lossy().to_string())
         } else {
-            None // 非 Git 项目无仓库根
+            None
         },
         default_module: Some(default_module),
     };
     state.upsert_recent_project(project.clone()).await?;
+    // 启动 VFS 监听器（best-effort——失败记录 stderr 不阻塞项目打开）
+    if let Err(e) = state.vfs.start_watcher(&root) {
+        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+    }
+    // 启动索引扫描（仅当 indexing=true 时——VFS 刷新无论 indexing 值都执行）
+    if state.indexing_service.is_enabled() {
+        let pk = crate::config::project_key(&root);
+        state.indexing_service.start_scan(&root, &pk);
+    }
     Ok(Json(project))
 }
 
@@ -266,9 +278,23 @@ async fn close_project(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
-    state.remove_project(&id).await?;
-    Ok(Json(serde_json::json!({ "closed": true })))
+    // 停止 VFS 监听器 + 取消索引扫描（best-effort）—— 需先查到项目路径再移除
+    let projects = state.read_projects().await;
+    if let Some(p) = projects.iter().find(|p| p.id == id) {
+        let root = PathBuf::from(&p.path);
+        if let Err(e) = state.vfs.stop_watcher(&root) {
+            eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
+        }
+        // 取消索引扫描 + 清理索引数据
+        let pk = crate::config::project_key(&root);
+        state.indexing_service.cancel_and_clear(&pk).await;
+    }
+    // 3.2.4 配置中心化：移除项目并返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
+    let orphaned_config_dir = state.remove_project(&id).await?;
+    Ok(Json(serde_json::json!({
+        "closed": true,
+        "orphaned_config_dir": orphaned_config_dir.map(|p| p.to_string_lossy().to_string()),
+    })))
 }
 
 /// GET /projects/:id/tree?path=. — 结构化文件树（T0: 3.1.2）
@@ -331,9 +357,7 @@ async fn get_project_tree(
     let (status_map, untracked_paths) = if project.is_git_repo {
         // 复用 state.locks 的 status cache（与 repo_status 共享 TTL + singleflight）
         let git = state.git_executor.clone();
-        get_tree_status_map(&state, &git, &base_path, &id)
-            .await
-            .unwrap_or_default()
+        get_tree_status_map(&git, &base_path).await.unwrap_or_default()
     } else {
         (
             std::collections::HashMap::new(),
@@ -358,86 +382,27 @@ struct TreeQueryParams {
     path: Option<String>,
 }
 
-/// 获取文件树用的 git 状态映射（D5：优先复用 status cache）。
-///
-/// 优先从 `state.locks.guard(&id).cache` 读取（fresh 且未 dirty 时），
-/// 从已缓存的 `StatusResponse` 分类列表构建 path→status 映射——兑现 brief D5
-/// 「复用 state.locks 的 status cache」承诺，大仓库不每次 spawn git 进程，
-/// 且树页面与状态页面看到同一时刻的 git status。
-/// 缓存缺失/过期时回退轻量 `git status --porcelain=v1 -z` 解析。
+/// 获取文件树用的 git 状态映射（轻量 porcelain 解析，D5）。
 ///
 /// 返回 (path→status 映射, untracked 路径集合)。
 async fn get_tree_status_map(
-    state: &AppState,
     git: &GitExecutor,
     root: &Path,
-    id: &str,
 ) -> AppResult<(
     std::collections::HashMap<String, String>,
     std::collections::HashSet<String>,
 )> {
-    // 优先复用 repo_status 的 status cache（与状态页面共享 TTL + dirty 标记）
-    let guard = state.locks.guard(id).await;
-    let cached = {
-        let cache = guard.cache.read().await;
-        match cache.as_ref() {
-            Some(entry) if entry.at.elapsed() < STATUS_CACHE_TTL && !entry.dirty => {
-                Some(entry.result.clone())
-            }
-            _ => None,
-        }
-    };
+    // 轻量 git status --porcelain=v1 -z（不跑 binary 检测/分支解析）
+    let output = git.run_porcelain_status(root).await?;
 
-    let (status_map, untracked_paths) = match cached.as_deref() {
-        Some(Ok(status)) => status_response_to_map(status),
-        _ => {
-            // 缓存缺失/过期：轻量 porcelain 解析（不跑 binary 检测/分支解析）
-            let output = git.run_porcelain_status(root).await?;
-            let status_map = crate::project::tree::parse_porcelain_status(&output);
-            let untracked_paths: std::collections::HashSet<String> = status_map
-                .iter()
-                .filter(|(_, s)| s == &"untracked")
-                .map(|(k, _)| k.clone())
-                .collect();
-            (status_map, untracked_paths)
-        }
-    };
+    let status_map = crate::project::tree::parse_porcelain_status(&output);
+    let untracked_paths: std::collections::HashSet<String> = status_map
+        .iter()
+        .filter(|(_, s)| s == &"untracked")
+        .map(|(k, _)| k.clone())
+        .collect();
 
     Ok((status_map, untracked_paths))
-}
-
-/// 从 `StatusResponse` 的分类列表构建 path→status 映射。
-///
-/// 优先级：conflicted > staged > unstaged > untracked（与 xy_to_status 的
-/// index 优先语义一致：MM 场景归 staged）。路径分隔符归一化为 `/`。
-fn status_response_to_map(
-    status: &crate::model::StatusResponse,
-) -> (
-    std::collections::HashMap<String, String>,
-    std::collections::HashSet<String>,
-) {
-    let mut map = std::collections::HashMap::new();
-    for e in &status.conflicted {
-        map.insert(norm_path(&e.path), "conflicted".to_string());
-    }
-    for e in &status.staged {
-        map.insert(norm_path(&e.path), "staged".to_string());
-    }
-    for e in &status.unstaged {
-        map.entry(norm_path(&e.path)).or_insert_with(|| "unstaged".to_string());
-    }
-    let mut untracked_paths = std::collections::HashSet::new();
-    for e in &status.untracked {
-        let p = norm_path(&e.path);
-        map.insert(p.clone(), "untracked".to_string());
-        untracked_paths.insert(p);
-    }
-    (map, untracked_paths)
-}
-
-/// 路径分隔符归一化为 `/`（前端路径一致）。
-fn norm_path(p: &str) -> String {
-    p.replace('\\', "/")
 }
 
 async fn get_view_state(
@@ -479,6 +444,196 @@ async fn save_view_state(
     Ok(Json(serde_json::json!({ "saved": true })))
 }
 
+// ---- file operations (project tree context menu) ----
+
+#[derive(serde::Deserialize)]
+struct FileOpRequest {
+    path: String,
+    #[serde(default)]
+    is_dir: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RenameRequest {
+    old_path: String,
+    new_name: String,
+}
+
+/// 校验目标路径严格位于项目根目录内（防路径穿越）。
+///
+/// 先拒绝含 `..` 组件的原始路径（词法防护），再用 `canonicalize` 解析符号链接
+/// 后做真实路径比较（语义防护），双保险避免 `root/../outside` 绕过 `starts_with`。
+async fn ensure_within_project(root: &Path, target: &Path) -> AppResult<()> {
+    // 词法防护：拒绝任何含 `..` 组件的路径（不解析即拦截）
+    if target.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(AppError::bad_request("路径包含 .. 组件，超出项目根目录"));
+    }
+    // 语义防护：canonicalize 后比较真实路径
+    let canon_root = dunce::canonicalize(root)
+        .map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_target = dunce::canonicalize(target)
+        .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(AppError::bad_request("路径超出项目根目录"));
+    }
+    // 拒绝 target 等于 root 本身——防止空路径/`.`/`./` 删除整个项目根目录
+    if canon_target == canon_root {
+        return Err(AppError::bad_request("不能操作项目根目录本身"));
+    }
+    Ok(())
+}
+
+async fn create_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<FileOpRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    // 拒绝空路径/`.`/`./`——这些会导致 target = root 本身
+    let trimmed = body.path.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
+        return Err(AppError::bad_request("路径不能为空或项目根目录"));
+    }
+    // 新建文件可能不存在，无法 canonicalize——用父目录的 canonicalize 校验
+    let raw_target = root.join(&body.path);
+    if raw_target.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(AppError::bad_request("路径包含 .. 组件，超出项目根目录"));
+    }
+    let parent = raw_target.parent().unwrap_or(&root);
+    let canon_parent = dunce::canonicalize(parent)
+        .map_err(|_| AppError::bad_request("目标父目录无法解析或不存在"))?;
+    let canon_root = dunce::canonicalize(&root)
+        .map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err(AppError::bad_request("路径超出项目根目录"));
+    }
+    let target = canon_parent.join(raw_target.file_name().unwrap_or_default());
+    if target.exists() {
+        return Err(AppError::bad_request("文件或目录已存在"));
+    }
+    if body.is_dir {
+        tokio::fs::create_dir_all(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("创建目录失败: {e}")))?;
+    } else {
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| AppError::internal(format!("创建父目录失败: {e}")))?;
+        }
+        tokio::fs::write(&target, b"")
+            .await
+            .map_err(|e| AppError::internal(format!("创建文件失败: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({ "created": true, "path": body.path })))
+}
+
+async fn delete_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<FileOpRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    let target = root.join(&body.path);
+    ensure_within_project(&root, &target).await?;
+    // 关键目录保护——拒绝删除 .git/.idea/.hg/.svn 等版本控制/IDE 元数据目录，
+    // 避免前端 DELETE /projects/:id/file body {path: ".git"} 一键摧毁仓库
+    const PROTECTED_DIRS: &[&str] = &[".git", ".idea", ".hg", ".svn"];
+    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if PROTECTED_DIRS.contains(&file_name) {
+        return Err(AppError::bad_request(&format!(
+            "不能删除关键目录: {file_name}"
+        )));
+    }
+    if !target.exists() {
+        return Err(AppError::not_found("文件或目录不存在"));
+    }
+    if target.is_dir() {
+        tokio::fs::remove_dir_all(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("删除目录失败: {e}")))?;
+    } else {
+        tokio::fs::remove_file(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("删除文件失败: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({ "deleted": true, "path": body.path })))
+}
+
+async fn rename_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RenameRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    let old_path = root.join(&body.old_path);
+    ensure_within_project(&root, &old_path).await?;
+    if body.new_name.contains('/') || body.new_name.contains('\\') || body.new_name == ".." {
+        return Err(AppError::bad_request("新名称不能包含路径分隔符"));
+    }
+    let parent = old_path.parent().unwrap_or(&root);
+    let new_path = parent.join(&body.new_name);
+    // 新名称已拒绝路径分隔符，且父目录在 root 内（已通过 ensure_within_project 校验），
+    // 因此 new_path 天然在 root 内——无需再次校验
+    if new_path.exists() {
+        return Err(AppError::bad_request("目标名称已存在"));
+    }
+    tokio::fs::rename(&old_path, &new_path)
+        .await
+        .map_err(|e| AppError::internal(format!("重命名失败: {e}")))?;
+    Ok(Json(serde_json::json!({ "renamed": true, "old_path": body.old_path, "new_name": body.new_name })))
+}
+
+// ---- ui ----
+
+async fn get_window_bounds(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 save_window_bounds）
+    check_host(&headers)?;
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let path = home.join(".heimdall").join("ui-config.json");
+    match tokio::fs::read_to_string(path).await {
+        Ok(s) => {
+            let value: serde_json::Value =
+                serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}));
+            Ok(Json(value))
+        }
+        Err(_) => Ok(Json(serde_json::json!({}))),
+    }
+}
+
+async fn save_window_bounds(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    // 限制 body 大小——窗口边界 JSON 远小于 4KB，超限视为 DoS 攻击
+    if body.len() > 4096 {
+        return Err(AppError::bad_request("窗口边界数据过大"));
+    }
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let dir = home.join(".heimdall");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| AppError::internal(format!("创建 UI 配置目录失败: {e}")))?;
+    let path = dir.join("ui-config.json");
+    let value: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| AppError::bad_request("窗口边界不是合法 JSON"))?;
+    tokio::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap_or_default())
+        .await
+        .map_err(|_| AppError::internal("保存窗口边界失败"))?;
+    Ok(Json(serde_json::json!({ "saved": true })))
+}
+
 // ---- fs ----
 
 async fn browse_dir(
@@ -513,6 +668,158 @@ fn default_root() -> String {
     {
         "/".to_string()
     }
+}
+
+// ---- VFS（T0: 3.1.3）----
+
+/// Resolve a project id to its root path (from recent projects file).
+/// Unlike `resolve_repo_root`, this does NOT require `.git` to exist
+/// (VFS supports non-Git directories).
+async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| AppError::not_found("项目不存在或未打开"))?;
+    Ok(PathBuf::from(&project.path))
+}
+
+/// 返回项目根下文件树（带深度限制）。`depth` 默认 1，上限 5。
+/// `path` 默认为项目根（相对路径）；受 `ensure_within` 路径遍历保护。
+#[derive(Debug, Deserialize)]
+struct VfsTreeQuery {
+    depth: Option<u32>,
+    path: Option<String>,
+}
+
+async fn vfs_tree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsTreeQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let depth = params.depth.unwrap_or_else(crate::vfs::default_tree_depth);
+    let entries = if let Some(path_str) = &params.path {
+        let candidate = Path::new(path_str);
+        if candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(AppError::invalid_path("路径包含 .. 遍历"));
+        }
+        let abs = root.join(candidate);
+        crate::ensure_within(&root, &abs)?;
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    } else {
+        crate::vfs::collect_tree(&state.vfs, &root, depth)
+    }?;
+    Ok(Json(serde_json::json!({
+        "project_id": project_id,
+        "path": root.to_string_lossy(),
+        "entries": entries,
+    })))
+}
+
+/// `GET /api/vfs/:project_id/file?path=<relative>`
+#[derive(Debug, Deserialize)]
+struct VfsFileQuery {
+    path: String,
+}
+
+async fn vfs_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsFileQuery>,
+) -> Result<Json<crate::vfs::VirtualFileContent>, AppError> {
+    check_host(&headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let relative = Path::new(&params.path);
+    if relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_path("路径包含 .. 遍历"));
+    }
+    let abs = root.join(relative);
+    crate::ensure_within(&root, &abs)?;
+    let content = crate::vfs::read_file_content(&root, relative)?;
+    Ok(Json(content))
+}
+
+/// `PUT /api/vfs/:project_id/file?path=<relative>`——保存文件内容到工作区
+#[derive(Debug, Deserialize)]
+struct VfsFilePutReq {
+    content: String,
+}
+
+async fn vfs_file_put(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VfsFileQuery>,
+    Json(req): Json<VfsFilePutReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_project_root(&state, &project_id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let relative = Path::new(&params.path);
+    if relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_path("路径包含 .. 遍历"));
+    }
+    let abs = root.join(relative);
+    crate::ensure_within(&root, &abs)?;
+    let meta = std::fs::metadata(&abs).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            AppError::not_found("文件不存在")
+        } else {
+            AppError::internal(format!("读取文件元数据失败: {e}"))
+        }
+    })?;
+    if meta.is_dir() {
+        return Err(AppError::invalid_path("路径是目录，非文件"));
+    }
+    let max_size = crate::config::DEFAULT_MAX_BODY_SIZE;
+    if req.content.len() as u64 > max_size as u64 {
+        return Err(AppError::payload_too_large(format!(
+            "文件内容大小 {} 超过上限 {} 字节",
+            req.content.len(),
+            max_size
+        )));
+    }
+    let parent = abs.parent().ok_or_else(|| AppError::invalid_path("路径无父目录"))?;
+    let tmp_path = parent.join(format!(
+        ".heimdall-tmp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp_path, req.content.as_bytes())
+        .map_err(|e| AppError::internal(format!("写入临时文件失败: {e}")))?;
+    if let Err(e) = std::fs::rename(&tmp_path, &abs) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AppError::internal(format!("替换文件失败: {e}")));
+    }
+    state.vfs.refresh(&root, relative)?;
+    Ok(Json(serde_json::json!({ "saved": true, "path": params.path })))
+}
+
+/// `POST /api/vfs/:project_id/refresh`
+async fn vfs_refresh(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    state.vfs.refresh_all(&root)?;
+    Ok(Json(serde_json::json!({ "refreshed": true })))
 }
 
 // ---- repos ----
@@ -1453,6 +1760,20 @@ async fn init_repo(
     let git = state.git_executor.clone();
     let result = git.init(&root).await;
     result?;
+    // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea，
+    // 避免 init 用未规范化路径导致与 open_project 的全局子目录不一致（残留重复目录）。
+    // R3-P2 修复：git init 成功后 canonicalize 失败时不返回错误（git 仓库已创建是事实，
+    // 返回错误会让用户以为 init 失败但实际仓库已存在）。改用原始 root 继续，记录 stderr 警告。
+    let root = match dunce::canonicalize(&root) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "Heimdall: init_repo canonicalize {:?} 失败（git 仓库已创建，使用原始路径）: {e}",
+                root
+            );
+            root
+        }
+    };
     let id = fsutil::project_id(&root);
     let name = root
         .file_name()
@@ -1466,7 +1787,7 @@ async fn init_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        config_dir: None,
+        dot_idea: compute_dot_idea(&state, &root).await,
         git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -1495,6 +1816,18 @@ async fn init_standalone(
     let git = state.git_executor.clone();
     let result = git.init(&root).await;
     result?;
+    // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea。
+    // R3-P2 修复：git init 成功后 canonicalize 失败不返回错误（仓库已创建），用原始路径继续。
+    let root = match dunce::canonicalize(&root) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "Heimdall: init_standalone canonicalize {:?} 失败（git 仓库已创建，使用原始路径）: {e}",
+                root
+            );
+            root
+        }
+    };
     let id = fsutil::project_id(&root);
     let name = root
         .file_name()
@@ -1508,7 +1841,7 @@ async fn init_standalone(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        config_dir: None,
+        dot_idea: compute_dot_idea(&state, &root).await,
         git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -1659,6 +1992,18 @@ async fn clone_repo(
     let git = state.git_executor.clone();
     let result = (*git).clone(&req.url, &target).await;
     result?;
+    // R2-8 修复：与 open_project 一致，canonicalize 后再计算 project_key/dot_idea。
+    // R3-P2 修复：git clone 成功后 canonicalize 失败不返回错误（仓库已创建），用原始路径继续。
+    let target = match dunce::canonicalize(&target) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "Heimdall: clone_repo canonicalize {:?} 失败（git 仓库已克隆，使用原始路径）: {e}",
+                target
+            );
+            target
+        }
+    };
     let id = fsutil::project_id(&target);
     let name = target
         .file_name()
@@ -1672,7 +2017,7 @@ async fn clone_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        config_dir: None,
+        dot_idea: compute_dot_idea(&state, &target).await,
         git_repository_root: Some(target.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -1731,86 +2076,6 @@ async fn credentials(
         credential_helper: helper.clone(),
         configured: !keys.is_empty() || agent || helper.is_some(),
     }))
-}
-
-// ---- T0: 3.1.5 凭证管理 CRUD ----
-
-/// 列出已存储的凭证条目（不含密码明文）。
-async fn list_stored_credentials(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<crate::credential::CredentialEntry>>, AppError> {
-    check_host(&headers)?;
-    let entries = state.credential_store.list(crate::credential::CREDENTIAL_SERVICE);
-    Ok(Json(entries))
-}
-
-/// 手动存储凭证。
-#[derive(Debug, Clone, serde::Deserialize)]
-struct StoreCredentialReq {
-    account: String,
-    username: String,
-    password: String,
-}
-
-async fn store_credential(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(req): Json<StoreCredentialReq>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    check_csrf_and_host(&state, &headers)?;
-    // SSH passphrase account 标准化：前端传 `ssh:key:<raw_path>`，
-    // 后端用 sha256(path)[..16] 哈希后存储（与 ssh_account() 一致）
-    let account = if let Some(key_path) = req.account.strip_prefix("ssh:key:") {
-        crate::credential::CredentialStoreManager::ssh_account(key_path)
-    } else {
-        req.account.clone()
-    };
-    state
-        .credential_store
-        .set(
-            crate::credential::CREDENTIAL_SERVICE,
-            &account,
-            &req.username,
-            &req.password,
-        )
-        .map_err(|e| AppError::internal(format!("存储凭证失败: {e}")))?;
-    Ok(Json(serde_json::json!({ "stored": true, "account": req.account })))
-}
-
-/// 获取指定凭证（含密码明文，仅供本地复制 passphrase 使用）。
-async fn get_credential(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    AxumPath(account): AxumPath<String>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    check_csrf_and_host(&state, &headers)?;
-    match state
-        .credential_store
-        .get(crate::credential::CREDENTIAL_SERVICE, &account)
-    {
-        Some((username, password)) => Ok(Json(serde_json::json!({
-            "account": account,
-            "username": username,
-            "password": password,
-        }))),
-        None => Err(AppError::not_found("凭证不存在")),
-    }
-}
-
-/// 删除指定凭证。
-async fn delete_credential(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    AxumPath(account): AxumPath<String>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    check_csrf_and_host(&state, &headers)?;
-    // Axum Path extractor 已自动解码 percent-encoded 路径段
-    state
-        .credential_store
-        .delete(crate::credential::CREDENTIAL_SERVICE, &account)
-        .map_err(|e| AppError::internal(format!("删除凭证失败: {e}")))?;
-    Ok(Json(serde_json::json!({ "deleted": true, "account": account })))
 }
 
 // ---- Phase 2: line staging ----
@@ -2205,11 +2470,186 @@ async fn show_stash(
     Ok(Json(git.stash_show(&root, stash_id).await?))
 }
 
+// ======================= 3.2.4 配置中心化 Settings API =======================
+
+/// GET /api/settings/general —— 返回当前 GeneralSettings。
+///
+/// P1-6 修复：补齐 Host 校验防 DNS rebinding（对齐 spec A12「仅需 Host check」）。
+async fn get_general_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_host(&headers)?;
+    Ok(Json(serde_json::json!({
+        "store_project_settings_in_project_root": state.store_project_settings_in_project_root(),
+    })))
+}
+
+/// PUT /api/settings/general —— 更新 GeneralSettings（需 CSRF + Host check）。
+async fn update_general_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GeneralSettingsReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    // R2-6 修复：read-modify-write 全程持 config_rw_lock 串行化，
+    // 避免并发 PUT 读到同一旧值后各自覆盖（丢更新）。
+    let _rw_guard = crate::config::config_rw_lock().lock().await;
+    // 读取当前完整 AppConfig → 修改字段 → 原子保存 → 更新 AppState 内存值。
+    // R2-8 修复：用 load_for_update()（不应用 HEIMDALL_PORT env 覆盖），
+    // 避免 save_atomic 把 env 端口值泄漏写入 config.toml。
+    let (mut config, _) = crate::config::AppConfig::load_for_update();
+    config.store_project_settings_in_project_root = req.store_project_settings_in_project_root;
+    config.save_atomic().await.map_err(|e| {
+        AppError::internal(format!("保存配置失败: {e}"))
+    })?;
+    state.set_store_project_settings_in_project_root(req.store_project_settings_in_project_root);
+    Ok(Json(serde_json::json!({
+        "store_project_settings_in_project_root": req.store_project_settings_in_project_root,
+    })))
+}
+
+/// GeneralSettings 请求体。
+#[derive(Debug, Clone, Deserialize)]
+pub struct GeneralSettingsReq {
+    pub store_project_settings_in_project_root: bool,
+}
+
+/// DELETE /api/projects/:id/config —— 删除项目的全局配置子目录（注销清理）。
+///
+/// 查询参数 `?path=<dot_idea>`：要清理的全局配置子目录路径（由 close_project 返回）。
+///
+/// **P0-1 修复（注销清理断链）**：close_project 先移除项目，本端点再查列表必 404。
+/// 故改为：从查询参数取 dot_idea 路径，避免依赖最近列表中项目仍存在。
+///
+/// **P1-2 修复（路径白名单校验）**：删除前先做词法 starts_with 校验（避免 canonicalize
+/// 不存在路径绕过白名单），再做 canonicalize 校验。拒绝默认模式 dot_idea（指向项目根 .idea）
+/// 或可手工编辑 projects.json 注入的任意路径。
+///
+/// **幂等处理**：目录不存在视为已清理，返回 `{cleaned:false}`，不报错（注销流程已完成的语义）。
+async fn delete_project_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    axum::extract::Query(params): axum::extract::Query<DeleteConfigQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let raw_path = params.path.trim();
+    if raw_path.is_empty() {
+        return Err(AppError::bad_request("path 查询参数必填"));
+    }
+    let path = crate::sanitize_path(raw_path)?;
+    // R2-7 修复（_id 归属验证）：当项目仍存在于最近列表时，验证其 dot_idea 与传入 path 一致，
+    // 防止用合法 path 删除其他项目的全局配置。项目已 close（不在列表）时跳过归属验证
+    // （P0-1 契约允许 close 后凭 path 清理）。
+    let projects = state.read_projects().await;
+    if let Some(project) = projects.iter().find(|p| p.id == id) {
+        match project.dot_idea.as_ref() {
+            Some(dot_idea) if *dot_idea == path => {}
+            Some(dot_idea) => {
+                return Err(AppError::bad_request(format!(
+                    "拒绝删除：path 与项目 {} 的 dot_idea 不一致（期望 {:?}）",
+                    id, dot_idea
+                )));
+            }
+            None => {
+                return Err(AppError::bad_request(format!(
+                    "拒绝删除：项目 {} 无全局配置目录（默认模式或降级）",
+                    id
+                )));
+            }
+        }
+    }
+    // 路径白名单校验：仅允许删除 <config_dir>/.idea/ 下的全局配置子目录。
+    let config_dir = crate::config::AppConfig::config_dir();
+    let allowed_root = config_dir.join(crate::project::store::DIRECTORY_STORE_FOLDER);
+    // 第一层：词法校验（path 必须以 <config_dir>/.idea/ 开头——避免 canonicalize 不存在路径绕过白名单）
+    if !path.starts_with(&allowed_root) {
+        return Err(AppError::bad_request(
+            "拒绝删除：路径不在全局配置目录下（仅允许清理配置中心化模式的全局 .idea 子目录）",
+        ));
+    }
+    // 二次确认：路径不能等于 config_dir 本身或 allowed_root（避免删除整个 .idea 根）
+    if path == allowed_root || path == config_dir {
+        return Err(AppError::bad_request("拒绝删除：不能删除配置目录根或全局 .idea 根"));
+    }
+    // 第二层：canonicalize 后再次校验白名单（防符号链接逃逸）
+    let canonical_allowed = allowed_root.canonicalize().unwrap_or(allowed_root.clone());
+    let canonical_path = match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            // 目录不存在——幂等处理：视为已清理，返回 cleaned:false（不报错）
+            return Ok(Json(serde_json::json!({ "cleaned": false })));
+        }
+    };
+    if !canonical_path.starts_with(&canonical_allowed) {
+        return Err(AppError::bad_request(
+            "拒绝删除：规范化后路径逃逸全局配置目录（可能符号链接攻击）",
+        ));
+    }
+    match tokio::fs::remove_dir_all(&canonical_path).await {
+        Ok(_) => Ok(Json(serde_json::json!({ "cleaned": true }))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 幂等处理：目录已被外部清理，返回 cleaned:false 不报错
+            Ok(Json(serde_json::json!({ "cleaned": false })))
+        }
+        Err(e) => Err(AppError::internal(format!(
+            "删除全局配置目录 {:?} 失败: {e}",
+            canonical_path
+        ))),
+    }
+}
+
+/// DELETE /api/projects/:id/config 查询参数。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeleteConfigQuery {
+    /// 要清理的全局配置子目录路径（由 close_project 的 orphaned_config_dir 返回）。
+    pub path: String,
+}
+
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// 计算项目的 dot_idea 路径（3.2.4 配置中心化）。
+///
+/// 从 AppState 读取 store_project_settings_in_project_root 设置值，
+/// 从 AppConfig::config_dir() 获取全局配置目录，
+/// 调用 ProjectStoreDescriptor::new 计算路径。
+///
+/// **A24 实现**：配置中心化模式下，若全局子目录不存在则 `create_dir_all` 自动创建。
+///
+/// **A23 实现**：全局子目录创建失败（权限/磁盘/路径无效）时降级为 `None`
+/// （内存临时配置不持久化），避免 open_project 因配置目录创建失败而报错。
+///
+/// 默认模式（store_in_project_root == true）下 dot_idea 指向 `<project_root>/.idea/`，
+/// 不做创建（由 IDEA 或后续配置文件写入负责），始终返回 `Some(dot_idea)`。
+async fn compute_dot_idea(state: &AppState, project_root: &Path) -> Option<PathBuf> {
+    let store_in_root = state.store_project_settings_in_project_root();
+    let config_dir = crate::config::AppConfig::config_dir();
+    let desc = crate::project::store::ProjectStoreDescriptor::new(
+        project_root,
+        store_in_root,
+        &config_dir,
+    );
+    if store_in_root {
+        // 默认模式：dot_idea 指向项目根 .idea，不做创建（IDEA 管理）
+        return Some(desc.dot_idea);
+    }
+    // 配置中心化模式：A24 自动创建全局子目录；A23 创建失败降级为 None
+    match tokio::fs::create_dir_all(&desc.dot_idea).await {
+        Ok(_) => Some(desc.dot_idea),
+        Err(e) => {
+            eprintln!(
+                "Heimdall: 创建全局配置子目录 {:?} 失败，降级为内存临时配置: {e}",
+                desc.dot_idea
+            );
+            None
+        }
+    }
 }
 
 // ======================= Phase 3 handlers =======================
@@ -3165,4 +3605,204 @@ async fn search_commits(
         .max(1);
     let git = state.git_executor.clone();
     Ok(Json(git.search(&root, &q, &search_type, page, per_page).await?))
+}
+
+// ---- 文件索引 / 搜索 / 设置（3.2.3）----
+
+/// GET /indexing/progress?project_id=<id> —— 获取索引进度。
+async fn indexing_progress(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<crate::indexing::IndexingProgress>, AppError> {
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == *project_id)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+    let root = PathBuf::from(&project.path);
+    let pk = crate::config::project_key(&root);
+    Ok(Json(state.indexing_service.get_progress(&pk)))
+}
+
+/// GET /search/filename?project_id=<id>&q=<query> —— 文件名搜索（基于 VFS 遍历，不依赖索引）。
+async fn search_filename(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let q = params
+        .get("q")
+        .ok_or_else(|| AppError::bad_request("缺少 q 参数"))?;
+    if q.is_empty() {
+        return Ok(Json(serde_json::json!({ "results": [] })));
+    }
+    // P1-R3-4 修复：查询长度限制（对齐 search_commits 的 256 限制，防超长 query DoS）
+    if q.chars().count() > 256 {
+        return Err(AppError::bad_request("查询关键词过长（上限 256 字符）"));
+    }
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == *project_id)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+    let root = PathBuf::from(&project.path);
+    // 遍历 VFS 文件树（深度 5），模糊匹配文件名
+    let tree = crate::vfs::collect_tree(&state.vfs, &root, 5)?;
+    let q_lower = q.to_lowercase();
+    let results: Vec<serde_json::Value> = tree
+        .iter()
+        .filter(|n| {
+            // P2 修复：排除 .git/node_modules 等目录下的文件
+            !n.is_dir
+                && n.name.to_lowercase().contains(&q_lower)
+                && !crate::config::is_excluded_dir(&n.path)
+        })
+        .map(|n| {
+            serde_json::json!({
+                "path": n.path,
+                "name": n.name,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "results": results })))
+}
+
+/// GET /search/content?project_id=<id>&q=<query> —— 全文搜索。
+/// 索引启用时基于 trigram 索引快速定位；索引禁用时遍历 VFS 文件树逐文件搜索。
+async fn search_content(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let q = params
+        .get("q")
+        .ok_or_else(|| AppError::bad_request("缺少 q 参数"))?;
+    if q.is_empty() {
+        return Ok(Json(serde_json::json!({ "results": [] })));
+    }
+    // P1-R3-4 修复：查询长度限制（对齐 search_commits 的 256 限制，防超长 query DoS）
+    if q.chars().count() > 256 {
+        return Err(AppError::bad_request("查询关键词过长（上限 256 字符）"));
+    }
+    let projects = state.read_projects().await;
+    let project = projects
+        .iter()
+        .find(|p| p.id == *project_id)
+        .ok_or_else(|| AppError::not_found("项目不存在"))?;
+    let root = PathBuf::from(&project.path);
+    let pk = crate::config::project_key(&root);
+
+    if state.indexing_service.is_enabled() {
+        // 索引启用——基于 trigram 索引搜索
+        // P0 修复：search_content 改为 async，异步读取文件内容
+        let results = state.indexing_service.search_content(&pk, &root, q).await;
+        let json_results: Vec<serde_json::Value> = results
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "path": r.path,
+                    "line": r.line,
+                    "snippet": r.snippet,
+                })
+            })
+            .collect();
+        Ok(Json(serde_json::json!({ "results": json_results, "mode": "indexed" })))
+    } else {
+        // 索引禁用——遍历 VFS 文件树逐文件搜索
+        let tree = crate::vfs::collect_tree(&state.vfs, &root, 5)?;
+        let mut results: Vec<serde_json::Value> = Vec::new();
+        for node in tree.iter().filter(|n| !n.is_dir) {
+            // 排除目录
+            if crate::config::is_excluded_dir(&node.path) {
+                continue;
+            }
+            let abs = root.join(&node.path);
+            // 大文件跳过——P0 修复：改用 tokio::fs::metadata 异步
+            let skip = match tokio::fs::metadata(&abs).await {
+                Ok(meta) => meta.len() > 1024 * 1024,
+                Err(_) => true,
+            };
+            if skip {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            // P0 修复：异步读取文件内容（原 std::fs::read_to_string 同步阻塞 reactor）
+            if let Ok(content) = tokio::fs::read_to_string(&abs).await {
+                for (line_num, line) in content.lines().enumerate() {
+                    if line.contains(q.as_str()) {
+                        let snippet = if line.len() > 200 {
+                            let cut = line
+                                .char_indices()
+                                .take(200)
+                                .last()
+                                .map(|(i, c)| i + c.len_utf8())
+                                .unwrap_or(200);
+                            format!("{}...", &line[..cut])
+                        } else {
+                            line.to_string()
+                        };
+                        results.push(serde_json::json!({
+                            "path": node.path,
+                            "line": line_num + 1,
+                            "snippet": snippet,
+                        }));
+                    }
+                }
+            }
+            // 每文件 yield 确保不饿死 reactor
+            tokio::task::yield_now().await;
+        }
+        Ok(Json(serde_json::json!({ "results": results, "mode": "traversal" })))
+    }
+}
+
+/// GET /settings —— 获取运行时设置（仅 indexing）。
+async fn get_settings(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::config::Settings>, AppError> {
+    Ok(Json(crate::config::Settings {
+        indexing: state.indexing_service.is_enabled(),
+    }))
+}
+
+/// PUT /settings —— 更新运行时设置（仅 indexing）。
+async fn update_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<crate::config::Settings>,
+) -> Result<Json<crate::config::Settings>, AppError> {
+    // P1 修复：写端点须 CSRF + Host 校验（原仅 check_host，缺 CSRF）
+    check_csrf_and_host(&state, &headers)?;
+    // P2 修复：区分"从 false 切换到 true"与"重复 true"——避免重复全量重建
+    let was_enabled = state.indexing_service.is_enabled();
+    // 更新内存中的索引启用状态（P2-R3 修复：删除 indexing_enabled 死字段，统一用 indexing_service）
+    state.indexing_service.set_enabled(req.indexing);
+    // P1 修复：indexing=false→true 切换后，已打开项目需重新扫描
+    // P2 修复：仅当实际从 false→true 切换时才触发重扫（重复 true 不重扫）
+    if req.indexing && !was_enabled {
+        let projects = state.read_projects().await;
+        for p in &projects {
+            let root = PathBuf::from(&p.path);
+            let pk = crate::config::project_key(&root);
+            state.indexing_service.start_scan(&root, &pk);
+        }
+    }
+    // 持久化到 config.toml（读取现有配置 + 更新 indexing + 保存）。
+    // R3-P1 修复（同类遗漏）：与 update_general_settings 一致——
+    // 1) 用 load_for_update() 不应用 HEIMDALL_PORT env 覆盖，避免 env 值泄漏写入 config.toml
+    // 2) 全程持 config_rw_lock 串行化 read-modify-write，避免与 update_general_settings 并发丢更新
+    let _rw_guard = crate::config::config_rw_lock().lock().await;
+    let (mut config, _) = crate::config::AppConfig::load_for_update();
+    config.indexing = req.indexing;
+    if let Err(e) = config.save_atomic().await {
+        eprintln!("Heimdall: 持久化设置失败: {e}");
+    }
+    Ok(Json(req))
 }

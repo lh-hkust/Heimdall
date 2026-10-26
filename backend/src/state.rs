@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,7 @@ use crate::model::ProjectInfo;
 use crate::process::GitExecutor;
 use crate::credential::CredentialStoreManager;
 use crate::vfs::VirtualFileSystem;
+use crate::indexing::IndexingService;
 
 /// Shared application state.
 pub struct AppState {
@@ -26,6 +27,11 @@ pub struct AppState {
     pub git_executor: Arc<GitExecutor>,
     /// 凭证存储管理器（T0: 3.1.5）—— OS keychain 集成 + GIT_ASKPASS 回调。
     pub credential_store: Arc<CredentialStoreManager>,
+    /// 是否将项目级配置存储到项目根目录的 .idea/（3.2.4 配置中心化）。
+    /// 从 AppConfig 初始化，PUT /api/settings/general 时运行时更新（AtomicBool 支持并发读）。
+    pub store_project_settings_in_project_root: Arc<AtomicBool>,
+    /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
+    pub indexing_service: Arc<IndexingService>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -47,6 +53,9 @@ impl AppState {
         let locks = LockRegistry::new();
         let git_executor = Arc::new(GitExecutor::new());
         let credential_store = Arc::new(CredentialStoreManager::new());
+        let indexing_service = IndexingService::new(config.indexing);
+        // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
+        indexing_service.register_vfs_sink(&vfs);
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -56,6 +65,10 @@ impl AppState {
             vfs,
             git_executor,
             credential_store,
+            store_project_settings_in_project_root: Arc::new(AtomicBool::new(
+                config.store_project_settings_in_project_root,
+            )),
+            indexing_service,
         })
     }
 
@@ -67,6 +80,16 @@ impl AppState {
     /// 读取当前生命周期阶段。
     pub fn phase(&self) -> crate::lifecycle::AppPhase {
         crate::lifecycle::AppPhase::from_u8(self.phase.load(Ordering::SeqCst))
+    }
+
+    /// 读取 store_project_settings_in_project_root 设置值。
+    pub fn store_project_settings_in_project_root(&self) -> bool {
+        self.store_project_settings_in_project_root.load(Ordering::SeqCst)
+    }
+
+    /// 更新 store_project_settings_in_project_root 设置值（运行时切换，PUT /api/settings/general 调用）。
+    pub fn set_store_project_settings_in_project_root(&self, value: bool) {
+        self.store_project_settings_in_project_root.store(value, Ordering::SeqCst);
     }
 
     pub async fn read_projects(&self) -> Vec<ProjectInfo> {
@@ -102,11 +125,26 @@ impl AppState {
         self.save_projects(list).await
     }
 
-    /// 从最近列表中移除指定项目。
-    pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<()> {
+    /// 从最近列表中移除指定项目，返回被移除项目的全局配置子目录路径（供注销清理提示）。
+    ///
+    /// **仅配置中心化模式（store_project_settings_in_project_root == false）** 返回 `Some(dot_idea)`。
+    /// 默认模式下 `dot_idea` 指向 `<project_root>/.idea/`——删除它会破坏用户项目根目录的真实 IDEA 配置，
+    /// 必须返回 `None` 让前端不弹清理对话框（P0-2 修复：默认模式误删项目根 .idea）。
+    pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<Option<PathBuf>> {
         let mut list = self.read_projects().await;
+        let removed = list.iter().find(|p| p.id == id).cloned();
         list.retain(|p| p.id != id);
-        self.save_projects(list).await
+        self.save_projects(list).await?;
+        // 仅配置中心化模式返回非 null——默认模式 dot_idea 指向项目根 .idea，
+        // 删除会破坏用户 IDEA 配置，必须返回 None（对齐 spec A6b「仅配置中心化模式下返回非 null」）。
+        let store_in_root = self.store_project_settings_in_project_root();
+        Ok(removed.and_then(|p| {
+            if store_in_root {
+                None
+            } else {
+                p.dot_idea
+            }
+        }))
     }
 }
 
@@ -120,4 +158,103 @@ fn generate_token() -> String {
         })
         .collect();
     token
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::model::ProjectInfo;
+
+    /// 构造一个指向临时 projects.json 的 AppState（隔离测试不污染用户配置）。
+    fn isolated_state(store_in_root: bool) -> Arc<AppState> {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "heimdall-state-test-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("创建临时目录");
+        let projects_path = tmp_dir.join("projects.json");
+        let config = AppConfig::default();
+        let token = generate_token();
+        let vfs = crate::vfs::VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
+        let indexing_service = crate::indexing::IndexingService::new(config.indexing);
+        indexing_service.register_vfs_sink(&vfs);
+        Arc::new(AppState {
+            locks: crate::locks::LockRegistry::new(),
+            csrf_token: token,
+            max_recent_projects: config.max_recent_projects,
+            projects_path,
+            phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
+            vfs,
+            git_executor: Arc::new(crate::process::GitExecutor::new()),
+            credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
+            store_project_settings_in_project_root: Arc::new(AtomicBool::new(store_in_root)),
+            indexing_service,
+        })
+    }
+
+    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn make_project(id: &str, dot_idea: Option<PathBuf>) -> ProjectInfo {
+        ProjectInfo {
+            id: id.to_string(),
+            path: format!("/tmp/project-{}", id),
+            name: format!("project-{}", id),
+            branch: None,
+            clean: true,
+            is_git_repo: false,
+            last_opened: 0,
+            dot_idea,
+            git_repository_root: None,
+            default_module: None,
+        }
+    }
+
+    /// P0-2 验证：默认模式（store_in_root=true）下 remove_project 返回 None，
+    /// 即使 ProjectInfo.dot_idea = Some(root/.idea) 也不返回（避免误删项目根 .idea）。
+    #[tokio::test]
+    async fn remove_project_default_mode_returns_none() {
+        let state = isolated_state(true);
+        let p = make_project("p1", Some(PathBuf::from("/tmp/project-p1/.idea")));
+        state.upsert_recent_project(p).await.expect("插入项目");
+        let orphaned = state.remove_project("p1").await.expect("移除项目");
+        assert!(
+            orphaned.is_none(),
+            "默认模式应返回 None（避免误删项目根 .idea）—— P0-2 修复"
+        );
+    }
+
+    /// P0-2 验证：配置中心化模式（store_in_root=false）下 remove_project 返回 Some(dot_idea)。
+    #[tokio::test]
+    async fn remove_project_centralized_mode_returns_dot_idea() {
+        let state = isolated_state(false);
+        let dot_idea = PathBuf::from("/tmp/heimdall/.idea/project-key");
+        let p = make_project("p1", Some(dot_idea.clone()));
+        state.upsert_recent_project(p).await.expect("插入项目");
+        let orphaned = state.remove_project("p1").await.expect("移除项目");
+        assert_eq!(
+            orphaned,
+            Some(dot_idea),
+            "配置中心化模式应返回 Some(dot_idea) 供清理 —— P0-2 修复"
+        );
+    }
+
+    /// P0-2 验证：配置中心化模式下 dot_idea = None 仍返回 None（降级场景）。
+    #[tokio::test]
+    async fn remove_project_centralized_mode_none_dot_idea_returns_none() {
+        let state = isolated_state(false);
+        let p = make_project("p1", None);
+        state.upsert_recent_project(p).await.expect("插入项目");
+        let orphaned = state.remove_project("p1").await.expect("移除项目");
+        assert!(orphaned.is_none(), "dot_idea = None 时应返回 None");
+    }
+
+    /// 移除不存在的项目返回 None 且不报错。
+    #[tokio::test]
+    async fn remove_nonexistent_project_returns_none() {
+        let state = isolated_state(false);
+        let orphaned = state.remove_project("nonexistent").await.expect("移除");
+        assert!(orphaned.is_none(), "移除不存在的项目应返回 None");
+    }
 }
