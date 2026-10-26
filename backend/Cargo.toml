@@ -1,24 +1,24 @@
 [package]
 name = "heimdall-backend"
-version = "0.2.1"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 description = "Heimdall - low-memory Web Git management tool backend"
-license = "MIT"
+license.workspace = true
 
 [[bin]]
 name = "heimdall"
 path = "src/main.rs"
 
-[profile.release]
-opt-level = "z"
-lto = "thin"
-codegen-units = 1
-strip = true
-# 使用默认 unwind（移除 panic="abort"）：catch_unwind 在 release 下真实有效，
-# 保证 shutdown 钩子/启动后事件的 panic 隔离（对齐 Rebased ShutDownTracker try/catch 惯例）。
-# 体积影响由验证脚本的二进制体积断言覆盖（见 run-verification.ps1）。
+# [profile.release] 已迁移到 workspace 根 Cargo.toml（D6 修复 P0）。
+# Cargo 文档明确「profiles in non-workspace members are ignored」——workspace root 独占 profile。
 
 [dependencies]
+# workspace 内 lib crate 依赖（D9：从 backend/src/git.rs 迁移 pub(crate) 函数到对应 crate）
+git-repo = { path = "../crates/git-repo" }
+git-discovery = { path = "../crates/git-discovery" }
+git-remote = { path = "../crates/git-remote" }
+git-worktree = { path = "../crates/git-worktree" }
+# 既有依赖保持不变
 axum = "0.7"
 tokio = { version = "1", features = ["rt", "macros", "process", "sync", "time", "io-util", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }
