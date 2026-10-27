@@ -315,16 +315,44 @@ impl WatcherHandle {
 /// 用 `Arc<dyn Fn>` 避免 VFS 依赖 indexing 模块（避免循环依赖）。
 pub type FileChangeSink = Arc<dyn Fn(&str, &Path, VfsEventKind) + Send + Sync>;
 
+/// VFS watcher 用途（P0-1 修复：多 sink 共存，复合 key）。
+///
+/// 同一项目根可能同时被多个模块监听：
+/// - `Indexing`：扫描文件变更触发增量索引（IndexingService 注入的 sink）
+/// - `GitDir`：监听 `.git/` 元数据变化触发 `refresh_state`（GitRepositoryManager 注入的 sink）
+///
+/// 用 `(project_key, WatcherKind)` 复合 key 让两类 watcher 共存——`start_watcher`（无 kind 参数）
+/// 仍向后兼容（默认 `Indexing`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WatcherKind {
+    /// IndexingService 用途（扫描文件变更触发增量索引）
+    Indexing,
+    /// GitRepositoryManager 用途（监听 `.git/` 元数据变化触发 `refresh_state`）
+    GitDir,
+}
+
+impl WatcherKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Indexing => "indexing",
+            Self::GitDir => "gitdir",
+        }
+    }
+}
+
 /// 虚拟文件系统入口——持有缓存、监听器句柄与配置。
 pub struct VirtualFileSystem {
     /// 文件状态缓存（所有项目共享一个缓存，键为 `(project_key, relative_path)`）
     cache: Arc<FileStateCache>,
-    /// 活跃监听器句柄（按 project_key 索引）
-    watchers: Mutex<HashMap<String, WatcherHandle>>,
+    /// 活跃监听器句柄（按 `(project_key, WatcherKind)` 复合 key 索引——P0-1 修复：
+    /// 同一项目根可被 Indexing/GitDir 两类 watcher 同时监听，复合 key 让它们共存）
+    watchers: Mutex<HashMap<(String, WatcherKind), WatcherHandle>>,
     /// 缓存 TTL（从 AppConfig 读取，构造时确定）
     cache_ttl: Duration,
-    /// 文件变更回调（可选——indexing 模块注入，用于增量更新索引）
-    file_change_sink: Mutex<Option<FileChangeSink>>,
+    /// 文件变更回调链（多消费者——P0-1 修复：原 `Option<FileChangeSink>` 单 sink 仅支持
+    /// IndexingService，现改为 `Vec<FileChangeSink>` 支持 IndexingService + GitRepositoryManager
+    /// 同时注入。事件分发时遍历所有 sink 调用）
+    sinks: Mutex<Vec<FileChangeSink>>,
 }
 
 impl VirtualFileSystem {
@@ -339,15 +367,29 @@ impl VirtualFileSystem {
             cache: Arc::new(FileStateCache::with_max_entries(max_entries)),
             watchers: Mutex::new(HashMap::new()),
             cache_ttl: Duration::from_secs(cache_ttl_secs),
-            file_change_sink: Mutex::new(None),
+            sinks: Mutex::new(Vec::new()),
         })
     }
 
     /// 注册文件变更回调（供 indexing 模块注入，用于增量更新索引）。
     /// 在 `start_watcher` 之前调用，确保 debounce 任务捕获 sink。
+    ///
+    /// **向后兼容**：等价于 `register_sink`，将 sink append 到 `sinks` Vec。
+    /// 多次调用则多 sink 共存（事件分发时遍历所有 sink 调用）。
     pub fn set_file_change_sink(self: &Arc<Self>, sink: FileChangeSink) {
-        let mut s = self.file_change_sink.lock().unwrap_or_else(|p| p.into_inner());
-        *s = Some(sink);
+        self.register_sink(sink).ok();
+    }
+
+    /// 注册文件变更回调到多消费者链（P0-1 修复）。
+    ///
+    /// 将 sink append 到 `sinks` Vec。事件分发逻辑中遍历所有 sink 调用。
+    /// 多次调用则多 sink 共存：
+    /// - IndexingService 注入的 sink 触发增量索引
+    /// - GitRepositoryManager 注入的 sink 触发 `refresh_state`
+    pub fn register_sink(self: &Arc<Self>, sink: FileChangeSink) -> AppResult<()> {
+        let mut sinks = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
+        sinks.push(sink);
+        Ok(())
     }
 
     /// 缓存 TTL——供单元测试断言。
@@ -498,12 +540,33 @@ impl VirtualFileSystem {
     /// 并发安全：先移除旧 handle 再启动新 watcher，期间**持锁**（修复 5s 窗口内
     /// 另一线程 start 同一 pk 导致双 watcher 泄漏——旧 handle 的 shutdown 移到锁外
     /// 执行，新 handle 插入与旧 handle 移除在临界区内原子完成）。
+    ///
+    /// **向后兼容**：等价于 `start_watcher_with_kind(project_root, WatcherKind::Indexing)`。
+    /// 新调用方应直接使用 `start_watcher_with_kind` 显式指定 kind。
     pub fn start_watcher(self: &Arc<Self>, project_root: &Path) -> AppResult<()> {
+        self.start_watcher_with_kind(project_root, WatcherKind::Indexing)
+    }
+
+    /// 启动指定 kind 的 notify 递归监听器（P0-1 修复：复合 key 支持多 watcher 共存）。
+    ///
+    /// 同一项目根可同时被 Indexing/GitDir 两类 watcher 监听——复合 key `(pk, kind)`
+    /// 让它们共存，互不干扰。每个 watcher 独立 debounce task + 独立 sinks 克隆快照。
+    ///
+    /// 事件分发：debounce task 持有 `sinks` Vec 的克隆（启动时刻快照），事件触发后
+    /// 遍历所有 sink 调用。新 sink 在 watcher 启动后注册则不通知已启动 watcher（可接受：
+    /// IndexingService sink 在 AppState 构造时注册，GitDir sink 在 open_project 时注册，
+    /// 均在 start_watcher 之前完成）。
+    pub fn start_watcher_with_kind(
+        self: &Arc<Self>,
+        project_root: &Path,
+        kind: WatcherKind,
+    ) -> AppResult<()> {
         let pk = project_key(project_root);
+        let composite_key = (pk.clone(), kind);
         // 已存在监听器——先移除旧的（持锁原子完成）
         let old_handle = {
             let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
-            watchers.remove(&pk)
+            watchers.remove(&composite_key)
         };
         // 旧 handle 的 shutdown 在锁外执行（可能耗时 ≤5s，不阻塞并发 start）
         if let Some(old) = old_handle {
@@ -514,13 +577,13 @@ impl VirtualFileSystem {
         let project_root_owned = project_root.to_path_buf();
         let cache = self.cache.clone();
         let pk_for_debounce = pk.clone();
-        // 克隆 file_change_sink 供 debounce 任务调用（P0-1 修复：增量更新接线）
-        let change_sink = {
-            let s = self.file_change_sink.lock().unwrap_or_else(|p| p.into_inner());
+        // 克隆 sinks Vec 供 debounce 任务调用（P0-1 修复：多 sink 链）
+        let sinks_snapshot: Vec<FileChangeSink> = {
+            let s = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
             s.clone()
         };
 
-        // tokio 任务：消费事件 + 250ms 去抖动 + 缓存失效 + 索引增量更新
+        // tokio 任务：消费事件 + 250ms 去抖动 + 缓存失效 + 多 sink 分发
         let debounce_task = tokio::spawn(async move {
             let mut pending: HashMap<PathBuf, (Instant, VfsEventKind)> = HashMap::new();
             loop {
@@ -575,8 +638,10 @@ impl VirtualFileSystem {
                             if crate::config::is_excluded_dir(&rel_str) {
                                 continue;
                             }
-                            // P0-1 修复：投递文件变更事件给 indexing 模块（增量更新接线）
-                            if let Some(sink) = &change_sink {
+                            // P0-1 修复：投递文件变更事件给所有 sink（多消费者链）
+                            // IndexingService sink 触发增量索引
+                            // GitRepositoryManager sink 触发 refresh_state
+                            for sink in &sinks_snapshot {
                                 sink(&pk_for_debounce, &rel, kind);
                             }
                         }
@@ -650,22 +715,41 @@ impl VirtualFileSystem {
         };
 
         let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
-        watchers.insert(pk, handle);
+        watchers.insert(composite_key, handle);
         Ok(())
     }
 
     /// 停止监听器——drop watcher + join 线程 + abort debounce task。
+    ///
+    /// **向后兼容**：等价于 `stop_watcher_with_kind(project_root, WatcherKind::Indexing)`。
+    /// 新调用方应直接使用 `stop_watcher_with_kind` 显式指定 kind。
     pub fn stop_watcher(&self, project_root: &Path) -> AppResult<()> {
+        self.stop_watcher_with_kind(project_root, WatcherKind::Indexing)?;
+        // 同时清理该项目的所有缓存项（向后兼容：原 stop_watcher 含此语义）
         let pk = project_key(project_root);
+        self.cache.invalidate_all(&pk);
+        Ok(())
+    }
+
+    /// 停止指定 kind 的监听器（P0-1 修复：复合 key 精确停止单个 watcher）。
+    ///
+    /// 与 `stop_watcher` 不同，**不**清理缓存——避免 close_project 时 stop GitDir
+    /// watcher 误清缓存（IndexingService watcher 可能仍活跃）。
+    /// 缓存清理由 `stop_watcher`（Indexing kind）+ shutdown_all 负责。
+    pub fn stop_watcher_with_kind(
+        &self,
+        project_root: &Path,
+        kind: WatcherKind,
+    ) -> AppResult<()> {
+        let pk = project_key(project_root);
+        let composite_key = (pk.clone(), kind);
         let handle = {
             let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
-            watchers.remove(&pk)
+            watchers.remove(&composite_key)
         };
         if let Some(h) = handle {
             h.shutdown();
         }
-        // 同时清理该项目的所有缓存项
-        self.cache.invalidate_all(&pk);
         Ok(())
     }
 

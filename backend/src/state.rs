@@ -60,6 +60,28 @@ impl AppState {
         indexing_service.register_vfs_sink(&vfs);
         // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
         let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
+
+        // P0-1 修复（D8 + A4.5）：启动定期主动刷新任务（每 60s 兜底 VFS notify 事件丢失）
+        //
+        // 兜底场景：VFS notify 可能因 OS 资源限制 / notify crate 内部错误 / 时序竞态导致
+        // `.git/` 变化事件丢失。定期刷新所有 GitRepository 状态作为兜底，确保前端
+        // GET /api/repositories/:id/* 不停留在旧 state。
+        //
+        // tokio::spawn 在 current_thread flavor 下要求 Future: Send——GitRepositoryManager +
+        // GitExecutor 都是 Send + Sync（Arc<dyn GitCommandRunner> 满足 Send + Sync）。
+        let manager_for_task = git_repo_manager.clone();
+        let executor_for_task = git_executor.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.tick().await; // 跳过首次立即触发（启动时刻已 refresh_state）
+            loop {
+                interval.tick().await;
+                manager_for_task
+                    .refresh_all_repos(executor_for_task.as_ref())
+                    .await;
+            }
+        });
+
         Arc::new(Self {
             locks,
             csrf_token: token,
