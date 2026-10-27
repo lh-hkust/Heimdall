@@ -224,15 +224,22 @@
           />
         </template>
         <template v-else-if="mainView === 'graph'">
-          <!-- 3.3.4-a VcsLog 框架——切换为新 VcsLogGraphTable（D11/D39 决策） -->
+          <!-- 3.3.4-a VcsLog 框架：统一走 vcsLog store（避免双路径，对齐 D13） -->
           <!-- 旧 LogGraph.vue 保留 1 release 周期（标记 deprecated），1 release 后删除 -->
           <VcsLogGraphTable
-            :log-id="currentLogId"
-            :visible-graph="currentVisibleGraph"
+            :log-id="vcsLogStore.activeLogId || ''"
+            :visible-graph="vcsLogStore.activeLogTab?.visibleGraph || null"
             :is-loading="graphLoading"
             :load-error="null"
             @select-commit="handleCommitSelect"
             @load-more="loadMoreGraph"
+          />
+        </template>
+        <template v-else-if="mainView === 'editor'">
+          <!-- 3.3.4-a VcsLog 框架：EditorArea 是 openTabs 的唯一渲染入口（D21 决策） -->
+          <EditorArea
+            :project-id="repo.id"
+            @empty="mainView = 'diff'"
           />
         </template>
         <template v-else-if="mainView === 'blame'">
@@ -335,13 +342,17 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
 import { handleError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
+// 3.3.4-a VcsLog 框架：editor store 为 openTabs/activeTab 的唯一数据源（D5/D21 决策）
+import { useEditorStore } from '../stores/editor'
+// 3.3.4-a VcsLog 框架：vcsLog store 为 Log Tab 的唯一数据源（D13 决策，避免双路径）
+import { useVcsLogStore } from '../stores/vcsLog'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
 import CommitHistory from '../components/CommitHistory.vue'
@@ -357,6 +368,8 @@ import ConflictViewer from '../components/ConflictViewer.vue'
 import LogGraph from '../components/LogGraph.vue'
 // 3.3.4-a VcsLog 框架——新 VcsLogGraphTable 替代旧 LogGraph（D11/D39 决策）
 import VcsLogGraphTable from '../components/vcs-log/VcsLogGraphTable.vue'
+// 3.3.4-a VcsLog 框架——EditorArea 为 openTabs 的渲染入口（D21 决策）
+import EditorArea from '../components/editor/EditorArea.vue'
 import BlameView from '../components/BlameView.vue'
 import StashDialog from '../components/StashDialog.vue'
 import TagDialog from '../components/TagDialog.vue'
@@ -379,6 +392,8 @@ const projectId = computed(() => props.projectId || '')
 const repo = useRepoStore()
 const diffStore = useDiffStore()
 const remote = useRemoteStore()
+const editorStore = useEditorStore()
+const vcsLogStore = useVcsLogStore()
 
 // 非 Git 项目降级状态（T0: 3.1.2）：基于 is_git_repo 显示提示 + init 按钮
 const isNonGitProject = ref(false)
@@ -448,20 +463,26 @@ const logPage = ref(1)
 const hasMoreLog = ref(true)
 
 // Phase 2: main view switching + line selection.
-const mainView = ref('diff') // diff | conflict | graph | blame
+const mainView = ref('diff') // diff | conflict | graph | blame | editor
+// 「日志图」按钮触发的 activeTab 变化不切编辑器视图（否则 graph 视图会被立即覆盖）
+let keepGraphView = false
+// 3.3.4-a VcsLog 框架：editor store activeTab 变化时自动切换到编辑器视图
+// （Alt+G / 项目树点击文件 / openVcsLogTab 均通过 openTabs + activeTab 驱动，对齐 D21 决策）
+// flush: 'sync' 使 showGraph 内的抑制标记在同一调用栈内生效
+watch(() => editorStore.activeTab, (tabPath) => {
+  const tab = editorStore.openTabs.find((t) => t.path === tabPath)
+  // vcsLog store 约定：activeLogId 由 editor store 同步（vcsLog.js:48），
+  // 供 mainView='graph' 分支读取同一份 Log 数据（对齐 D13，单一数据路径）
+  if (tab && tab.tabType === 'vcs-log') vcsLogStore.setActiveLogTab(tab.logId)
+  if (keepGraphView) {
+    keepGraphView = false
+    return
+  }
+  if (tabPath) mainView.value = 'editor'
+}, { flush: 'sync' })
 const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
 const graphLoading = ref(false)
-// 3.3.4-a VcsLog 框架——currentLogId/currentVisibleGraph（简化版，从 vcsLog store 读取）
-const currentLogId = ref(null)
-const currentVisibleGraph = computed(() => null) // 3.4.2 GitLogProvider 实现后填充
-// mainView='graph' 时自动创建/激活 VcsLog Tab
-watch(mainView, (newView) => {
-  if (newView === 'graph' && !currentLogId.value) {
-    // 简化版：直接生成 logId，不通过 editor store（避免 VcsLog Tab 与 graph 视图冲突）
-    currentLogId.value = crypto.randomUUID()
-  }
-})
 const blameLoading = ref(false)
 const savedViewState = ref(null)
 
@@ -873,6 +894,22 @@ async function handleRebaseContinue() {
 
 function showGraph() {
   mainView.value = 'graph'
+  // 3.3.4-a VcsLog 框架：日志图入口同样经 editor store 打开/激活 VcsLog Tab，
+  // 与 Alt+G 走同一数据路径（对齐 D5/D13，避免两套 Log 数据路径）
+  const existing = editorStore.openTabs.find(
+    (t) => t.tabType === 'vcs-log' && t.logProjectId === repo.id,
+  )
+  // 仅当 activeTab 将要变化（watcher 会被触发）时才抑制编辑器视图切换
+  if (!existing || editorStore.activeTab !== existing.path) {
+    keepGraphView = true
+  }
+  if (existing) {
+    editorStore.activateTab(existing.path)
+  } else {
+    editorStore.openVcsLogTab(repo.id)
+  }
+  // watcher 为 sync flush，标记已在上面同步消费；此处复位防止泄漏到下一次切换
+  keepGraphView = false
   if (!repo.graph.length) loadMoreGraph()
 }
 

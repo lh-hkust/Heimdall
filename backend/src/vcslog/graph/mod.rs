@@ -19,7 +19,7 @@ pub mod visible;
 pub use color::{GraphColorGetter, RootColorPalette};
 pub use layout::{GraphLayout, GraphLayoutBuilder};
 pub use permanent::{PermanentGraph, PermanentGraphBuilder, PERMANENT_GRAPH_MAX_NODES};
-pub use visible::{EdgePrintElement, NodePrintElement, VisibleGraph};
+pub use visible::{EdgePrintElement, NodeDisplayMeta, NodePrintElement, VisibleGraph};
 
 /// 节点 ID 类型（0..N-1，对齐 Rebased `NodeId`）。
 pub type NodeId = u32;

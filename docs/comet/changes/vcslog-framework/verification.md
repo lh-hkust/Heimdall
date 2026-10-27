@@ -4,6 +4,31 @@ generated_from_state_version: 25
 
 # 验证
 
+## R1 审计发现（R2 修复中，待最终确认）
+
+> 本节记录 R1 独立审计发现的问题及修复状态。代码修复由其他 agent 并行进行，本文件只据实记录已确认项，未确认项统一标记为「R2 修复中，待最终确认」，不臆断为已修复。
+
+### 问题清单与修复状态
+
+| 编号 | 问题 | 修复状态 |
+| --- | --- | --- |
+| P0-9 | `scripts/run-verification.ps1` 未纳入 `vcslog-framework-test.mjs`（`run-verification.sh` 已纳入），PowerShell 用户永不执行 vcslog E2E → 孤儿测试 | **R2 已修复**：ps1 在 vfs-test 之后插入 `Invoke-Suite 'vcslog-framework-test.mjs' 180 -NoProxy`，与 sh 镜像对齐 |
+| P1-3 | `frontend/tests/phase2-ui-test.mjs` U2 选择器 `.vcslog-graph` 与实际根 class `.vcslog-graph-table` 不匹配 → `waitForSelector` 永远超时 | **R2 已修复**：U2 相关 5 处选择器改为 `.vcslog-graph-table` |
+| P1-7 | A97 接口契约文档已实现（`vcslog-provider-contract.md` 完整存在）却标 blocked → 虚假覆盖 | **R2 已修复**：A97 状态修订为 passed |
+| P1-8 | Builder 报告单测数 238 与实际 279 不一致 | **R2 已修复**：本文档证据段与 `comet-state.yaml` 同步为 279 |
+| P0-6 | `permanentGraphs` 用 `ref(new Map())` + 原地 `Map.set`，配合 `markRaw` 导致 Vue 无法感知 refresh → UI 显示 stale 图表（D6 要求 shallowRef + 不可变更新） | **R2 已修复**：`permanentGraphs` 改为 `shallowRef`，`setPermanentGraph` / `closeLogTab` / `clearAllCaches` 一律创建**新 Map 实例**替换；新增 `frontend/tests/vcslog-store-test.mjs`（13 项断言，其中「每次替换 Map 实例」3 项在旧实现下实测 FAIL，非恒通过），已接入 `run-verification.sh` 与 `run-verification.ps1` |
+| 其余 P0-1~P0-5、P0-7、P0-8 / P1-1、P1-2、P1-4、P1-5、P1-6 | R1 接线缺失类问题（EditorArea 不挂载 / 数据层未注入 AppState / Settings API 未接入等） | R2 修复中，待最终确认（代码修复由其他 agent 并行处理） |
+
+### blocked 根因分类（替代笼统的「3.4.2 后补充」）
+
+| 分类 | 涉及范围 | 说明 |
+| --- | --- | --- |
+| R1 接线缺失 | EditorArea 不挂载 / 数据层未注入 AppState / Settings API 未接入 | R2 修复中，待最终确认；修复完成后须重新评估对应验收项，不得继续沿用「3.4.2 后补充」 |
+| 真正属 3.4.2 范围 | GitLogProvider 真实实现 / 真实 git log 数据驱动的 UI 级 E2E（如 A46、A58-A62、A66-A73、A75-A98 中依赖真实数据的项） | 保留「3.4.2 后补充」 |
+| 属后置子 change | 3.3.4-b SQLite 持久索引（A32、A63、A65、A74 等）、3.3.4-d 多 root 合并（A49、A64、A87 等） | 明确标注为后置子 change 范围，非本提案缺失 |
+
+> 计数说明：本次修订将 A97 由 blocked 改为 passed，验收表当前为 **32 passed + 66 blocked**（原 Verify r3 快照为 31 + 67）。下文「当前结果 / 摘要 / 阻塞项 / 之前的迭代」中的 31 + 67 保留为 Verify r3 的历史快照，最终计数以 R2 完成后的重新 Verify 结果为准。单测数按实测更正为 279（原报告 238 有误）。
+
 ## 当前结果
 
 - 结果: **已阻塞**
@@ -114,7 +139,7 @@ generated_from_state_version: 25
 | A94 | blocked | specs/heimdall/spec.md | VcsLogFilterBar 8 类过滤完整 + chip 行 + 清除按钮 WHEN 用户点击过滤栏 THEN 显示 8 类过滤（Branch/Author/Date/Text/Structure/Parent/Range/Hash） AND 已应用过滤条件显示为 chip 行（`Branch: main ×`） AND 过滤栏右侧显示 "清除过滤" 按钮 | UI 级 E2E 需 3.4.2 GitLogProvider 实现后补充（VcsLogGraphTable 仍是 mock 简化版） |
 | A95 | blocked | specs/heimdall/spec.md | 空状态/加载中/加载错误/git 未安装四态 UI WHEN 仓库无 commit THEN 显示 SVG 图标 + "仓库无提交"文案（不用 emoji） WHEN 加载中 THEN 显示骨架屏（复用 EditorPane.vue 模式）+ "加载中..."文案 WHEN 加载错误 THEN 显示错误图标 + 错误文案 + 重试按钮 WHEN git 未安装 THEN 显示引导图标 + "Git 未安装"文案 + 安装引导链接 | UI 级 E2E 需 3.4.2 GitLogProvider 实现后补充（VcsLogGraphTable 仍是 mock 简化版） |
 | A96 | blocked | specs/heimdall/spec.md | VcsLogGraphTable 实际渲染逻辑 WHEN VcsLogGraphTable 渲染图表 THEN 从 store.visibleGraph 读取真实 EdgePrintElement + NodePrintElement AND edgesFor 实现分支线绘制（SVG line/path） AND 节点圆点按 commit 类型差异化渲染 AND 分支线按 8 色循环色板着色 | UI 级 E2E 需 3.4.2 GitLogProvider 实现后补充（VcsLogGraphTable 仍是 mock 简化版） |
-| A97 | blocked | specs/heimdall/spec.md | vcslog-provider-contract.md 接口契约文档 WHEN vcslog-framework 交付 THEN 创建 `docs/comet/changes/vcslog-framework/vcslog-provider-contract.md` AND 含 VcsLogProvider trait 方法签名 + 行为契约 AND 含 MockVcsLogProvider 实现示例 AND 含错误码（VCS_LOG_PERMANENT_GRAPH_OVERFLOW/VCS_LOG_REF_RESOLUTION_FAILED） AND 含 3.4.2 实现指引（repo_id 映射 + git log 流式读取要求） | UI 级 E2E 需 3.4.2 GitLogProvider 实现后补充（VcsLogGraphTable 仍是 mock 简化版） |
+| A97 | passed | specs/heimdall/spec.md | vcslog-provider-contract.md 接口契约文档 WHEN vcslog-framework 交付 THEN 创建 `docs/comet/changes/vcslog-framework/vcslog-provider-contract.md` AND 含 VcsLogProvider trait 方法签名 + 行为契约 AND 含 MockVcsLogProvider 实现示例 AND 含错误码（VCS_LOG_PERMANENT_GRAPH_OVERFLOW/VCS_LOG_REF_RESOLUTION_FAILED） AND 含 3.4.2 实现指引（repo_id 映射 + git log 流式读取要求） | vcslog-provider-contract.md 已创建（含 trait 签名 + 行为契约 + Mock 示例 + 错误码 + 3.4.2 实现指引） |
 | A98 | blocked | specs/heimdall/spec.md | Alt+G 应用级快捷键 + RepoView mainView 切换 + E2E 选择器迁移 WHEN 用户按 Alt+G THEN App.vue 应用级 keydown 注册响应 AND 路由到当前激活项目的 editor.openVcsLogTab(projectId) AND 无项目（Welcome Tab）时 Alt+G 禁用 WHEN vcslog-framework 交付 THEN RepoView.vue mainView='graph' 切换渲染 VcsLogGraphTable.vue AND 旧 LogGraph.vue 标记 deprecated AND E2E 选择器从 .graph-body/.graph-row/.log-graph 迁移到 .vcslog-graph-body/.vcslog-graph-row/.vcslog-graph | UI 级 E2E 需 3.4.2 GitLogProvider 实现后补充（VcsLogGraphTable 仍是 mock 简化版） |
 
 ## 检查
@@ -126,7 +151,7 @@ _没有记录 Runtime 检查。_
 以下为 Builder 报告，不等同于 Runtime 检查凭据或独立验收结果。
 
 - backend-cargo-build: passed — cargo build --manifest-path backend/Cargo.toml 编译通过
-- backend-unit-tests: passed — cargo test --bin heimdall 238 单测全部通过（含 75 个 vcslog 单测）
+- backend-unit-tests: passed — cargo test --bin heimdall 279 单测全部通过（含 75 个 vcslog 单测）
 - frontend-vite-build: passed — npx vite build 构建成功（含 RepoView mainView='graph' 切换 + Alt+G 快捷键）
 - e2e-syntax-check: passed — node --check tests/vcslog-framework-test.mjs + audit-fix-test.mjs + phase2-ui-test.mjs 语法检查通过
 - vcslog-provider-contract-created: passed — docs/comet/changes/vcslog-framework/vcslog-provider-contract.md 已创建（含 trait 签名 + 行为契约 + Mock 示例 + 错误码 + 3.4.2 实现指引）

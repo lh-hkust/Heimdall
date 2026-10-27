@@ -42,6 +42,8 @@ pub struct PermanentGraph {
     pub commits_info: PermanentCommitsInfo,
     /// 是否为 shallow clone（grafted parent 跳过不警告，对齐 D18 边界场景 3）
     pub is_shallow: bool,
+    /// 构建时是否因超限被滑动窗口淘汰（对齐 D16 决策：UI 提示"仓库过大，仅显示最近 N 条"）
+    pub is_overflow: bool,
 }
 
 /// CommitId ↔ NodeId 双向映射（对齐 Rebased `PermanentCommitsInfoImpl`）。
@@ -97,9 +99,9 @@ impl PermanentGraph {
         self.nodes.len()
     }
 
-    /// 是否超限（PERMANENT_GRAPH_MAX_NODES）。
+    /// 是否因超限被滑动窗口淘汰（构建时记录，供 UI 提示"仓库过大，仅显示最近 N 条"）。
     pub fn is_overflow(&self) -> bool {
-        self.nodes.len() > PERMANENT_GRAPH_MAX_NODES
+        self.is_overflow
     }
 }
 
@@ -160,6 +162,19 @@ impl PermanentGraphBuilder {
         let mut commits = self.commits;
         // 按 timestamp 倒序排序（最近 commit 排前）
         commits.sort_by(|a, b| b.1.cmp(&a.1));
+
+        // 内存上限保护（P0-5 修复，对齐 D16 决策）：
+        // 超限时保留最近 PERMANENT_GRAPH_MAX_NODES 个 commit（倒序后的前 N 个），
+        // 淘汰其余更旧的 commit 及其边，并置 is_overflow 标记供 UI 提示。
+        let is_overflow = commits.len() > PERMANENT_GRAPH_MAX_NODES;
+        if is_overflow {
+            let evicted = commits.len() - PERMANENT_GRAPH_MAX_NODES;
+            commits.truncate(PERMANENT_GRAPH_MAX_NODES);
+            tracing_log_warn(format!(
+                "permanent graph exceeds max nodes ({}), sliding window evicted {} oldest commits",
+                PERMANENT_GRAPH_MAX_NODES, evicted
+            ));
+        }
 
         let mut commits_info = PermanentCommitsInfo::new();
         let mut nodes: Vec<NodeId> = Vec::with_capacity(commits.len());
@@ -223,6 +238,7 @@ impl PermanentGraphBuilder {
             branch_heads: branch_head_nodes,
             commits_info,
             is_shallow: self.is_shallow,
+            is_overflow,
         }
     }
 }
@@ -316,6 +332,77 @@ mod tests {
         }
         let graph = builder.build();
         assert!(graph.is_overflow(), "节点数超限应检测到 overflow");
+    }
+
+    /// P0-5：超限时滑动窗口淘汰——保留最近 PERMANENT_GRAPH_MAX_NODES 个节点。
+    ///
+    /// 回归保护：原实现只检测 is_overflow 但不淘汰，内存无上限增长
+    /// （10000 节点 × N 倍仓库规模，远超 ~1MB 上限）。
+    #[test]
+    fn permanent_graph_sliding_window_evicts_oldest() {
+        let total = PERMANENT_GRAPH_MAX_NODES + 100;
+        let mut builder = PermanentGraphBuilder::new();
+        // timestamp = i，i 越大越新；parent 链 c{i} → c{i-1}
+        for i in 0..total {
+            let parents = if i == 0 {
+                vec![]
+            } else {
+                vec![CommitHash(format!("c{}", i - 1))]
+            };
+            builder = builder.add_commit(make_commit_id(&format!("c{}", i), "repo"), i as i64, parents);
+        }
+        let graph = builder.build();
+
+        // 1. 淘汰后节点数恰为上限
+        assert_eq!(graph.node_count(), PERMANENT_GRAPH_MAX_NODES);
+        assert!(graph.is_overflow(), "淘汰发生后应保留 is_overflow 标记");
+        // 2. 保留的是最新 commit（node 0 = 最新，因按 timestamp 倒序分配 nodeId）
+        let newest = graph
+            .commits_info
+            .get_commit(0)
+            .expect("node 0 应有映射");
+        assert_eq!(
+            newest.hash.as_str(),
+            format!("c{}", total - 1),
+            "node 0 应是最新 commit"
+        );
+        // 3. 最旧 commit 已被淘汰（不在双向映射中）
+        let oldest = make_commit_id("c0", "repo");
+        assert!(
+            graph.commits_info.get_node(&oldest).is_none(),
+            "最旧 commit c0 应被滑动窗口淘汰"
+        );
+        // 4. 边界 commit 仍在（第 N 新，即 c{total - MAX}）
+        let boundary = make_commit_id(&format!("c{}", total - PERMANENT_GRAPH_MAX_NODES), "repo");
+        assert!(
+            graph.commits_info.get_node(&boundary).is_some(),
+            "保留窗口边界 commit 应存在"
+        );
+        // 5. 淘汰后边不引用已淘汰节点（边端点都在 nodes 集合内）
+        let node_set: std::collections::HashSet<NodeId> = graph.nodes.iter().copied().collect();
+        assert!(
+            graph
+                .edges
+                .iter()
+                .all(|(c, p)| node_set.contains(c) && node_set.contains(p)),
+            "淘汰后不应残留指向已淘汰节点的边"
+        );
+    }
+
+    /// 未超限时不淘汰（边界：恰好等于上限）。
+    #[test]
+    fn permanent_graph_at_limit_not_evicted() {
+        let mut builder = PermanentGraphBuilder::new();
+        for i in 0..PERMANENT_GRAPH_MAX_NODES {
+            builder = builder.add_commit(
+                make_commit_id(&format!("c{}", i), "repo"),
+                i as i64,
+                vec![],
+            );
+        }
+        let graph = builder.build();
+        assert_eq!(graph.node_count(), PERMANENT_GRAPH_MAX_NODES);
+        assert!(!graph.is_overflow(), "恰好等于上限不应标记 overflow");
     }
 
     #[test]

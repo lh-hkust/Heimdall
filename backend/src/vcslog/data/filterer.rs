@@ -13,6 +13,8 @@
 //! - 同类多值 OR 组合（Branch=[main, dev] = main OR dev）
 //! - Range filter 与其他 filter AND 组合
 
+use std::sync::Arc;
+
 use crate::vcslog::api::types::{CommitHash, VcsLogFilter, VcsShortCommitDetails};
 use crate::vcslog::api::FilterKind;
 use crate::vcslog::data::cache::TopCommitsCache;
@@ -26,11 +28,18 @@ pub struct FilterResult {
 
 /// VcsLogFilterer：过滤执行器（两层降级 Memory → VCS）。
 pub struct VcsLogFilterer {
-    top_commits_cache: TopCommitsCache,
+    top_commits_cache: Arc<TopCommitsCache>,
 }
 
 impl VcsLogFilterer {
     pub fn new(top_commits_cache: TopCommitsCache) -> Self {
+        Self {
+            top_commits_cache: Arc::new(top_commits_cache),
+        }
+    }
+
+    /// 用 Arc 共享同一 TopCommitsCache 实例（AppState 中 filterer 与 API 写入点共享缓存）。
+    pub fn new_shared(top_commits_cache: Arc<TopCommitsCache>) -> Self {
         Self { top_commits_cache }
     }
 

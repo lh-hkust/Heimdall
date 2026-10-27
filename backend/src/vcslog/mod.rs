@@ -42,7 +42,8 @@ pub use data::{
 };
 pub use graph::{
     GraphColorGetter, GraphLayout, GraphLayoutBuilder, NodeId, PermanentGraph,
-    PermanentGraphBuilder, PERMANENT_GRAPH_MAX_NODES, RootColorPalette, VisibleGraph,
+    EdgePrintElement, NodeDisplayMeta, NodePrintElement, PermanentGraphBuilder,
+    PERMANENT_GRAPH_MAX_NODES, RootColorPalette, VisibleGraph,
 };
 pub use tabs::{VcsLogTabLocation, VcsLogTabState, VcsLogTabsManagerContract};
 
