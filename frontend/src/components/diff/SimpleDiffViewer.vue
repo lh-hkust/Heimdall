@@ -301,7 +301,9 @@ function expandCollapsed(startIdx, endIdx) {
 .diff-body { flex: 1; overflow: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
 .diff-spacer { min-width: max-content; }
 .diff-row { display: flex; min-height: 22px; line-height: 22px; min-width: max-content; cursor: default; }
-.diff-row.collapsed-row { justify-content: center; background: var(--el-fill-color-light); color: var(--el-text-color-secondary); cursor: pointer; min-width: 100%; padding: 4px 8px; }
+/* P2 修复：collapsed row 必须与 ROW_HEIGHT(22px) 等高，否则虚拟滚动 spacer 定位错位。
+   使用固定 height + line-height 而非 padding，避免撑高行。 */
+.diff-row.collapsed-row { justify-content: center; background: var(--el-fill-color-light); color: var(--el-text-color-secondary); cursor: pointer; min-width: 100%; height: 22px; line-height: 22px; padding: 0 8px; box-sizing: border-box; }
 .collapsed-label { font-style: italic; font-size: 11px; }
 .line-num { width: 48px; text-align: right; padding-right: 6px; color: var(--el-text-color-secondary); user-select: none; flex-shrink: 0; }
 .line-content { flex: 1; min-width: 0; white-space: pre; }

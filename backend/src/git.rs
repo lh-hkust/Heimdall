@@ -353,27 +353,8 @@ impl GitExecutor {
     }
 
     // ---- diff ----
-
-    pub async fn diff_unstaged(&self, repo_root: &Path, path: &str) -> AppResult<DiffResponse> {
-        // complex=true (120s): large-file diffs (e.g. 5000-line files) can
-        // exceed the 15s simple budget and return a spurious GIT_TIMEOUT.
-        let out = self
-            .run_utf8(repo_root, &["diff", "--no-color", "--", path], true)
-            .await?;
-        parse_diff(path, &out.stdout)
-    }
-
-    pub async fn diff_staged(&self, repo_root: &Path, path: &str) -> AppResult<DiffResponse> {
-        // complex=true (120s): see diff_unstaged.
-        let out = self
-            .run_utf8(
-                repo_root,
-                &["diff", "--cached", "--no-color", "--", path],
-                true,
-            )
-            .await?;
-        parse_diff(path, &out.stdout)
-    }
+    // P0-4：旧 diff_unstaged / diff_staged / parse_diff 已删除，
+    // 统一由 `crate::diff::DiffManager` 提供（含 ContentRevisionCache + 算法层）。
 
     // ---- line staging (Phase 2) ----
 
@@ -1949,122 +1930,6 @@ pub(crate) fn is_allowed_clone_url(url: &str) -> bool {
     trimmed.starts_with('/')
 }
 
-fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
-    // git diff emits "Binary files a/<path> and b/<path> differ" (or, for
-    // format-patch output, "GIT binary patch"). The previous check for the
-    // exact substring "Binary files differ" missed the common form because
-    // the file names sit between "Binary files" and "differ"; match the
-    // stable prefix "Binary files" instead.
-    if raw.contains("Binary files") || raw.contains("GIT binary patch") {
-        return Ok(DiffResponse {
-            path: path.to_string(),
-            binary: true,
-            left_lines: vec![],
-            right_lines: vec![],
-        });
-    }
-    let mut left_lines = Vec::new();
-    let mut right_lines = Vec::new();
-    let mut left_no = 0u32;
-    let mut right_no = 0u32;
-    let mut in_hunk = false;
-
-    for line in raw.lines() {
-        if line.starts_with("@@") {
-            // @@ -l,count +r,count @@
-            in_hunk = true;
-            if let Some(hunk) = parse_hunk_header(line) {
-                left_no = hunk.0;
-                right_no = hunk.1;
-            }
-            continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        let (kind, text) = if let Some(rest) = line.strip_prefix('+') {
-            if line.starts_with("+++") {
-                continue;
-            }
-            ('+', rest)
-        } else if let Some(rest) = line.strip_prefix('-') {
-            if line.starts_with("---") {
-                continue;
-            }
-            ('-', rest)
-        } else if let Some(rest) = line.strip_prefix(' ') {
-            (' ', rest)
-        } else {
-            continue;
-        };
-        match kind {
-            '-' => {
-                left_lines.push(DiffLine {
-                    kind,
-                    left_number: Some(left_no),
-                    right_number: None,
-                    text: text.to_string(),
-                    inner_fragments: Vec::new(),
-                });
-                left_no += 1;
-            }
-            '+' => {
-                right_lines.push(DiffLine {
-                    kind,
-                    left_number: None,
-                    right_number: Some(right_no),
-                    text: text.to_string(),
-                    inner_fragments: Vec::new(),
-                });
-                right_no += 1;
-            }
-            _ => {
-                left_lines.push(DiffLine {
-                    kind,
-                    left_number: Some(left_no),
-                    right_number: None,
-                    text: text.to_string(),
-                    inner_fragments: Vec::new(),
-                });
-                right_lines.push(DiffLine {
-                    kind,
-                    left_number: None,
-                    right_number: Some(right_no),
-                    text: text.to_string(),
-                    inner_fragments: Vec::new(),
-                });
-                left_no += 1;
-                right_no += 1;
-            }
-        }
-    }
-    Ok(DiffResponse {
-        path: path.to_string(),
-        binary: false,
-        left_lines,
-        right_lines,
-    })
-}
-
-fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
-    // Format: @@ -12,5 +30,3 @@ optional
-    let rest = line.trim_start_matches("@@").trim();
-    let parts: Vec<&str> = rest
-        .split(" @@")
-        .next()
-        .unwrap_or(rest)
-        .split_whitespace()
-        .collect();
-    let left = parse_count(parts.first().copied().unwrap_or(""));
-    let right = parse_count(parts.get(1).copied().unwrap_or(""));
-    Some((left, right))
-}
-
-fn parse_count(part: &str) -> u32 {
-    let p = part.trim_start_matches(['-', '+']);
-    p.split(',').next().unwrap_or("0").parse().unwrap_or(0)
-}
-
 // ======================= Phase 3 commands =======================
 
 impl GitExecutor {
@@ -2775,160 +2640,53 @@ impl GitExecutor {
     }
 }
 
-/// Split text into lines (preserving order; trailing newline does not produce
-/// an extra empty line). Empty input yields zero lines.
-fn split_lines(s: &str) -> Vec<String> {
-    if s.is_empty() {
-        return Vec::new();
-    }
-    let mut v: Vec<String> = s.split('\n').map(|l| l.to_string()).collect();
-    // split('\n') on "a\n" produces ["a", ""] — drop the trailing empty.
-    if s.ends_with('\n') {
-        v.pop();
-    }
-    v
-}
-
-/// Compute LCS-based longest common subsequence indices between two line slices.
-/// Returns a vector of (a_idx, b_idx) pairs for matched lines.
-fn lcs_matches(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
-    let m = a.len();
-    let n = b.len();
-    if m == 0 || n == 0 {
-        return Vec::new();
-    }
-    // dp[i][j] = LCS length of a[..i] and b[..j]
-    let mut dp = vec![vec![0u32; n + 1]; m + 1];
-    for i in 1..=m {
-        for j in 1..=n {
-            if a[i - 1] == b[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1] + 1;
-            } else {
-                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
-            }
-        }
-    }
-    let mut matches = Vec::new();
-    let mut i = m;
-    let mut j = n;
-    while i > 0 && j > 0 {
-        if a[i - 1] == b[j - 1] {
-            matches.push((i - 1, j - 1));
-            i -= 1;
-            j -= 1;
-        } else if dp[i - 1][j] >= dp[i][j - 1] {
-            i -= 1;
-        } else {
-            j -= 1;
-        }
-    }
-    matches.reverse();
-    matches
-}
-
 /// Three-way diff producing alignment blocks. Each block is either "context"
-/// (all three sides equal) or "conflict" (any side differs). Line numbers are
-/// 1-based; 0 means that side has no lines in the block (used for pure
-/// insertions/deletions). This is a simplified diff3: it aligns ours vs base
-/// and theirs vs base, then walks all three in lockstep over common matches.
+/// (ours == theirs) or "conflict" (diverging sides). Line numbers are 1-based;
+/// 0 means that side has no lines in the block (pure insertions/deletions).
+/// P0-4：委托 `diff::algo::diff3_blocks`（唯一实现，避免双份 bug）。
 pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::model::ConflictBlock> {
-    let base_lines = split_lines(base);
-    let ours_lines = split_lines(ours);
-    let theirs_lines = split_lines(theirs);
-
-    // Find matches base↔ours and base↔theirs.
-    let m_ours = lcs_matches(&base_lines, &ours_lines);
-    let m_theirs = lcs_matches(&base_lines, &theirs_lines);
-
-    // Build sets of base indices matched in each side.
-    use std::collections::HashSet;
-    let base_ours: HashSet<usize> = m_ours.iter().map(|(b, _)| *b).collect();
-    let base_theirs: HashSet<usize> = m_theirs.iter().map(|(b, _)| *b).collect();
-    // Common base indices matched in BOTH sides are anchor points.
-    let mut anchors: Vec<usize> = base_ours
-        .intersection(&base_theirs)
-        .copied()
-        .collect();
-    anchors.sort();
-
-    let mut blocks = Vec::new();
-    let mut b_idx = 0usize; // next unconsumed base line
-    let mut o_idx = 0usize;
-    let mut t_idx = 0usize;
-
-    // Helper to flush a region between two anchor positions (or to end).
-    let flush_region = |b_start: usize,
-                        b_end: usize,
-                        o_start: usize,
-                        o_end: usize,
-                        t_start: usize,
-                        t_end: usize,
-                        blocks: &mut Vec<crate::model::ConflictBlock>| {
-        let b_slice: Vec<String> = base_lines[b_start..b_end].to_vec();
-        let o_slice: Vec<String> = ours_lines[o_start..o_end].to_vec();
-        let t_slice: Vec<String> = theirs_lines[t_start..t_end].to_vec();
-        if b_slice.is_empty() && o_slice.is_empty() && t_slice.is_empty() {
-            return;
-        }
-        // If all three are equal → context; otherwise conflict.
-        let is_context = b_slice == o_slice && o_slice == t_slice;
-        let block_type = if is_context { "context" } else { "conflict" };
-        blocks.push(crate::model::ConflictBlock {
-            block_type: block_type.to_string(),
-            ours_start: if o_slice.is_empty() { 0 } else { (o_start + 1) as u32 },
-            ours_end: (o_start + o_slice.len()) as u32,
-            theirs_start: if t_slice.is_empty() { 0 } else { (t_start + 1) as u32 },
-            theirs_end: (t_start + t_slice.len()) as u32,
-            base_start: if b_slice.is_empty() { 0 } else { (b_start + 1) as u32 },
-            base_end: (b_start + b_slice.len()) as u32,
-            ours: o_slice,
-            theirs: t_slice,
-            base: b_slice,
-        });
+    // P0-4 修复：统一委托 `diff::algo::compare_lines_three_way`（公开算法入口，
+    // 含 only_one_side_changed / both_sides_same 的正确 context 判定与阈值保护），
+    // 避免旧实现 bug 双份存在，同时保证该算法入口被生产代码真实使用。
+    use crate::diff::algo::{compare_lines_three_way, ThreeWayBlockType};
+    use crate::diff::model::ComparisonPolicy;
+    let blocks = match compare_lines_three_way(base, ours, theirs, ComparisonPolicy::Default) {
+        Ok(b) => b,
+        Err(_) => return Vec::new(), // 超阈值：冲突视图降级为无块（前端回退原文三栏）
     };
 
-    for &anchor in &anchors {
-        // anchor is a base index. Find the corresponding ours/theirs indices.
-        let o_anchor = m_ours.iter().find(|(b, _)| *b == anchor).map(|(_, o)| *o);
-        let t_anchor = m_theirs.iter().find(|(b, _)| *b == anchor).map(|(_, t)| *t);
-        let (Some(o_anchor), Some(t_anchor)) = (o_anchor, t_anchor) else { continue };
-
-        // Flush the region before this anchor.
-        flush_region(b_idx, anchor, o_idx, o_anchor, t_idx, t_anchor, &mut blocks);
-
-        // The anchor line itself: emit as a single-line context block.
-        blocks.push(crate::model::ConflictBlock {
-            block_type: "context".to_string(),
-            ours_start: (o_anchor + 1) as u32,
-            ours_end: (o_anchor + 1) as u32,
-            theirs_start: (t_anchor + 1) as u32,
-            theirs_end: (t_anchor + 1) as u32,
-            base_start: (anchor + 1) as u32,
-            base_end: (anchor + 1) as u32,
-            ours: vec![ours_lines[o_anchor].clone()],
-            theirs: vec![theirs_lines[t_anchor].clone()],
-            base: vec![base_lines[anchor].clone()],
+    // 转换为 model::ConflictBlock，并回填 1-based 行号区间。
+    // 游标按块顺序推进（算法保证块连续覆盖三侧）。
+    let mut out = Vec::with_capacity(blocks.len());
+    let (mut o_idx, mut t_idx, mut b_idx) = (0usize, 0usize, 0usize);
+    for block in blocks {
+        let block_type = match block.block_type {
+            ThreeWayBlockType::Context => "context",
+            ThreeWayBlockType::Conflict => "conflict",
+        };
+        let o_len = block.ours.len();
+        let t_len = block.theirs.len();
+        let b_len = block.base.len();
+        out.push(crate::model::ConflictBlock {
+            block_type: block_type.to_string(),
+            ours_start: if o_len == 0 { 0 } else { (o_idx + 1) as u32 },
+            ours_end: (o_idx + o_len) as u32,
+            theirs_start: if t_len == 0 { 0 } else { (t_idx + 1) as u32 },
+            theirs_end: (t_idx + t_len) as u32,
+            base_start: if b_len == 0 { 0 } else { (b_idx + 1) as u32 },
+            base_end: (b_idx + b_len) as u32,
+            ours: block.ours,
+            theirs: block.theirs,
+            base: block.base,
         });
-
-        b_idx = anchor + 1;
-        o_idx = o_anchor + 1;
-        t_idx = t_anchor + 1;
+        o_idx += o_len;
+        t_idx += t_len;
+        b_idx += b_len;
     }
 
-    // Flush trailing region after the last anchor.
-    flush_region(
-        b_idx,
-        base_lines.len(),
-        o_idx,
-        ours_lines.len(),
-        t_idx,
-        theirs_lines.len(),
-        &mut blocks,
-    );
-
-    // Merge adjacent context blocks to reduce noise.
+    // 合并相邻 context 块以减少噪声（与原实现行为一致）。
     let mut merged: Vec<crate::model::ConflictBlock> = Vec::new();
-    for block in blocks {
+    for block in out {
         if let Some(last) = merged.last_mut() {
             if last.block_type == "context" && block.block_type == "context" {
                 last.ours.extend(block.ours.clone());

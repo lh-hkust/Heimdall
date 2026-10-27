@@ -248,6 +248,9 @@ Invoke-Suite 'credential-store-test.mjs' 180 -NoProxy
 # 注销清理端到端（close→?path→delete）+ 路径白名单 + 幂等 + A3/A24 文件系统断言
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 4652-4654）
 Invoke-Suite 'settings-general-test.mjs' 180 -NoProxy
+# diff-framework.mjs：3.3.3 Diff 框架（A12/A13/A20 缓存真实命中观测 + A14 Playwright UI 渲染
+# + A15 chain + A16 413 阈值 + A21/A29 CSRF/路径穿越 + A22/A23/A24 静态配置 + A30 404 + A31 上限）
+Invoke-Suite 'diff-framework.mjs' 180 -NoProxy
 
 # 注：build-dist-test.mjs（A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载）由
 # CI windows runner 单独执行（.github/workflows/ci.yml build-dist job），

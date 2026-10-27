@@ -7,7 +7,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$SCRIPT_DIR"
+# 脚本位于 <repo>/scripts/，仓库根是其父目录（R2 修复：迁移到 scripts/ 后 ROOT 未同步）。
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # 本机公司代理会拦截对 localhost/127.0.0.1 的回环访问（AGENTS.md 本地代理注意事项）。
 # 脚本自包含：无论调用方环境是否设置，统一绕过代理，保证 Runtime 检查计划可重复执行。

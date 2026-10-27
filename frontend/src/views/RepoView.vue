@@ -249,7 +249,7 @@
         <template v-else>
           <MainAreaHeader
             :path="diffStore.currentPath"
-            :mode="diffStore.mode"
+            :mode="headerMode"
             :count="selectedLineCount"
             :blameable="blameable"
             :view="mainView"
@@ -279,8 +279,33 @@
             </template>
           </MainAreaHeader>
           <div v-if="diffMultiHint" class="diff-hint">{{ diffMultiHint }}</div>
+          <!-- A15：多文件 DiffRequestChain 浏览（上一/下一文件切换 + A19 懒加载预取） -->
+          <DiffChainNavigator
+            v-if="diffStore.mode === 'chain'"
+            :key="diffStore.chainToken"
+            :files="diffStore.chainFiles"
+            :diffs="diffStore.chainDiffs"
+            :failed="diffStore.chainFailed"
+            :loaded="diffStore.chainLoaded"
+            :initial-index="diffStore.chainIndex"
+            @navigate="onChainNavigate"
+            @load-more="onChainLoadMore"
+          >
+            <template #default="{ diff }">
+              <SimpleDiffViewer
+                :diff="diff"
+                :empty-text="chainEmptyText"
+                :selectable="false"
+                :selected-keys="selectedKeys"
+                :highlight="diffHighlight"
+                :collapse-threshold="6"
+                @select="onLineSelect"
+              />
+            </template>
+          </DiffChainNavigator>
           <!-- 3.3.3：双栏 Diff Viewer（纯 DOM 虚拟滚动 + word 级高亮 + 折叠未变更 + 同步滚动） -->
           <SimpleDiffViewer
+            v-else
             :diff="diffView"
             :empty-text="diffEmptyText"
             :selectable="lineOpsEnabled"
@@ -335,7 +360,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
 import { handleError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
@@ -456,7 +481,7 @@ const graphLoading = ref(false)
 const currentLogId = ref(null)
 const currentVisibleGraph = computed(() => null) // 3.4.2 GitLogProvider 实现后填充
 // mainView='graph' 时自动创建/激活 VcsLog Tab
-watch(mainView, (newView) => {
+watch(mainView, function (newView) {
   if (newView === 'graph' && !currentLogId.value) {
     // 简化版：直接生成 logId，不通过 editor store（避免 VcsLog Tab 与 graph 视图冲突）
     currentLogId.value = crypto.randomUUID()
@@ -635,6 +660,8 @@ async function handleIgnoreFile(filePath) {
 }
 
 const diffView = computed(() => {
+  // A15: 链式浏览态下返回当前索引对应的 diff（懒加载未完成时为 null，走空态）
+  if (diffStore.mode === 'chain') return diffStore.chainDiffs[diffStore.chainIndex] || null
   // F-02: 未跟踪文件无 diff，交给 DiffViewer 显示"新文件"空态
   if (diffStore.mode === 'untracked') return null
   if (diffStore.mode === 'staged') return diffStore.staged
@@ -644,27 +671,52 @@ const diffView = computed(() => {
 // 3.3.3：HighlightPolicy 切换（by_line / by_word / by_char / none）
 const diffHighlight = ref('by_word')
 
-// F-02: Diff 空态文案——区分"无选择"、"多选提示"、"未跟踪文件"
+// A15: chain 态下展示当前文件的实际模式（未暂存/已暂存/提交），避免 header 显示 "chain"
+const headerMode = computed(() => {
+  if (diffStore.mode === 'chain') {
+    return diffStore.chainFiles[diffStore.chainIndex]?.mode || diffStore.chainMode
+  }
+  return diffStore.mode
+})
+
+// F-02: Diff 空态文案——区分"无选择"、"未跟踪文件"
 const diffEmptyText = computed(() => {
   if (diffStore.mode === 'untracked') return '新文件（未跟踪），尚未纳入版本控制'
-  if (selectedFiles.value.length > 1) return `已选 ${selectedFiles.value.length} 个文件，Diff 仅支持单文件查看`
   return '选择一个变更文件查看 Diff'
 })
 
-// F-02: 多选时在 Diff 区域顶部显示提示条
+// A15/A19: 链式浏览空态——区分"懒加载中"与"加载失败"
+// （已加载但无变更的文件由 SimpleDiffViewer 自身的 no-change 空态呈现）
+const chainEmptyText = computed(() => {
+  const idx = diffStore.chainIndex
+  if (diffStore.chainFailed[idx]) return '该文件 Diff 加载失败（不影响浏览其他文件）'
+  if (diffStore.chainLoaded[idx]) return '该文件无变更内容'
+  return '正在加载该文件 Diff...'
+})
+
+// A15: 多选时提示已切换为链式浏览（单文件仍走原有单文件 Diff 路径）
 const diffMultiHint = computed(() => {
-  if (selectedFiles.value.length > 1) {
-    return `已选 ${selectedFiles.value.length} 个文件，Diff 仅支持单文件查看，当前展示最后选中的文件`
-  }
-  return ''
+  const chainLen = diffStore.chainFiles.length
+  if (diffStore.mode !== 'chain' || chainLen <= 1) return ''
+  const total = new Set(selectedFiles.value).size
+  const extra = total - chainLen
+  const suffix = extra > 0 ? `（未跟踪文件 ${extra} 个不在链中）` : ''
+  return `已选 ${total} 个文件，正在以链式模式浏览（可切换上一/下一文件）${suffix}`
 })
 
 // ---- Phase 2: line staging support ----
+
+// 当前实际展示的 diff（单文件模式取 staged/unstaged，链式模式取当前索引）
+const activeDiff = computed(() => {
+  if (diffStore.mode === 'chain') return diffStore.chainDiffs[diffStore.chainIndex] || null
+  return diffStore.mode === 'staged' ? diffStore.staged : diffStore.unstaged
+})
 
 // Line ops are enabled only for a tracked, non-binary file in a diffable mode.
 const lineOpsEnabled = computed(() => {
   if (!diffStore.currentPath) return false
   const mode = diffStore.mode
+  // A15: 链式浏览为只读，不支持行级暂存（避免误操作链中其他文件）
   if (mode !== 'unstaged' && mode !== 'staged') return false
   const diff = mode === 'staged' ? diffStore.staged : diffStore.unstaged
   if (!diff || diff.binary) return false
@@ -688,14 +740,13 @@ const blameDisabledReason = computed(() => {
   const s = repo.status
   const untracked = (s?.untracked || []).some((f) => f.path === diffStore.currentPath)
   if (untracked) return '文件尚未提交，无法 Blame'
-  const diff = diffStore.mode === 'staged' ? diffStore.staged : diffStore.unstaged
-  if (diff?.binary) return '二进制文件无法 Blame'
+  if (activeDiff.value?.binary) return '二进制文件无法 Blame'
   return ''
 })
 
 // Convert selected row keys to line ranges (side + absolute line numbers).
 const selectedLines = computed(() => {
-  const diff = diffStore.mode === 'staged' ? diffStore.staged : diffStore.unstaged
+  const diff = activeDiff.value
   if (!diff) return []
   const out = []
   for (const key of selectedLineKeys.value) {
@@ -739,7 +790,7 @@ function onLineSelect({ key, mode, anchor }) {
 }
 
 function rangeBetween(a, b) {
-  const diff = diffStore.mode === 'staged' ? diffStore.staged : diffStore.unstaged
+  const diff = activeDiff.value
   if (!diff) return []
   const keys = []
   const allLeft = diff.left_lines.map((_, i) => `l${i}`)
@@ -802,6 +853,27 @@ async function openFile(path, mode) {
   }
   mainView.value = 'diff'
   selectedLineKeys.value = []
+  // A15：勾选文件时 ChangeFileList 的 open-file 同步触发、selection 要等一个
+  // nextTick 才到达。这里让位一个宏任务（在 nextTick 之后执行），确保多选场景
+  // 先建好链、再决定是否加载单文件，避免"先加载单文件又被链覆盖"的重复请求。
+  await new Promise(function (resolve) { setTimeout(resolve, 0) })
+  if (diffStore.mode === 'chain') {
+    const idx = diffStore.chainFiles.findIndex((f) => f.path === path)
+    if (idx >= 0) {
+      diffStore.setChainIndex(idx)
+      await diffStore.ensureChainDiff(idx)
+      return
+    }
+    // 链外的文件（如未跟踪文件）不打断当前链式浏览。
+    return
+  }
+  // 单文件（含多选退化为单选的场景）：退出链式浏览，保持原有单文件行为不变。
+  diffStore.exitChain()
+  await loadSingleDiff({ path, mode })
+}
+
+// 加载单文件 diff（沿用原有 unstaged/staged/untracked 三分支语义）。
+async function loadSingleDiff({ path, mode }) {
   if (mode === 'untracked') {
     diffStore.setUntracked(path)
     return
@@ -811,6 +883,79 @@ async function openFile(path, mode) {
   } else {
     await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
   }
+}
+
+// A15：多选后构建的链候选（按 ChangeFileList 分组顺序：已暂存 → 已修改）。
+// 未跟踪文件无 HEAD 基线、无法生成 diff，故排除在链外；
+// 部分暂存的文件会同时出现在两个分组，这里按 path 去重（保留首次出现的模式）。
+const selectedChainFiles = computed(() => {
+  const seen = new Set()
+  const out = []
+  for (const item of [
+    ...selectedStaged.value.map((p) => ({ path: p, mode: 'staged' })),
+    ...selectedUnstaged.value.map((p) => ({ path: p, mode: 'unstaged' })),
+  ]) {
+    if (seen.has(item.path)) continue
+    seen.add(item.path)
+    out.push(item)
+  }
+  return out
+})
+
+// 多选过程中最近一次点击的文件：链重建时以其为起点，避免跳回第一个文件。
+let pendingChainPath = null
+
+// A15：多选变化时进入/退出链式浏览。单选与无选择保持原有单文件行为。
+async function syncChainWithSelection() {
+  const diffable = selectedChainFiles.value
+  const pending = pendingChainPath
+  pendingChainPath = null
+  if (diffable.length <= 1) {
+    if (diffStore.mode !== 'chain') return
+    // 退出链式浏览，避免残留链中旧文件的 diff。
+    diffStore.exitChain()
+    if (diffable.length === 1) {
+      // 退化为单个可 diff 文件：显式加载它。
+      await loadSingleDiff(diffable[0])
+    } else if (selectedFiles.value.length === 1 && selectedUntracked.value.length === 1) {
+      // 仅剩一个未跟踪文件：回落到原有"新文件"空态。
+      diffStore.setUntracked(selectedUntracked.value[0])
+    } else if (selectedFiles.value.length === 0) {
+      // 无选择：清空 Diff 区域。
+      diffStore.clear()
+    }
+    return
+  }
+  if (mainView.value !== 'diff') mainView.value = 'diff'
+  selectedLineKeys.value = []
+  // 文件序列未变化（如仅 checkbox 状态回传）：只定位到目标文件，不重建链。
+  if (diffStore.isChainFor(diffable, diffable[0].mode)) {
+    const idx = pending ? diffStore.chainFiles.findIndex((f) => f.path === pending) : -1
+    if (idx >= 0) {
+      diffStore.setChainIndex(idx)
+      void diffStore.ensureChainDiff(idx)
+    }
+    return
+  }
+  const start = pending ? diffable.findIndex((f) => f.path === pending) : 0
+  try {
+    await diffStore.loadChain(repo.id, diffable, diffable[0].mode, diffHighlight.value, start < 0 ? 0 : start)
+    // 预取下一个文件（A19），失败不阻塞当前浏览。
+    void diffStore.ensureChainDiff(diffStore.chainIndex + 1)
+  } catch (e) {
+    ElMessage.error(handleError(e, '加载多文件 Diff 失败'))
+  }
+}
+
+// A15：DiffChainNavigator 的 @navigate —— 同步 store 索引并懒加载目标文件。
+function onChainNavigate(idx) {
+  diffStore.setChainIndex(idx)
+  void diffStore.ensureChainDiff(idx)
+}
+
+// A19：DiffChainNavigator 的 @load-more —— 后台预加载下一个文件（best-effort）。
+function onChainLoadMore(idx) {
+  void diffStore.ensureChainDiff(idx)
 }
 
 async function handleConflictSave(payload) {
@@ -1011,7 +1156,8 @@ function closeFile() {
 function buildViewState() {
   return {
     leftTab: leftTab.value,
-    diffMode: diffStore.mode,
+    // A15: chain 态记录当前文件的实际模式，恢复时按单文件方式打开该文件。
+    diffMode: headerMode.value,
     currentFile: diffStore.currentPath,
     graphOpen: mainView.value === 'graph',
   }
@@ -1109,10 +1255,22 @@ async function refresh() {
 }
 
 function onSelection(sel) {
+  const prevPaths = new Set(selectedFiles.value)
   selectedStaged.value = sel.staged || []
   selectedUnstaged.value = sel.unstaged || []
   selectedUntracked.value = sel.untracked || []
   selectedFiles.value = [...selectedStaged.value, ...selectedUnstaged.value, ...selectedUntracked.value]
+  // A15：以本次新增选中的文件作为链起点（首次多选时定位到用户刚勾选的文件）；
+  // 取消勾选时保留当前浏览位置，避免跳回第一个文件。
+  const added = selectedChainFiles.value.find((f) => !prevPaths.has(f.path))
+  if (added) {
+    pendingChainPath = added.path
+  } else if (diffStore.mode === 'chain') {
+    pendingChainPath = diffStore.currentPath
+  } else {
+    pendingChainPath = null
+  }
+  void syncChainWithSelection()
 }
 
 // A40: 只要选中了已暂存文件，回滚操作即被禁用（提示"请先取消暂存"）。

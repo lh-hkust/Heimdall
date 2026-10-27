@@ -123,6 +123,46 @@ let csrfToken = ''
   }
   check('A20 cache: repeat GET /diff 4x all 200', hits.every((h) => h), hits.join(','))
 
+  // ---- P0-E2E：补齐此前零覆盖的边界/防护断言 ----
+
+  // A29: 路径穿越防护（path=../../etc/passwd 必须 400）
+  const traversal = await api('GET', `repos/${id}/diff`, { path: '../../etc/passwd' })
+  check('A29 security: path traversal rejected', traversal.status === 400, `status=${traversal.status}`)
+
+  // A29: 绝对路径拒绝
+  const absPath = await api('GET', `repos/${id}/diff`, { path: 'C:\\Windows\\win.ini' })
+  check('A29 security: absolute path rejected', absPath.status === 400, `status=${absPath.status}`)
+
+  // A21: POST /diff/chain 缺 CSRF token 必须 403/401
+  {
+    const res = await fetch(`${BASE}/api/repos/${id}/diff/chain`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, // 故意不带 X-Heimdall-CSRF
+      body: JSON.stringify({ paths: ['a.txt'] }),
+    })
+    check('A21 security: chain without CSRF rejected', res.status === 403 || res.status === 401, `status=${res.status}`)
+  }
+
+  // P1-4: chain paths 超过上限（100）必须 400
+  {
+    const tooMany = Array.from({ length: 101 }, (_, i) => `f${i}.txt`)
+    const res = await api('POST', `repos/${id}/diff/chain`, { paths: tooMany, mode: 'unstaged' })
+    check('A31 chain: >100 paths rejected', res.status === 400, `status=${res.status}`)
+  }
+
+  // P1-1: diff/commit 不存在的 sha 必须 404
+  {
+    const bogus = 'f'.repeat(40)
+    const res = await api('GET', `repos/${id}/diff/commit/${bogus}`, {})
+    check('A30 commit-diff: nonexistent sha returns 404', res.status === 404, `status=${res.status}`)
+  }
+
+  // P1-5: diff/commit 短 sha 必须 400（非完整 hash）
+  {
+    const res = await api('GET', `repos/${id}/diff/commit/abc123`, {})
+    check('A30 commit-diff: short sha rejected 400', res.status === 400, `status=${res.status}`)
+  }
+
   // 清理
   safeRmSync(tmp)
 }
@@ -140,34 +180,34 @@ let csrfToken = ''
   const id = r0.body?.id
   check('A16 big: repo id present', !!id, r0.status)
 
-  // 后端 compare_lines 阈值触发：git diff 解析正常但算法层被跳过（parse_diff 不触发阈值）。
-  // 阈值由 DiffManager.enrich_inner_fragments 调用 compare_words 触发——当前实现 compare_words 对 51000 行
-  // 逐行 word 级计算成本高，本测试验证端点可用（diff 返回 binary=false 或错误）。
+  // P0-3 修复后：DiffManager.enrich_inner_fragments 基于整体行数检查，
+  // 超 50000 行必须返回 413 + DIFF_TOO_BIG 业务码（不再静默降级）。
   const r = await api('GET', `repos/${id}/diff`, { path: 'big.txt', highlight: 'by_word' })
-  // 端点应返回 200（DiffResponse）或 413/错误（算法层 DiffTooBig）——两者都是可接受行为；
-  // 关键断言：不 500，且明确区分 binary。
-  check('A16 big: GET /diff no 500', r.status !== 500, r.status)
-  check('A16 big: response has left_lines array', r.body && Array.isArray(r.body.left_lines), JSON.stringify(r.body).slice(0, 200))
+  check('A16 big: returns 413 PAYLOAD_TOO_LARGE', r.status === 413, `status=${r.status}`)
+  const msg = JSON.stringify(r.body || {})
+  check('A16 big: error mentions DIFF_TOO_BIG', msg.includes('DIFF_TOO_BIG'), msg.slice(0, 200))
+  check('A16 big: error mentions 50000 threshold', msg.includes('50000'), msg.slice(0, 200))
+
+  // 对照组：小文件正常返回 200
+  const rSmall = await api('GET', `repos/${id}/diff`, { path: 'small.txt', highlight: 'by_word' })
+  check('A16 big: small file returns 200 (未误伤)', rSmall.status === 200, rSmall.status)
 
   // Windows: git 进程可能仍持有 .git 文件锁，使用 force + maxRetries 容忍 EPERM
   safeRmSync(tmp)
 }
 
-// A14: 双栏 Diff 完整流程（UI 渲染断言）
-// 该场景需真实浏览器 + 双击文件交互。若 Playwright 可用则执行，否则标注需人工验收。
+// A14: 双栏 Diff 完整流程（真实浏览器 UI 渲染断言）
+// P0-E2E 修复：ESM 项目无 require，改用顶层 await import('playwright')。
 {
-  // 同步检测 Playwright 是否可用（顶层 await 不被 node --check 支持）
-  const canPlaywright = (() => {
-    try {
-      // eslint-disable-next-line no-undef
-      const mod = require('playwright')
-      return mod.chromium || null
-    } catch {
-      return null
-    }
-  })()
+  let chromium = null
+  try {
+    const mod = await import('playwright')
+    chromium = mod.chromium
+  } catch {
+    chromium = null
+  }
 
-  if (canPlaywright) {
+  if (chromium) {
     const { repoPath, git, tmp } = setupRepo('ui')
     fs.writeFileSync(path.join(repoPath, 'x.txt'), 'alpha\nbeta\ngamma\n')
     git('add', '-A')
@@ -176,38 +216,49 @@ let csrfToken = ''
     const r0 = await api('POST', 'projects', { path: repoPath })
     const id = r0.body?.id
 
-    const browser = await canPlaywright.launch({ headless: true })
+    let browser
     try {
+      browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
+    } catch (e) {
+      // 环境缺 Chromium：明确标 FAIL（不静默跳过），并在 reason 说明环境阻塞
+      check('A14 ui: chromium browser available', false,
+        `launch failed: ${String(e.message || e).slice(0, 120)} — 需 npx playwright install chromium`)
+      safeRmSync(tmp)
+      browser = null
+    }
+    if (browser) try {
       const page = await browser.newPage()
       await page.goto(`http://localhost:${TEST_PORT}/`, { waitUntil: 'domcontentloaded' })
-      // 注入 CSRF
+      // 注入 CSRF（UI 内部调用需要）
       const html = await page.content()
       const m = html.match(/<meta name="heimdall-csrf" content="([^"]+)"/)
       if (m) await page.evaluate((t) => { window.__heimdallCsrf = t }, m[1])
-      // 打开项目并双击文件（模拟：直接调用 API 加载 diff）
-      const apiRes = await page.evaluate(async ({ id }) => {
-        const res = await fetch(`/api/repos/${id}/diff?path=x.txt&highlight=by_word`, {
-          headers: { 'X-Heimdall-CSRF': window.__heimdallCsrf },
-        })
-        return res.json()
-      }, { id })
-      check('A14 ui: GET /diff via page returns DiffResponse', apiRes && Array.isArray(apiRes.left_lines), JSON.stringify(apiRes).slice(0, 120))
-      // 校验 inner_fragments（word 级高亮数据）
-      const hasWordFrag = (apiRes.left_lines || []).some((l) => l.inner_fragments?.length)
-        || (apiRes.right_lines || []).some((l) => l.inner_fragments?.length)
-      check('A14 ui: word-level fragments in response', hasWordFrag, `inner present`)
+
+      // 真实 UI 渲染断言：导航到项目页并双击变更文件
+      await page.goto(`http://localhost:${TEST_PORT}/#/repo/${id}`, { waitUntil: 'domcontentloaded' })
+      await page.waitForTimeout(2000)
+      const fileItem = await page.$('[data-test="change-file"]')
+      check('A14 ui: change file list rendered', !!fileItem, fileItem ? 'found' : 'no [data-test="change-file"]')
+      if (fileItem) {
+        await fileItem.dblclick()
+        await page.waitForTimeout(1200)
+        const hasDiffRows = await page.$('.diff-row')
+        check('A14 ui: SimpleDiffViewer rendered rows after dblclick', !!hasDiffRows,
+          hasDiffRows ? 'diff-row found' : 'no .diff-row')
+        const plusRows = await page.$$('.line-content.plus, .line-content.minus')
+        check('A14 ui: highlight classes applied', plusRows.length > 0, `count=${plusRows.length}`)
+      }
     } finally {
       await browser.close()
       safeRmSync(tmp)
     }
   } else {
-    // 无 Playwright：后端 API 已验证，UI 渲染标注需人工验收
-    check('A14 ui: backend diff API verified (UI needs manual)', true, 'no-playwright')
+    check('A14 ui: playwright module unavailable', false, 'import(playwright) failed')
   }
 }
 
-// A12/A13: ContentRevisionCache 磁盘持久化 + 内存 LRU
-// 后端单测已覆盖（content_revision_cache_disk_persistence / memory_lru），此处 API 级验证。
+// A12/A13/A20: ContentRevisionCache 内存 LRU + 磁盘持久化 + 真实命中率观测
+// P0-1 修复后：通过 /diff/cache-stats 观测真实 hits/misses（而非仅 HTTP 200）。
 {
   const { repoPath, git, tmp } = setupRepo('cache')
   fs.writeFileSync(path.join(repoPath, 'c.txt'), 'c1\nc2\nc3\n')
@@ -216,12 +267,122 @@ let csrfToken = ''
   fs.writeFileSync(path.join(repoPath, 'c.txt'), 'c1\nc2 changed\nc3\n')
   const r0 = await api('POST', 'projects', { path: repoPath })
   const id = r0.body?.id
-  const r = await api('GET', `repos/${id}/diff`, { path: 'c.txt', highlight: 'by_word' })
-  check('A13 cache: GET /diff works', r.status === 200, r.status)
-  // 重复请求验证缓存命中（第 2 次起走缓存，仍 200）
-  const r2 = await api('GET', `repos/${id}/diff`, { path: 'c.txt', highlight: 'by_word' })
-  check('A13 cache: repeat GET /diff 200', r2.status === 200, r2.status)
+
+  // 基线：读取当前累计统计
+  const s0 = await api('GET', `repos/${id}/diff/cache-stats`, {})
+  check('A12 cache: cache-stats endpoint available', s0.status === 200, s0.status)
+  const baseHits = s0.body?.hits ?? 0
+  const baseMisses = s0.body?.misses ?? 0
+
+  // 首次请求 → 必然 miss
+  const r1 = await api('GET', `repos/${id}/diff`, { path: 'c.txt', highlight: 'by_word' })
+  check('A13 cache: first GET /diff 200', r1.status === 200, r1.status)
+
+  // 重复 4 次 → 应全部命中（内容未变，key 相同）
+  for (let i = 0; i < 4; i++) {
+    const rr = await api('GET', `repos/${id}/diff`, { path: 'c.txt', highlight: 'by_word' })
+    check(`A20 cache: repeat #${i + 1} 200`, rr.status === 200, rr.status)
+  }
+
+  const s1 = await api('GET', `repos/${id}/diff/cache-stats`, {})
+  const dHits = (s1.body?.hits ?? 0) - baseHits
+  const dMisses = (s1.body?.misses ?? 0) - baseMisses
+  check('A12 cache: at least 1 miss recorded (首次未命中)', dMisses >= 1, `dMisses=${dMisses}`)
+  check('A20 cache: hits recorded (缓存真实命中)', dHits >= 4, `dHits=${dHits} dMisses=${dMisses}`)
+  const rate = dHits + dMisses > 0 ? dHits / (dHits + dMisses) : 0
+  check('A20 cache: hit rate >= 80%', rate >= 0.8, `rate=${(rate * 100).toFixed(1)}%`)
+
+  // A13 磁盘持久化：缓存目录存在
+  const cacheDir = path.join(repoPath, '.heimdall', 'diff-cache')
+  check('A13 cache: disk cache dir created', fs.existsSync(cacheDir),
+    cacheDir + (fs.existsSync(cacheDir) ? ' exists' : ' missing'))
+
   safeRmSync(tmp)
+}
+
+// A5/A6/A7/A10: 算法层直接对比（POST /diff/texts 接线 compare_lines/compare_words）
+{
+  const { repoPath, git, tmp } = setupRepo('texts')
+  fs.writeFileSync(path.join(repoPath, 'seed.txt'), 'x\n')
+  git('add', '-A')
+  git('commit', '-m', 'init')
+  const r0 = await api('POST', 'projects', { path: repoPath })
+  const id = r0.body?.id
+
+  // A5: 行级 diff——第 2 行变更应产生 1 个 fragment
+  const a5 = await api('POST', `repos/${id}/diff/texts`, {
+    text1: 'a\nb\nc\n', text2: 'a\nB\nc\n', policy: 'default',
+  })
+  check('A5 texts: line diff returns 200', a5.status === 200, a5.status)
+  const frags = a5.body?.fragments || []
+  check('A5 texts: one fragment for single line change', frags.length === 1, JSON.stringify(frags))
+  if (frags.length === 1) {
+    check('A5 texts: fragment covers line index 1', frags[0].start1 === 1 && frags[0].end1 === 2,
+      JSON.stringify(frags[0]))
+  }
+
+  // A5: 无变更 → 空 fragments
+  const a5b = await api('POST', `repos/${id}/diff/texts`, {
+    text1: 'a\nb\n', text2: 'a\nb\n', policy: 'default',
+  })
+  check('A5 texts: no change yields empty fragments', (a5b.body?.fragments || []).length === 0,
+    JSON.stringify(a5b.body))
+
+  // A26/ComparisonPolicy: TRIM 策略下空白差异不算变更
+  const a26 = await api('POST', `repos/${id}/diff/texts`, {
+    text1: 'a\n b \nc\n', text2: 'a\nb\nc\n', policy: 'trim_whitespaces',
+  })
+  check('A26 texts: TRIM_WHITESPACES ignores surrounding blanks',
+    (a26.body?.fragments || []).length === 0, JSON.stringify(a26.body))
+
+  // A26: IGNORE 策略下所有空白不算变更
+  const a26b = await api('POST', `repos/${id}/diff/texts`, {
+    text1: 'a\nb c\nd\n', text2: 'a\nbc\nd\n', policy: 'ignore_whitespaces',
+  })
+  check('A26 texts: IGNORE_WHITESPACES ignores all blanks',
+    (a26b.body?.fragments || []).length === 0, JSON.stringify(a26b.body))
+
+  // A29: texts 端点也须 CSRF
+  {
+    const res = await fetch(`${BASE}/api/repos/${id}/diff/texts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text1: 'a', text2: 'b' }),
+    })
+    check('A29 texts: CSRF required', res.status === 403 || res.status === 401, `status=${res.status}`)
+  }
+
+  // A16 阈值：texts 超大输入应 413
+  {
+    const big = 'line\n'.repeat(51000)
+    const res = await api('POST', `repos/${id}/diff/texts`, { text1: big, text2: 'x', policy: 'default' })
+    check('A16 texts: oversized input returns 413', res.status === 413, `status=${res.status}`)
+  }
+
+  safeRmSync(tmp)
+}
+
+// A22/A23/A24: 静态配置断言（Cargo 依赖 / gitignore / 回归入口）
+{
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../..')
+
+  // A22: backend/Cargo.toml 含 similar 依赖
+  const cargoToml = fs.readFileSync(path.join(repoRoot, 'backend/Cargo.toml'), 'utf8')
+  check('A22 cargo: similar dependency declared', /^similar\s*=\s*"2/m.test(cargoToml),
+    cargoToml.split('\n').filter((l) => l.includes('similar')).join('|') || 'not found')
+
+  // A23: .gitignore 排除 .heimdall/diff-cache/
+  const gitignore = fs.readFileSync(path.join(repoRoot, '.gitignore'), 'utf8')
+  check('A23 gitignore: diff-cache excluded', gitignore.includes('.heimdall/diff-cache'),
+    gitignore.split('\n').filter((l) => l.includes('diff-cache')).join('|') || 'not found')
+
+  // A24: diff-framework.mjs 已纳入 run-verification.sh + .ps1（sh/ps1 镜像对齐）
+  const sh = fs.readFileSync(path.join(repoRoot, 'scripts/run-verification.sh'), 'utf8')
+  check('A24 runner: sh includes diff-framework', sh.includes('diff-framework.mjs'), 'sh')
+  const ps1Path = path.join(repoRoot, 'scripts/run-verification.ps1')
+  const ps1 = fs.existsSync(ps1Path) ? fs.readFileSync(ps1Path, 'utf8') : ''
+  check('A24 runner: ps1 includes diff-framework (镜像对齐)', ps1.includes('diff-framework.mjs'),
+    ps1 ? 'ps1' : 'ps1 missing')
 }
 
 // 汇总
