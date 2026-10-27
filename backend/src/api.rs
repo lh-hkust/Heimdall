@@ -828,6 +828,21 @@ async fn delete_project_config(
         return Err(AppError::bad_request("path 查询参数必填"));
     }
     let path = crate::sanitize_path(raw_path)?;
+    // Windows ADS 通道：`<config_dir>/.idea/keyA::$INDEX_ALLOCATION` 经 canonicalize 后
+    // `starts_with` 通过，而 remove_dir_all 会删掉整个 `keyA` 目录。本端点删除的是
+    // 绝对路径，故按组件名拒绝 `:`（盘符 Prefix 组件不受影响）。
+    #[cfg(target_os = "windows")]
+    {
+        for component in path.components() {
+            if let std::path::Component::Normal(name) = component {
+                if name.to_string_lossy().contains(':') {
+                    return Err(AppError::bad_request(
+                        "拒绝删除：路径组件包含非法字符 ':'（不支持 NTFS 备用数据流语法）",
+                    ));
+                }
+            }
+        }
+    }
     // 归属校验：项目仍在最近列表时，验证其 dot_idea 与传入 path 一致。
     // 项目已 close（不在列表）时跳过（契约允许 close 后凭 path 清理）。
     let projects = state.read_projects().await;
@@ -1046,6 +1061,15 @@ async fn create_file(
     }
     let raw_target = root.join(&body.path);
     reject_parent_dir_components(&raw_target)?;
+    // 关键目录保护（与 delete_file/rename_file 同一名单）：禁止在 .git/.idea/.hg/.svn
+    // 内创建文件。否则可先 create 空的 `.git/hooks/pre-commit`，再经 PUT /vfs/.../file
+    // 写入脚本内容，随后 commit 即触发执行（任意代码执行）；`.git/index.lock`
+    // 亦会造成 stage 恒 409 INDEX_LOCKED。
+    if let Some(protected) = protected_dir_in(&root, &raw_target) {
+        return Err(AppError::bad_request(format!(
+            "不能在关键目录内创建: {protected}"
+        )));
+    }
     // 目标已存在 → 400（先于 canonicalize；避免已存在目标经 strip_prefix 得到空
     // remainder，join 后变成带尾分隔符的非法路径）
     if raw_target.exists() {
@@ -1139,13 +1163,14 @@ async fn rename_file(
         )));
     }
     ensure_within_project(&root, &old_path).await?;
-    // 新名称不得含路径分隔符、不得为 `..`，也不得含 `:`（NTFS ADS 语法，
-// 如 `x::$INDEX_ALLOCATION` 在 Win32 上会作用到同名的真实目录/文件）
-    if body.new_name.contains('/')
+    // 新名称不得含路径分隔符、不得为 `..`
+    let new_name_invalid = body.new_name.contains('/')
         || body.new_name.contains('\\')
-        || body.new_name.contains(':')
         || body.new_name == ".."
-    {
+        // `:` 仅在 Windows 上有 NTFS ADS 语义（`x::$INDEX_ALLOCATION` 会作用到
+        // 同名真实目录/文件）；Unix 上 `foo:bar` 是合法文件名，不能一刀切拒绝。
+        || (cfg!(windows) && body.new_name.contains(':'));
+    if new_name_invalid {
         return Err(AppError::bad_request(
             "新名称不能包含路径分隔符或 ':'",
         ));

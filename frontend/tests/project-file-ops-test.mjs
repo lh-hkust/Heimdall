@@ -196,6 +196,19 @@ console.log('\n[A26] DELETE /projects/:id/file 删除文件与目录');
   check('A26 拒绝 ADS 通道重命名返回 400', adsRename.status === 400,
     `status=${adsRename.status} body=${JSON.stringify(adsRename.body)}`);
   check('A26 ADS 重命名尝试后 .git 目录仍存在', existsSync(join(projectRoot, '.git')));
+  // 创建方向同样必须受保护：否则可 create 空的 .git/hooks/pre-commit，
+// 再经 PUT /vfs/:id/file 写入脚本，commit 即触发执行（任意代码执行）。
+  for (const createPath of ['.git/hooks/pre-commit', '.GIT/hooks/commit-msg',
+    '.git/index.lock', '.idea/x.xml', '.hg/x', '.svn/x']) {
+    const res = await api('POST', `projects/${projectId}/file`, { path: createPath }, CSRF);
+    check(`A25 拒绝在关键目录内创建 ${JSON.stringify(createPath)} 返回 400`,
+      res.status === 400, `status=${res.status} body=${JSON.stringify(res.body)}`);
+  }
+  check('A25 保护后 .git/hooks/pre-commit 未被创建',
+    !existsSync(join(projectRoot, '.git', 'hooks', 'pre-commit')));
+  check('A25 保护后 .git/index.lock 未被创建',
+    !existsSync(join(projectRoot, '.git', 'index.lock')));
+
   writeFileSync(join(projectRoot, 'sandbox.txt'), 'x\n');
   const adsNewName = await api('POST', `projects/${projectId}/file/rename`,
     { old_path: 'sandbox.txt', new_name: 'x::$INDEX_ALLOCATION' }, CSRF);

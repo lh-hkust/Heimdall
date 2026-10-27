@@ -428,6 +428,25 @@ console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
       deleteBad.status === 400,
       `status=${deleteBad.status} body=${deleteBad.body}`);
 
+    // P1-2: 拒绝 NTFS ADS 变体（keyA::$INDEX_ALLOCATION 会删掉整个 keyA 目录）
+    {
+      const keyDir = path.join(tmpDir, '.idea', 'probe-key');
+      mkdirSync(keyDir, { recursive: true });
+      writeFileSync(path.join(keyDir, 'keep.txt'), 'keep\n');
+      for (const adsVariant of ['probe-key::$INDEX_ALLOCATION', 'probe-key:$DATA']) {
+        const badAds = path.join(tmpDir, '.idea', adsVariant);
+        const res = await httpRequest('DELETE',
+          `${base}/api/projects/${projectId}/config?path=${encodeURIComponent(badAds)}`,
+          null,
+          { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+        check(`P1-2 DELETE config 拒绝 ADS 变体 ${JSON.stringify(adsVariant)} 返回 400`,
+          res.status === 400, `status=${res.status} body=${res.body}`);
+      }
+      check('P1-2 ADS 尝试后 probe-key 目录仍存在', existsSync(keyDir));
+      check('P1-2 ADS 尝试后 probe-key 内容完好',
+        existsSync(path.join(keyDir, 'keep.txt')));
+    }
+
     // P1-2: 拒绝删除全局 .idea 根的大小写/尾点变体（Windows 归一化后可绕过词法比较）
     for (const variant of ['.IDEA', '.idea.', '.idea ']) {
       const badRoot = path.join(tmpDir, variant);
