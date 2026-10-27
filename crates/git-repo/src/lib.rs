@@ -415,6 +415,27 @@ impl GitRepository {
     }
 }
 
+/// 判定路径是否为 git 元数据路径（`.git/` 内部文件或 `.git` 目录本身）。
+///
+/// # R2 N-5
+///
+/// 原实现 `ends_with(".git")` 宽泛匹配会把项目内名为 `foo.git` 的普通文件/目录
+/// 误判为 git 路径；改用「`/.git/` 路径段」或「`file_name() == ".git"`」精确判定。
+///
+/// # R3 D-R3-1：统一分隔符
+///
+/// VFS sink 拼接路径时可能出现混合分隔符（Windows 根为 `\`、`relative` 已 normalize
+/// 为 `/`，例如 `D:\Temp\grm3\.git/MERGE_HEAD`）。此时 `contains("/.git/")` 与
+/// `contains("\.git\")` 均不命中，`file_name()` 也不是 `.git` → 事件被静默丢弃。
+///
+/// 修复：先把 `\` 统一为 `/`，再判定 `/.git/` 路径段；`file_name()` 用原始 `Path`
+/// （`Path::file_name` 本就按平台分隔符切分，混合串下同样可靠）。
+pub fn is_git_path(path: &Path) -> bool {
+    let path_str = path.to_string_lossy().replace('\\', "/");
+    path_str.contains("/.git/")
+        || path.file_name().map(|n| n == ".git").unwrap_or(false)
+}
+
 /// 多仓库管理器（对齐 Rebased `GitRepositoryManager`）。
 ///
 /// 维护 `HashMap<ProjectId, HashMap<RepoId, Arc<tokio::sync::Mutex<GitRepository>>>>` 双层 map
@@ -521,16 +542,24 @@ impl GitRepositoryManager {
     /// - 消失的 repo 不主动 remove（由 `unregister_repo` 显式调用，避免误删）
     ///
     /// 返回值：本次实际入列的 repo_id 列表（含已存在的 + 新增的，调用方据此触发 refresh_state）。
+    ///
+    /// # D-R3-7 修复（R3 P3）：canonicalize 移出锁外
+    ///
+    /// 原实现同时持有 `repos` + `path_index` 两把 std Mutex，循环内对每个新 repo 调
+    /// `dunce::canonicalize`（同步文件系统 I/O）。慢盘/网络盘上该调用可能阻塞数百
+    /// 毫秒~数秒，期间所有 `find_repo_for_path`（A4/A4.1/A4.3 热路径）与
+    /// `GET /api/repositories/*`（`list_repos`/`get_repo`/`is_project_registered`）
+    /// 全部被阻塞在锁上。
+    ///
+    /// 修复策略：先在**锁外**完成所有需要同步 I/O 的准备计算（repo 构造 +
+    /// `derive_parent_id_from_gitdir` + `canonicalize`），再持锁只做纯内存的
+    /// HashMap 写入。锁内不再有任何 I/O。
     pub fn register_project(
         &self,
         project_id: &str,
         discovered: Vec<git_discovery::DiscoveredRepo>,
     ) -> Vec<String> {
-        let mut repos = self.repos.lock().unwrap();
-        let inner = repos.entry(project_id.to_string()).or_default();
-        // R2 N-3: 同步维护 path_index（与 repos 共享同一 project_id）
-        let mut path_index = self.path_index.lock().unwrap();
-        let index_entry = path_index.entry(project_id.to_string()).or_default();
+        // ===== 锁外：同步 I/O + 纯计算（可能慢，不能持锁）=====
         // A5 修复：先算父仓 id（kind != Submodule/WorktreeLinked 的第一个），供子模块/
         // linked worktree 设置 parent_repo_id（此前恒为 None，关联丢失）
         let parent_id = discovered
@@ -540,41 +569,58 @@ impl GitRepositoryManager {
                     && d.kind != git_discovery::DiscoveredRepoKind::WorktreeLinked
             })
             .map(|d| GitRepository::compute_id(&d.root));
+        // (repo, repo_id, canonical_root)——全部在锁外算好
+        let prepared: Vec<(GitRepository, String, PathBuf)> = discovered
+            .iter()
+            .map(|disc| {
+                // 子模块/linked worktree 需要 parent_repo_id：
+                // - 同一项目内注册时用列表中的主仓 id
+                // - linked worktree 作为独立项目打开时（列表只有它自己），从 gitdir 路径
+                //   `<main>/.git/worktrees/<name>` 反推主仓路径计算 parent id
+                //   （derive_parent_id_from_gitdir 内部含 canonicalize，同样必须在锁外）
+                let parent = if disc.kind == git_discovery::DiscoveredRepoKind::Submodule
+                    || disc.kind == git_discovery::DiscoveredRepoKind::WorktreeLinked
+                {
+                    parent_id.clone().or_else(|| derive_parent_id_from_gitdir(disc))
+                } else {
+                    None
+                };
+                let repo = if parent.is_some() {
+                    GitRepository::from_discovered_with_parent(disc, parent)
+                } else {
+                    GitRepository::from_discovered(disc)
+                };
+                let repo_id = repo.id.clone();
+                // R2 N-3: canonical_root 与 repo.root 在 repo 生命周期内不变，
+                // 缓存避免每次查找 try_lock 读 root
+                let canon_root =
+                    dunce::canonicalize(&disc.root).unwrap_or_else(|_| disc.root.clone());
+                (repo, repo_id, canon_root)
+            })
+            .collect();
+
+        // ===== 锁内：仅内存写入（无 I/O）=====
         let mut repo_ids = Vec::new();
-        for disc in &discovered {
-            // 子模块/linked worktree 需要 parent_repo_id：
-            // - 同一项目内注册时用列表中的主仓 id
-            // - linked worktree 作为独立项目打开时（列表只有它自己），从 gitdir 路径
-            //   `<main>/.git/worktrees/<name>` 反推主仓路径计算 parent id
-            let parent = if disc.kind == git_discovery::DiscoveredRepoKind::Submodule
-                || disc.kind == git_discovery::DiscoveredRepoKind::WorktreeLinked
-            {
-                parent_id.clone().or_else(|| derive_parent_id_from_gitdir(disc))
-            } else {
-                None
-            };
-            let repo = if parent.is_some() {
-                GitRepository::from_discovered_with_parent(disc, parent)
-            } else {
-                GitRepository::from_discovered(disc)
-            };
-            let repo_id = repo.id.clone();
-            // P0-6 增量合并：已存在同 repo_id 的不重建（保留旧 state/current_branch 避免抖动）
-            if !inner.contains_key(&repo_id) {
-                // R2 N-3: 同步更新 path_index（仅新增条目时插入，避免重复 push）
-                // canonical_root 与 repo.root 在 repo 生命周期内不变，缓存避免每次查找 try_lock
-                let canon_root = dunce::canonicalize(&disc.root)
-                    .unwrap_or_else(|_| disc.root.clone());
-                // 避免重复 push（同 project_id 二次 register_project 时，已存在的 repo_id 不应再 push）
-                let already_indexed = index_entry
-                    .iter()
-                    .any(|(r, rid)| rid == &repo_id && r == &canon_root);
-                if !already_indexed {
-                    index_entry.push((canon_root, repo_id.clone()));
+        {
+            let mut repos = self.repos.lock().unwrap();
+            let inner = repos.entry(project_id.to_string()).or_default();
+            // R2 N-3: 同步维护 path_index（与 repos 共享同一 project_id）
+            let mut path_index = self.path_index.lock().unwrap();
+            let index_entry = path_index.entry(project_id.to_string()).or_default();
+            for (repo, repo_id, canon_root) in prepared {
+                // P0-6 增量合并：已存在同 repo_id 的不重建（保留旧 state/current_branch 避免抖动）
+                if !inner.contains_key(&repo_id) {
+                    // 避免重复 push（同 project_id 二次 register_project 时，已存在的 repo_id 不应再 push）
+                    let already_indexed = index_entry
+                        .iter()
+                        .any(|(r, rid)| rid == &repo_id && r == &canon_root);
+                    if !already_indexed {
+                        index_entry.push((canon_root, repo_id.clone()));
+                    }
+                    inner.insert(repo_id.clone(), Arc::new(tokio::sync::Mutex::new(repo)));
                 }
-                inner.insert(repo_id.clone(), Arc::new(tokio::sync::Mutex::new(repo)));
+                repo_ids.push(repo_id);
             }
-            repo_ids.push(repo_id);
         }
         repo_ids
     }
@@ -739,15 +785,7 @@ impl GitRepositoryManager {
         kind: notify::event::EventKind,
         git_executor: &dyn crate::GitCommandRunner,
     ) {
-        let path_str = path.to_string_lossy();
-        // R2 N-5: 精确判定 .git 路径
-        // - /.git/ 或 \.git\ → .git 目录内部文件事件（如 .git/HEAD、.git/MERGE_HEAD）
-        // - path.file_name() == ".git" → .git 目录/文件本身（如 .../repo/.git）
-        // 移除原 ends_with(".git") 宽泛匹配（会把 foo.git 误判为 git 路径）
-        let is_git_path = path_str.contains("/.git/")
-            || path_str.contains("\\.git\\")
-            || path.file_name().map(|n| n == ".git").unwrap_or(false);
-        if !is_git_path {
+        if !is_git_path(path) {
             return;
         }
 
@@ -793,6 +831,26 @@ impl GitRepositoryManager {
                 .collect()
         };
         for repo in all_repos {
+            crate::refresh_repo_state_external(&repo, git_executor).await;
+        }
+    }
+
+    /// 刷新单个项目下所有 GitRepository（D-R3-6 合并补跑用）。
+    ///
+    /// VFS sink 在刷新进行中收到同项目的后续事件时，只登记 pending；等当前任务
+    /// 结束前调用本方法补跑一次，覆盖合并窗口内到达的事件（.git/ 事件本身不带
+    /// "需要刷新哪个 repo" 的增量语义，补跑整个项目最安全且与 `on_git_change`
+    /// 最终效果一致）。
+    pub async fn refresh_project(&self, project_id: &str, git_executor: &dyn crate::GitCommandRunner) {
+        // 收集 Arc 后释放锁——refresh_state 会 await git 子进程
+        let repos: Vec<Arc<tokio::sync::Mutex<GitRepository>>> = {
+            let guard = self.repos.lock().unwrap();
+            guard
+                .get(project_id)
+                .map(|m| m.values().cloned().collect())
+                .unwrap_or_default()
+        };
+        for repo in repos {
             crate::refresh_repo_state_external(&repo, git_executor).await;
         }
     }
@@ -1225,6 +1283,41 @@ mod tests {
         // 直接检查 path_index 内部条目数（通过 find_repo_id_for_path 间接验证：
         // 若有重复，unregister_repo 后仍能找到（重复条目未清理），但本测试通过单次查找验证）
         // 注：path_index 是私有字段，无法直接断言 len，但通过功能正确性间接验证
+    }
+
+    // ===== R3 D-R3-1: is_git_path 统一分隔符 =====
+
+    /// R3 D-R3-1：Windows 混合分隔符路径（`D:\Temp\grm3\.git/MERGE_HEAD`）应判定为 git 路径。
+    ///
+    /// 回归背景：VFS sink 用 `project_root_owned.join(rel)` 拼接，其中 `rel` 已被
+    /// `normalize_rel` 转为 `/` 分隔，而 project_root 在 Windows 上是 `\` 分隔 →
+    /// 产生混合串。旧实现 `contains("/.git/") || contains("\.git\")` 双双不命中。
+    #[test]
+    fn r3_is_git_path_handles_mixed_separators() {
+        let mixed = Path::new("D:\\Temp\\grm3\\.git/MERGE_HEAD");
+        assert!(
+            is_git_path(mixed),
+            "R3 D-R3-1: 混合分隔符路径应判定为 git 路径"
+        );
+
+        // 反向：混合分隔符下的普通源文件不应误判
+        let mixed_non_git = Path::new("D:\\Temp\\grm3/src/MERGE_HEAD");
+        assert!(
+            !is_git_path(mixed_non_git),
+            "R3 D-R3-1: 非 .git/ 的混合分隔符路径不应判定为 git 路径"
+        );
+    }
+
+    /// R3 D-R3-1：两种原生分隔符形式均应判定为 git 路径。
+    #[test]
+    fn r3_is_git_path_handles_native_and_forward_slash() {
+        assert!(is_git_path(Path::new("/home/user/repo/.git/HEAD")));
+        assert!(is_git_path(Path::new("C:\\repo\\.git\\HEAD")));
+        assert!(is_git_path(Path::new("/home/user/repo/.git")));
+        assert!(is_git_path(Path::new("C:\\repo\\.git")));
+        // R2 N-5 反向回归：foo.git 不是 git 路径
+        assert!(!is_git_path(Path::new("C:\\repo\\foo.git")));
+        assert!(!is_git_path(Path::new("/home/user/repo/foo.git/bar")));
     }
 
     /// R2 N-5：is_git_path 精确判定——删除 `foo.git` 文件不应触发 unregister_repo。
@@ -2118,5 +2211,57 @@ mod tests {
             "main",
             "P0-1 + D8: refresh_state 失败时应保留旧 current_branch"
         );
+    }
+
+    /// D-R3-6: refresh_project 只刷新指定项目下的 repo（合并补跑用）。
+    #[tokio::test]
+    async fn refresh_project_only_touches_target_project() {
+        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
+        // 第二个项目：另一个 repo，current_branch 初始化为 "main"
+        let dir2 = tempdir().unwrap();
+        let root2 = dir2.path().to_path_buf();
+        std::fs::create_dir_all(root2.join(".git")).unwrap();
+        std::fs::write(root2.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let discovered2 = git_discovery::discover(&[root2.clone()]);
+        let ids2 = manager.register_project("project-2", discovered2);
+        assert_eq!(ids2.len(), 1);
+        let repo2_id = ids2[0].clone();
+        let repo2 = manager.get_repo("project-2", &repo2_id).expect("repo2");
+        {
+            let mut g = repo2.lock().await;
+            g.current_branch = Some(GitBranch {
+                name: "untouched".to_string(),
+                hash: "h2".to_string(),
+                is_local: true,
+                is_remote: false,
+            });
+        }
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("develop".to_string())),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        manager.refresh_project(&project_id, &runner).await;
+        // 目标项目 repo 被刷新
+        let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
+        let g = repo.lock().await;
+        assert_eq!(
+            g.current_branch.as_ref().map(|b| b.name.as_str()),
+            Some("develop"),
+            "refresh_project 应刷新目标项目下的 repo"
+        );
+        drop(g);
+        // 其他项目 repo 不受影响（per-project 隔离）
+        let g2 = repo2.lock().await;
+        assert_eq!(
+            g2.current_branch.as_ref().map(|b| b.name.as_str()),
+            Some("untouched"),
+            "refresh_project 不应触碰其他项目"
+        );
+        drop(g2);
+        drop(root);
+        std::mem::forget(dir2);
     }
 }

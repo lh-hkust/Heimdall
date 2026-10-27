@@ -41,6 +41,28 @@ pub fn is_auth_failure(stderr: &str) -> bool {
     AUTH_FAILURE_SIGNALS.iter().any(|s| stderr.contains(s))
 }
 
+/// 提取 git 失败的可诊断细节（R3 P2）。
+///
+/// 子进程异常终止（被信号杀死 / spawn 后立即退出 / Windows 0x800700e8 等）时
+/// stderr 常为空，直接拼接 `out.stderr.trim()` 会产出不可诊断的
+/// `"git status 失败: "`（R3 实测 A3.3 → 500 `{"message":"git status 失败: "}`）。
+/// 此时退化为携带 exit_code 的说明，便于定位。
+///
+/// 注意：调用点若同时用返回值做语义匹配（`contains(...)` / `is_auth_failure`
+/// / `detect_conflict`），stderr 为空时返回的诊断文案不会误命中这些模式，
+/// 与原始空串行为一致（它们都不会匹配诊断前缀）。
+pub(crate) fn stderr_detail(out: &GitOutput) -> String {
+    let stderr = out.stderr.trim();
+    if !stderr.is_empty() {
+        return stderr.to_string();
+    }
+    let code = match out.exit_code {
+        Some(c) => format!("exit_code={c}"),
+        None => "exit_code=None(被信号终止)".to_string(),
+    };
+    format!("{code} (stderr 为空，可能子进程异常终止)")
+}
+
 #[cfg(test)]
 mod auth_failure_tests {
     use super::*;
@@ -112,7 +134,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git status 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         parse_status(&out.stdout, repo_root).await
@@ -214,7 +236,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git branch 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         let mut branches = Vec::new();
@@ -282,7 +304,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git add 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -295,7 +317,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git reset 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -314,7 +336,7 @@ impl GitExecutor {
         }
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             return Err(AppError::git_error(format!("git commit 失败: {stderr}")));
         }
         Ok(())
@@ -330,7 +352,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git restore 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -435,8 +457,8 @@ impl GitExecutor {
             .run_utf8_with_stdin(repo_root, &apply_args, &patch, false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
-            if ConflictDetector::detect_conflict(stderr).is_some() {
+            let stderr = stderr_detail(&out);
+            if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("行级操作冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!(
@@ -657,7 +679,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git tag 列表失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         // Determine which tags exist on the remote (origin).
@@ -731,7 +753,7 @@ impl GitExecutor {
         }
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("already exists") {
                 return Err(AppError::tag_exists(format!("Tag {} 已存在", name)));
             }
@@ -755,7 +777,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["tag", "-d", name], false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("not found") || stderr.contains("not exist") {
                 return Err(AppError::not_found(format!("Tag {} 不存在", name)));
             }
@@ -773,7 +795,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["push", "origin", name], true)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("already exists")
                 || stderr.contains("rejected")
                 || stderr.contains("fetch first")
@@ -814,7 +836,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git log --graph 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         // Current HEAD hash for highlighting.
@@ -909,7 +931,7 @@ impl GitExecutor {
         args.push(path);
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("does not exist") || stderr.contains("No such") {
                 return Err(AppError::not_found(format!("文件不存在: {path}")));
             }
@@ -1028,7 +1050,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git add 标记解决失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1041,7 +1063,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git rebase --abort 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1069,7 +1091,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git rebase --continue 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1106,7 +1128,7 @@ impl GitExecutor {
             if !out.success {
                 return Err(AppError::git_error(format!(
                     "git branch -d 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
             return Ok(());
@@ -1142,7 +1164,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git branch -D 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1157,7 +1179,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["stash", "show", "-p", "--stat", &stash_ref], false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             // stash@{N} 不存在（越界）时返回 not_found 而非 500 GIT_ERROR。
             // git 在仓库无 stash / 请求越界时输出：
             //   "fatal: log for 'stash' only has N entries"
@@ -1330,7 +1352,7 @@ impl GitExecutor {
             if !out.stderr.contains("No local changes to save") {
                 return Err(AppError::git_error(format!(
                     "git stash 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
         }
@@ -1342,8 +1364,8 @@ impl GitExecutor {
             .run_utf8(repo_root, &["stash", "pop", "--index"], false)
             .await?;
         if !out.success && !out.stderr.contains("No stash entries found") {
-            let stderr = out.stderr.trim();
-            if ConflictDetector::detect_conflict(stderr).is_some() {
+            let stderr = stderr_detail(&out);
+            if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("stash pop 冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git stash pop 失败: {stderr}")));
@@ -1363,10 +1385,10 @@ impl GitExecutor {
         args.push(&stash_ref);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             // stash apply/pop 与工作区变更冲突时 git 在 stderr 输出 CONFLICT 信号；
             // 按审计要求返回 409 CONFLICT 而非 500 GIT_ERROR。
-            if ConflictDetector::detect_conflict(stderr).is_some() {
+            if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("stash 应用冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!(
@@ -1382,7 +1404,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["stash", "drop", &stash_ref], false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             // stash@{N} 不存在（越界）时返回 not_found 而非 500 GIT_ERROR。
             // git 在仓库有 stash 但请求越界时输出 "fatal: log for 'stash' only has N entries"。
             if stderr.contains("log for 'stash' only has")
@@ -1411,7 +1433,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git checkout 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1434,7 +1456,7 @@ impl GitExecutor {
             if !out.success {
                 return Err(AppError::git_error(format!(
                     "git checkout -b 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
         } else {
@@ -1447,7 +1469,7 @@ impl GitExecutor {
             if !out.success {
                 return Err(AppError::git_error(format!(
                     "git branch 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
         }
@@ -1459,8 +1481,8 @@ impl GitExecutor {
     pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["fetch", remote], true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
-            if is_auth_failure(stderr) {
+            let stderr = stderr_detail(&out);
+            if is_auth_failure(&stderr) {
                 return Err(AppError::authentication_failed(format!(
                     "认证失败，凭证可能已过期: {stderr}"
                 )));
@@ -1487,7 +1509,7 @@ impl GitExecutor {
         args.push(branch);
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             let combined = format!("{} {}", stderr, out.stdout.trim());
             // git pull conflict: exit code 1 and MERGE_HEAD is created.
             let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
@@ -1537,13 +1559,13 @@ impl GitExecutor {
         }
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("non-fast-forward") || stderr.contains("rejected") {
                 return Err(AppError::push_rejected(
                     "推送被拒绝，远程有新提交，请先 pull",
                 ));
             }
-            if is_auth_failure(stderr) {
+            if is_auth_failure(&stderr) {
                 return Err(AppError::authentication_failed(format!(
                     "认证失败，凭证可能已过期: {stderr}"
                 )));
@@ -1565,7 +1587,7 @@ impl GitExecutor {
         args.push(branch);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             let combined = format!("{} {}", stderr, out.stdout.trim());
             if ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("合并冲突: {stderr}")));
@@ -1582,7 +1604,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git merge --abort 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1600,7 +1622,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git reset 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1613,7 +1635,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git init 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1636,8 +1658,8 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
-            if is_auth_failure(stderr) {
+            let stderr = stderr_detail(&out);
+            if is_auth_failure(&stderr) {
                 return Err(AppError::authentication_failed(format!(
                     "认证失败，凭证可能已过期: {stderr}"
                 )));
@@ -1989,7 +2011,7 @@ impl GitExecutor {
     pub async fn cherry_pick_abort(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["cherry-pick", "--abort"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git cherry-pick --abort 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git cherry-pick --abort 失败: {}", stderr_detail(&out))));
         }
         Ok(())
     }
@@ -2008,7 +2030,7 @@ impl GitExecutor {
     pub async fn revert_abort(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["revert", "--abort"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git revert --abort 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git revert --abort 失败: {}", stderr_detail(&out))));
         }
         Ok(())
     }
@@ -2047,7 +2069,7 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git rev-list 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git rev-list 失败: {}", stderr_detail(&out))));
         }
         let mut entries = Vec::new();
         // rev-list --pretty emits "commit <hash>" header lines interleaved with
@@ -2247,6 +2269,7 @@ impl GitExecutor {
             self.rebase_continue(repo_root).await.map(|_| GitOutput {
                 stdout: String::new(),
                 stderr: String::new(),
+                exit_code: Some(0),
                 success: true,
             })
         }
@@ -2258,28 +2281,31 @@ impl GitExecutor {
         // D-12 修复（R2 跨 change 对接）：改用 `git_worktree::parse_worktree_list_porcelain`
         // 解析，统一与 `git-repo` crate 的 `refresh_state` 走同一解析器（D9 承诺迁移）。
         // 旧实现手工 split_prefix 解析与 crate 解析器双份并存，行为差异：
-        // - 旧实现识别 `locked` / `prunable` 字段；crate 解析器明确「不识别 lock 状态」(spec A7)
+        // - R3 D-R3-2 起 crate 解析器已识别 `locked` / `prunable`（旧实现能力已恢复，
+        //   迁移不再降级字段契约；R2 迁移时曾硬编码 false 导致 WorktreeDialog 锁定入口失效）
         // - 旧实现默认 `main=false`，由后续 canonicalize 比对标记 main 字段
         // 新实现保留 main 标记逻辑（crate 解析器不识别 main，需 backend 补标记）。
         let out = self
             .run_utf8(repo_root, &["worktree", "list", "--porcelain"], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git worktree list 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git worktree list 失败: {}", stderr_detail(&out))));
         }
         let git_worktrees = git_worktree::parse_worktree_list_porcelain(&out.stdout);
         let mut entries: Vec<crate::model::WorktreeEntry> = git_worktrees
             .into_iter()
             .map(|gw| {
                 // GitWorktree 无 detached 字段，用 branch.is_none() 推断（先取 detached 再 move branch）
-                let detached = gw.branch.is_none();
+                // R3 D-R3-3: bare 仓库 porcelain 无 `branch` 行，但它是 bare 而非 detached HEAD
+                let detached = gw.branch.is_none() && !gw.bare;
                 crate::model::WorktreeEntry {
                     path: gw.path,
                     branch: gw.branch,
                     head: if gw.head.is_empty() { None } else { Some(gw.head) },
                     detached,
-                    locked: false,                // GitWorktree 不识别 locked（spec A7 已声明非目标）
-                    prunable: false,              // 同上
+                    locked: gw.locked,            // R3 D-R3-2: 直通解析器（不再硬编码 false）
+                    prunable: gw.prunable,        // R3 D-R3-2: 同上
+                    bare: gw.bare,                // R3 D-R3-3
                     main: false,                  // 后续 canonicalize 比对补标记
                 }
             })
@@ -2370,7 +2396,7 @@ impl GitExecutor {
             .await?;
         if !cfg.success {
             // Bad config line.
-            let msg = cfg.stderr.trim();
+            let msg = stderr_detail(&cfg);
             if msg.contains("bad config") {
                 return Err(AppError::bad_request(format!(".gitmodules 格式错误: {msg}")));
             }
@@ -2603,7 +2629,7 @@ impl GitExecutor {
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         let out = self.run_utf8(repo_root, &arg_refs, false).await?;
         if !out.success {
-            let msg = out.stderr.trim();
+            let msg = stderr_detail(&out);
             if msg.contains("ambiguous") {
                 return Err(AppError::not_found("short object ID 有歧义"));
             }

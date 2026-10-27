@@ -88,19 +88,19 @@ if ($backendVersion -ne $frontendVersion) {
 Write-Host "version consistency OK ($backendVersion)"
 
 # ---- 二进制体积断言（N1 配套：catch_unwind 需默认 unwind，移除 panic=abort）----
-# 体积上限 8MB（含 catch_unwind unwind tables 增量 + tokio signal feature + keyring/notify 平台后端）。
-# 若超限说明 profile 或依赖失控。6MB→8MB 调整原因：移除 panic="abort" 后默认 unwind
-# 增加 unwind tables，加上 keyring/dbus + notify 平台后端依赖，实测 5.47MB（已在限内）。
-# 8MB 给后续日志框架（tracing-appender +300KB）+ 持续功能扩展留余量。
-Write-Step '二进制体积断言（limit 8MB）'
+# 体积上限 12MB（R3 P2 统一：与 run-verification.sh / spec A8.1 / E2E 一致）。
+# 用户明确「二进制上限可放宽 12MB 甚至 40MB 内均可，内存消耗极低才是核心目标」；
+# 当前实测约 6.99MB，8MB 阈值余量仅 12.6% 偏紧，12MB 保留合理增长空间。
+# 若超限说明 profile 或依赖失控。
+Write-Step '二进制体积断言（limit 12MB）'
 $BIN_PATH = Join-Path $ROOT 'backend\target\release\heimdall.exe'
-$BIN_SIZE_LIMIT = 8 * 1024 * 1024
+$BIN_SIZE_LIMIT = 12 * 1024 * 1024
 if (Test-Path $BIN_PATH) {
     $binSize = (Get-Item $BIN_PATH).Length
     if ($binSize -gt $BIN_SIZE_LIMIT) {
-        Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (8MB)"
+        Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (12MB)"
     }
-    Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 8MB)"
+    Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 12MB)"
 } else {
     Write-Host "WARN: release binary not found (跳过体积断言，需先构建)" -ForegroundColor Yellow
 }
