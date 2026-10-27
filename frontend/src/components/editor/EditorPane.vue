@@ -69,6 +69,7 @@
  * EditorPane props/emits：
  * - tab: Tab 条目（editor store openTabs 中的一项）
  * - emits: change(path, content), save(path), reload(path)
+ *          close(path), activate(path) —— VcsLog Tab 的关闭/激活转发
  */
 import { ref, watch, watchEffect, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, rectangularSelection } from '@codemirror/view'
@@ -89,7 +90,7 @@ const props = defineProps({
   tab: { type: Object, default: null },
 })
 
-const emit = defineEmits(['change', 'save', 'reload'])
+const emit = defineEmits(['change', 'save', 'reload', 'close', 'activate'])
 
 const store = useEditorStore()
 const editorHost = ref(null)

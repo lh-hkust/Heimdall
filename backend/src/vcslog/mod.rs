@@ -38,7 +38,7 @@ pub use api::{
 };
 pub use data::{
     CommitDetailsGetter, FilterResult, GLOBAL_INDEX_MEMORY_LIMIT_BYTES, MiniDetailsGetter,
-    TopCommitsCache, VcsLogData, VcsLogFilterer, VcsLogRefresher, VcsLogSorter,
+    TopCommitsCache, VcsLogData, VcsLogDataStore, VcsLogFilterer, VcsLogRefresher, VcsLogSorter,
 };
 pub use graph::{
     GraphColorGetter, GraphLayout, GraphLayoutBuilder, NodeId, PermanentGraph,

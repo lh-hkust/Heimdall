@@ -57,14 +57,22 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
 
   /**
    * 创建新 Log Tab（返回 logId）。
-   * @param {string} projectKey - 项目 key
+   *
+   * 这是 logTabs 的唯一写入口——editor.js 的 openVcsLogTab 与 VcsLogPanel 的
+   * 兜底逻辑都必须经过这里，否则 VcsLogPanel 的所有 computed 恒为 undefined
+   * （state 不存在时 setter 全部静默 no-op），图表永久空态。
+   *
+   * @param {string} projectKey - 项目 key（后端 repo_id 语义）
    * @param {Object|null} initialFilter - 初始过滤条件
+   * @param {string|null} logId - 可选：由调用方预先分配的 logId（editor.js 需在 push Tab 前拿到 id）
    * @returns {string} logId
    */
-  function createLogTab(projectKey, initialFilter = null) {
-    const logId = crypto.randomUUID()
+  function createLogTab(projectKey, initialFilter = null, logId = null) {
+    const id = logId || crypto.randomUUID()
+    // 幂等：同一 logId 已存在时直接返回，避免 Panel 兜底/重复挂载重置已加载的图表状态
+    if (logTabs.value.has(id)) return id
     const state = {
-      logId,
+      logId: id,
       projectKey,
       filter: initialFilter || defaultFilter(),
       selectedCommitHash: null,
@@ -73,9 +81,9 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
       loadError: null,
       visibleGraph: null,
     }
-    logTabs.value.set(logId, state)
+    logTabs.value.set(id, state)
     triggerRef(logTabs) // 强制触发响应式（Vue 3.3+ API）
-    return logId
+    return id
   }
 
   /**

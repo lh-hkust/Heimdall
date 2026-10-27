@@ -225,16 +225,17 @@
           />
         </template>
         <template v-else-if="mainView === 'graph'">
-          <!-- 3.3.4-a VcsLog 框架：统一走 vcsLog store（避免双路径，对齐 D13） -->
-          <!-- 旧 LogGraph.vue 保留 1 release 周期（标记 deprecated），1 release 后删除 -->
-          <VcsLogGraphTable
-            :log-id="vcsLogStore.activeLogId || ''"
-            :visible-graph="vcsLogStore.activeLogTab?.visibleGraph || null"
-            :is-loading="graphLoading"
-            :load-error="null"
-            @select-commit="handleCommitSelect"
-            @load-more="loadMoreGraph"
+          <!-- 3.3.4-a VcsLog 框架：统一走 vcsLog store（避免双路径，对齐 D13）。
+               graph 视图直接挂载 VcsLogPanel——它是唯一的数据加载者（onMounted 拉取
+               commits/refs 并写入 store）。此前只渲染 VcsLogGraphTable 且无加载者，
+               导致图表恒空（R3 P0-3a）。旧 LogGraph.vue 保留 1 release 周期后删除。 -->
+          <VcsLogPanel
+            v-if="graphLogId"
+            :log-id="graphLogId"
+            :log-project-id="repo.id"
+            :log-filter="graphLogFilter"
           />
+          <div v-else class="graph-empty">正在打开日志图...</div>
         </template>
         <template v-else-if="mainView === 'editor'">
           <!-- 3.3.4-a VcsLog 框架：EditorArea 是 openTabs 的唯一渲染入口（D21 决策） -->
@@ -404,9 +405,9 @@ import MergeDialog from '../components/MergeDialog.vue'
 import ResetDialog from '../components/ResetDialog.vue'
 import MainAreaHeader from '../components/MainAreaHeader.vue'
 import ConflictViewer from '../components/ConflictViewer.vue'
-import LogGraph from '../components/LogGraph.vue'
-// 3.3.4-a VcsLog 框架——新 VcsLogGraphTable 替代旧 LogGraph（D11/D39 决策）
-import VcsLogGraphTable from '../components/vcs-log/VcsLogGraphTable.vue'
+// 3.3.4-a VcsLog 框架——旧 LogGraph.vue 已无模板消费方，移除 import
+// （文件本身保留 1 release 兼容周期）。graph 视图改由 VcsLogPanel 承载。
+import VcsLogPanel from '../components/vcs-log/VcsLogPanel.vue'
 // 3.3.4-a VcsLog 框架——EditorArea 为 openTabs 的渲染入口（D21 决策）
 import EditorArea from '../components/editor/EditorArea.vue'
 import BlameView from '../components/BlameView.vue'
@@ -521,8 +522,23 @@ watch(() => editorStore.activeTab, (tabPath) => {
 }, { flush: 'sync' })
 const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
-const graphLoading = ref(false)
 // 3.3.4-a VcsLog 框架（R2 P0-7）：双路径简化版已删除，统一走 editor store openVcsLogTab
+// graph 视图挂载 VcsLogPanel 所需的 logId/filter。
+// 只取本仓库的 vcs-log Tab（不回退 activeLogId）——否则可能把其他仓库的
+// Log Tab 传给本仓库的 Panel，导致 projectKey 与 logProjectId 不一致。
+// showGraph() 会同步创建/激活本仓库 Tab，computed 随之更新并渲染 Panel。
+const graphLogId = computed(() => {
+  const tab = editorStore.openTabs.find(
+    (t) => t.tabType === 'vcs-log' && t.logProjectId === repo.id,
+  )
+  return tab ? tab.logId : null
+})
+const graphLogFilter = computed(() => {
+  const tab = editorStore.openTabs.find(
+    (t) => t.tabType === 'vcs-log' && t.logId === graphLogId.value && t.logProjectId === repo.id,
+  )
+  return tab ? tab.logFilter : null
+})
 const blameLoading = ref(false)
 const savedViewState = ref(null)
 
@@ -1078,19 +1094,8 @@ function showGraph() {
   }
   // watcher 为 sync flush，标记已在上面同步消费；此处复位防止泄漏到下一次切换
   keepGraphView = false
-  if (!repo.graph.length) loadMoreGraph()
-}
-
-async function loadMoreGraph() {
-  graphLoading.value = true
-  try {
-    const page = repo.graph.length ? repo.graphPage + 1 : 1
-    await repo.loadGraph(page, 100, repo.graph.length > 0)
-  } catch (e) {
-    ElMessage.error(handleError(e, '加载日志图失败'))
-  } finally {
-    graphLoading.value = false
-  }
+  // R3 P2：旧实现会请求 /repos/:id/graph 写入 repo.graph，但模板已无消费方
+  // （graph 视图改由 VcsLogPanel 自行拉取 vcslogCommits）→ 白拉取，已整体删除。
 }
 
 // ---- Phase 2: blame ----
@@ -1595,6 +1600,7 @@ async function handleReset({ mode, ref }) {
 .sidebar { border-right: 1px solid var(--el-border-color-lighter); display: flex; flex-direction: column; }
 .sidebar .ops { padding: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
 .diff-area { overflow: hidden; padding: 0; }
+.graph-empty { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--el-text-color-secondary); font-size: 13px; }
 .diff-hint { padding: 6px 12px; font-size: 12px; color: var(--el-color-warning); background: var(--el-color-warning-light-9); border-bottom: 1px solid var(--el-color-warning-light-8); }
 .search-panel { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
 .search-loading { padding: 8px; color: var(--el-text-color-secondary); font-size: 12px; }

@@ -17,7 +17,7 @@ pub mod sorter;
 
 pub use cache::{CommitDetailsGetter, MiniDetailsGetter, TopCommitsCache};
 pub use filterer::{FilterResult, VcsLogFilterer};
-pub use refresher::{VcsLogData, VcsLogRefresher};
+pub use refresher::{VcsLogData, VcsLogDataStore, VcsLogRefresher};
 pub use sorter::VcsLogSorter;
 
 /// 全局索引内存上限（与 IndexingService 共享，对齐 D16 决策）。

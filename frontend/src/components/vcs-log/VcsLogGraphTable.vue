@@ -73,14 +73,16 @@
                 :y2="edge.y2"
                 class="vcslog-edge"
                 :class="{ 'vcslog-edge-merge': edge.merge }"
+                :style="{ '--vcslog-branch-color': branchColor(edge.column) }"
               />
-              <!-- 节点圆点 -->
+              <!-- 节点圆点（R3 P2-13：按列号 8 色循环着色，对齐后端 GraphColorGetter/RootColorPalette） -->
               <circle
                 :cx="nodeX(node.column)"
                 :cy="ROW_H / 2"
                 :r="NODE_R"
                 class="vcslog-node"
                 :class="{ 'vcslog-node-current': node.isCurrent }"
+                :style="{ '--vcslog-branch-color': branchColor(node.column) }"
               />
             </svg>
           </div>
@@ -145,6 +147,37 @@ const containerHeight = ref(800)
 // 节点列坐标（第 0 列固定 40px，每列递增 14px）
 function nodeX(column) {
   return NODE_X + (Number(column) || 0) * COL_W
+}
+
+// ---- R3 P2-13：8 色循环着色（对齐后端 GraphColorGetter/RootColorPalette，A96）----
+// 后端 color.rs 定义 RootColorPalette（10 色 CSS 变量）+ GraphColorGetter（branch head 特殊色），
+// 但前端此前零使用 → A96「8 色循环」不可达。此处按节点列号 % 8 分配 CSS 变量，
+// 变量未定义时回退到内置 8 色调色板（IntelliJ VcsLog 配色），保证主题缺失也可着色。
+const BRANCH_COLOR_COUNT = 8
+
+// 内置回退色板（与 --ide-vcslog-branch-color-0..7 默认值一致）
+const FALLBACK_BRANCH_COLORS = [
+  '#4a87d6', // 蓝
+  '#2ca05a', // 绿
+  '#d6a04a', // 橙
+  '#a05ad6', // 紫
+  '#d65a5a', // 红
+  '#2aa0a0', // 青
+  '#8a6d3b', // 棕
+  '#5a7ad6', // 靛
+]
+
+/**
+ * 按列号取分支颜色（8 色循环）。
+ * 返回 `var(--ide-vcslog-branch-color-N, <fallback>)` 形式，
+ * 主题定义了变量时自动响应主题切换（对齐 D29），未定义时用内置回退色。
+ *
+ * @param {number} column - 节点/边的列号
+ * @returns {string} CSS 颜色值
+ */
+function branchColor(column) {
+  const idx = ((Number(column) || 0) % BRANCH_COLOR_COUNT + BRANCH_COLOR_COUNT) % BRANCH_COLOR_COUNT
+  return `var(--ide-vcslog-branch-color-${idx}, ${FALLBACK_BRANCH_COLORS[idx]})`
 }
 
 // 节点打印元素（真实数据来源：VisibleGraph.node_elements，snake_case 来自后端序列化）
@@ -261,6 +294,8 @@ function edgesFor(node) {
       x2: nodeX(el.parent_column),
       y2: ROW_H,
       merge: el.is_merge === true,
+      // 边颜色按所属列取色（出边跟随父节点列，R3 P2-13）
+      column: Number(el.parent_column) || 0,
     })
   }
 
@@ -274,6 +309,8 @@ function edgesFor(node) {
       x2: nodeX(node.column),
       y2: ROW_H / 2,
       merge: el.is_merge === true,
+      // 入边跟随本行节点列（R3 P2-13）
+      column: Number(node.column) || 0,
     })
   }
 
@@ -301,14 +338,32 @@ function onScroll() {
   }
 }
 
+// 选中载荷统一为 commit 对象（与 CommitHistory 的 select 事件载荷对齐）。
+// 之前 emit 裸 hash 字符串，而消费方 handleCommitSelect 期望对象 → 提交详情抽屉
+// 拿到字符串后所有字段为空。这里同时给出 camelCase 与后端 snake_case 字段，
+// 便于 CommitDetailDrawer（读 relative_date/parents）直接消费。
+function commitPayload(node) {
+  return {
+    hash: node.hash,
+    shortHash: node.shortHash,
+    short_hash: node.shortHash,
+    message: node.message,
+    author: node.author,
+    relativeDate: node.relativeDate,
+    relative_date: node.relativeDate,
+    parents: [],
+    isCurrent: node.isCurrent,
+  }
+}
+
 // 行点击
 function onRowClick(node) {
-  emit('select-commit', node.hash)
+  emit('select-commit', commitPayload(node))
 }
 
 // 右键菜单：选中 commit 并交由 VcsLogPanel 弹出 VcsLogContextMenu
 function onContextMenu(event, node) {
-  emit('select-commit', node.hash)
+  emit('select-commit', commitPayload(node))
   emit('context-menu', {
     x: event.clientX,
     y: event.clientY,
@@ -417,18 +472,20 @@ onBeforeUnmount(function () {
   display: block;
 }
 
+/* 分支线着色（R3 P2-13）：--vcslog-branch-color 由 template 按列号 8 色循环注入 */
 .vcslog-edge {
-  stroke: var(--ide-vcslog-edge, #999);
+  stroke: var(--vcslog-branch-color, var(--ide-vcslog-edge, #999));
   stroke-width: 1.5px;
 }
 
 .vcslog-edge-merge {
-  stroke: var(--ide-vcslog-merge-edge, #666);
+  stroke: var(--vcslog-branch-color, var(--ide-vcslog-merge-edge, #666));
   stroke-width: 2px;
 }
 
+/* 节点圆点着色（R3 P2-13）：8 色循环，当前 HEAD 保持 accent 高亮 */
 .vcslog-node {
-  fill: var(--ide-vcslog-node, #4a87d6);
+  fill: var(--vcslog-branch-color, var(--ide-vcslog-node, #4a87d6));
 }
 
 .vcslog-node-current {

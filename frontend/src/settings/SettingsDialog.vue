@@ -87,6 +87,9 @@ watch(
   (val) => {
     if (val) {
       settings.snapshot()
+      // R3 P1-A：首次打开时从后端拉取通用设置（vcslog_show_in_editor → showLogInEditor）。
+      // 失败静默降级到 localStorage（loadFromBackend 内部已 catch），不阻塞 UI。
+      settings.initFromBackend()
     }
   },
   { immediate: true }
@@ -152,6 +155,25 @@ function onClose() {
   emit('update:visible', false)
 }
 
+/**
+ * 将设置同步到后端（PUT /api/settings/general）。
+ *
+ * R3 P1-A：localStorage 先落盘（离线可用），后端同步为异步增强——
+ * 失败时提示用户但绝不阻止对话框关闭/继续操作。
+ *
+ * 调用链：settings.saveToBackend() → api.updateGeneralSettings({
+ *   vcslog_show_in_editor: showLogInEditor, indexing }) → PUT /api/settings/general。
+ * 字段映射在 store 层完成，本组件无需感知后端字段名。
+ */
+async function syncToBackend() {
+  try {
+    await settings.saveToBackend()
+  } catch {
+    // 离线/后端不可用：仅提示，不阻塞（本地设置已生效）
+    ElMessage.warning('设置已保存到本地，但同步到服务器失败（离线可用）')
+  }
+}
+
 function onApply() {
   // 持久化设置项到 localStorage（键 heimdall-settings）
   settings.persist()
@@ -160,6 +182,8 @@ function onApply() {
   themeStore.set(settings.theme)
   // Apply 后更新快照基准——后续 Cancel 不再回滚到 Apply 前的状态
   settings.snapshot()
+  // 异步同步到后端（失败不阻塞，见 syncToBackend）
+  syncToBackend()
   ElMessage.success('设置已应用')
   emit('apply')
 }
@@ -171,6 +195,8 @@ function onOk() {
   themeStore.set(settings.theme)
   // OK 后清空快照——已落盘，关闭对话框无需 restore
   settings.restore()
+  // 异步同步到后端（失败不阻塞关闭，见 syncToBackend）
+  syncToBackend()
   emit('ok')
   emit('update:visible', false)
 }

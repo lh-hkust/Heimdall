@@ -39,7 +39,9 @@ pub struct AppState {
     /// AppState 构造点单点修改（对齐 D25 决策）。
     pub vcslog_provider: Arc<dyn VcsLogProvider>,
     /// VcsLog 数据层（3.3.4-a）—— 两层降级 / LRU 缓存 / 增量对齐。
-    pub vcslog_data: Arc<tokio::sync::RwLock<crate::vcslog::VcsLogData>>,
+    /// P0-3b 修复：按 repo_id 分片的 VcsLogDataStore（原为全局单一 VcsLogData，
+    /// 多项目并发时 PermanentGraph / refs / current_branch 相互覆盖）。
+    pub vcslog_data: Arc<tokio::sync::RwLock<crate::vcslog::VcsLogDataStore>>,
     /// TopCommitsCache（环形缓冲 N=1000）—— 首屏加速 + Memory 阶段过滤数据源。
     pub vcslog_top_commits_cache: Arc<crate::vcslog::TopCommitsCache>,
     /// MiniDetailsGetter（LRU 5000）—— VcsShortCommitDetails 内存缓存。
@@ -91,7 +93,9 @@ impl AppState {
         let vcslog_filterer = Arc::new(crate::vcslog::VcsLogFilterer::new_shared(
             vcslog_top_commits_cache.clone(),
         ));
-        let vcslog_data = Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogData::new()));
+        let vcslog_data = Arc::new(tokio::sync::RwLock::new(
+            crate::vcslog::VcsLogDataStore::new(),
+        ));
         let vcslog_mini_details_getter = Arc::new(crate::vcslog::MiniDetailsGetter::new());
         let vcslog_commit_details_getter = Arc::new(crate::vcslog::CommitDetailsGetter::new());
         let vcslog_sorter = Arc::new(crate::vcslog::VcsLogSorter::new());
@@ -139,8 +143,10 @@ impl AppState {
             vcslog_filterer,
             vcslog_sorter,
             vcslog_refresher,
+            // P0-4 修复：读取持久化配置（原用 DEFAULT_VCSLOG_SHOW_IN_EDITOR 常量，
+            // 用户 PUT 写 config.toml=false 后重启仍返回 true）。
             vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
-                crate::config::DEFAULT_VCSLOG_SHOW_IN_EDITOR,
+                config.vcslog_show_in_editor,
             )),
         })
     }
@@ -215,7 +221,12 @@ mod tests {
     use crate::model::ProjectInfo;
 
     /// 构造一个指向临时 projects.json 的 AppState（隔离测试不污染用户配置）。
-    fn isolated_state(_store_in_root: bool) -> Arc<AppState> {
+    fn isolated_state(store_in_root: bool) -> Arc<AppState> {
+        isolated_state_with_config(store_in_root, AppConfig::default())
+    }
+
+    /// 用指定 AppConfig 构造隔离 AppState（验证配置启动生效，如 P0-4）。
+    fn isolated_state_with_config(_store_in_root: bool, config: AppConfig) -> Arc<AppState> {
         let tmp_dir = std::env::temp_dir().join(format!(
             "heimdall-state-test-{}-{}",
             std::process::id(),
@@ -223,7 +234,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&tmp_dir).expect("创建临时目录");
         let projects_path = tmp_dir.join("projects.json");
-        let config = AppConfig::default();
         let token = generate_token();
         let vfs = crate::vfs::VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
         let indexing_service = crate::indexing::IndexingService::new(config.indexing);
@@ -247,15 +257,16 @@ mod tests {
             diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor)),
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
             vcslog_provider: Arc::from(crate::vcslog::mock_provider()),
-            vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogData::new())),
+            vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogDataStore::new())),
             vcslog_top_commits_cache,
             vcslog_mini_details_getter: Arc::new(crate::vcslog::MiniDetailsGetter::new()),
             vcslog_commit_details_getter: Arc::new(crate::vcslog::CommitDetailsGetter::new()),
             vcslog_filterer,
             vcslog_sorter: Arc::new(crate::vcslog::VcsLogSorter::new()),
             vcslog_refresher: Arc::new(crate::vcslog::VcsLogRefresher::new()),
+            // P0-4 修复：与 new_with_config 同步读取配置（而非默认常量）。
             vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
-                crate::config::DEFAULT_VCSLOG_SHOW_IN_EDITOR,
+                config.vcslog_show_in_editor,
             )),
         })
     }
@@ -298,8 +309,8 @@ mod tests {
     #[tokio::test]
     async fn vcslog_data_layer_wired_and_cache_shared() {
         let state = isolated_state(true);
-        // 数据层初始状态
-        assert!(state.vcslog_data.read().await.permanent_graph.is_none());
+        // 数据层初始状态（P0-3b：按 repo 分片的 store 初始为空）
+        assert!(state.vcslog_data.read().await.is_empty());
         assert!(state.vcslog_top_commits_cache.is_empty());
         assert!(state.vcslog_mini_details_getter.is_empty());
         assert!(state.vcslog_commit_details_getter.is_empty());
@@ -341,13 +352,19 @@ mod tests {
         );
         assert_eq!(result.matching_hashes.len(), 1);
 
-        // 数据层版本号递增（update_refs）
+        // 数据层版本号递增（按 repo 分片：update_refs 作用于指定 repo）
         state
             .vcslog_data
             .write()
             .await
+            .get_or_create("repo")
             .update_refs(vec![]);
-        assert_eq!(state.vcslog_data.read().await.version, 1);
+        assert_eq!(
+            state.vcslog_data.read().await.get("repo").unwrap().version,
+            1
+        );
+        // 未注册的 repo 不产生数据（隔离性）
+        assert!(state.vcslog_data.read().await.get("other-repo").is_none());
     }
 
     /// P0-3 回归保护：vcslog_show_in_editor 默认 true。
@@ -360,6 +377,23 @@ mod tests {
                 .vcslog_show_in_editor
                 .load(std::sync::atomic::Ordering::SeqCst),
             "默认 vcslog_show_in_editor 应为 true（Rebased 行为）"
+        );
+    }
+
+    /// P0-4 回归保护：持久化配置 `vcslog_show_in_editor=false` 启动即生效。
+    ///
+    /// 原实现用 `DEFAULT_VCSLOG_SHOW_IN_EDITOR` 常量初始化，忽略 config 值，
+    /// 用户 PUT 写 config.toml=false 后重启仍返回 true。
+    #[tokio::test]
+    async fn vcslog_show_in_editor_reads_config() {
+        let mut config = AppConfig::default();
+        config.vcslog_show_in_editor = false;
+        let state = isolated_state_with_config(true, config);
+        assert!(
+            !state
+                .vcslog_show_in_editor
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "应从 config.vcslog_show_in_editor=false 初始化（而非默认常量 true）"
         );
     }
 }
