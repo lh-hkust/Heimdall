@@ -96,3 +96,19 @@ _未报告风险。_
 ## 结论
 
 R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff 模块无 dead code 警告；cargo test 323 passed 0 failed（diff:: 65）；npm run build 通过；diff-framework.mjs 47 passed 0 failed（A14 真实 UI 三条断言 OK）；diff-fix-test.mjs 30 passed 0 failed（含 5 项 P0-A 数据丢失断言，实测落盘 l1/THEIRS2/l3/OURS4/l5 双方修改均保留）。P0-A 冲突数据丢失已修复并端到端实证；10 项 P1 与 9 项 P2 全部落地。遗留 4 项低风险 known_limits。
+
+## 8. R3 独立验收发现的 8 项缺口（已修复）
+
+| 编号 | 缺口 | 修复 |
+|------|------|------|
+| 1 | `insert_async`（生产唯一入口）未调 `enforce_disk_limit` → 64MiB 上限形同虚设 | 补调用；提取 `enforce_disk_limit_at` 供同步/异步共用，`spawn_blocking` 执行 |
+| 2 | diff 模块 `never used` 告警非空（`global_diff_request_cache`） | 接入 `diff_side` 元信息缓存 |
+| 3 | A12 语义偏离：生产未用 `ContentRevisionCache` 的 SHA→git 内容缓存 | `diff_commit` 对每个文件接入 `sha:path` → `git show` 内容缓存 |
+| 4 | A4/A5 链路抽象缺失（无 `new`/`len`/`process`、`AsyncDiffRequestChain`） | 新增 `RuntimeDiffRequestChain`（含 Error 占位）+ `AsyncDiffRequestChain`（Loading 占位）+ 3 项单测 |
+| 5 | A26/A27 性能无计时断言 | E2E 新增 1000 行 <500ms、10000 行 <2s 真实测量 |
+| 6 | `sanitize_path` 不拒绝绝对路径 | diff 端点（unstaged/staged/chain）显式拒绝绝对路径 |
+| 7 | `open-editor` 孤儿事件（RepoView 无监听） | 接入 `editorStore.openFile` |
+| 8 | A13 断言受历史残留误判 | 改为「diff 前后 `.heimdall` 状态不变」 |
+
+**最终实测**：`cargo build --release` 0 errors、diff 模块 0 dead code；全量 326 单测通过；
+`npm run build` 通过；`diff-framework.mjs` 51 passed 0 failed；`diff-fix-test.mjs` 30 passed 0 failed。
