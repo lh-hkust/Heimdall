@@ -4099,7 +4099,7 @@ async fn register_project_git_repos(
                     .await;
             });
         });
-        if let Err(e) = state.vfs.register_sink(sink) {
+        if let Err(e) = state.vfs.register_sink(crate::vfs::WatcherKind::GitDir, sink) {
             eprintln!(
                 "warning: VFS GitDir sink 注册失败(项目 {}): {:?}",
                 project_id, e

@@ -350,9 +350,10 @@ pub struct VirtualFileSystem {
     /// 缓存 TTL（从 AppConfig 读取，构造时确定）
     cache_ttl: Duration,
     /// 文件变更回调链（多消费者——P0-1 修复：原 `Option<FileChangeSink>` 单 sink 仅支持
-    /// IndexingService，现改为 `Vec<FileChangeSink>` 支持 IndexingService + GitRepositoryManager
-    /// 同时注入。事件分发时遍历所有 sink 调用）
-    sinks: Mutex<Vec<FileChangeSink>>,
+    /// IndexingService，现改为 `Vec<(WatcherKind, FileChangeSink)>` 支持 IndexingService + GitRepositoryManager
+    /// 同时注入。事件分发时按 WatcherKind 区分过滤——GitDir watcher 不过滤 .git/ 事件，
+    /// Indexing watcher 按 is_excluded_dir 过滤（P0-8 修复 A4 VFS notify 即时路径失效）。
+    sinks: Mutex<Vec<(WatcherKind, FileChangeSink)>>,
 }
 
 impl VirtualFileSystem {
@@ -374,21 +375,21 @@ impl VirtualFileSystem {
     /// 注册文件变更回调（供 indexing 模块注入，用于增量更新索引）。
     /// 在 `start_watcher` 之前调用，确保 debounce 任务捕获 sink。
     ///
-    /// **向后兼容**：等价于 `register_sink`，将 sink append 到 `sinks` Vec。
-    /// 多次调用则多 sink 共存（事件分发时遍历所有 sink 调用）。
+    /// **向后兼容**：等价于 `register_sink(WatcherKind::Indexing, sink)`，将 sink append 到 `sinks` Vec。
+    /// 多次调用则多 sink 共存（事件分发时按 WatcherKind 区分过滤）。
     pub fn set_file_change_sink(self: &Arc<Self>, sink: FileChangeSink) {
-        self.register_sink(sink).ok();
+        self.register_sink(WatcherKind::Indexing, sink).ok();
     }
 
-    /// 注册文件变更回调到多消费者链（P0-1 修复）。
+    /// 注册文件变更回调到多消费者链（P0-1 修复 + P0-8 修复）。
     ///
     /// 将 sink append 到 `sinks` Vec。事件分发逻辑中遍历所有 sink 调用。
     /// 多次调用则多 sink 共存：
-    /// - IndexingService 注入的 sink 触发增量索引
-    /// - GitRepositoryManager 注入的 sink 触发 `refresh_state`
-    pub fn register_sink(self: &Arc<Self>, sink: FileChangeSink) -> AppResult<()> {
+    /// - IndexingService 注入的 sink 触发增量索引（按 WatcherKind::Indexing 过滤 .git/ 等排除目录）
+    /// - GitRepositoryManager 注入的 sink 触发 `refresh_state`（按 WatcherKind::GitDir 不过滤 .git/ 事件，P0-8 修复）
+    pub fn register_sink(self: &Arc<Self>, kind: WatcherKind, sink: FileChangeSink) -> AppResult<()> {
         let mut sinks = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
-        sinks.push(sink);
+        sinks.push((kind, sink));
         Ok(())
     }
 
@@ -577,8 +578,8 @@ impl VirtualFileSystem {
         let project_root_owned = project_root.to_path_buf();
         let cache = self.cache.clone();
         let pk_for_debounce = pk.clone();
-        // 克隆 sinks Vec 供 debounce 任务调用（P0-1 修复：多 sink 链）
-        let sinks_snapshot: Vec<FileChangeSink> = {
+        // 克隆 sinks Vec 供 debounce 任务调用（P0-1 修复：多 sink 链；P0-8 修复：携带 WatcherKind）
+        let sinks_snapshot: Vec<(WatcherKind, FileChangeSink)> = {
             let s = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
             s.clone()
         };
@@ -633,15 +634,19 @@ impl VirtualFileSystem {
                                 .unwrap_or(&path)
                                 .to_path_buf();
                             cache.invalidate(&pk_for_debounce, &rel);
-                            // P1-2 修复：投递前过滤排除目录（与 collect_indexable_files 共用 is_excluded_dir）
+                            // P0-8 修复：投递前按 WatcherKind 区分过滤
+                            // - IndexingService watcher：按 is_excluded_dir 过滤（.git/ 等排除目录不投递）
+                            // - GitDir watcher：不过滤 .git/ 事件（用于监听 .git/MERGE_HEAD 等状态文件变化触发 refresh_state）
                             let rel_str = rel.to_string_lossy().replace('\\', "/");
-                            if crate::config::is_excluded_dir(&rel_str) {
-                                continue;
-                            }
+                            let is_excluded = crate::config::is_excluded_dir(&rel_str);
                             // P0-1 修复：投递文件变更事件给所有 sink（多消费者链）
-                            // IndexingService sink 触发增量索引
-                            // GitRepositoryManager sink 触发 refresh_state
-                            for sink in &sinks_snapshot {
+                            // IndexingService sink 触发增量索引（仅 Indexing kind 且非排除目录）
+                            // GitRepositoryManager sink 触发 refresh_state（GitDir kind 不过滤 .git/ 事件）
+                            for (sink_kind, sink) in &sinks_snapshot {
+                                if *sink_kind == WatcherKind::Indexing && is_excluded {
+                                    continue;  // Indexing watcher 跳过排除目录
+                                }
+                                // GitDir watcher 不过滤任何路径（包括 .git/）
                                 sink(&pk_for_debounce, &rel, kind);
                             }
                         }
