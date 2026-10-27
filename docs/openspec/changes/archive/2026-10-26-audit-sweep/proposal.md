@@ -7,7 +7,7 @@
 已入库但未在真实修复中落地。本 change 是这两个规范首次落地——把当前已知 12 类模式的
 全仓实例一次修完，避免各 change 各修各的、互相漏。
 
-任务基线：`<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-1-platform-core\05-audit-sweep.md`
+任务基线：`本地知识库（heimdall-project/proposals/）phase-1-platform-core\05-audit-sweep.md`
 第 2 节「已知模式全仓实例清单」。
 
 ## What Changes

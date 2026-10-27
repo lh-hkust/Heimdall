@@ -1,0 +1,6 @@
+# 审计 P1 #14：本地与 CI 工具链版本对齐，避免 Rust stable 浮动导致 flaky build
+# toolchain 字段由 rust-toolchain.toml 在本地与 CI 同时生效——CI 无需 @stable，会自动读取此文件
+[toolchain]
+channel = "1.87.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

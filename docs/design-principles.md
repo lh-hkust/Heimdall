@@ -20,7 +20,7 @@ Heimdall（本工具）的定位与之对应：
 所有功能增强必须先回答一个问题：「这个特性的内存开销是多少？」
 
 - 单线程 Tokio 运行时（`flavor = "current_thread"`）—— 不引入 worker thread pool
-- release 构建配置：`opt-level="z"`、`lto="thin"`、`codegen-units=1`、`strip=true`、`panic="abort"`
+- release 构建配置：`opt-level="z"`、`lto="thin"`、`codegen-units=1`、`strip=true`（已移除 `panic="abort"`，改用默认 `unwind`——保证 `catch_unwind` 在 release 下真实有效，shutdown 钩子/启动后事件的 panic 隔离可工作，对齐 Rebased ShutDownTracker try/catch 惯例）
 - 前端按需引入（unplugin-auto-import）+ 内嵌前 gzip 预压缩
 - 任何新依赖（crate）引入前必须评估内存与二进制体积影响
 
@@ -28,8 +28,8 @@ Heimdall（本工具）的定位与之对应：
 
 关键常量与决策只在一个地方定义，其他位置通过引用关联：
 
-- **版本号**：单一源是 `backend/Cargo.toml` 与 `frontend/package.json` 的 version 字段，两者必须一致；`scripts/build-dist.sh` 与 `run-verification.sh` 启动时自动校验
-- **默认端口**：`backend/src/main.rs` 的 `const DEFAULT_PORT: u16 = 2652`（详见下文「默认端口号」）
+- **版本号**：双源一致设计——`backend/Cargo.toml`（cargo manifest 必需字段）与 `frontend/package.json`（npm manifest 必需字段）的 `version` 字段必须一致；4 处校验点（`scripts/build-dist.sh` / `scripts/build-dist.ps1` / `scripts/run-verification.sh` / `githooks/pre-commit`）启动时自动校验，任一不一致即失败。不引入 workspace.package 集中化（cargo workspace 与 npm manifest 各有约定，集中化需破坏任一侧约定）。
+- **默认端口**：`backend/src/config/mod.rs` 的 `const DEFAULT_PORT: u16 = 2652`（centralize-config 重构后已迁移；详见下文「默认端口号」）
 - **测试端口**：与默认端口一致（2652），通过 `HEIMDALL_PORT` 环境变量在测试/CI 中显式指定——测试端口与默认端口不分裂为两个值
 - **测试模式标记**：`HEIMDALL_TEST=1`（独立于 `HEIMDALL_PORT`），跳过托盘 + 跳过自动打开浏览器；`HEIMDALL_PORT` 仅控制端口不影响桌面/测试行为
 
@@ -103,7 +103,7 @@ README/便携版 `README.txt`/本文件均向最终用户推荐「用 `HEIMDALL_
 
 ### 与测试端口的 SSOT 关系
 
-测试套件固定使用 `HEIMDALL_PORT=2652`（见 `frontend/tests/helpers.mjs` 的 `TEST_PORT`、`run-verification.sh`、`AGENTS.md`）。默认端口 `DEFAULT_PORT = 2652` 与测试端口保持一致——这是有意的 SSOT 设计：
+测试套件固定使用 `HEIMDALL_PORT=2652`（见 `frontend/tests/helpers.mjs` 的 `TEST_PORT`、`scripts/run-verification.sh`、`AGENTS.md`）。默认端口 `DEFAULT_PORT = 2652` 与测试端口保持一致——这是有意的 SSOT 设计：
 
 - 避免默认端口与测试端口分裂为两个值（分裂会导致「测试用的端口」与「用户实际看到的端口」不一致）
 - 测试模式通过 `HEIMDALL_TEST=1` 环境变量显式标记（测试模式不启动托盘、不自动打开浏览器），与桌面模式行为隔离；`HEIMDALL_PORT` 仅控制端口，与桌面/测试模式无关

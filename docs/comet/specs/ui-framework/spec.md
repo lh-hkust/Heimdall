@@ -173,7 +173,7 @@ WHEN 执行 `cd frontend && npm run build`
 THEN 构建通过，无编译错误
 WHEN 执行 `cargo build --release --manifest-path backend/Cargo.toml`
 THEN 构建通过（含新增 window-bounds API）
-WHEN 执行 `bash run-verification.sh`
+WHEN 执行 `bash scripts/run-verification.sh`
 THEN 现有 E2E 套件全量通过，含新增 ui-framework-test.mjs
 
 ### Scenario: A16 现有 Git 功能不回退

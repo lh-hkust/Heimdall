@@ -2,7 +2,7 @@
 
 本文档定义 Heimdall 项目自动化验证的**应该/禁止**项，面向 AI Agent 与开发团队，作为验收与回归证据的**统一标准**。
 
-背景：本原则源于 `build-install-wizard` 特性第 2 轮审计（`build-install-wizard-audit-r2.md`）——早期验证使用交互式 NSIS 安装器弹窗（如 `test Setup: Completed`）且不自动关闭，属**无效自动化**；另存在「静态断言通过但实际构建失败」「本机工具可用性未核实」等问题。
+背景：本原则源于 `build-install-wizard` 特性第 2 轮审计（详见 `docs/comet/archive/2026-10-16-build-install-wizard/`）——早期验证使用交互式 NSIS 安装器弹窗（如 `test Setup: Completed`）且不自动关闭，属**无效自动化**；另存在「静态断言通过但实际构建失败」「本机工具可用性未核实」等问题。
 
 ## 核心原则
 

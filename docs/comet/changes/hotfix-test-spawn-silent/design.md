@@ -42,5 +42,5 @@
 ## 5. 验证
 
 - 后端：`cargo test`（dev + release）全绿
-- 前端：`bash run-verification.sh` 全绿（Windows）
+- 前端：`bash scripts/run-verification.sh` 全绿（Windows）
 - 弹窗检查：验证期间 PowerShell 查询 `conhost` 窗口计数不异常增长；`git add`/`commit` 无 0x800700e8 错误

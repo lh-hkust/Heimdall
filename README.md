@@ -2,13 +2,13 @@
 
 **极低内存 Web 架构可视化 Git 管理工具**
 
-Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。参考 [rebased](https://github.com/DetachHead/rebased)（从 JetBrains IDE 内置 Git 管理独立出的项目），以 Rust 后端 + 浏览器前端的形式，在浏览器中提供可视化 Git 管理界面。项目分阶段交付：Phase 1 已交付 12 项核心功能；Phase 2 已交付 9 项增强功能（行级暂存、三路冲突解决、Git 日志图、Stash 管理、Tag 管理、Blame、Reset --hard、项目历史管理、分支删除）；Phase 3 计划 7 项增强功能（交互式 Rebase 等）。
+Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。参考 [rebased](https://github.com/DetachHead/rebased)（从 JetBrains IDE 内置 Git 管理独立出的项目），以 Rust 后端 + 浏览器前端的形式，在浏览器中提供可视化 Git 管理界面。项目分阶段交付：Phase 1 已交付 12 项核心功能；Phase 2 已交付 9 项增强功能（行级暂存、三路冲突解决、Git 日志图、Stash 管理、Tag 管理、Blame、Reset --hard、项目历史管理、分支删除）；Phase 3 已交付 8 项增强功能（冲突行级三路对齐、Cherry-pick、Revert、CommitDetailDrawer、RebaseDialog 等，详见 v0.2.1 CHANGELOG）。
 
 > 项目详情、验收场景与约束见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/brief.md` 与 `docs/comet/specs/heimdall/spec.md`。
 
 ## 核心特性（Phase 1，12 项）
 
-1. **项目选择** — 路径选择 Modal（参考 RepoHarbor FolderPickerModal）+ 非 Git 目录一键 `git init`
+1. **项目选择** — 路径选择 Modal（参考内部项目 FolderPickerModal 设计）+ 非 Git 目录一键 `git init`
 2. **仓库状态显示** — 变更 / 暂存 / 未跟踪文件分组列表，冲突标记，分页显示
 3. **基本提交 + 文件回滚** — 全文件暂存/取消暂存、提交消息编辑；回滚按状态定义语义（未暂存回滚到 HEAD、未跟踪强确认删除、已暂存禁用并提示"请先取消暂存"）
 4. **分支管理** — 分支列表、创建、智能切换（stash → checkout → unstash，冲突自动恢复，绝不丢 stash）
@@ -44,7 +44,7 @@ Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，
 
 ### 设计要点
 
-- **极低内存**：单线程 Tokio 运行时；release 构建启用 `opt-level="z"`、`lto="thin"`、`strip=true`、`panic="abort"`；前端按需引入（unplugin-auto-import），内嵌前 gzip 预压缩。实测二进制 2.7MB，Windows WorkingSet 基线 11.7MB（≤12MB 预算）
+- **极低内存**：单线程 Tokio 运行时；release 构建启用 `opt-level="z"`、`lto="thin"`、`strip=true`（已移除 `panic="abort"`，改用默认 unwind 保证 catch_unwind 真实有效）；前端按需引入（unplugin-auto-import），内嵌前 gzip 预压缩。实测二进制 2.7MB，Windows WorkingSet 基线 11.7MB（≤12MB 预算）
 - **并发控制**：`tokio::sync::RwLock` 按仓库维度加锁 + `Semaphore` 限制并发 Git 进程数，获取顺序固定为"先 permit 后锁"，避免环形等待死锁；写操作统一置状态缓存 dirty（singleflight 请求合并）
 - **安全防护**：路径遍历校验、Git 命令注入防护、本地请求防护（`X-Heimdall-CSRF` 头 + Host 头校验 + 启动时随机 token）、请求体 1MB 限制
 - **跨平台**：Windows / Linux / macOS；所有 git 命令统一 `git -c core.quotepath=false ...` 保证非 ASCII 路径原始 UTF-8 输出；路径规范化使用 `dunce::canonicalize`
@@ -131,7 +131,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run-verification.ps1
 
 ```bash
 # Bash 版（等价，Git Bash / Linux）
-bash run-verification.sh
+bash scripts/run-verification.sh
 ```
 
 脚本会清理残留进程、在 2652 端口启动 release 后端，并依次运行全部 Playwright E2E 测试套件（smoke / extended / clone / abort / blocked-harness / remaining / comprehensive / memory / Phase 2 / port-fallback / tray-smoke）。完整结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`（48/48 验收项通过）。
@@ -163,15 +163,15 @@ installer/             NSIS 安装向导脚本（heimdall.nsi + 语言文件 + �
 scripts/
   build-dist.sh        一键构建脚本（bash，便携版 zip + 安装包 exe + sha256）
   build-dist.ps1       一键构建脚本（PowerShell 版，Windows 原生无需 Git Bash）
+  run-verification.sh  一键验证脚本（bash，启动后端并跑全部 E2E 套件）
   run-verification.ps1 一键验证脚本（PowerShell 版，启动后端并跑全部 E2E 套件）
   cleanup-portable.sh  便携版清理脚本（删除解压目录与程序数据）
-run-verification.sh    一键验证脚本（bash，启动后端并跑全部 E2E 套件）
 .github/workflows/      CI 配置（三平台矩阵 + windows 发行产物构建）
 ```
 
 ## 测试组织
 
-`frontend/tests/` 是全部验收测试的载体，按命名约定分组（`run-verification.sh` 依次调用）：
+`frontend/tests/` 是全部验收测试的载体，按命名约定分组（`scripts/run-verification.sh` 依次调用）：
 
 - `e2e-*.mjs` — 宽覆盖的 Phase 1 主流程套件（smoke / extended）
 - `*-test.mjs` — 聚焦场景测试（clone / abort / memory / pipe-buffer-deadlock / audit3-* / coverage-gap / a40a41-final）
@@ -220,6 +220,9 @@ HEIMDALL_PORT=2652 ./target/release/heimdall
 | 2026-10-15 | Phase 2 十轮审计修复（P0 数据完整性 + P1 功能错误 + UI/UX 合规 + 测试方案改进） |
 | 2026-10-16 | 构建与安装向导特性（便携版 + NSIS 安装包 + 卸载） |
 | 2026-10-16 | 仓库整洁度审计与文档刷新 |
+| 2026-10-17 | v0.2.0 发布（后台运行 + 系统托盘 + 开机自启，35/35 验收通过） |
+| 2026-10-20 | v0.2.1 发布（Phase 3 diff hotfix + 审计修复轮：冲突行级三路对齐 + 逐块采纳，34/34 验收通过） |
+| 2026-10-20 | Phase 3 已交付 8 项（含 diff hotfix）：冲突行级对齐/Cherry-pick/Revert/CommitDetailDrawer/RebaseDialog 等 |
 
 详见 `CHANGELOG.md`。
 

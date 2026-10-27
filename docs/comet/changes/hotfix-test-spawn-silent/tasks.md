@@ -14,4 +14,4 @@
 - [x] 12. 修改 `backend/src/process/git_executor.rs`：测试模块 git spawn 统一 `CREATE_NO_WINDOW`
 - [x] 13. 修改 `scripts/run-verification.ps1`：补全 7 个缺失套件，与 sh 镜像对齐
 - [x] 14. 删除调试残留 `frontend/tests/debug-probe.mjs`、`frontend/tests/editor-framework-ipv4-tmp.mjs`
-- [x] 15. 验证：后端 `cargo test`（dev+release）+ `bash run-verification.sh` 全绿
+- [x] 15. 验证：后端 `cargo test`（dev+release）+ `bash scripts/run-verification.sh` 全绿

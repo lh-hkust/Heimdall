@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pre-commit: 版本一致性 + 文档失效引用快速检查
+# pre-commit: 版本一致性 + 文档失效引用快速检查 + 内部路径泄漏黑名单
 set -e
 cd "$(git rev-parse --show-toplevel)"
 
@@ -11,12 +11,50 @@ if [ -n "$BACKEND_VER" ] && [ -n "$FRONTEND_VER" ] && [ "$BACKEND_VER" != "$FRON
   exit 1
 fi
 
-# 失效归档路径黑名单（排除 githooks 自身，避免检测脚本中的黑名单字符串自匹配）
+# 失效归档路径黑名单 + 内部路径泄漏黑名单
+# 排除 githooks 自身、commitlint.config.js、归档目录、CHANGELOG.md，
+# 避免检测脚本中的黑名单字符串与归档历史陈述自匹配
 # 注：管道末尾 `|| true` 吞掉 grep 退出码——空暂存区或全部被 grep -v 过滤时，
 # 最后一个 grep 无匹配返回退出码 1，会触发 `set -e` 直接退出 1，
 # 使任何「只提交 githooks/ 或 commitlint.config.js」的提交失败。
-STAGED=$(git diff --cached --name-only | grep -v '^githooks/' | grep -v '^commitlint.config.js$' || true)
-if echo "$STAGED" | xargs grep -l "docs/comet/changes/rebased-web-git-tool" 2>/dev/null | grep -q .; then
-  echo "⚠ 检测到失效归档路径引用（已归档为 docs/comet/archive/2026-10-13-rebased-web-git-tool/）"
-  exit 1
-fi
+STAGED=$(git diff --cached --name-only \
+  | grep -v '^githooks/' \
+  | grep -v '^commitlint.config.js$' \
+  | grep -v '^docs/comet/archive/' \
+  | grep -v '^docs/openspec/changes/archive/' \
+  | grep -v '^CHANGELOG.md$' \
+  || true)
+
+# 失效归档路径黑名单（审计 P2 #18：CI 复现此项检查防止 --no-verify 绕过）
+STALE_PATHS=(
+  "docs/comet/changes/rebased-web-git-tool"
+  "docs/comet/changes/heimdall-phase2"
+  "docs/comet/changes/heimdall-phase3"
+  "docs/comet/changes/build-install-wizard"
+  "docs/comet/changes/config-bootstrap"
+  "docs/comet/changes/credential-store"
+  "docs/comet/changes/project-model"
+  "docs/comet/changes/centralize-config"
+  "docs/comet/changes/editor-framework"
+  "docs/comet/changes/ui-framework"
+  "docs/comet/changes/file-indexing"
+)
+for p in "${STALE_PATHS[@]}"; do
+  if echo "$STAGED" | xargs grep -l "$p" 2>/dev/null | grep -q .; then
+    echo "⚠ 检测到失效 active change 路径引用（已归档为 docs/comet/archive/.../$p/）: $p"
+    exit 1
+  fi
+done
+
+# 内部路径泄漏黑名单（审计 P1 #18 + P2 #24-27：禁止开发者本地路径入库）
+# 形如「<盘符>:\<目录>」的开发者本地绝对路径会暴露个人标识与内部目录结构
+# 注：CONTRIBUTING.md 中的「勿提交清单」表行允许出现这些字样（属说明性引用，非泄漏）
+LEAK_REGEX='[A-Za-z]:[\\][A-Za-z0-9_. -]+'
+LEAK_FILES=$(echo "$STAGED" | grep -v '^CONTRIBUTING.md$' || true)
+for pat in "$LEAK_REGEX"; do
+  if echo "$LEAK_FILES" | xargs grep -lE "$pat" 2>/dev/null | grep -q .; then
+    echo "⚠ 检测到内部路径泄漏（审计 P1 #18 + P2 #24-27）: $pat"
+    echo "  请替换为相对引用或泛化表述（如「本地知识库」「内部参考项目」）"
+    exit 1
+  fi
+done

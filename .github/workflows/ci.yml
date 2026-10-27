@@ -5,13 +5,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main, 'feature/**']
-    paths:
-      - 'installer/**'
-      - 'scripts/build-dist.sh'
-      - 'scripts/cleanup-portable.sh'
-      - 'assets/**'
-      - '.github/workflows/ci.yml'
-      - 'frontend/tests/build-dist-test.mjs'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -29,15 +22,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (pinned via rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          toolchain: stable
 
-      - name: Install Node.js
+      - name: Install Node.js (pinned via .nvmrc)
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -74,22 +68,20 @@ jobs:
           cargo test --manifest-path backend/Cargo.toml
           cargo test --release --manifest-path backend/Cargo.toml
 
-      - name: Cargo audit (advisory database)
-        continue-on-error: true
+      - name: Cargo audit (advisory database, real blocking)
+        # 真实安装 cargo-audit 并阻断高危漏洞——审计 P1 #11：移除 continue-on-error + if command -v 双重静默
         run: |
-          if command -v cargo-audit >/dev/null 2>&1; then
-            cargo audit --file backend/Cargo.lock
-          else
-            echo "cargo-audit not installed; skipping backend advisory scan."
-          fi
+          cargo install cargo-audit --locked --force
+          cargo audit --file backend/Cargo.lock
 
       - name: Install frontend dependencies
         run: npm ci
         working-directory: frontend
 
-      - name: npm audit (production deps only)
+      - name: npm audit (production deps only, real blocking)
+        # 真阻断——审计 P1 #12：移除 || echo 把失败转成功
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=high || echo "npm audit found issues; check frontend/package.json before release."
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Build frontend (dist embedded)
         run: npm run build
@@ -111,7 +103,8 @@ jobs:
       - name: Run verification suites
         # Tests connect to http://localhost:2652 (no corporate proxy on CI
         # runners; the test scripts also pass --no-proxy-server to Chrome).
-        run: bash run-verification.sh
+        # 审计 P1 #1：run-verification.sh 已迁移到 scripts/，与 run-verification.ps1 对称
+        run: bash scripts/run-verification.sh
         shell: bash
         timeout-minutes: 30
 
@@ -124,13 +117,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (pinned via rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Node.js
+      - name: Install Node.js (pinned via .nvmrc)
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -197,6 +190,34 @@ jobs:
         working-directory: frontend
         shell: bash
 
+      # 审计 P2 #18：CI 复现 githooks/pre-commit 的"失效归档路径黑名单"——贡献者 --no-verify 可绕过本地 hook，CI 兜底
+      - name: Verify no stale archive paths referenced
+        run: |
+          set -e
+          # 失效归档路径黑名单（与 githooks/pre-commit:7-22 同步）
+          PATTERNS=(
+            'docs/comet/archive/2026-10-13-rebased-web-git-tool'
+            'docs/comet/archive/2026-10-16-build-install-wizard'
+            'docs/comet/archive/2026-10-17-background-tray-autostart'
+            'docs/comet/archive/2026-10-18-process-exec'
+            'docs/comet/archive/2026-10-20-heimdall-phase3'
+            'docs/comet/archive/2026-10-26-file-indexing'
+          )
+          for p in "${PATTERNS[@]}"; do
+            if git grep -nE "$p" -- ':!docs/comet/archive/' ':!CHANGELOG.md' 2>/dev/null; then
+              echo "error: stale archive path reference detected: $p"
+              exit 1
+            fi
+          done
+          echo "No stale archive path references"
+        shell: bash
+
+      # 审计 P3 #8：CI 自验证 sha256 校验和（生成后 -c 验证）
+      - name: Verify sha256 checksums
+        run: |
+          cd release && sha256sum -c *.sha256
+        shell: bash
+
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -206,7 +227,8 @@ jobs:
             release/*.exe
             release/*.sha256
           if-no-files-found: error
-          retention-days: 14
+          # 审计 P2 #21：release tag 触发的产物保留 90 天（14 天 → 90 天）
+          retention-days: 90
 
   commitlint:
     name: 提交消息格式校验

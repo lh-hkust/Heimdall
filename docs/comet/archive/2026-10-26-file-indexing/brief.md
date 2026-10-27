@@ -8,7 +8,7 @@
 
 ### 来源 1：提案 03-file-indexing.md
 
-- 来源定位：`<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-1-platform-core\03-file-indexing.md`
+- 来源定位：`本地知识库（heimdall-project/proposals/）phase-1-platform-core\03-file-indexing.md`
 - 读取状态：complete
 - 保留语义：可执行需求来源
 - Spec 位置：specs/heimdall/spec.md → `## Requirement: file-indexing 文件索引（3.2.3）`

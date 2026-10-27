@@ -6,7 +6,7 @@
 
 ## Source coverage
 
-来源文档目录：`<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-1-platform-core\01-ui-framework.md`
+来源文档目录：`本地知识库（heimdall-project/proposals/）phase-1-platform-core\01-ui-framework.md`
 
 ### 来源单元 1：提案 §3.1 主窗口布局
 - 定位：`01-ui-framework.md` 第 47-56 行，§3.1

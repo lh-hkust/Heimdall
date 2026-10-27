@@ -4,12 +4,21 @@
 # commitlint 安装在 frontend/node_modules 下（devDependency），
 # 故在 frontend 目录运行 npx 解析本地依赖；commitlint.config.js 在
 # 仓库根目录，commitlint 会向上查找自动发现。
+#
+# 兜底策略：本机 commitlint 未安装时（如 worktree 缺 node_modules）跳过本地校验，
+# 由 CI commitlint-github-action 兜底远程校验（与 verification-principles 一致：
+# 本机工具不可用时不得将 blocked 主观转为 passed，但允许"跳过本地"由 CI 兜底）。
 ROOT=$(git rev-parse --show-toplevel)
 MSG_FILE=$(cd "$ROOT" && cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$ROOT/frontend" || {
-  echo "⚠ 无法进入 frontend 目录，跳过 commitlint 校验"
+  echo "⚠ 无法进入 frontend 目录，跳过 commitlint 本地校验（CI 兜底）"
   exit 0
 }
+# 检查 commitlint 是否已安装
+if [ ! -d "node_modules/@commitlint" ]; then
+  echo "⚠ frontend/node_modules 未安装 commitlint，跳过本地校验（CI 兜底）"
+  exit 0
+fi
 exec npx --no-install commitlint --edit "$MSG_FILE" 2>/dev/null || {
   echo "⚠ commitlint 校验失败（提交消息格式不符合 Conventional Commits）"
   echo "  格式: <type>(<scope>): <subject>"
