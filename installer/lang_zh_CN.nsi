@@ -1,4 +1,4 @@
-﻿; Heimdall 安装向导简体中文字符串（MUI2 LangStrings）
+; Heimdall 安装向导简体中文字符串（MUI2 LangStrings）
 
 LangString INSTALLER_TITLE ${LANG_SIMPCHINESE} "Heimdall 安装"
 LangString INSTALLER_SUBTITLE ${LANG_SIMPCHINESE} "Heimdall — 极低内存 Git 管理工具"
@@ -33,7 +33,5 @@ LangString choose_empty_folder ${LANG_SIMPCHINESE} "$INSTDIR 不为空。$\n请�
 LangString cannot_write_dir ${LANG_SIMPCHINESE} "无法写入 $INSTDIR。请选择其他位置。"
 LangString out_of_disk_space ${LANG_SIMPCHINESE} "错误：磁盘空间不足！"
 LangString installed_version_detected ${LANG_SIMPCHINESE} "检测到 Heimdall $R1 已安装于 $R2。$\n是否卸载旧版本并继续？"
-LangString upgrade_proceed ${LANG_SIMPCHINESE} "卸载旧版本并继续"
-LangString upgrade_cancel ${LANG_SIMPCHINESE} "取消"
 LangString data_delete_failed ${LANG_SIMPCHINESE} "$PROFILE\.heimdall 内部分数据文件被占用，无法删除。请关闭相关程序后手动重试。"
 LangString file_delete_failed ${LANG_SIMPCHINESE} "部分文件无法删除。请关闭 Heimdall 后手动重试。残留路径：$INSTDIR"

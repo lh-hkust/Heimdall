@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Heimdall 发行构建脚本（PowerShell 版）：一键产出便携版 zip 与 NSIS 安装包。
     Windows 环境下无需 Git Bash，可直接在 PowerShell 中执行。
@@ -128,6 +128,11 @@ if (-not $SkipFrontend) {
     }
 
     Write-Step '构建后端 release（内嵌前端）'
+    # 审计 P1-4：touch src/main.rs 强制 rust-embed 重新嵌入前端 bundle
+    # 用户记忆 experience_rust-embed-incremental-cache-stale-frontend.md：
+    # cargo 增量编译可能跳过 rust-embed 嵌入（0.51s 跳过 vs 58s 全量），
+    # 导致修改前端后跑 build-dist 仍嵌入旧前端 bundle
+    (Get-Item (Join-Path $ROOT 'backend\src\main.rs')).LastWriteTime = Get-Date
     Push-Location (Join-Path $ROOT 'backend')
     try {
         cargo build --release

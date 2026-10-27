@@ -44,7 +44,7 @@ Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，
 
 ### 设计要点
 
-- **极低内存**：单线程 Tokio 运行时；release 构建启用 `opt-level="z"`、`lto="thin"`、`strip=true`（已移除 `panic="abort"`，改用默认 unwind 保证 catch_unwind 真实有效）；前端按需引入（unplugin-auto-import），内嵌前 gzip 预压缩。实测二进制 2.7MB，Windows WorkingSet 基线 11.7MB（≤12MB 预算）
+- **极低内存**：单线程 Tokio 运行时；release 构建启用 `opt-level="z"`、`lto="thin"`、`strip=true`（已移除 `panic="abort"`，改用默认 unwind 保证 catch_unwind 真实有效）；前端按需引入（unplugin-auto-import），内嵌前 gzip 预压缩。实测二进制 5.47MB（含 keyring/dbus + notify 平台后端依赖），Windows WorkingSet 基线 11.7MB（≤12MB 预算）
 - **并发控制**：`tokio::sync::RwLock` 按仓库维度加锁 + `Semaphore` 限制并发 Git 进程数，获取顺序固定为"先 permit 后锁"，避免环形等待死锁；写操作统一置状态缓存 dirty（singleflight 请求合并）
 - **安全防护**：路径遍历校验、Git 命令注入防护、本地请求防护（`X-Heimdall-CSRF` 头 + Host 头校验 + 启动时随机 token）、请求体 1MB 限制
 - **跨平台**：Windows / Linux / macOS；所有 git 命令统一 `git -c core.quotepath=false ...` 保证非 ASCII 路径原始 UTF-8 输出；路径规范化使用 `dunce::canonicalize`

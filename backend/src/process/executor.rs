@@ -62,6 +62,15 @@ impl ProcessExecutor {
     /// Windows 控制台抑制、进程清理）均在此处实现，调用方通过 `ProcessConfig`
     /// 传入差异参数（命令、环境变量、超时等），不再重复实现。
     pub async fn execute(&self, config: &ProcessConfig<'_>) -> AppResult<ProcessOutput> {
+        // 审计 P1-2（02-Audit）：git 命令审计日志——DEBUG 级记录命令行，便于排查
+        tracing::debug!(
+            cmd = %config.args[0],
+            args = ?config.args[1..],
+            cwd = %config.working_dir.display(),
+            timeout_secs = config.timeout.as_secs(),
+            "执行子进程"
+        );
+        let start = std::time::Instant::now();
         let mut cmd = Command::new(config.args[0]);
         cmd.args(&config.args[1..])
             .current_dir(config.working_dir)
@@ -156,6 +165,12 @@ impl ProcessExecutor {
                 // (cancelled) together with the timed-out future, so no further
                 // output is read; kill_on_drop(true) is set on spawn as a
                 // backstop.
+                // 审计 P1-2（02-Audit）：超时记 WARN 级日志（含命令行 + 超时秒数）
+                tracing::warn!(
+                    cmd = ?config.args,
+                    timeout_secs = config.timeout.as_secs(),
+                    "子进程超时，已 kill"
+                );
                 let _ = child.start_kill();
                 // 二次超时 reap：子进程对 SIGKILL 不响应时 wait 会无限阻塞
                 // current_thread runtime（审查 P1 §2.1.1）。用 3s 二次超时
@@ -170,6 +185,16 @@ impl ProcessExecutor {
 
         let status =
             status_res.map_err(|e| AppError::git_error(format!("输出读取失败: {e}")))?;
+
+        // 审计 P1-2（02-Audit）：命令完成记 INFO 级日志（含 exit_code + elapsed_ms）
+        let elapsed = start.elapsed();
+        tracing::info!(
+            cmd = %config.args[0],
+            exit_code = ?status.code(),
+            success = status.success(),
+            elapsed_ms = elapsed.as_millis(),
+            "子进程完成"
+        );
 
         Ok(ProcessOutput {
             stdout: stdout_buf,

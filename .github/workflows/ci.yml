@@ -230,6 +230,57 @@ jobs:
           # 审计 P2 #21：release tag 触发的产物保留 90 天（14 天 → 90 天）
           retention-days: 90
 
+  # 审计 P1-3：tag 触发的 release job —— 自动创建 GitHub Release + 上传产物
+  # 触发条件：推送 v* tag（如 v0.2.2、v0.3.0）
+  release:
+    needs: build-dist
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # softprops/action-gh-release 需要
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 完整历史用于 CHANGELOG 提取
+
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: heimdall-dist
+          path: release
+
+      - name: Extract CHANGELOG section for tag
+        id: changelog
+        run: |
+          # 从 CHANGELOG.md 提取对应 tag 版本的段落
+          TAG="${GITHUB_REF#refs/tags/}"  # v0.2.2
+          VERSION="${TAG#v}"  # 0.2.2
+          # 提取 [VERSION] 段落（从 ## [VERSION] 到下一个 ## 或 EOF）
+          BODY=$(awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { in_section=1; next }
+            in_section && /^## \[/ { exit }
+            in_section { print }
+          ' CHANGELOG.md)
+          # 多行字符串写入 GITHUB_ENV（避免 ::set-output 弃用）
+          {
+            echo "BODY<<EOF"
+            echo "$BODY"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.zip
+            release/*.exe
+            release/*.sha256
+          body: ${{ env.BODY }}
+          draft: false
+          prerelease: false
+          generate_release_notes: false  # 使用 CHANGELOG 提取的 body
+
   commitlint:
     name: 提交消息格式校验
     runs-on: ubuntu-latest

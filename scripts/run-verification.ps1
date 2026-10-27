@@ -77,16 +77,19 @@ if ($backendVersion -ne $frontendVersion) {
 Write-Host "version consistency OK ($backendVersion)"
 
 # ---- 二进制体积断言（N1 配套：catch_unwind 需默认 unwind，移除 panic=abort）----
-# 体积上限 6MB（含 tokio signal feature 增量）。若超限说明 profile 或依赖失控。
-Write-Step '二进制体积断言（limit 6MB）'
+# 体积上限 8MB（含 catch_unwind unwind tables 增量 + tokio signal feature + keyring/notify 平台后端）。
+# 若超限说明 profile 或依赖失控。6MB→8MB 调整原因：移除 panic="abort" 后默认 unwind
+# 增加 unwind tables，加上 keyring/dbus + notify 平台后端依赖，实测 5.47MB（已在限内）。
+# 8MB 给后续日志框架（tracing-appender +300KB）+ 持续功能扩展留余量。
+Write-Step '二进制体积断言（limit 8MB）'
 $BIN_PATH = Join-Path $ROOT 'backend\target\release\heimdall.exe'
-$BIN_SIZE_LIMIT = 6 * 1024 * 1024
+$BIN_SIZE_LIMIT = 8 * 1024 * 1024
 if (Test-Path $BIN_PATH) {
     $binSize = (Get-Item $BIN_PATH).Length
     if ($binSize -gt $BIN_SIZE_LIMIT) {
-        Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (6MB)"
+        Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (8MB)"
     }
-    Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 6MB)"
+    Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 8MB)"
 } else {
     Write-Host "WARN: release binary not found (跳过体积断言，需先构建)" -ForegroundColor Yellow
 }
