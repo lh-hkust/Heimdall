@@ -1646,7 +1646,16 @@ impl GitExecutor {
 
     /// Check whether a directory is a git repo.
     pub async fn is_git_repo(&self, path: &Path) -> bool {
-        path.join(".git").exists()
+        // 标准仓库：`.git` 目录或文件（linked worktree / submodule 的 .git 是文件）
+        if path.join(".git").exists() {
+            return true;
+        }
+        // bare 仓库：root 本身就是 gitdir（含 HEAD / config / objects / refs）——
+        // 对齐 git-discovery is_bare_repo 判定（A2.1 修复：bare 仓库此前漏识别）
+        path.join("HEAD").is_file()
+            && path.join("config").is_file()
+            && path.join("objects").is_dir()
+            && path.join("refs").is_dir()
     }
 
     /// 轻量 `git status --porcelain=v1 -z`（T0: 3.1.2 D5）。
