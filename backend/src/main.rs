@@ -128,6 +128,12 @@ async fn main() {
         eprintln!("Heimdall: VFS shutdown 钩子执行（停止监听器并清空缓存）");
         vfs_for_shutdown.shutdown_all();
     });
+    // N-7 修复（R3 P3）：取消 60s 定期刷新任务（避免进程退出/测试收尾时后台任务悬挂）
+    let state_for_refresh_shutdown = state.clone();
+    hooks.register_shutdown_hook(move || {
+        eprintln!("Heimdall: 定期刷新任务 shutdown 钩子执行（abort 60s interval task）");
+        state_for_refresh_shutdown.cancel_refresh_task();
+    });
 
     // ===== Lifecycle: startup =====
     // P1-4 单例互斥（named mutex）：桌面模式下检测已有实例。若有，第二实例

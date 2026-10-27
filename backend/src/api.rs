@@ -4189,10 +4189,14 @@ async fn register_project_git_repos(
         // 需要绝对路径（canonicalize + starts_with 比较）。在此闭包中捕获 project_root
         // 拼成绝对路径，否则 .git/ 事件永远匹配不到 repo（A4 即时路径失效）。
         let project_root_owned = project_root.to_path_buf();
+        // D-R3-6：只 clone inflight 集合句柄（不捕获 AppState 本身，避免
+        // AppState → VFS → sink → AppState 的 Arc 循环引用使 shutdown 信号不可达）
+        let inflight = state.git_refresh_inflight.clone();
         let sink: crate::vfs::FileChangeSink = Arc::new(move |_pk: &str, path: &Path, kind: crate::vfs::VfsEventKind| {
             let manager = manager.clone();
             let executor = executor.clone();
             let pid = pid.clone();
+            let inflight = inflight.clone();
             // 相对路径 → 绝对路径（VFS 传递的是相对 project_root 的 rel）
             let path = if path.is_absolute() {
                 path.to_path_buf()
@@ -4214,11 +4218,31 @@ async fn register_project_git_repos(
                     notify::event::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Any))
                 }
             };
+            // D-R3-6 修复（R3 P3）：同一项目同时只允许一个 sink 刷新任务在跑。
+            // 一次 `git commit` 会产生数十个 `.git/` 路径事件，若每个事件都 spawn 任务，
+            // 任务队列会无界堆积（每个任务内 6 个 git 子进程 + 持 repo tokio Mutex）。
+            // 这里在 spawn 前同步抢占名额（提交合并），已在跑时直接跳过本次事件。
+            // 名额由 GitRefreshGuard 在任务结束时 Drop 释放（panic/abort 也能释放）。
+            let Some(refresh_guard) = crate::state::GitRefreshGuard::try_acquire(&inflight, &pid) else {
+                return;
+            };
             // spawn tokio task 调用 async on_git_change（避免阻塞 VFS debounce 主循环）
             tokio::spawn(async move {
+                // guard 随任务存活，任务结束时释放名额
+                let guard = refresh_guard;
                 manager
                     .on_git_change(&pid, &path, notify_kind, executor.as_ref())
                     .await;
+                // D-R3-6：合并窗口内到达的事件只登记了 pending（未 spawn），
+                // 这里补跑整项目刷新，确保最后一个事件之后的状态不滞后。
+                // 上限 2 轮：避免持续涌入的 .git/ 事件让本任务长期占用名额
+                //（剩余事件由下一次事件或 60s 定期刷新兜底，D8）。
+                for _ in 0..2 {
+                    if !guard.take_pending() {
+                        break;
+                    }
+                    manager.refresh_project(&pid, executor.as_ref()).await;
+                }
             });
         });
         if let Err(e) = state.vfs.register_sink(Some(&pk), crate::vfs::WatcherKind::GitDir, sink) {
