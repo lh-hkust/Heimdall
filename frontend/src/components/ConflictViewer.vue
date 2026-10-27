@@ -74,7 +74,8 @@
             </div>
           </div>
           <div v-else class="block-context-row">
-            <span class="line-content">{{ block.ours.join('\n') }}</span>
+            <span v-if="contextSideNote(block)" class="context-side-note">{{ contextSideNote(block) }}</span>
+            <span class="line-content">{{ contextContent(block).join('\n') }}</span>
           </div>
           <div v-if="block.type === 'conflict' && choice[idx] === 'manual'" class="manual-edit-row">
             <el-input
@@ -204,11 +205,23 @@ const legacyMergedContent = computed(() => {
     ? (props.conflict.ours ?? '')
     : (props.conflict.theirs ?? '')
 })
-// Blocks 模式下的合并结果预览：context 块取 ours，conflict 块按 choice 取对应侧。
+// P0-A：context 块按 resolution_side 取实际生效侧（不能硬编码 ours，
+// 否则「仅 theirs 修改」的内容在预览与实际落盘时都会丢失）。
+function contextContent(block) {
+  return block?.resolution_side === 'theirs' ? (block.theirs || []) : (block.ours || [])
+}
+// context 块的单侧修改提示（both / 缺省时不显示）。
+function contextSideNote(block) {
+  if (block?.type !== 'context') return ''
+  if (block.resolution_side === 'theirs') return '仅 theirs 修改'
+  if (block.resolution_side === 'ours') return '仅 ours 修改'
+  return ''
+}
+// Blocks 模式下的合并结果预览：context 块按 resolution_side 取生效侧，conflict 块按 choice 取对应侧。
 const mergedPreview = computed(() => {
   if (!blocks.value.length) return legacyMergedContent.value
   return blocks.value.map((b, i) => {
-    if (b.type === 'context') return b.ours.join('\n')
+    if (b.type === 'context') return contextContent(b).join('\n')
     const c = choice.value[i]
     if (c === 'ours') return b.ours.join('\n')
     if (c === 'theirs') return b.theirs.join('\n')
@@ -241,32 +254,33 @@ function resolveBinary(side) {
 
 <style scoped>
 .conflict-viewer { height: 100%; display: flex; flex-direction: column; }
-.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--el-text-color-secondary); }
+.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--ide-diff-text-secondary); }
 .binary-actions { display: flex; gap: 8px; }
 .merge-body { flex: 1; overflow: auto; display: flex; flex-direction: column; padding: 12px; gap: 8px; }
 .block-list { display: flex; flex-direction: column; gap: 4px; }
-.block-row { border: 1px solid var(--el-border-color-lighter); border-radius: 4px; padding: 8px; background: var(--el-bg-color); }
-.block-row.conflict { border-color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
-.block-row.resolved { border-color: var(--el-color-success); background: var(--el-color-success-light-9); }
+.block-row { border: 1px solid var(--ide-diff-border); border-radius: 4px; padding: 8px; background: var(--ide-diff-context-bg); }
+.block-row.conflict { border-color: var(--ide-diff-selected-border); background: var(--ide-diff-selected-bg); }
+.block-row.resolved { border-color: var(--ide-git-added); background: var(--ide-diff-add-bg); }
 .block-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 4px; flex-wrap: wrap; }
-.block-type { font-weight: 600; color: var(--el-text-color-secondary); }
-.block-range { color: var(--el-text-color-secondary); font-family: monospace; flex: 1; }
+.block-type { font-weight: 600; color: var(--ide-diff-text-secondary); }
+.block-range { color: var(--ide-diff-text-secondary); font-family: monospace; flex: 1; }
 .block-actions { display: inline-flex; gap: 4px; }
-.block-actions .el-button.active { background: var(--el-color-primary-light-8); }
-.resolved-mark { color: var(--el-color-success); font-weight: 600; }
+.block-actions .el-button.active { background: var(--ide-diff-selected-bg); }
+.resolved-mark { color: var(--ide-git-added); font-weight: 600; }
 .block-three-cols { display: flex; gap: 8px; }
-.block-context-row { padding: 4px 8px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; white-space: pre; color: var(--el-text-color-regular); }
-.col { flex: 1; border: 1px solid var(--el-border-color-lighter); border-radius: 4px; display: flex; flex-direction: column; min-width: 0; }
+.block-context-row { padding: 4px 8px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; white-space: pre; color: var(--ide-diff-text); }
+.context-side-note { display: inline-block; margin-right: 8px; padding: 0 4px; border-radius: 2px; font-size: 11px; font-family: inherit; color: var(--ide-diff-selected-border); background: var(--ide-diff-selected-bg); white-space: nowrap; }
+.col { flex: 1; border: 1px solid var(--ide-diff-border); border-radius: 4px; display: flex; flex-direction: column; min-width: 0; }
 .col.dim { opacity: 0.5; }
-.col-title { padding: 6px 10px; font-weight: 600; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-lighter); font-size: 12px; }
+.col-title { padding: 6px 10px; font-weight: 600; background: var(--ide-diff-collapsed-bg); border-bottom: 1px solid var(--ide-diff-border); font-size: 12px; }
 .col-content { flex: 1; overflow: auto; margin: 0; padding: 8px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; white-space: pre; }
 .base-toggle { text-align: center; }
-.result-area { border: 1px solid var(--el-color-primary); border-radius: 4px; }
-.result-title { padding: 6px 10px; font-weight: 600; background: var(--el-color-primary-light-9); font-size: 12px; }
+.result-area { border: 1px solid var(--ide-accent); border-radius: 4px; }
+.result-title { padding: 6px 10px; font-weight: 600; background: var(--ide-diff-collapsed-bg); font-size: 12px; }
 .result-content { margin: 0; padding: 8px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; white-space: pre; max-height: 200px; overflow: auto; }
 .rebase-note { padding: 8px; }
 .manual-edit-row { padding: 4px 8px; }
-.resolved-summary { padding: 4px 8px; font-size: 12px; color: var(--el-text-color-secondary); text-align: right; }
+.resolved-summary { padding: 4px 8px; font-size: 12px; color: var(--ide-diff-text-secondary); text-align: right; }
 .legacy-columns { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
 .legacy-columns .columns { display: flex; gap: 8px; flex: 1; min-height: 0; }
 </style>

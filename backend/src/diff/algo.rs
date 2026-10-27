@@ -17,6 +17,11 @@ use super::model::{ComparisonPolicy, DiffFragment, LineFragment};
 /// 对应 Rebased `DiffTooBigException` 触发条件。
 pub const DIFF_TOO_BIG_LINE_THRESHOLD: usize = 50000;
 
+/// Diff 文件过大字节阈值（P2-B：防 minified 单行超大文件绕过行数阈值）。
+///
+/// 8 MiB：正常源码文件远小于此值；minified bundle 等单行大文件由此拦截。
+pub const DIFF_TOO_BIG_BYTE_THRESHOLD: u64 = 8 * 1024 * 1024;
+
 /// Diff 文件过大异常（对应 Rebased `DiffTooBigException`）。
 #[derive(Debug, Clone)]
 pub struct DiffTooBigException {
@@ -125,18 +130,37 @@ pub fn compare_lines_three_way(
 ///
 /// 对应现有 `model::ConflictBlock`，但本模块作为算法输出独立定义，
 /// `DiffManager` 调用方负责转换为 `model::ConflictBlock` 序列化。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ThreeWayBlock {
     pub block_type: ThreeWayBlockType,
     pub base: Vec<String>,
     pub ours: Vec<String>,
     pub theirs: Vec<String>,
+    /// P0-A：context 块的实际生效侧（conflict 块为 None）。
+    ///
+    /// 修复前 context 判定只保留 "是否单侧修改" 的布尔信息，下游无法得知
+    /// 究竟是 ours 还是 theirs 改的，导致重建文件时一律取 ours 而丢弃 theirs 的修改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_side: Option<ThreeWaySide>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThreeWayBlockType {
     Context,
     Conflict,
+}
+
+/// P0-A：context 块中实际生效的一侧。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreeWaySide {
+    /// 三侧相同，或双方改成相同内容
+    Both,
+    /// 仅 ours 修改（theirs == base）
+    Ours,
+    /// 仅 theirs 修改（ours == base）
+    Theirs,
 }
 
 /// 检查文件过大，超过阈值返回 `DiffTooBigException`。
@@ -348,11 +372,13 @@ pub fn diff3_blocks(base: &[String], ours: &[String], theirs: &[String]) -> Vec<
         );
 
         // Anchor line itself: emit as single-line context block.
+        // LCS 锚点保证三侧该行完全相同 → resolution_side = Both。
         blocks.push(ThreeWayBlock {
             block_type: ThreeWayBlockType::Context,
             base: vec![base[anchor].clone()],
             ours: vec![ours[o_anchor].clone()],
             theirs: vec![theirs[t_anchor].clone()],
+            resolution_side: Some(ThreeWaySide::Both),
         });
 
         b_idx = anchor + 1;
@@ -389,9 +415,25 @@ fn flush_region(
     let base_unchanged_o = b_slice == o_slice;
     let base_unchanged_t = b_slice == t_slice;
     let both_sides_same = o_slice == t_slice;
-    let only_one_side_changed = base_unchanged_o ^ base_unchanged_t;
-    let is_context = b_slice == o_slice && o_slice == t_slice || only_one_side_changed || both_sides_same;
-    let block_type = if is_context {
+    // P0-A：显式计算 context 块的「实际生效侧」，不能只记录 "是否单侧修改"。
+    // 否则下游 reconstruct 无法区分 ours/theirs 谁改了，只能盲取 ours 而丢弃 theirs。
+    let resolution_side = if base_unchanged_o && base_unchanged_t {
+        // 三侧完全一致
+        Some(ThreeWaySide::Both)
+    } else if base_unchanged_t {
+        // theirs == base，仅 ours 修改
+        Some(ThreeWaySide::Ours)
+    } else if base_unchanged_o {
+        // ours == base，仅 theirs 修改
+        Some(ThreeWaySide::Theirs)
+    } else if both_sides_same {
+        // 双方改成相同内容
+        Some(ThreeWaySide::Both)
+    } else {
+        // 真冲突
+        None
+    };
+    let block_type = if resolution_side.is_some() {
         ThreeWayBlockType::Context
     } else {
         ThreeWayBlockType::Conflict
@@ -401,6 +443,7 @@ fn flush_region(
         base: b_slice,
         ours: o_slice,
         theirs: t_slice,
+        resolution_side,
     });
 }
 
@@ -607,5 +650,68 @@ mod tests {
     fn diff3_blocks_empty_inputs() {
         let blocks = diff3_blocks(&[], &[], &[]);
         assert!(blocks.is_empty());
+    }
+
+    // ---- P0-A：context 块的 resolution_side 分支覆盖 ----
+
+    /// 仅 ours 修改 → Context + Ours。
+    #[test]
+    fn three_way_only_ours_changed_side_is_ours() {
+        let base = vec!["l1".to_string()];
+        let ours = vec!["X".to_string()];
+        let theirs = vec!["l1".to_string()];
+        let blocks = diff3_blocks(&base, &ours, &theirs);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
+        assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Ours));
+        assert_eq!(blocks[0].ours, vec!["X".to_string()]);
+        assert_eq!(blocks[0].theirs, vec!["l1".to_string()]);
+    }
+
+    /// 仅 theirs 修改 → Context + Theirs（P0-A 直接回归：theirs 内容必须可被识别）。
+    #[test]
+    fn three_way_only_theirs_changed_side_is_theirs() {
+        let base = vec!["l1".to_string()];
+        let ours = vec!["l1".to_string()];
+        let theirs = vec!["Y".to_string()];
+        let blocks = diff3_blocks(&base, &ours, &theirs);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
+        assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Theirs));
+        assert_eq!(blocks[0].theirs, vec!["Y".to_string()]);
+    }
+
+    /// 双方改成相同内容 → Context + Both。
+    #[test]
+    fn three_way_both_same_change_side_is_both() {
+        let base = vec!["l1".to_string()];
+        let ours = vec!["X".to_string()];
+        let theirs = vec!["X".to_string()];
+        let blocks = diff3_blocks(&base, &ours, &theirs);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
+        assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Both));
+    }
+
+    /// 真冲突 → Conflict + None。
+    #[test]
+    fn three_way_true_conflict_side_is_none() {
+        let base = vec!["l1".to_string()];
+        let ours = vec!["X".to_string()];
+        let theirs = vec!["Y".to_string()];
+        let blocks = diff3_blocks(&base, &ours, &theirs);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks[0].block_type, ThreeWayBlockType::Conflict);
+        assert_eq!(blocks[0].resolution_side, None);
+    }
+
+    /// 三侧完全相同 → Context + Both。
+    #[test]
+    fn three_way_all_identical_side_is_both() {
+        let base = vec!["l1".to_string()];
+        let blocks = diff3_blocks(&base, &base, &base);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
+        assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Both));
     }
 }

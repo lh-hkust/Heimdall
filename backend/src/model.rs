@@ -381,6 +381,16 @@ pub struct ConflictBlock {
     pub ours: Vec<String>,
     pub theirs: Vec<String>,
     pub base: Vec<String>,
+    /// P0-A：context 块的实际生效侧。
+    ///
+    /// - `"both"`：三侧内容相同（或 ours == theirs 的相同修改）
+    /// - `"ours"`：仅 ours 修改（theirs == base）
+    /// - `"theirs"`：仅 theirs 修改（ours == base）
+    /// - `None`：conflict 块（无单一生效侧）
+    ///
+    /// 修复前 context 块一律取 `ours`，导致「仅 theirs 修改」的内容被静默丢弃。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_side: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

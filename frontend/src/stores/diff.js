@@ -58,12 +58,17 @@ export const useDiffStore = defineStore('diff', {
       this.chainRepoId = id
       this.chainHighlight = highlight
       this.chainMode = mode
-      this.chainFiles = (paths || []).map((item) => {
-        if (item && typeof item === 'object') {
-          return { path: item.path, mode: item.mode || mode }
-        }
-        return { path: item, mode }
-      })
+      // P3-B：按 path 去重（保留首次出现的 mode），避免同一文件重复请求
+      const seen = new Set()
+      this.chainFiles = []
+      for (const item of paths || []) {
+        const entry = item && typeof item === 'object'
+          ? { path: item.path, mode: item.mode || mode }
+          : { path: item, mode }
+        if (!entry.path || seen.has(entry.path)) continue
+        seen.add(entry.path)
+        this.chainFiles.push(entry)
+      }
       this.chainDiffs = this.chainFiles.map(() => null)
       this.chainFailed = this.chainFiles.map(() => false)
       this.chainLoaded = this.chainFiles.map(() => false)
@@ -134,7 +139,11 @@ export const useDiffStore = defineStore('diff', {
       chainInflight.set(key, request)
       return request
     },
-    // 3.3.3：commit vs parent 多文件 Diff（供下游 3.4.10 Git Diff 集成使用）
+    // 3.3.3：commit vs parent 多文件 Diff
+    // 说明（R2 审计 P2）：当前无 UI 调用方。后端 GET /diff/commit/:sha 已完整实现，
+    // 前端接入属于 vcslog-framework（VcsLogDetailPanel）与 3.4.10 Git Diff 集成的职责，
+    // 本 change 只交付 store action 与 SimpleDiffViewer 可嵌入契约
+    // （见 docs/comet/changes/diff-framework/simple-diff-viewer-contract.md）。
     async loadCommitDiff(id, sha, parent = null, highlight = 'by_word') {
       this.loading = true
       this.chainToken += 1

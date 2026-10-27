@@ -52,6 +52,32 @@
   --ide-git-conflict: #d63b3b;
   --ide-git-untracked: #909090;
 
+  /* Diff 视图色（3.3.3） */
+  --ide-diff-add-bg: #1b3a26;
+  --ide-diff-add-strong: #2ea043;
+  --ide-diff-del-bg: #3d1d1d;
+  --ide-diff-del-strong: #da3633;
+  --ide-diff-context-bg: #1e1e1e;
+  --ide-diff-collapsed-bg: #252526;
+  --ide-diff-selected-bg: #3a3320;
+  --ide-diff-selected-border: #d4a72c;
+  --ide-diff-border: #3c3c3c;
+  --ide-diff-text: #d4d4d4;
+  --ide-diff-text-secondary: #9d9d9d;
+
+  /* Diff 视图色（3.3.3 Diff 框架；与 --el-* 解耦，对齐 ui-framework A17 主题体系） */
+  --ide-diff-add-bg: #e6ffec;
+  --ide-diff-add-strong: #abf2bc;
+  --ide-diff-del-bg: #ffebe9;
+  --ide-diff-del-strong: #ffc0c0;
+  --ide-diff-context-bg: #ffffff;
+  --ide-diff-collapsed-bg: #f6f8fa;
+  --ide-diff-selected-bg: #fff8c5;
+  --ide-diff-selected-border: #d4a72c;
+  --ide-diff-border: #e1e4e8;
+  --ide-diff-text: #24292f;
+  --ide-diff-text-secondary: #57606a;
+
   /* 尺寸 */
   --ide-menubar-height: 24px;
   --ide-toolbar-height: 28px;
@@ -157,4 +183,17 @@
   --ide-git-deleted: #d73a49;
   --ide-git-conflict: #d73a49;
   --ide-git-untracked: #6a737d;
+
+  /* Diff 视图色（3.3.3，高对比） */
+  --ide-diff-add-bg: #dafbe1;
+  --ide-diff-add-strong: #2ea043;
+  --ide-diff-del-bg: #ffebe9;
+  --ide-diff-del-strong: #cf222e;
+  --ide-diff-context-bg: #ffffff;
+  --ide-diff-collapsed-bg: #f6f8fa;
+  --ide-diff-selected-bg: #fff8c5;
+  --ide-diff-selected-border: #9a6700;
+  --ide-diff-border: #d0d7de;
+  --ide-diff-text: #1f2328;
+  --ide-diff-text-secondary: #57606a;
 }

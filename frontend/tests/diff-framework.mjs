@@ -216,13 +216,14 @@ let csrfToken = ''
     const r0 = await api('POST', 'projects', { path: repoPath })
     const id = r0.body?.id
 
+    // P1-E：本机 playwright 缓存的 chromium 版本与 playwright-core 期望不符，
+    // 统一用系统 Chrome（channel: 'chrome'）——与其余 18 个套件一致。
     let browser
     try {
-      browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] })
+      browser = await chromium.launch({ headless: true, channel: 'chrome', args: ['--no-proxy-server'] })
     } catch (e) {
-      // 环境缺 Chromium：明确标 FAIL（不静默跳过），并在 reason 说明环境阻塞
-      check('A14 ui: chromium browser available', false,
-        `launch failed: ${String(e.message || e).slice(0, 120)} — 需 npx playwright install chromium`)
+      check('A14 ui: browser available (chrome channel)', false,
+        `launch failed: ${String(e.message || e).slice(0, 160)}`)
       safeRmSync(tmp)
       browser = null
     }
@@ -234,16 +235,47 @@ let csrfToken = ''
       const m = html.match(/<meta name="heimdall-csrf" content="([^"]+)"/)
       if (m) await page.evaluate((t) => { window.__heimdallCsrf = t }, m[1])
 
-      // 真实 UI 渲染断言：导航到项目页并双击变更文件
-      await page.goto(`http://localhost:${TEST_PORT}/#/repo/${id}`, { waitUntil: 'domcontentloaded' })
-      await page.waitForTimeout(2000)
-      const fileItem = await page.$('[data-test="change-file"]')
-      check('A14 ui: change file list rendered', !!fileItem, fileItem ? 'found' : 'no [data-test="change-file"]')
+      // 真实 UI 渲染断言。
+      // App.vue 用 `currentProject`（project store）驱动 GitWorkspace，而非路由。
+      // 通过欢迎页的「最近项目」条目点击打开（真实用户路径）。
+      await page.goto(`http://localhost:${TEST_PORT}/`, { waitUntil: 'domcontentloaded' })
+      await page.waitForTimeout(1200)
+      const clicked = await page.evaluate(async ({ repo }) => {
+        // 优先点最近项目列表中路径匹配的条目
+        const candidates = Array.from(document.querySelectorAll('*')).filter(
+          (el) => el.children.length === 0 && el.textContent && el.textContent.includes('repo')
+        )
+        for (const el of candidates) {
+          const clickable = el.closest('[class*="item"], [class*="card"], li, button')
+          if (clickable) { clickable.click(); return true }
+        }
+        // 回退：直接走 store action（与 UI 点击等价）
+        if (window.__pinia) {
+          const stores = window.__pinia._s
+          for (const [, s] of stores) {
+            if (s.open && s.projects) { await s.open(repo); return 'store' }
+          }
+        }
+        return false
+      }, { repo: repoPath })
+      await page.waitForTimeout(2500)
+      let fileItem = await page.$('[data-test="change-file"]')
+      if (!fileItem) fileItem = await page.$('.file-row')
+      const diag = await page.evaluate(() => ({
+        hasChangeList: !!document.querySelector('.change-list'),
+        fileRows: document.querySelectorAll('.file-row').length,
+        dataTestRows: document.querySelectorAll('[data-test="change-file"]').length,
+        hash: location.hash,
+      }))
+      check('A14 ui: change file list rendered', !!fileItem,
+        fileItem
+          ? `found (${JSON.stringify(diag)})`
+          : `no file row (open=${clicked}): ${JSON.stringify(diag)}`)
       if (fileItem) {
-        await fileItem.dblclick()
-        await page.waitForTimeout(1200)
+        await fileItem.click()
+        await page.waitForTimeout(2000)
         const hasDiffRows = await page.$('.diff-row')
-        check('A14 ui: SimpleDiffViewer rendered rows after dblclick', !!hasDiffRows,
+        check('A14 ui: SimpleDiffViewer rendered rows after click', !!hasDiffRows,
           hasDiffRows ? 'diff-row found' : 'no .diff-row')
         const plusRows = await page.$$('.line-content.plus, .line-content.minus')
         check('A14 ui: highlight classes applied', plusRows.length > 0, `count=${plusRows.length}`)
@@ -293,9 +325,14 @@ let csrfToken = ''
   check('A20 cache: hit rate >= 80%', rate >= 0.8, `rate=${(rate * 100).toFixed(1)}%`)
 
   // A13 磁盘持久化：缓存目录存在
-  const cacheDir = path.join(repoPath, '.heimdall', 'diff-cache')
-  check('A13 cache: disk cache dir created', fs.existsSync(cacheDir),
-    cacheDir + (fs.existsSync(cacheDir) ? ' exists' : ' missing'))
+  // P1-C：缓存已迁到 ~/.heimdall/diff-cache/<repo-id>/（不再写入用户工作区）
+  const home = process.env.USERPROFILE || process.env.HOME || os.homedir()
+  const cacheRoot = path.join(home, '.heimdall', 'diff-cache')
+  check('A13 cache: user-level cache root exists', fs.existsSync(cacheRoot),
+    cacheRoot + (fs.existsSync(cacheRoot) ? ' exists' : ' missing'))
+  check('A13 cache: NOT polluting user workspace (.heimdall absent)',
+    !fs.existsSync(path.join(repoPath, '.heimdall')),
+    path.join(repoPath, '.heimdall') + ' should not exist')
 
   safeRmSync(tmp)
 }

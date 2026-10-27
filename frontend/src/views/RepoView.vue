@@ -264,6 +264,19 @@
             @close="closeFile"
           >
             <template #actions>
+              <!-- P2-E：高亮策略切换（HighlightPolicy） -->
+              <el-select
+                v-model="diffHighlight"
+                size="small"
+                style="width: 108px"
+                data-test="highlight-select"
+                @change="reloadDiffWithHighlight"
+              >
+                <el-option label="整行高亮" value="by_line" />
+                <el-option label="词级高亮" value="by_word" />
+                <el-option label="字符高亮" value="by_char" />
+                <el-option label="不高亮" value="none" />
+              </el-select>
               <el-button
                 v-if="diffStore.mode === 'unstaged'"
                 size="small"
@@ -1259,7 +1272,42 @@ async function initCurrentProject() {
   }
 }
 
+// P2-E：切换高亮策略后重新加载当前 diff（后端按 highlight 生成 inner_fragments）
+async function reloadDiffWithHighlight() {
+  if (!diffStore.currentPath) return
+  if (diffStore.mode === 'staged') {
+    await diffStore.loadStaged(repo.id, diffStore.currentPath, diffHighlight.value)
+  } else if (diffStore.mode === 'unstaged') {
+    await diffStore.loadUnstaged(repo.id, diffStore.currentPath, diffHighlight.value)
+  } else if (diffStore.mode === 'chain') {
+    // 链模式：重建整条链以应用新高亮（缓存 key 含 highlight，不会命中旧数据）
+    const paths = diffStore.chainFiles.map((f) => ({ path: f.path, mode: f.mode }))
+    if (paths.length) {
+      await diffStore.loadChain(
+        repo.id, paths, diffStore.chainMode || 'unstaged', diffHighlight.value, diffStore.chainIndex
+      )
+    }
+  }
+}
+
+// P2-F：Ctrl+D 打开当前选中文件的 Diff（对齐 Rebased ShowDiffAction 快捷键）
+function onGlobalKeydown(e) {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
+    const target = e.target
+    // 输入框内不拦截（避免覆盖浏览器「添加书签」等原生行为以外的编辑操作）
+    if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return
+    if (!selectedFiles.value.length && !diffStore.currentPath) return
+    e.preventDefault()
+    const first = selectedFiles.value[0]
+    if (first) {
+      mainView.value = 'diff'
+      openFile(first.path, first.mode || 'unstaged')
+    }
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('keydown', onGlobalKeydown)
   await checkProjectGitState()
   // 非 Git 项目：跳过 Git 依赖接口加载，显示降级 UI
   if (isNonGitProject.value) return
@@ -1271,6 +1319,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
   saveViewState()
 })
 

@@ -16,6 +16,15 @@ import { makeReporter, TEST_PORT } from './helpers.mjs'
 const BASE = `http://localhost:${TEST_PORT}`
 const { check, summary } = makeReporter()
 
+// Windows 上临时目录可能被进程短暂占用导致 EPERM，清理失败不应让测试失败。
+function safeRmSync(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch (e) {
+    console.warn(`[warn] 清理临时目录失败（忽略）: ${dir}: ${e.code || e.message}`)
+  }
+}
+
 function setupRepo(prefix) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `heimdall-diffix-${prefix}-`))
   const repoPath = path.join(tmp, 'repo')
@@ -92,12 +101,14 @@ let csrfToken = ''
     const conflictBlocks = blocks.filter(b => b.type === 'conflict')
     check('B1 has context blocks', contextBlocks.length > 0)
     check('B1 has conflict blocks', conflictBlocks.length > 0)
-    // B3: context block alignment — all three sides equal
-    const allContextAligned = contextBlocks.every(b =>
-      JSON.stringify(b.ours) === JSON.stringify(b.theirs) &&
-      JSON.stringify(b.theirs) === JSON.stringify(b.base)
-    )
-    check('B3 context blocks aligned (ours=theirs=base)', allContextAligned)
+    // B3: context block 语义（P0-A 后修正）——三侧相等，或声明了单侧生效的
+    // resolution_side（仅一侧修改也算 context，但必须能标识哪一侧改了）。
+    const allContextValid = contextBlocks.every(b => {
+      const triEqual = JSON.stringify(b.ours) === JSON.stringify(b.theirs) &&
+        JSON.stringify(b.theirs) === JSON.stringify(b.base)
+      return triEqual || b.resolution_side != null
+    })
+    check('B3 context blocks tri-equal or declare resolution_side', allContextValid)
     // B3: conflict block — at least one side differs
     const conflictHasDiff = conflictBlocks.some(b =>
       JSON.stringify(b.ours) !== JSON.stringify(b.theirs)
@@ -116,7 +127,80 @@ let csrfToken = ''
     check('B2 no conflict markers left', !content.includes('<<<<<<<') && !content.includes('======='))
   }
 
-  fs.rmSync(tmp, { recursive: true, force: true })
+  safeRmSync(tmp)
+}
+
+// P0-A：context 块「仅一侧修改」的数据不得丢失。
+// 场景：base 5 行；feature 改 l2+l4；main 改 l4 → merge 后仅 l4 冲突。
+// l2 属于 context 块但只有 theirs(feature) 改了，解析全部 conflict 选 ours 后
+// 落盘文件必须同时保留 THEIRS2（l2）与 OURS4（l4）。
+{
+  const { repoPath, git, tmp } = setupRepo('p0a')
+  git('config', 'core.hooksPath', '/dev/null')
+  fs.writeFileSync(path.join(repoPath, 'f.txt'), 'l1\nl2\nl3\nl4\nl5\n')
+  git('add', '.')
+  git('commit', '-m', 'init 5 lines')
+  // feature: 改 l2 与 l4
+  git('checkout', '-b', 'feature')
+  fs.writeFileSync(path.join(repoPath, 'f.txt'), 'l1\nTHEIRS2\nl3\nTHEIRS4\nl5\n')
+  git('commit', '-am', 'feature changes l2+l4')
+  // main: 只改 l4
+  git('checkout', 'main')
+  fs.writeFileSync(path.join(repoPath, 'f.txt'), 'l1\nl2\nl3\nOURS4\nl5\n')
+  git('commit', '-am', 'main changes l4')
+  // merge feature → 仅 l4 冲突
+  const merge = spawnSync('git', ['-c', 'core.autocrlf=false', 'merge', 'feature'], { cwd: repoPath, encoding: 'utf8', windowsHide: true })
+  check('P0A merge produces conflict', merge.status !== 0)
+  // 确认 git 侧只有 l4 冲突（l2 应被自动合并为 THEIRS2）
+  const conflicted = git('diff', '--name-only', '--diff-filter=U')
+  check('P0A only f.txt conflicted', conflicted.trim() === 'f.txt')
+
+  const opened = await api('POST', 'projects', { path: repoPath })
+  check('P0A open repo', opened.status === 200 && !!opened.body?.id)
+  const id = opened.body.id
+
+  const cv = await api('GET', `repos/${id}/conflict?path=f.txt`)
+  check('P0A conflict 200', cv.status === 200)
+  const blocks = Array.isArray(cv.body?.blocks) ? cv.body.blocks : []
+  check('P0A has blocks', blocks.length > 0)
+
+  // 关键断言：存在 resolution_side === 'theirs' 的 context 块（承载 l2 的 THEIRS2）
+  const theirsContext = blocks.filter(b => b.type === 'context' && b.resolution_side === 'theirs')
+  check('P0A has context block with resolution_side=theirs', theirsContext.length === 1)
+  check('P0A theirs context block contains THEIRS2',
+    theirsContext.some(b => (b.theirs || []).includes('THEIRS2')))
+  check('P0A theirs context block ours keeps base l2',
+    theirsContext.some(b => (b.ours || []).includes('l2')))
+  // context 块不允许出现「ours != theirs 却没有 resolution_side」的静默丢数据形态
+  const badContext = blocks.filter(b =>
+    b.type === 'context' &&
+    JSON.stringify(b.ours) !== JSON.stringify(b.theirs) &&
+    b.resolution_side == null
+  )
+  check('P0A no context block with differing sides and no resolution_side', badContext.length === 0)
+  // conflict 块必须无 resolution_side
+  const conflictBlocks = blocks.filter(b => b.type === 'conflict')
+  check('P0A conflict blocks have no resolution_side', conflictBlocks.every(b => b.resolution_side == null))
+  check('P0A exactly one conflict block (l4)', conflictBlocks.length === 1)
+
+  // 全部 conflict 选 ours → 落盘
+  const choices = blocks
+    .map((b, i) => (b.type === 'conflict' ? { block: i, choice: 'ours' } : null))
+    .filter(Boolean)
+  const resolve = await api('POST', `repos/${id}/conflict/resolve?path=f.txt`, { choices })
+  check('P0A resolve 200', resolve.status === 200 && resolve.body?.resolved === true)
+
+  const content = fs.readFileSync(path.join(repoPath, 'f.txt'), 'utf8')
+  const lines = content.split('\n').filter(l => l !== '')
+  console.log('[P0A] 落盘文件内容:\n' + content)
+  check('P0A THEIRS2 not lost (context theirs side kept)', content.includes('THEIRS2'))
+  check('P0A OURS4 applied (conflict chose ours)', content.includes('OURS4'))
+  check('P0A THEIRS4 not applied (conflict chose ours)', !content.includes('THEIRS4'))
+  check('P0A file is l1/THEIRS2/l3/OURS4/l5',
+    JSON.stringify(lines) === JSON.stringify(['l1', 'THEIRS2', 'l3', 'OURS4', 'l5']))
+  check('P0A no conflict markers left', !content.includes('<<<<<<<') && !content.includes('======='))
+
+  safeRmSync(tmp)
 }
 
 const exitCode = summary('DIFF-FIX')

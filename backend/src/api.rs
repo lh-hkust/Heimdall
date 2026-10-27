@@ -755,6 +755,8 @@ async fn close_project(
         // 避免 close_project 后 sink 仍留在 sinks Vec 中无界累积 + 事件扇出放大。
         // 全局 sink（pk=None 的 IndexingService sink）不受影响。
         state.vfs.unregister_sink(&pk);
+        // P1-D：清理该项目的 diff 磁盘缓存 + 回收 DiffManager 项目级缓存实例
+        state.diff_manager.release_project(&root).await;
     }
     // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
     state.remove_project(&id).await?;
@@ -1878,23 +1880,64 @@ async fn diff_commit(
     Ok(Json(results))
 }
 
-/// 两段文本直接对比（提案 3.5「Compare with Clipboard」的后端支持）。
+/// 文本对比（提案 3.5「Compare with Clipboard」+ 三方合并的后端支持）。
 ///
-/// 不依赖 git 仓库内容，纯算法层调用（接线 `DiffManager::compare_texts`）。
+/// 不依赖 git 仓库内容，纯算法层调用：
+/// - 2-way（`text1` + `text2`）→ `DiffManager::compare_texts`（经 `DiffContent` 抽象）
+/// - 3-way（额外传 `base`）→ `DiffManager::three_way`
 async fn diff_texts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<DiffTextsRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     check_csrf_and_host(&state, &headers)?;
+    // P3-C：校验 :id 对应已打开项目（避免任意 id 触发计算）
+    let _root = resolve_repo_root(&state, &id).await?;
     let policy = match body.policy.as_deref() {
         Some("trim_whitespaces") => crate::diff::ComparisonPolicy::TrimWhitespaces,
         Some("ignore_whitespaces") => crate::diff::ComparisonPolicy::IgnoreWhitespaces,
         _ => crate::diff::ComparisonPolicy::Default,
     };
-    let fragments = state
-        .diff_manager
-        .compare_texts(&body.text1, &body.text2, policy)?;
+    // 三方合并模式（base 提供时）
+    if let Some(base) = body.base.as_deref() {
+        let blocks = state
+            .diff_manager
+            .three_way(base, &body.text1, &body.text2, policy)?;
+        return Ok(Json(serde_json::json!({ "blocks": blocks })));
+    }
+    // 两方对比：经 DiffContent 抽象（File/Document/Empty 语义）
+    use crate::diff::{ContentRevision, DiffContent};
+    if body.mode.as_deref() == Some("revisions") {
+        // ContentRevision 路径（版本化内容，含 SHA）——供 3.4.10 Git Diff 集成复用
+        let left = ContentRevision::ByteBacked {
+            path: std::path::PathBuf::from(body.path1.as_deref().unwrap_or("left")),
+            sha: body.sha1.clone().unwrap_or_default(),
+            bytes: std::sync::Arc::new(body.text1.into_bytes()),
+        };
+        let right = ContentRevision::ByteBacked {
+            path: std::path::PathBuf::from(body.path2.as_deref().unwrap_or("right")),
+            sha: body.sha2.clone().unwrap_or_default(),
+            bytes: std::sync::Arc::new(body.text2.into_bytes()),
+        };
+        let fragments = state
+            .diff_manager
+            .compare_revisions(&left, &right, policy)?;
+        return Ok(Json(serde_json::json!({ "fragments": fragments })));
+    }
+    let left = DiffContent::Document {
+        bytes: std::sync::Arc::new(body.text1.into_bytes()),
+        charset: "utf-8".to_string(),
+        has_bom: false,
+        highlight_file: None,
+    };
+    let right = DiffContent::Document {
+        bytes: std::sync::Arc::new(body.text2.into_bytes()),
+        charset: "utf-8".to_string(),
+        has_bom: false,
+        highlight_file: None,
+    };
+    let fragments = state.diff_manager.compare_contents(&left, &right, policy)?;
     Ok(Json(serde_json::json!({ "fragments": fragments })))
 }
 
@@ -1903,14 +1946,32 @@ async fn diff_texts(
 struct DiffTextsRequest {
     text1: String,
     text2: String,
+    /// 可选：三方合并的 base 内容（提供时走 three_way 模式）
+    #[serde(default)]
+    base: Option<String>,
+    /// 可选：`revisions` 时走 ContentRevision 抽象（含 SHA 的版本化内容）
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    path1: Option<String>,
+    #[serde(default)]
+    path2: Option<String>,
+    #[serde(default)]
+    sha1: Option<String>,
+    #[serde(default)]
+    sha2: Option<String>,
     #[serde(default)]
     policy: Option<String>,
 }
 
 /// 缓存命中统计（P0-1：供 E2E 观测真实缓存命中率，spec A20）。
+///
+/// P2-C：校验 repo 存在（不存在的 id 返回 404），避免任意 id 都能读到统计。
 async fn diff_cache_stats(
     State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let _root = resolve_repo_root(&state, &id).await?;
     let stats = state.diff_manager.cache_stats();
     Ok(Json(serde_json::json!({
         "hits": stats.hits,

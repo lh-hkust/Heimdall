@@ -2653,7 +2653,7 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
     // P0-4 修复：统一委托 `diff::algo::compare_lines_three_way`（公开算法入口，
     // 含 only_one_side_changed / both_sides_same 的正确 context 判定与阈值保护），
     // 避免旧实现 bug 双份存在，同时保证该算法入口被生产代码真实使用。
-    use crate::diff::algo::{compare_lines_three_way, ThreeWayBlockType};
+    use crate::diff::algo::{compare_lines_three_way, ThreeWayBlockType, ThreeWaySide};
     use crate::diff::model::ComparisonPolicy;
     let blocks = match compare_lines_three_way(base, ours, theirs, ComparisonPolicy::Default) {
         Ok(b) => b,
@@ -2669,6 +2669,13 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
             ThreeWayBlockType::Context => "context",
             ThreeWayBlockType::Conflict => "conflict",
         };
+        // P0-A：把算法层的生效侧映射为字符串，供 reconstruct 正确取内容。
+        let resolution_side = match block.resolution_side {
+            Some(ThreeWaySide::Both) => Some("both".to_string()),
+            Some(ThreeWaySide::Ours) => Some("ours".to_string()),
+            Some(ThreeWaySide::Theirs) => Some("theirs".to_string()),
+            None => None,
+        };
         let o_len = block.ours.len();
         let t_len = block.theirs.len();
         let b_len = block.base.len();
@@ -2683,6 +2690,7 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
             ours: block.ours,
             theirs: block.theirs,
             base: block.base,
+            resolution_side,
         });
         o_idx += o_len;
         t_idx += t_len;
@@ -2690,17 +2698,25 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
     }
 
     // 合并相邻 context 块以减少噪声（与原实现行为一致）。
+    // P0-A：仅当两侧 context 的生效侧可合并时才合并——`ours` + `theirs` 合并后
+    // 无单一侧能同时正确表达两段内容（会再次引入数据丢失），必须保留为两块。
     let mut merged: Vec<crate::model::ConflictBlock> = Vec::new();
     for block in out {
         if let Some(last) = merged.last_mut() {
             if last.block_type == "context" && block.block_type == "context" {
-                last.ours.extend(block.ours.clone());
-                last.theirs.extend(block.theirs.clone());
-                last.base.extend(block.base.clone());
-                last.ours_end = block.ours_end;
-                last.theirs_end = block.theirs_end;
-                last.base_end = block.base_end;
-                continue;
+                if let Some(side) = merge_resolution_side(
+                    last.resolution_side.as_deref(),
+                    block.resolution_side.as_deref(),
+                ) {
+                    last.ours.extend(block.ours.clone());
+                    last.theirs.extend(block.theirs.clone());
+                    last.base.extend(block.base.clone());
+                    last.ours_end = block.ours_end;
+                    last.theirs_end = block.theirs_end;
+                    last.base_end = block.base_end;
+                    last.resolution_side = side.map(str::to_string);
+                    continue;
+                }
             }
         }
         merged.push(block);
@@ -2708,12 +2724,33 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
     merged
 }
 
+/// 合并两个相邻 context 块的生效侧；返回 `None` 表示不可合并。
+///
+/// - 相同生效侧 → 保持
+/// - 任一侧为 `both`（三侧相同）→ 取另一侧（both 段在任一侧取值都正确）
+/// - `ours` + `theirs` → 不可合并（无单一侧能同时正确表达）
+fn merge_resolution_side(a: Option<&str>, b: Option<&str>) -> Option<Option<&'static str>> {
+    match (a, b) {
+        (Some(x), Some(y)) if x == y => match x {
+            "both" => Some(Some("both")),
+            "ours" => Some(Some("ours")),
+            "theirs" => Some(Some("theirs")),
+            _ => None,
+        },
+        (Some("both"), Some("ours")) | (Some("ours"), Some("both")) => Some(Some("ours")),
+        (Some("both"), Some("theirs")) | (Some("theirs"), Some("both")) => Some(Some("theirs")),
+        _ => None,
+    }
+}
+
 /// Reconstruct file content from base/ours/theirs line arrays and per-block
 /// choices. Each choice is (block_index, "ours"|"theirs"|"base"|"manual").
 /// Blocks without an explicit choice default to keeping all three sides
 /// concatenated in conflict-marker style (<<<<<<< / ======= / >>>>>>>) so the
-/// user can still edit manually; for context blocks the content is taken from
-/// ours (== theirs == base).
+/// user can still edit manually.
+///
+/// P0-A：context 块按 `resolution_side` 取实际生效侧，**绝不能只取 ours**——
+/// 否则「仅 theirs 修改」的 context 块会被静默丢弃，落盘文件缺失对方改动。
 pub(crate) fn reconstruct_from_choices(
     blocks: &[crate::model::ConflictBlock],
     choices: &[(usize, String, Option<String>)],
@@ -2727,8 +2764,21 @@ pub(crate) fn reconstruct_from_choices(
     let mut out: Vec<String> = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         if block.block_type == "context" {
-            // Context: take from ours (all three equal).
-            out.extend(block.ours.clone());
+            // P0-A：按 resolution_side 取实际生效侧，绝不只取 ours。
+            match block.resolution_side.as_deref() {
+                Some("theirs") => out.extend(block.theirs.clone()),
+                Some("ours") | Some("both") => out.extend(block.ours.clone()),
+                None => {
+                    // 兼容旧数据 / 手工构造：context 块理论上必有生效侧，
+                    // 缺省回退 ours（ours == theirs 时等价）。
+                    debug_assert!(
+                        block.ours == block.theirs || block.resolution_side.is_some(),
+                        "context block without resolution_side must have ours == theirs"
+                    );
+                    out.extend(block.ours.clone());
+                }
+                _ => out.extend(block.ours.clone()),
+            }
             continue;
         }
         match choice_map.get(&i) {
@@ -2752,4 +2802,147 @@ pub(crate) fn reconstruct_from_choices(
         }
     }
     out.join("\n")
+}
+
+#[cfg(test)]
+mod conflict_reconstruct_tests {
+    use super::*;
+    use crate::model::ConflictBlock;
+
+    /// 构造一个 context 块（1-based 行号，测试中不关心精确值）。
+    fn context_block(
+        base: &[&str],
+        ours: &[&str],
+        theirs: &[&str],
+        side: Option<&str>,
+    ) -> ConflictBlock {
+        let to_vec = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        ConflictBlock {
+            block_type: "context".to_string(),
+            ours_start: 1,
+            ours_end: ours.len() as u32,
+            theirs_start: 1,
+            theirs_end: theirs.len() as u32,
+            base_start: 1,
+            base_end: base.len() as u32,
+            ours: to_vec(ours),
+            theirs: to_vec(theirs),
+            base: to_vec(base),
+            resolution_side: side.map(str::to_string),
+        }
+    }
+
+    /// P0-A 直接回归：仅 theirs 修改的 context 块必须取 theirs，而不是 ours。
+    #[test]
+    fn reconstruct_context_block_uses_theirs_when_only_theirs_changed() {
+        let blocks = vec![context_block(&["l1"], &["l1"], &["Y"], Some("theirs"))];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "Y", "仅 theirs 修改的 context 块必须保留 theirs，实际: {out:?}");
+    }
+
+    /// 仅 ours 修改的 context 块取 ours。
+    #[test]
+    fn reconstruct_context_block_uses_ours_when_only_ours_changed() {
+        let blocks = vec![context_block(&["l1"], &["X"], &["l1"], Some("ours"))];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "X", "仅 ours 修改的 context 块应保留 ours，实际: {out:?}");
+    }
+
+    /// 三侧相同的真 context 块取 ours（与 theirs 等价）。
+    #[test]
+    fn reconstruct_true_context_uses_ours() {
+        let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], Some("both"))];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "l1");
+    }
+
+    /// 兼容旧数据：context 块无 resolution_side 且 ours == theirs 时回退 ours。
+    #[test]
+    fn reconstruct_context_without_side_falls_back_to_ours() {
+        let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], None)];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "l1");
+    }
+
+    /// 端到端语义：context(theirs 改) + conflict(选 ours) 组合后两侧改动都保留。
+    #[test]
+    fn reconstruct_mixed_blocks_keeps_both_sides_changes() {
+        let blocks = vec![
+            // ours == base（ours 未改 l2），仅 theirs 改了 l2 → 必须保留 THEIRS2
+            context_block(&["l1", "l2", "l3"], &["l1", "l2", "l3"], &["l1", "THEIRS2", "l3"], Some("theirs")),
+            ConflictBlock {
+                block_type: "conflict".to_string(),
+                ours_start: 4,
+                ours_end: 4,
+                theirs_start: 4,
+                theirs_end: 4,
+                base_start: 4,
+                base_end: 4,
+                ours: vec!["OURS4".to_string()],
+                theirs: vec!["THEIRS4".to_string()],
+                base: vec!["l4".to_string()],
+                resolution_side: None,
+            },
+            context_block(&["l5"], &["l5"], &["l5"], Some("both")),
+        ];
+        let out = reconstruct_from_choices(&blocks, &[(1, "ours".to_string(), None)]);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines, vec!["l1", "THEIRS2", "l3", "OURS4", "l5"],
+            "theirs 单侧修改不得丢失，实际: {out:?}");
+    }
+
+    // ---- merge_resolution_side 分支覆盖 ----
+
+    /// 相同生效侧可合并。
+    #[test]
+    fn merge_resolution_side_same_side_merges() {
+        assert_eq!(merge_resolution_side(Some("both"), Some("both")), Some(Some("both")));
+        assert_eq!(merge_resolution_side(Some("ours"), Some("ours")), Some(Some("ours")));
+        assert_eq!(merge_resolution_side(Some("theirs"), Some("theirs")), Some(Some("theirs")));
+    }
+
+    /// both + 单侧 → 取单侧（both 段任一侧取值都正确）。
+    #[test]
+    fn merge_resolution_side_both_with_one_side() {
+        assert_eq!(merge_resolution_side(Some("both"), Some("ours")), Some(Some("ours")));
+        assert_eq!(merge_resolution_side(Some("ours"), Some("both")), Some(Some("ours")));
+        assert_eq!(merge_resolution_side(Some("both"), Some("theirs")), Some(Some("theirs")));
+        assert_eq!(merge_resolution_side(Some("theirs"), Some("both")), Some(Some("theirs")));
+    }
+
+    /// ours + theirs 不可合并（否则再次丢数据）。
+    #[test]
+    fn merge_resolution_side_ours_and_theirs_not_mergeable() {
+        assert_eq!(merge_resolution_side(Some("ours"), Some("theirs")), None);
+        assert_eq!(merge_resolution_side(Some("theirs"), Some("ours")), None);
+    }
+
+    /// 任一侧缺失（None）不可合并；未知值不可合并。
+    #[test]
+    fn merge_resolution_side_none_or_unknown_not_mergeable() {
+        assert_eq!(merge_resolution_side(None, Some("both")), None);
+        assert_eq!(merge_resolution_side(Some("both"), None), None);
+        assert_eq!(merge_resolution_side(Some("bogus"), Some("bogus")), None);
+    }
+
+    /// diff3_blocks 集成：同一文件里「仅 ours 改」与「仅 theirs 改」两段
+    /// context 块各自按生效侧取内容，两侧改动都不丢失。
+    #[test]
+    fn diff3_blocks_keeps_ours_and_theirs_context_changes() {
+        // base: a / mid / b；ours 改 a；theirs 改 b；mid 为共同锚点。
+        let blocks = diff3_blocks(
+            "a\nmid\nb\n",
+            "A\nmid\nb\n",
+            "a\nmid\nB\n",
+        );
+        let sides: Vec<Option<&str>> = blocks
+            .iter()
+            .filter(|b| b.block_type == "context")
+            .map(|b| b.resolution_side.as_deref())
+            .collect();
+        assert!(sides.contains(&Some("ours")), "应存在仅 ours 修改的 context 块: {sides:?}");
+        assert!(sides.contains(&Some("theirs")), "应存在仅 theirs 修改的 context 块: {sides:?}");
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "A\nmid\nB", "两侧单改都必须保留，实际: {out:?}");
+    }
 }

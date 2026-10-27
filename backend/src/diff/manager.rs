@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use crate::diff::algo::{self, compare_chars, compare_lines, compare_words, DiffAlgoError};
 use crate::diff::cache::{sha256_hex, ContentCacheError, ContentRevisionCache};
 use crate::diff::model::{
-    ComparisonPolicy, DiffContent, DiffContentRef, DiffContentType, DiffFragment, DiffLine,
-    DiffRequest, DiffResponse, HighlightPolicy, LineFragment,
+    ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef, DiffContentType, DiffFragment,
+    DiffLine, DiffRequest, DiffResponse, HighlightPolicy, LineFragment,
 };
 use crate::error::{AppError, AppResult};
 use crate::model::{DiffLine as ModelDiffLine, DiffResponse as ModelDiffResponse};
@@ -86,6 +86,20 @@ impl DiffManager {
             .clone()
     }
 
+    /// 项目关闭时释放资源（P1-D：清磁盘缓存 + 回收项目级 cache 实例）。
+    pub async fn release_project(&self, repo_root: &Path) {
+        let canon = repo_root.canonicalize().unwrap_or_else(|_| repo_root.to_path_buf());
+        let cache = {
+            let mut caches = self.caches.lock().unwrap();
+            caches.remove(&canon)
+        };
+        if let Some(cache) = cache {
+            // 磁盘清理为 IO，放到 blocking 线程避免冻结 current_thread reactor
+            let cache_clone = cache.clone();
+            let _ = tokio::task::spawn_blocking(move || cache_clone.clear_disk()).await;
+        }
+    }
+
     /// 计算 unstaged diff（保持与现有 `git::diff_unstaged` API 兼容）。
     ///
     /// P0-1 接线：结果按「路径 + 左右侧内容 SHA」缓存，重复查看同一文件
@@ -126,23 +140,45 @@ impl DiffManager {
             vec!["diff", "--no-color", "--", path]
         };
         // P0-3：先按**文件实际总行数**判断阈值（git diff 只输出变更 hunk，
-    // 用 hunk 行数判断会漏掉「文件很大但只改几行」的场景）。
-    let file_lines = self.count_file_lines(repo_root, path).await;
-    if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(file_lines) {
-        return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
-    }
+        // 用 hunk 行数判断会漏掉「文件很大但只改几行」的场景）。
+        // P2-B：同时按字节数判定，防 minified 单行超大文件绕过。
+        let (file_lines, file_bytes) = self.count_file_size(repo_root, path).await;
+        if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(file_lines) {
+            return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
+        }
+        if file_bytes > algo::DIFF_TOO_BIG_BYTE_THRESHOLD {
+            return Err(AppError::payload_too_large(format!(
+                "DIFF_TOO_BIG: 文件字节数 {} 超过阈值 {}",
+                file_bytes,
+                algo::DIFF_TOO_BIG_BYTE_THRESHOLD
+            )));
+        }
 
-    let out = self.git.run_utf8(repo_root, &args, true).await?;
+        let out = self.git.run_utf8(repo_root, &args, true).await?;
         let raw = out.stdout;
 
-        // P0-1：按内容 SHA 缓存「已解析的 DiffResponse 中间表示」的原始 diff 文本，
-        // 命中时跳过 parse + enrich（git 调用本身必须执行以获取最新 diff，
-        // 但相同内容重复请求不再重复解析/算法计算）。
-        let key = sha256_hex(format!("{}:{}:{}", if staged { "s" } else { "u" }, path, raw).as_bytes());
+        // P0-1/P1-B：缓存 key 包含 mode + path + highlight + 原始 diff 内容 SHA。
+        // highlight 参与 key 避免跨高亮模式交叉污染（P1-B）。
+        let highlight_tag = match highlight {
+            HighlightPolicy::ByLine => "line",
+            HighlightPolicy::ByWord => "word",
+            HighlightPolicy::ByChar => "char",
+            HighlightPolicy::DoNotHighlight => "none",
+        };
+        let key = sha256_hex(
+            format!(
+                "{}:{}:{}:{}",
+                if staged { "s" } else { "u" },
+                highlight_tag,
+                path,
+                raw
+            )
+            .as_bytes(),
+        );
         let cache = self.cache_for(repo_root);
 
-        // 命中判定：缓存中存的是已 enrich 的响应 JSON。
-        if let Some(cached) = cache.get_from_cache(&key) {
+        // P1-A：内存 → 磁盘两级查询（磁盘读路径真正接线）。
+        if let Some(cached) = cache.get_cached_or_disk(&key) {
             if let Ok(resp) = serde_json::from_slice::<ModelDiffResponse>(&cached) {
                 self.record_cache(true);
                 return Ok(resp);
@@ -154,35 +190,50 @@ impl DiffManager {
         if !response.binary {
             self.enrich_inner_fragments(&mut response, highlight)?;
         }
-        // 写缓存（best-effort，失败不影响返回）
+        // P1：异步写缓存（不阻塞 current_thread reactor），失败不影响返回。
         if let Ok(bytes) = serde_json::to_vec(&response) {
-            let _ = cache.insert(&key, bytes);
+            let _ = cache.insert_async(&key, bytes).await;
         }
         Ok(response)
     }
 
-    /// 统计文件总行数（P0-3：用于 DiffTooBig 阈值判定）。
+    /// 统计文件总行数 + 字节数（P0-3 阈值判定 + P2-B 单行超大防护）。
     ///
-    /// 优先读工作区文件；文件不存在（删除）时回退到 diff 输出行数（0）。
-    async fn count_file_lines(&self, repo_root: &Path, path: &str) -> usize {
+    /// P2-A：先 `metadata()` 拿大小，超过字节阈值直接短路返回（不读全文），
+    /// 避免大文件被整体读入内存。文件不存在（删除）时返回 (0, 0)。
+    async fn count_file_size(&self, repo_root: &Path, path: &str) -> (usize, u64) {
         let full = repo_root.join(path);
-        // 用 tokio::fs 避免在 current_thread runtime 下阻塞 reactor
+        // P2-A：先用 metadata 判定字节数，超阈值直接短路，不读全文
+        let size = match tokio::fs::metadata(&full).await {
+            Ok(m) => {
+                if !m.is_file() {
+                    return (0, 0);
+                }
+                m.len()
+            }
+            Err(_) => return (0, 0),
+        };
+        if size > algo::DIFF_TOO_BIG_BYTE_THRESHOLD {
+            // 已超字节阈值，行数无需精确（调用方会先因字节超限拒绝）
+            return (0, size);
+        }
+        // 未超字节阈值：读全文统计行数（有界，最大 = BYTE_THRESHOLD）
         match tokio::fs::read(&full).await {
             Ok(bytes) => {
                 if bytes.contains(&0) {
-                    return 0; // 二进制文件不参与行数阈值
+                    return (0, size); // 二进制文件不参与行数阈值
                 }
-                // 统计换行符数量（末行无换行也算 1 行）
                 let newlines = bytes.iter().filter(|b| **b == b'\n').count();
-                if bytes.is_empty() {
+                let lines = if bytes.is_empty() {
                     0
                 } else if bytes.ends_with(b"\n") {
                     newlines
                 } else {
                     newlines + 1
-                }
+                };
+                (lines, size)
             }
-            Err(_) => 0,
+            Err(_) => (0, size),
         }
     }
 
@@ -366,6 +417,56 @@ impl DiffManager {
         })
     }
 
+    /// 基于 `DiffContent` 抽象的对比（对齐 Rebased `DiffContent` / `ContentRevision`）。
+    ///
+    /// 支持 File / Document / Empty 三类内容：
+    /// - `DiffContent::Empty` 表示该侧缺失（新增文件的 before / 删除文件的 after），
+    ///   对比结果该侧为空。
+    /// - `Document` 按 charset 解码；`File` 按 UTF-8 lossy 解码。
+    ///
+    /// 这是 `DiffContent` / `ContentRevision` 抽象的生产接线点，供下游
+    /// （3.4.10 Git Diff 集成 / Compare with Branch / Compare with Clipboard）复用。
+    pub fn compare_contents(
+        &self,
+        left: &DiffContent,
+        right: &DiffContent,
+        policy: ComparisonPolicy,
+    ) -> AppResult<Vec<LineFragment>> {
+        let l = decode_content(left);
+        let r = decode_content(right);
+        self.compare_texts(&l, &r, policy)
+    }
+
+    /// 从 `ContentRevision` 构造对比（对齐 Rebased `ContentRevision.getContent()`）。
+    pub fn compare_revisions(
+        &self,
+        left: &ContentRevision,
+        right: &ContentRevision,
+        policy: ComparisonPolicy,
+    ) -> AppResult<Vec<LineFragment>> {
+        let l = String::from_utf8_lossy(left.get_content()).into_owned();
+        let r = String::from_utf8_lossy(right.get_content()).into_owned();
+        self.compare_texts(&l, &r, policy)
+    }
+
+    /// 三方合并（brief D7-5 承诺的公开方法，供下游 3.4.6 Merge/Rebase 与
+    /// 3.4.7 冲突解决直接调用，无需绕到 `git::diff3_blocks`）。
+    ///
+    /// 返回 `Vec<ThreeWayBlock>`；每块含 `block_type`（Context/Conflict）与
+    /// `resolution_side`（Both/Ours/Theirs/None），调用方可据此正确重建文件
+    /// （避免 P0-A 式「单侧修改被丢弃」）。
+    pub fn three_way(
+        &self,
+        base: &str,
+        ours: &str,
+        theirs: &str,
+        policy: ComparisonPolicy,
+    ) -> AppResult<Vec<algo::ThreeWayBlock>> {
+        algo::compare_lines_three_way(base, ours, theirs, policy).map_err(|e| match e {
+            DiffAlgoError::TooBig(e) => AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)),
+        })
+    }
+
     /// 校验 commit 是否存在（P1-1）。
     async fn ensure_commit_exists(&self, repo_root: &Path, sha: &str) -> AppResult<()> {
         if self.commit_exists(repo_root, sha).await {
@@ -389,6 +490,14 @@ impl DiffManager {
             Ok(out) => out.success,
             Err(_) => false,
         }
+    }
+}
+
+/// 将 `DiffContent` 解码为字符串（`Empty` → 空串）。
+fn decode_content(content: &DiffContent) -> String {
+    match content {
+        DiffContent::Empty => String::new(),
+        _ => String::from_utf8_lossy(content.get_content()).into_owned(),
     }
 }
 
@@ -422,15 +531,13 @@ fn parse_diff(path: &str, raw: &str) -> ModelDiffResponse {
         if !in_hunk {
             continue;
         }
+        // P1-F：进入 hunk 后，所有以 '+'/'-'/' ' 开头的行都是内容行。
+        // 文件头 `--- a/x` / `+++ b/x` 只出现在第一个 hunk 之前（in_hunk == false），
+        // 因此这里不能再按前缀 `---`/`+++` 丢弃——否则内容行 `-- dash` / `++ plus`
+        // 会被静默丢弃（R2 审计 P1-F 实测复现）。
         let (kind, text) = if let Some(rest) = line.strip_prefix('+') {
-            if line.starts_with("+++") {
-                continue;
-            }
             ('+', rest)
         } else if let Some(rest) = line.strip_prefix('-') {
-            if line.starts_with("---") {
-                continue;
-            }
             ('-', rest)
         } else if let Some(rest) = line.strip_prefix(' ') {
             (' ', rest)
@@ -536,6 +643,34 @@ index abc..def 100644
         assert_eq!(r.left_lines[1].text, "old line");
         assert_eq!(r.right_lines[1].kind, '+');
         assert_eq!(r.right_lines[1].text, "new line");
+    }
+
+    /// P1-F：内容行以 `--` / `++` 开头时不得被丢弃（旧实现按前缀误判为文件头）。
+    #[test]
+    fn parse_diff_keeps_dash_and_plus_prefixed_content_lines() {
+        let raw = "\
+diff --git a/x.txt b/x.txt
+--- a/x.txt
++++ b/x.txt
+@@ -1,2 +1,2 @@
+--- dash comment
++++ plus comment
+ context
+";
+        let r = parse_diff("x.txt", raw);
+        assert!(!r.binary);
+        let left_texts: Vec<&str> = r.left_lines.iter().map(|l| l.text.as_str()).collect();
+        let right_texts: Vec<&str> = r.right_lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            left_texts.contains(&"-- dash comment"),
+            "删除行 '-- dash comment' 不得丢失: {:?}",
+            left_texts
+        );
+        assert!(
+            right_texts.contains(&"++ plus comment"),
+            "新增行 '++ plus comment' 不得丢失: {:?}",
+            right_texts
+        );
     }
 
     #[test]
