@@ -225,16 +225,15 @@
           />
         </template>
         <template v-else-if="mainView === 'graph'">
-          <LogGraph
-            :nodes="repo.graph"
-            :has-more="repo.graphHasMore"
-            :loading="graphLoading"
-            :busy="!!opInProgress"
+          <!-- 3.3.4-a VcsLog 框架——切换为新 VcsLogGraphTable（D11/D39 决策） -->
+          <!-- 旧 LogGraph.vue 保留 1 release 周期（标记 deprecated），1 release 后删除 -->
+          <VcsLogGraphTable
+            :log-id="currentLogId"
+            :visible-graph="currentVisibleGraph"
+            :is-loading="graphLoading"
+            :load-error="null"
+            @select-commit="handleCommitSelect"
             @load-more="loadMoreGraph"
-            @back-list="mainView = 'diff'"
-            @cherry-pick="handleCommitCherryPick"
-            @revert="handleCommitRevert"
-            @select="handleCommitSelect"
           />
         </template>
         <template v-else-if="mainView === 'blame'">
@@ -359,6 +358,8 @@ import ResetDialog from '../components/ResetDialog.vue'
 import MainAreaHeader from '../components/MainAreaHeader.vue'
 import ConflictViewer from '../components/ConflictViewer.vue'
 import LogGraph from '../components/LogGraph.vue'
+// 3.3.4-a VcsLog 框架——新 VcsLogGraphTable 替代旧 LogGraph（D11/D39 决策）
+import VcsLogGraphTable from '../components/vcs-log/VcsLogGraphTable.vue'
 import BlameView from '../components/BlameView.vue'
 import EditorArea from '../components/editor/EditorArea.vue'
 import { useEditorStore } from '../stores/editor'
@@ -463,6 +464,16 @@ watch(() => editorStore.activeTab, (tab) => {
 const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
 const graphLoading = ref(false)
+// 3.3.4-a VcsLog 框架——currentLogId/currentVisibleGraph（简化版，从 vcsLog store 读取）
+const currentLogId = ref(null)
+const currentVisibleGraph = computed(() => null) // 3.4.2 GitLogProvider 实现后填充
+// mainView='graph' 时自动创建/激活 VcsLog Tab
+watch(mainView, (newView) => {
+  if (newView === 'graph' && !currentLogId.value) {
+    // 简化版：直接生成 logId，不通过 editor store（避免 VcsLog Tab 与 graph 视图冲突）
+    currentLogId.value = crypto.randomUUID()
+  }
+})
 const blameLoading = ref(false)
 const savedViewState = ref(null)
 

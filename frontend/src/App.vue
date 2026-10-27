@@ -248,6 +248,7 @@ function persistBounds() {
 }
 
 // Ctrl+Alt+S 打开设置对话框（与菜单项 "Settings... Ctrl+Alt+S" 对应）
+// 3.3.4-a VcsLog 框架——Alt+G 新开 Log Tab（对齐 D28 决策）
 function onKeydown(e) {
   if (e.ctrlKey && e.altKey && (e.key === 's' || e.key === 'S')) {
     // 输入框/文本域/可编辑元素中不触发快捷键，避免影响用户编辑
@@ -255,6 +256,18 @@ function onKeydown(e) {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
     e.preventDefault()
     settingsVisible.value = true
+  } else if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === 'g' || e.key === 'G')) {
+    // 3.3.4-a VcsLog 框架——Alt+G 新开 Log Tab（对齐 D28 决策）
+    // 应用级 keydown 注册（对齐 Ctrl+Alt+S 模式）
+    const tag = e.target?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
+    e.preventDefault()
+    // 通过当前激活的 project 路由 Alt+G 到对应 RepoView.openVcsLogTab
+    // 无项目（Welcome Tab）时 Alt+G 禁用（无 project_key 无法开 Log Tab）
+    const projectId = currentProject.value?.id
+    if (projectId) {
+      editorStore.openVcsLogTab(projectId)
+    }
   }
 }
 
