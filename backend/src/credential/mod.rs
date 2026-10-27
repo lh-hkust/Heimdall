@@ -12,5 +12,7 @@
 
 pub mod store;
 pub mod askpass;
+pub mod redact;
 
 pub use store::{CredentialStore, CredentialStoreManager, CredentialEntry, CREDENTIAL_SERVICE, PromptKind};
+pub use redact::{redact_account, redact_remote_url, redact_prompt};
