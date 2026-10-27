@@ -447,9 +447,15 @@ pub struct WorktreeEntry {
     pub path: String,
     pub branch: Option<String>,
     pub head: Option<String>,
+    /// detached HEAD（R3 D-R3-3：bare 仓库 branch 为 None 但语义上不是 detached）
     pub detached: bool,
+    /// 是否已锁定（`git worktree lock`）
     pub locked: bool,
+    /// 是否为 prune 候选
     pub prunable: bool,
+    /// 是否为 bare 仓库（R3 D-R3-3 新增；`#[serde(default)]` 保持向后兼容）
+    #[serde(default)]
+    pub bare: bool,
     pub main: bool,
 }
 

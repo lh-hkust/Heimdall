@@ -25,6 +25,10 @@ pub struct GitWorktree {
     pub branch: Option<String>,
     /// 是否为 bare 仓库
     pub bare: bool,
+    /// 是否已锁定（`git worktree lock`，porcelain 输出 `locked` 或 `locked <reason>`）
+    pub locked: bool,
+    /// 是否为 prune 候选（porcelain 输出 `prunable` 或 `prunable <reason>`）
+    pub prunable: bool,
 }
 
 /// 解析 `git worktree list --porcelain` 输出为 `Vec<GitWorktree>`。
@@ -43,9 +47,22 @@ pub struct GitWorktree {
 /// worktree /path/to/detached
 /// HEAD 1234567890abcdef1234567890abcdef1234567
 /// detached
+///
+/// worktree /path/to/locked
+/// HEAD 1234567890abcdef1234567890abcdef1234567
+/// branch refs/heads/locked-branch
+/// locked
+///
+/// worktree /path/to/prunable
+/// HEAD 1234567890abcdef1234567890abcdef1234567
+/// branch refs/heads/gone
+/// prunable gitdir file points to non-existent location
 /// ```
 ///
 /// 每个 worktree 条目以 `worktree <path>` 开头，以空行结尾。
+///
+/// `locked` / `prunable` 行均可能带原因后缀（`locked <reason>` / `prunable <reason>`），
+/// R3 D-R3-2 起两者都被解析并置位（旧实现仅注释「忽略」导致前端锁定状态恒 false）。
 pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<GitWorktree> {
     let mut worktrees = Vec::new();
     let mut current_path: Option<String> = None;
@@ -53,12 +70,16 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<GitWorktree> {
     let mut current_branch: Option<String> = None;
     let mut current_detached = false;
     let mut current_bare = false;
+    let mut current_locked = false;
+    let mut current_prunable = false;
 
     let flush = |path: &Option<String>,
                  head: &str,
                  branch: &Option<String>,
                  detached: bool,
                  bare: bool,
+                 locked: bool,
+                 prunable: bool,
                  worktrees: &mut Vec<GitWorktree>| {
         if let Some(p) = path {
             worktrees.push(GitWorktree {
@@ -70,6 +91,8 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<GitWorktree> {
                     branch.clone()
                 },
                 bare,
+                locked,
+                prunable,
             });
         }
     };
@@ -84,6 +107,8 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<GitWorktree> {
                 &current_branch,
                 current_detached,
                 current_bare,
+                current_locked,
+                current_prunable,
                 &mut worktrees,
             );
             current_path = None;
@@ -91,6 +116,8 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<GitWorktree> {
             current_branch = None;
             current_detached = false;
             current_bare = false;
+            current_locked = false;
+            current_prunable = false;
             continue;
         }
         if let Some(p) = line.strip_prefix("worktree ") {
@@ -107,8 +134,13 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<GitWorktree> {
             current_detached = true;
         } else if line == "bare" {
             current_bare = true;
+        } else if line == "locked" || line.starts_with("locked ") {
+            // porcelain: `locked`（无原因）或 `locked <reason>`
+            current_locked = true;
+        } else if line == "prunable" || line.starts_with("prunable ") {
+            // porcelain: `prunable`（无原因）或 `prunable <reason>`
+            current_prunable = true;
         }
-        // 忽略 locked / prunable 等其他字段（spec A7 不识别 lock 状态）
     }
     // 处理最后一个 worktree（无空行结尾）
     flush(
@@ -117,6 +149,8 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<GitWorktree> {
         &current_branch,
         current_detached,
         current_bare,
+        current_locked,
+        current_prunable,
         &mut worktrees,
     );
 
@@ -170,10 +204,65 @@ mod tests {
     }
 
     #[test]
-    fn ignores_locked_prunable_fields() {
-        let stdout = "worktree /home/user/locked\nHEAD abc1234567890abcdef1234567890abcdef1234\nbranch refs/heads/main\nlocked\nprunable\n";
+    fn parses_locked_worktree() {
+        let stdout = "worktree /home/user/locked\nHEAD abc1234567890abcdef1234567890abcdef1234\nbranch refs/heads/main\nlocked\n";
         let worktrees = parse_worktree_list_porcelain(stdout);
         assert_eq!(worktrees.len(), 1);
-        assert_eq!(worktrees[0].path, "/home/user/locked");
+        assert!(worktrees[0].locked, "R3 D-R3-2: `locked` 行应置 locked=true");
+        assert!(!worktrees[0].prunable);
+    }
+
+    #[test]
+    fn parses_prunable_worktree() {
+        let stdout = "worktree /home/user/prunable\nHEAD abc1234567890abcdef1234567890abcdef1234\nbranch refs/heads/main\nprunable\n";
+        let worktrees = parse_worktree_list_porcelain(stdout);
+        assert_eq!(worktrees.len(), 1);
+        assert!(worktrees[0].prunable, "R3 D-R3-2: `prunable` 行应置 prunable=true");
+        assert!(!worktrees[0].locked);
+    }
+
+    #[test]
+    fn parses_locked_with_reason() {
+        let stdout = "worktree /home/user/locked\nHEAD abc1234567890abcdef1234567890abcdef1234\nbranch refs/heads/main\nlocked reason\n";
+        let worktrees = parse_worktree_list_porcelain(stdout);
+        assert_eq!(worktrees.len(), 1);
+        assert!(
+            worktrees[0].locked,
+            "R3 D-R3-2: `locked <reason>` 行应置 locked=true"
+        );
+    }
+
+    #[test]
+    fn parses_prunable_with_reason() {
+        let stdout = "worktree /home/user/prunable\nHEAD abc1234567890abcdef1234567890abcdef1234\nbranch refs/heads/main\nprunable gitdir file points to non-existent location\n";
+        let worktrees = parse_worktree_list_porcelain(stdout);
+        assert_eq!(worktrees.len(), 1);
+        assert!(
+            worktrees[0].prunable,
+            "R3 D-R3-2: `prunable <reason>` 行应置 prunable=true"
+        );
+    }
+
+    #[test]
+    fn locked_prunable_do_not_leak_across_entries() {
+        let stdout = "worktree /home/user/locked\nHEAD abc1234567890abcdef1234567890abcdef1234\nbranch refs/heads/main\nlocked\n\nworktree /home/user/normal\nHEAD def1234567890abcdef1234567890abcdef1234\nbranch refs/heads/feature\n";
+        let worktrees = parse_worktree_list_porcelain(stdout);
+        assert_eq!(worktrees.len(), 2);
+        assert!(worktrees[0].locked);
+        assert!(
+            !worktrees[1].locked && !worktrees[1].prunable,
+            "R3 D-R3-2: locked/prunable 状态不应跨条目泄漏"
+        );
+    }
+
+    #[test]
+    fn parses_bare_and_detached_flags() {
+        // R3 D-R3-3: bare 条目不应同时表现为 detached（porcelain 中 bare 条目不输出 branch）
+        let stdout = "worktree /home/user/bare.git\nHEAD abc1234567890abcdef1234567890abcdef1234\nbare\n";
+        let worktrees = parse_worktree_list_porcelain(stdout);
+        assert_eq!(worktrees.len(), 1);
+        assert!(worktrees[0].bare);
+        assert!(!worktrees[0].locked);
+        assert!(!worktrees[0].prunable);
     }
 }

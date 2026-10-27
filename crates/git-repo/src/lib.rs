@@ -415,6 +415,27 @@ impl GitRepository {
     }
 }
 
+/// 判定路径是否为 git 元数据路径（`.git/` 内部文件或 `.git` 目录本身）。
+///
+/// # R2 N-5
+///
+/// 原实现 `ends_with(".git")` 宽泛匹配会把项目内名为 `foo.git` 的普通文件/目录
+/// 误判为 git 路径；改用「`/.git/` 路径段」或「`file_name() == ".git"`」精确判定。
+///
+/// # R3 D-R3-1：统一分隔符
+///
+/// VFS sink 拼接路径时可能出现混合分隔符（Windows 根为 `\`、`relative` 已 normalize
+/// 为 `/`，例如 `D:\Temp\grm3\.git/MERGE_HEAD`）。此时 `contains("/.git/")` 与
+/// `contains("\.git\")` 均不命中，`file_name()` 也不是 `.git` → 事件被静默丢弃。
+///
+/// 修复：先把 `\` 统一为 `/`，再判定 `/.git/` 路径段；`file_name()` 用原始 `Path`
+/// （`Path::file_name` 本就按平台分隔符切分，混合串下同样可靠）。
+pub fn is_git_path(path: &Path) -> bool {
+    let path_str = path.to_string_lossy().replace('\\', "/");
+    path_str.contains("/.git/")
+        || path.file_name().map(|n| n == ".git").unwrap_or(false)
+}
+
 /// 多仓库管理器（对齐 Rebased `GitRepositoryManager`）。
 ///
 /// 维护 `HashMap<ProjectId, HashMap<RepoId, Arc<tokio::sync::Mutex<GitRepository>>>>` 双层 map
@@ -519,6 +540,8 @@ impl GitRepositoryManager {
     /// - 已存在同 `repo_id` 的不重建（保留旧 state/current_branch/remotes 等避免抖动）
     /// - 新 `repo_id` 直接 insert
     /// - 消失的 repo 不主动 remove（由 `unregister_repo` 显式调用，避免误删）
+    ///
+    /// 返回值：本次实际入列的 repo_id 列表（含已存在的 + 新增的，调用方据此触发 refresh_state）。
     ///
     /// # D-R3-7 修复（R3 P3）：canonicalize 移出锁外
     ///
@@ -762,15 +785,7 @@ impl GitRepositoryManager {
         kind: notify::event::EventKind,
         git_executor: &dyn crate::GitCommandRunner,
     ) {
-        let path_str = path.to_string_lossy();
-        // R2 N-5: 精确判定 .git 路径
-        // - /.git/ 或 \.git\ → .git 目录内部文件事件（如 .git/HEAD、.git/MERGE_HEAD）
-        // - path.file_name() == ".git" → .git 目录/文件本身（如 .../repo/.git）
-        // 移除原 ends_with(".git") 宽泛匹配（会把 foo.git 误判为 git 路径）
-        let is_git_path = path_str.contains("/.git/")
-            || path_str.contains("\\.git\\")
-            || path.file_name().map(|n| n == ".git").unwrap_or(false);
-        if !is_git_path {
+        if !is_git_path(path) {
             return;
         }
 
@@ -1268,6 +1283,41 @@ mod tests {
         // 直接检查 path_index 内部条目数（通过 find_repo_id_for_path 间接验证：
         // 若有重复，unregister_repo 后仍能找到（重复条目未清理），但本测试通过单次查找验证）
         // 注：path_index 是私有字段，无法直接断言 len，但通过功能正确性间接验证
+    }
+
+    // ===== R3 D-R3-1: is_git_path 统一分隔符 =====
+
+    /// R3 D-R3-1：Windows 混合分隔符路径（`D:\Temp\grm3\.git/MERGE_HEAD`）应判定为 git 路径。
+    ///
+    /// 回归背景：VFS sink 用 `project_root_owned.join(rel)` 拼接，其中 `rel` 已被
+    /// `normalize_rel` 转为 `/` 分隔，而 project_root 在 Windows 上是 `\` 分隔 →
+    /// 产生混合串。旧实现 `contains("/.git/") || contains("\.git\")` 双双不命中。
+    #[test]
+    fn r3_is_git_path_handles_mixed_separators() {
+        let mixed = Path::new("D:\\Temp\\grm3\\.git/MERGE_HEAD");
+        assert!(
+            is_git_path(mixed),
+            "R3 D-R3-1: 混合分隔符路径应判定为 git 路径"
+        );
+
+        // 反向：混合分隔符下的普通源文件不应误判
+        let mixed_non_git = Path::new("D:\\Temp\\grm3/src/MERGE_HEAD");
+        assert!(
+            !is_git_path(mixed_non_git),
+            "R3 D-R3-1: 非 .git/ 的混合分隔符路径不应判定为 git 路径"
+        );
+    }
+
+    /// R3 D-R3-1：两种原生分隔符形式均应判定为 git 路径。
+    #[test]
+    fn r3_is_git_path_handles_native_and_forward_slash() {
+        assert!(is_git_path(Path::new("/home/user/repo/.git/HEAD")));
+        assert!(is_git_path(Path::new("C:\\repo\\.git\\HEAD")));
+        assert!(is_git_path(Path::new("/home/user/repo/.git")));
+        assert!(is_git_path(Path::new("C:\\repo\\.git")));
+        // R2 N-5 反向回归：foo.git 不是 git 路径
+        assert!(!is_git_path(Path::new("C:\\repo\\foo.git")));
+        assert!(!is_git_path(Path::new("/home/user/repo/foo.git/bar")));
     }
 
     /// R2 N-5：is_git_path 精确判定——删除 `foo.git` 文件不应触发 unregister_repo。
