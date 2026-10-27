@@ -143,11 +143,16 @@ pub enum ThreeWayBlockType {
 fn check_too_big(text1: &str, text2: &str) -> Result<(), DiffAlgoError> {
     let lines1 = text1.lines().count();
     let lines2 = text2.lines().count();
-    let max_lines = lines1.max(lines2);
-    if max_lines > DIFF_TOO_BIG_LINE_THRESHOLD {
+    check_total_lines_too_big(lines1.max(lines2))
+}
+
+/// 按**总行数**检查是否超过阈值（P0-3：DiffManager 用它判断整体文件大小，
+/// 而不是对单行文本调用 `compare_words` 时的 `lines().count()==1`）。
+pub fn check_total_lines_too_big(total_lines: usize) -> Result<(), DiffAlgoError> {
+    if total_lines > DIFF_TOO_BIG_LINE_THRESHOLD {
         Err(DiffAlgoError::TooBig(DiffTooBigException {
             threshold: DIFF_TOO_BIG_LINE_THRESHOLD,
-            actual: max_lines,
+            actual: total_lines,
         }))
     } else {
         Ok(())
@@ -155,15 +160,17 @@ fn check_too_big(text1: &str, text2: &str) -> Result<(), DiffAlgoError> {
 }
 
 /// 按 ComparisonPolicy 归一化文本（行级 / word / char 共用）。
+///
+/// P1-3：Default / TrimWhitespaces 模式下统一消除 `\r`，避免 CRLF 与 LF
+/// 混用时整文件被判为全变更。
 fn normalize(text: &str, policy: ComparisonPolicy) -> String {
     match policy {
-        ComparisonPolicy::Default => text.to_string(),
-        ComparisonPolicy::TrimWhitespaces => {
-            text.lines()
-                .map(|l| l.trim())
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
+        ComparisonPolicy::Default => strip_cr(text),
+        ComparisonPolicy::TrimWhitespaces => text
+            .lines()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
         ComparisonPolicy::IgnoreWhitespaces => {
             text.chars().filter(|c| !c.is_whitespace()).collect()
         }
@@ -173,13 +180,18 @@ fn normalize(text: &str, policy: ComparisonPolicy) -> String {
 /// 按行切分并归一化（行级 diff 使用）。
 fn normalize_lines(text: &str, policy: ComparisonPolicy) -> Vec<String> {
     match policy {
-        ComparisonPolicy::Default => text.lines().map(String::from).collect(),
+        ComparisonPolicy::Default => text.lines().map(strip_cr).collect(),
         ComparisonPolicy::TrimWhitespaces => text.lines().map(|l| l.trim().to_string()).collect(),
         ComparisonPolicy::IgnoreWhitespaces => text
             .lines()
             .map(|l| l.chars().filter(|c| !c.is_whitespace()).collect())
             .collect(),
     }
+}
+
+/// 去掉行尾 `\r`（CRLF → LF 归一化）。
+fn strip_cr(line: &str) -> String {
+    line.trim_end_matches('\r').to_string()
 }
 
 /// 从 `similar::TextDiff`（行级）构建 `Vec<LineFragment>`。
@@ -392,42 +404,26 @@ fn flush_region(
     });
 }
 
-/// LCS 匹配算法（迁移自 `git::lcs_matches`）。
+/// LCS 匹配算法（P1-2：改用 `similar` 的 Myers 实现，O(n) 内存，
+/// 替代原 O(n*m) DP 表——50000 行时原实现需 ~20GB 必然 OOM）。
 ///
 /// 返回 `Vec<(base_idx, side_idx)>` 表示 base[idx] == side[side_idx] 的匹配对。
 fn lcs_matches(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
-    let n = a.len();
-    let m = b.len();
-    if n == 0 || m == 0 {
+    if a.is_empty() || b.is_empty() {
         return Vec::new();
     }
-    // DP table: dp[i][j] = LCS length of a[0..i] and b[0..j]
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
-    for i in 1..=n {
-        for j in 1..=m {
-            if a[i - 1] == b[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1] + 1;
-            } else {
-                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
+    let a_refs: Vec<&str> = a.iter().map(String::as_str).collect();
+    let b_refs: Vec<&str> = b.iter().map(String::as_str).collect();
+    let diff = TextDiff::from_slices(&a_refs, &b_refs);
+    let mut matches = Vec::new();
+    for op in diff.ops() {
+        if op.tag() == similar::DiffTag::Equal {
+            let (old_range, new_range) = (op.old_range(), op.new_range());
+            for k in 0..old_range.len() {
+                matches.push((old_range.start + k, new_range.start + k));
             }
         }
     }
-    // Backtrack to find matches
-    let mut matches = Vec::new();
-    let mut i = n;
-    let mut j = m;
-    while i > 0 && j > 0 {
-        if a[i - 1] == b[j - 1] {
-            matches.push((i - 1, j - 1));
-            i -= 1;
-            j -= 1;
-        } else if dp[i - 1][j] >= dp[i][j - 1] {
-            i -= 1;
-        } else {
-            j -= 1;
-        }
-    }
-    matches.reverse();
     matches
 }
 
@@ -535,6 +531,37 @@ mod tests {
     fn comparison_policy_ignore_whitespaces() {
         let fragments = compare_lines("a\nb c\nd", "a\nbc\nd", ComparisonPolicy::IgnoreWhitespaces).unwrap();
         assert!(fragments.is_empty(), "IgnoreWhitespaces should treat 'b c' as 'bc'");
+    }
+
+    /// P1-3：CRLF 与 LF 混用在 Default 模式下不应判为全变更。
+    #[test]
+    fn crlf_lf_not_treated_as_change_default_policy() {
+        let fragments = compare_lines("a\r\nb\r\nc\r\n", "a\nb\nc\n", ComparisonPolicy::Default).unwrap();
+        assert!(fragments.is_empty(), "CRLF vs LF 在 Default 模式应视为相同: {:?}", fragments);
+    }
+
+    /// P1-3：TrimWhitespaces 模式同样消除 CR。
+    #[test]
+    fn crlf_lf_not_treated_as_change_trim_policy() {
+        let fragments = compare_lines("a\r\nb\r\n", "a\nb\n", ComparisonPolicy::TrimWhitespaces).unwrap();
+        assert!(fragments.is_empty(), "CRLF vs LF 在 Trim 模式应视为相同: {:?}", fragments);
+    }
+
+    /// P1-2：lcs_matches 不再使用 O(n*m) DP 表，大输入不应 OOM（用 20000 行验证可完成）。
+    #[test]
+    fn lcs_matches_handles_large_input_without_oom() {
+        let a: Vec<String> = (0..20000).map(|i| format!("line{}", i)).collect();
+        let mut b = a.clone();
+        b[100] = "changed".to_string();
+        let matches = lcs_matches(&a, &b);
+        assert!(matches.len() > 19000, "应匹配绝大多数行: {}", matches.len());
+    }
+
+    /// P0-3：check_total_lines_too_big 按总行数判定。
+    #[test]
+    fn check_total_lines_threshold() {
+        assert!(check_total_lines_too_big(DIFF_TOO_BIG_LINE_THRESHOLD).is_ok());
+        assert!(check_total_lines_too_big(DIFF_TOO_BIG_LINE_THRESHOLD + 1).is_err());
     }
 
     #[test]

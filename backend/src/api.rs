@@ -49,6 +49,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/diff/staged", get(diff_staged))
         .route("/repos/:id/diff/chain", post(diff_chain))
         .route("/repos/:id/diff/commit/:sha", get(diff_commit))
+        .route("/repos/:id/diff/cache-stats", get(diff_cache_stats))
+        .route("/repos/:id/diff/texts", post(diff_texts))
         .route("/repos/:id/discard", post(discard))
         .route("/repos/:id/log", get(log))
         .route("/repos/:id/head", get(head))
@@ -1620,10 +1622,10 @@ async fn diff_commit(
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Vec<DiffResponse>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
-    // SHA 校验：必须完整 SHA-256（40 字符十六进制）
+    // SHA 校验：必须完整 commit hash（40 字符 SHA-1 或 64 字符 SHA-256）
     if !crate::diff::is_full_sha(&sha) {
         return Err(AppError::bad_request(format!(
-            "sha 必须为完整 SHA-256: {}",
+            "sha 必须为完整 commit hash（40 或 64 位十六进制）: {}",
             sha
         )));
     }
@@ -1631,7 +1633,7 @@ async fn diff_commit(
     if let Some(p) = &parent {
         if !crate::diff::is_full_sha(p) {
             return Err(AppError::bad_request(format!(
-                "parent 必须为完整 SHA-256: {}",
+                "parent 必须为完整 commit hash（40 或 64 位十六进制）: {}",
                 p
             )));
         }
@@ -1644,6 +1646,47 @@ async fn diff_commit(
         .diff_commit(&root, &sha, parent.as_deref(), highlight)
         .await?;
     Ok(Json(results))
+}
+
+/// 两段文本直接对比（提案 3.5「Compare with Clipboard」的后端支持）。
+///
+/// 不依赖 git 仓库内容，纯算法层调用（接线 `DiffManager::compare_texts`）。
+async fn diff_texts(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<DiffTextsRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let policy = match body.policy.as_deref() {
+        Some("trim_whitespaces") => crate::diff::ComparisonPolicy::TrimWhitespaces,
+        Some("ignore_whitespaces") => crate::diff::ComparisonPolicy::IgnoreWhitespaces,
+        _ => crate::diff::ComparisonPolicy::Default,
+    };
+    let fragments = state
+        .diff_manager
+        .compare_texts(&body.text1, &body.text2, policy)?;
+    Ok(Json(serde_json::json!({ "fragments": fragments })))
+}
+
+/// POST /diff/texts 请求体。
+#[derive(Debug, serde::Deserialize)]
+struct DiffTextsRequest {
+    text1: String,
+    text2: String,
+    #[serde(default)]
+    policy: Option<String>,
+}
+
+/// 缓存命中统计（P0-1：供 E2E 观测真实缓存命中率，spec A20）。
+async fn diff_cache_stats(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let stats = state.diff_manager.cache_stats();
+    Ok(Json(serde_json::json!({
+        "hits": stats.hits,
+        "misses": stats.misses,
+        "hit_rate": stats.hit_rate(),
+    })))
 }
 
 /// 解析 highlight query 参数为 HighlightPolicy（缺省 ByWord）。

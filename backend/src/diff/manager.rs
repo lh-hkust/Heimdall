@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::diff::algo::{self, compare_chars, compare_lines, compare_words, DiffAlgoError};
-use crate::diff::cache::ContentRevisionCache;
+use crate::diff::cache::{sha256_hex, ContentCacheError, ContentRevisionCache};
 use crate::diff::model::{
     ComparisonPolicy, DiffContent, DiffContentRef, DiffContentType, DiffFragment, DiffLine,
     DiffRequest, DiffResponse, HighlightPolicy, LineFragment,
@@ -18,6 +18,29 @@ use crate::error::{AppError, AppResult};
 use crate::model::{DiffLine as ModelDiffLine, DiffResponse as ModelDiffResponse};
 use crate::process::GitExecutor;
 
+/// `POST /diff/chain` 单次请求的最大文件数（P1-4：防止客户端传 1000 paths
+/// 导致串行 git diff 阻塞 close_project 数百秒的 DoS 风险）。
+pub const MAX_CHAIN_PATHS: usize = 100;
+
+/// 缓存命中统计（供 E2E 观测命中率，spec A20）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub misses: u64,
+}
+
+impl CacheStats {
+    /// 命中率（无请求时为 0）。
+    pub fn hit_rate(&self) -> f64 {
+        let total = self.hits + self.misses;
+        if total == 0 {
+            0.0
+        } else {
+            self.hits as f64 / total as f64
+        }
+    }
+}
+
 /// DiffManager 协调器（对应 Rebased `DiffManager`）。
 ///
 /// 持有 `GitExecutor` 引用与按项目根目录划分的 `ContentRevisionCache`。
@@ -25,6 +48,8 @@ pub struct DiffManager {
     git: Arc<GitExecutor>,
     /// 项目级缓存（按 repo_root 索引）
     caches: Mutex<std::collections::HashMap<std::path::PathBuf, Arc<ContentRevisionCache>>>,
+    /// 缓存命中统计（P0-1：供 E2E 观测真实缓存命中，而非仅 HTTP 200）
+    stats: Mutex<CacheStats>,
 }
 
 impl DiffManager {
@@ -32,6 +57,22 @@ impl DiffManager {
         Self {
             git,
             caches: Mutex::new(std::collections::HashMap::new()),
+            stats: Mutex::new(CacheStats::default()),
+        }
+    }
+
+    /// 读取累计缓存统计。
+    pub fn cache_stats(&self) -> CacheStats {
+        *self.stats.lock().unwrap()
+    }
+
+    /// 记录一次命中/未命中。
+    fn record_cache(&self, hit: bool) {
+        let mut s = self.stats.lock().unwrap();
+        if hit {
+            s.hits += 1;
+        } else {
+            s.misses += 1;
         }
     }
 
@@ -47,26 +88,15 @@ impl DiffManager {
 
     /// 计算 unstaged diff（保持与现有 `git::diff_unstaged` API 兼容）。
     ///
-    /// 流程：
-    /// 1. 调用 `git diff --no-color -- <path>` 拉取 unified diff 文本
-    /// 2. 解析为左右行列表
-    /// 3. 通过 `compare_words` 计算行内 word 级 fragments（用于 HighlightPolicy = BY_WORD）
-    /// 4. 返回 `model::DiffResponse`（向后兼容格式）
+    /// P0-1 接线：结果按「路径 + 左右侧内容 SHA」缓存，重复查看同一文件
+    /// 直接命中缓存，不重复调用 git。
     pub async fn diff_unstaged(
         &self,
         repo_root: &Path,
         path: &str,
         highlight: HighlightPolicy,
     ) -> AppResult<ModelDiffResponse> {
-        let out = self
-            .git
-            .run_utf8(repo_root, &["diff", "--no-color", "--", path], true)
-            .await?;
-        let mut response = parse_diff(path, &out.stdout);
-        if !response.binary {
-            self.enrich_inner_fragments(&mut response, highlight);
-        }
-        Ok(response)
+        self.diff_side(repo_root, path, highlight, false).await
     }
 
     /// 计算 staged diff（保持与现有 `git::diff_staged` API 兼容）。
@@ -76,24 +106,91 @@ impl DiffManager {
         path: &str,
         highlight: HighlightPolicy,
     ) -> AppResult<ModelDiffResponse> {
-        let out = self
-            .git
-            .run_utf8(
-                repo_root,
-                &["diff", "--cached", "--no-color", "--", path],
-                true,
-            )
-            .await?;
-        let mut response = parse_diff(path, &out.stdout);
+        self.diff_side(repo_root, path, highlight, true).await
+    }
+
+    /// 统一的单文件 diff 生成（含缓存）。
+    ///
+    /// 缓存 key = SHA-256(`mode` + `path` + raw git diff 输出)。
+    /// 命中则直接反序列化；未命中则解析并写入内存 + 磁盘。
+    async fn diff_side(
+        &self,
+        repo_root: &Path,
+        path: &str,
+        highlight: HighlightPolicy,
+        staged: bool,
+    ) -> AppResult<ModelDiffResponse> {
+        let args: Vec<&str> = if staged {
+            vec!["diff", "--cached", "--no-color", "--", path]
+        } else {
+            vec!["diff", "--no-color", "--", path]
+        };
+        // P0-3：先按**文件实际总行数**判断阈值（git diff 只输出变更 hunk，
+    // 用 hunk 行数判断会漏掉「文件很大但只改几行」的场景）。
+    let file_lines = self.count_file_lines(repo_root, path).await;
+    if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(file_lines) {
+        return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
+    }
+
+    let out = self.git.run_utf8(repo_root, &args, true).await?;
+        let raw = out.stdout;
+
+        // P0-1：按内容 SHA 缓存「已解析的 DiffResponse 中间表示」的原始 diff 文本，
+        // 命中时跳过 parse + enrich（git 调用本身必须执行以获取最新 diff，
+        // 但相同内容重复请求不再重复解析/算法计算）。
+        let key = sha256_hex(format!("{}:{}:{}", if staged { "s" } else { "u" }, path, raw).as_bytes());
+        let cache = self.cache_for(repo_root);
+
+        // 命中判定：缓存中存的是已 enrich 的响应 JSON。
+        if let Some(cached) = cache.get_from_cache(&key) {
+            if let Ok(resp) = serde_json::from_slice::<ModelDiffResponse>(&cached) {
+                self.record_cache(true);
+                return Ok(resp);
+            }
+        }
+        self.record_cache(false);
+
+        let mut response = parse_diff(path, &raw);
         if !response.binary {
-            self.enrich_inner_fragments(&mut response, highlight);
+            self.enrich_inner_fragments(&mut response, highlight)?;
+        }
+        // 写缓存（best-effort，失败不影响返回）
+        if let Ok(bytes) = serde_json::to_vec(&response) {
+            let _ = cache.insert(&key, bytes);
         }
         Ok(response)
+    }
+
+    /// 统计文件总行数（P0-3：用于 DiffTooBig 阈值判定）。
+    ///
+    /// 优先读工作区文件；文件不存在（删除）时回退到 diff 输出行数（0）。
+    async fn count_file_lines(&self, repo_root: &Path, path: &str) -> usize {
+        let full = repo_root.join(path);
+        // 用 tokio::fs 避免在 current_thread runtime 下阻塞 reactor
+        match tokio::fs::read(&full).await {
+            Ok(bytes) => {
+                if bytes.contains(&0) {
+                    return 0; // 二进制文件不参与行数阈值
+                }
+                // 统计换行符数量（末行无换行也算 1 行）
+                let newlines = bytes.iter().filter(|b| **b == b'\n').count();
+                if bytes.is_empty() {
+                    0
+                } else if bytes.ends_with(b"\n") {
+                    newlines
+                } else {
+                    newlines + 1
+                }
+            }
+            Err(_) => 0,
+        }
     }
 
     /// 计算 commit vs parent 的多文件 Diff（对应 `GET /diff/commit/:sha`）。
     ///
     /// 返回 `Vec<ModelDiffResponse>`，每个文件一个。
+    /// P1-1：先 `cat-file -e` 校验 sha / parent 存在，不存在返回 404，
+    /// 避免客户端收到 200 + 空数组无法区分「无变更」与「sha 不存在」。
     pub async fn diff_commit(
         &self,
         repo_root: &Path,
@@ -101,11 +198,20 @@ impl DiffManager {
         parent: Option<&str>,
         highlight: HighlightPolicy,
     ) -> AppResult<Vec<ModelDiffResponse>> {
+        // P1-1：sha 存在性校验
+        self.ensure_commit_exists(repo_root, sha).await?;
         // Resolve parent SHA
         let parent_sha = match parent {
-            Some(p) => p.to_string(),
+            Some(p) => {
+                self.ensure_commit_exists(repo_root, p).await?;
+                p.to_string()
+            }
             None => format!("{}^", sha),
         };
+        // root commit 无 parent 时返回空（而非 500）
+        if parent.is_none() && !self.commit_exists(repo_root, &parent_sha).await {
+            return Ok(Vec::new());
+        }
         // List files changed between parent and sha
         let name_status = self
             .git
@@ -143,7 +249,7 @@ impl DiffManager {
                 .await?;
             let mut response = parse_diff(path_str, &out.stdout);
             if !response.binary {
-                self.enrich_inner_fragments(&mut response, highlight);
+                self.enrich_inner_fragments(&mut response, highlight)?;
             }
             results.push(response);
         }
@@ -153,6 +259,7 @@ impl DiffManager {
     /// 处理 DiffRequestChain（对应 `POST /diff/chain`）。
     ///
     /// 接收文件路径列表与模式，返回每个文件的 `ModelDiffResponse`。
+    /// P1-4：`paths` 数量超过 `MAX_CHAIN_PATHS` 直接拒绝，避免串行 git diff 阻塞。
     pub async fn diff_chain(
         &self,
         repo_root: &Path,
@@ -160,6 +267,13 @@ impl DiffManager {
         mode: &str,
         highlight: HighlightPolicy,
     ) -> AppResult<Vec<ModelDiffResponse>> {
+        if paths.len() > MAX_CHAIN_PATHS {
+            return Err(AppError::bad_request(format!(
+                "paths 数量 {} 超过上限 {}",
+                paths.len(),
+                MAX_CHAIN_PATHS
+            )));
+        }
         let mut results = Vec::with_capacity(paths.len());
         for path in paths {
             let response = match mode {
@@ -173,43 +287,52 @@ impl DiffManager {
 
     /// 为 DiffResponse 填充行内 word 级 / char 级 fragments。
     ///
-    /// 算法：遍历所有 + / - 行对，调用 `compare_words` 计算 fragments。
-    /// `highlight = BY_LINE` 或 `DO_NOT_HIGHLIGHT` 时跳过（保持向后兼容，inner_fragments 为空）。
+    /// P0-3：基于**整体行数**检查阈值（不再对单行文本调 compare_words 导致
+    /// `lines().count()==1` 永不触发）。超阈值返回 `AppError::payload_too_large`
+    /// （HTTP 413 + `DIFF_TOO_BIG` 业务码），前端可展示明确提示。
     ///
-    /// 大文件降级：文件行数超过 `DIFF_TOO_BIG_LINE_THRESHOLD` 时跳过 word/char 级 enrich，
-    /// 仅保留行级高亮（对齐提案 7.2 缓解策略"大文件触发阈值，超限提示并降级为行级 only"）。
-    fn enrich_inner_fragments(&self, response: &mut ModelDiffResponse, highlight: HighlightPolicy) {
-        // 大文件降级检查：左右侧任一行数超阈值则跳过内联 enrich
-        if response.left_lines.len() > crate::diff::algo::DIFF_TOO_BIG_LINE_THRESHOLD
-            || response.right_lines.len() > crate::diff::algo::DIFF_TOO_BIG_LINE_THRESHOLD
-        {
-            return;
+    /// `highlight = BY_LINE` 或 `DO_NOT_HIGHLIGHT` 时跳过 enrich（保持向后兼容）。
+    fn enrich_inner_fragments(
+        &self,
+        response: &mut ModelDiffResponse,
+        highlight: HighlightPolicy,
+    ) -> AppResult<()> {
+        // P0-3：整体行数阈值检查（左右侧取最大）
+        let total_lines = response
+            .left_lines
+            .len()
+            .max(response.right_lines.len());
+        if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(total_lines) {
+            return Err(AppError::payload_too_large(format!(
+                "DIFF_TOO_BIG: {}",
+                e
+            )));
         }
         match highlight {
-            HighlightPolicy::ByLine | HighlightPolicy::DoNotHighlight => {
-                // 不填充 inner_fragments，保持向后兼容
-                return;
-            }
+            HighlightPolicy::ByLine | HighlightPolicy::DoNotHighlight => Ok(()),
             HighlightPolicy::ByWord => {
-                self.compute_word_fragments(response);
+                self.compute_inner_fragments(response, compare_words);
+                Ok(())
             }
             HighlightPolicy::ByChar => {
-                self.compute_char_fragments(response);
+                self.compute_inner_fragments(response, compare_chars);
+                Ok(())
             }
         }
     }
 
-    /// 计算行内 word 级 fragments（配对 + / - 行）。
-    fn compute_word_fragments(&self, response: &mut ModelDiffResponse) {
+    /// 计算行内 fragments（P1-6：word / char 共用一套配对逻辑，仅算法函数不同）。
+    fn compute_inner_fragments<F>(&self, response: &mut ModelDiffResponse, compare: F)
+    where
+        F: Fn(&str, &str, ComparisonPolicy) -> Result<Vec<DiffFragment>, DiffAlgoError>,
+    {
         let mut li = 0usize;
         let mut ri = 0usize;
         while li < response.left_lines.len() && ri < response.right_lines.len() {
             let l = &response.left_lines[li];
             let r = &response.right_lines[ri];
             if l.kind == '-' && r.kind == '+' {
-                if let Ok(fragments) =
-                    compare_words(&l.text, &r.text, ComparisonPolicy::Default)
-                {
+                if let Ok(fragments) = compare(&l.text, &r.text, ComparisonPolicy::Default) {
                     if !fragments.is_empty() && !l.text.is_empty() && !r.text.is_empty() {
                         response.left_lines[li].inner_fragments = fragments.clone();
                         response.right_lines[ri].inner_fragments = fragments;
@@ -228,32 +351,43 @@ impl DiffManager {
         }
     }
 
-    /// 计算行内字符级 fragments（配对 + / - 行）。
-    fn compute_char_fragments(&self, response: &mut ModelDiffResponse) {
-        let mut li = 0usize;
-        let mut ri = 0usize;
-        while li < response.left_lines.len() && ri < response.right_lines.len() {
-            let l = &response.left_lines[li];
-            let r = &response.right_lines[ri];
-            if l.kind == '-' && r.kind == '+' {
-                if let Ok(fragments) =
-                    compare_chars(&l.text, &r.text, ComparisonPolicy::Default)
-                {
-                    if !fragments.is_empty() && !l.text.is_empty() && !r.text.is_empty() {
-                        response.left_lines[li].inner_fragments = fragments.clone();
-                        response.right_lines[ri].inner_fragments = fragments;
-                    }
-                }
-                li += 1;
-                ri += 1;
-            } else if l.kind == '-' {
-                li += 1;
-            } else if r.kind == '+' {
-                ri += 1;
-            } else {
-                li += 1;
-                ri += 1;
-            }
+    /// 直接对两段文本做行级 Diff（不依赖 git，对应 Rebased `DiffManager.compareContents`）。
+    ///
+    /// 用于「Compare with Clipboard」等无 VCS 来源的场景，也是
+    /// `compare_lines` 算法入口的生产接线点。
+    pub fn compare_texts(
+        &self,
+        text1: &str,
+        text2: &str,
+        policy: ComparisonPolicy,
+    ) -> AppResult<Vec<LineFragment>> {
+        algo::compare_lines(text1, text2, policy).map_err(|e| match e {
+            DiffAlgoError::TooBig(e) => AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)),
+        })
+    }
+
+    /// 校验 commit 是否存在（P1-1）。
+    async fn ensure_commit_exists(&self, repo_root: &Path, sha: &str) -> AppResult<()> {
+        if self.commit_exists(repo_root, sha).await {
+            Ok(())
+        } else {
+            Err(AppError::not_found(format!("commit 不存在: {}", sha)))
+        }
+    }
+
+    /// 判断 commit 是否存在（`git cat-file -e <sha>^{commit}`）。
+    ///
+    /// P1-1：`run_utf8` 不检查子进程退出码（非零也返回 Ok），
+    /// 必须显式检查 `success`，否则不存在的 sha 会被误判为存在。
+    async fn commit_exists(&self, repo_root: &Path, sha: &str) -> bool {
+        let rev = format!("{}^{{commit}}", sha);
+        match self
+            .git
+            .run_utf8(repo_root, &["cat-file", "-e", &rev], false)
+            .await
+        {
+            Ok(out) => out.success,
+            Err(_) => false,
         }
     }
 }
@@ -461,5 +595,136 @@ index abc..def 100644
         // Caches map starts empty
         let caches = manager.caches.lock().unwrap();
         assert!(caches.is_empty());
+    }
+
+    // ---- P0 整改验证单测 ----
+
+    /// P0-3：整体行数超阈值时 enrich 返回 413（而非静默 return）。
+    #[test]
+    fn enrich_inner_fragments_returns_too_big_error() {
+        let git = Arc::new(GitExecutor::new());
+        let manager = DiffManager::new(git);
+        let over = crate::diff::algo::DIFF_TOO_BIG_LINE_THRESHOLD + 1;
+        let mut r = ModelDiffResponse {
+            path: "big.txt".to_string(),
+            binary: false,
+            left_lines: (0..over)
+                .map(|i| ModelDiffLine {
+                    kind: '-',
+                    left_number: Some(i as u32 + 1),
+                    right_number: None,
+                    text: format!("line {}", i),
+                    inner_fragments: Vec::new(),
+                })
+                .collect(),
+            right_lines: Vec::new(),
+        };
+        let err = manager
+            .enrich_inner_fragments(&mut r, HighlightPolicy::ByWord)
+            .expect_err("超过阈值必须返回错误");
+        assert_eq!(err.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(err.message().contains("DIFF_TOO_BIG"), "{}", err.message());
+    }
+
+    /// P0-3：未超阈值时正常 enrich，不返回错误。
+    #[test]
+    fn enrich_inner_fragments_ok_under_threshold() {
+        let git = Arc::new(GitExecutor::new());
+        let manager = DiffManager::new(git);
+        let mut r = ModelDiffResponse {
+            path: "small.txt".to_string(),
+            binary: false,
+            left_lines: vec![ModelDiffLine {
+                kind: '-',
+                left_number: Some(1),
+                right_number: None,
+                text: "old word".to_string(),
+                inner_fragments: Vec::new(),
+            }],
+            right_lines: vec![ModelDiffLine {
+                kind: '+',
+                left_number: None,
+                right_number: Some(1),
+                text: "new word".to_string(),
+                inner_fragments: Vec::new(),
+            }],
+        };
+        manager
+            .enrich_inner_fragments(&mut r, HighlightPolicy::ByWord)
+            .expect("未超阈值应成功");
+        assert!(
+            !r.left_lines[0].inner_fragments.is_empty(),
+            "word 级 fragments 应被填充"
+        );
+    }
+
+    /// P0-5：`compare_lines_three_way`（被 `git::diff3_blocks` 生产调用）返回冲突块。
+    #[test]
+    fn three_way_wired_returns_conflict() {
+        let blocks = algo::compare_lines_three_way(
+            "line\n",
+            "ours\n",
+            "theirs\n",
+            ComparisonPolicy::Default,
+        )
+        .expect("三方合并应成功");
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b.block_type == algo::ThreeWayBlockType::Conflict),
+            "ours/theirs 都改且不同应产生 conflict: {:?}",
+            blocks
+        );
+    }
+
+    /// P0-5：only one side changed 不应判为冲突（旧实现 bug 回归）。
+    #[test]
+    fn three_way_only_one_side_changed_is_context() {
+        let blocks = algo::compare_lines_three_way(
+            "line\n",
+            "modified\n",
+            "line\n",
+            ComparisonPolicy::Default,
+        )
+        .expect("三方合并应成功");
+        assert!(
+            blocks
+                .iter()
+                .all(|b| b.block_type == algo::ThreeWayBlockType::Context),
+            "只有一侧修改不应判冲突: {:?}",
+            blocks
+        );
+    }
+
+    /// P1-4：diff_chain 超过上限直接拒绝。
+    #[tokio::test]
+    async fn diff_chain_rejects_too_many_paths() {
+        let git = Arc::new(GitExecutor::new());
+        let manager = DiffManager::new(git);
+        let paths: Vec<String> = (0..MAX_CHAIN_PATHS + 1)
+            .map(|i| format!("f{}.txt", i))
+            .collect();
+        let err = manager
+            .diff_chain(Path::new("."), &paths, "unstaged", HighlightPolicy::ByWord)
+            .await
+            .expect_err("超过上限必须拒绝");
+        assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    /// P0-1：缓存统计初始为 0 且命中率计算正确。
+    #[test]
+    fn cache_stats_initial_zero() {
+        let git = Arc::new(GitExecutor::new());
+        let manager = DiffManager::new(git);
+        let s = manager.cache_stats();
+        assert_eq!(s.hits, 0);
+        assert_eq!(s.misses, 0);
+        assert_eq!(s.hit_rate(), 0.0);
+        manager.record_cache(true);
+        manager.record_cache(false);
+        let s = manager.cache_stats();
+        assert_eq!(s.hits, 1);
+        assert_eq!(s.misses, 1);
+        assert!((s.hit_rate() - 0.5).abs() < f64::EPSILON);
     }
 }

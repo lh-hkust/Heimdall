@@ -95,11 +95,12 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> Default for SoftHardCacheMap<K, 
     }
 }
 
-/// 校验是否为完整 SHA-256（40 字符十六进制）。
+/// 校验是否为完整 commit hash（40 字符 SHA-1 或 64 字符 SHA-256，十六进制）。
 ///
 /// HEAD / 分支名等动态引用不可缓存。
+/// P1-5：支持 SHA-256 仓库（64 字符），与 vcslog 的 `CommitHash::is_full` 保持一致。
 pub fn is_full_sha(s: &str) -> bool {
-    s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
+    (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// ContentRevisionCache（对应 Rebased `ContentRevisionCache`）。
@@ -139,15 +140,53 @@ impl ContentRevisionCache {
     }
 
     /// 仅加载（不查询缓存，对应 Rebased `ContentRevisionCache.loadAsBytes`）。
-    /// 调用方需传入 sha 与 path，调用 git show <sha>:<path> 拉取内容。
     ///
-    /// 返回的字节切片随后通常会被 `insert` 写入缓存。
-    pub fn load_as_bytes(&self, _sha: &str, _path: &str) -> Result<Vec<u8>, ContentCacheError> {
-        // Note: 实际 git 调用由 `DiffManager` 持有的 GitExecutor 调用方完成；
-        // 这里保持模块解耦，只负责缓存读写。本方法作为接口占位，等 DiffManager 注入拉取器。
-        Err(ContentCacheError::NotImplemented(
-            "load_as_bytes 需通过 DiffManager 注入拉取器".to_string(),
-        ))
+    /// `loader` 由调用方提供实际内容拉取逻辑（`DiffManager` 注入 git 调用），
+    /// 本模块只负责缓存读写，保持与 git 层解耦。
+    pub fn load_as_bytes<F>(
+        &self,
+        sha: &str,
+        loader: F,
+    ) -> Result<Vec<u8>, ContentCacheError>
+    where
+        F: FnOnce() -> Result<Vec<u8>, ContentCacheError>,
+    {
+        if !is_full_sha(sha) {
+            return Err(ContentCacheError::DynamicReference(sha.to_string()));
+        }
+        loader()
+    }
+
+    /// 内存 → 磁盘 → loader 三级查找（对应 Rebased `ContentRevisionCache.getOrLoadAsBytes`）。
+    ///
+    /// 命中内存直接返回；否则尝试磁盘（命中则回填内存）；最后调用 `loader`
+    /// 拉取并写入内存 + 磁盘。
+    ///
+    /// 返回 `(bytes, from_cache)`，`from_cache` 用于 E2E 观测缓存命中率。
+    pub fn get_or_load_as_bytes<F>(
+        &self,
+        sha: &str,
+        loader: F,
+    ) -> Result<(Vec<u8>, bool), ContentCacheError>
+    where
+        F: FnOnce() -> Result<Vec<u8>, ContentCacheError>,
+    {
+        if !is_full_sha(sha) {
+            return Err(ContentCacheError::DynamicReference(sha.to_string()));
+        }
+        // 1) 内存 LRU
+        if let Some(bytes) = self.get_from_cache(sha) {
+            return Ok((bytes, true));
+        }
+        // 2) 磁盘持久化（命中后回填内存）
+        if let Some(bytes) = self.load_from_disk_to_memory(sha) {
+            return Ok((bytes, true));
+        }
+        // 3) 调用方拉取 + 写缓存
+        let bytes = loader()?;
+        // 写缓存失败不阻塞返回（缓存是优化，不是正确性前提）
+        let _ = self.insert(sha, bytes.clone());
+        Ok((bytes, false))
     }
 
     /// 内部：从磁盘读取缓存（对应 Rebased 磁盘持久化层）。

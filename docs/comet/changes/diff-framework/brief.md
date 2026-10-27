@@ -10,7 +10,7 @@
 
 ## Source coverage
 
-来源：`<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\03-diff-framework.md`（完整读取，状态：complete）
+来源：本地知识库 `proposals/phase-2-vcs-platform/03-diff-framework.md`（完整读取，状态：complete）
 
 来源单元映射：
 - §1 目标与范围 → 全部映射到 Spec 验收
@@ -247,6 +247,20 @@ WHEN 重复查看同一文件 5 次 → 第 2-5 次缓存命中，命中率 ≥ 
 - HighlightPolicy：BY_LINE / BY_WORD / BY_CHAR / DO_NOT_HIGHLIGHT
 **理由**：对齐 IntelliJ Diff 框架抽象，避免后续重构成本。
 **影响**：默认 DEFAULT + BY_WORD（兼顾性能与可视性）。
+
+## D7: R1 审计整改 — 5 项 P0 全部接线（2026-10-27）
+**决定**：
+1. **P0-1 ContentRevisionCache 接线**：`DiffManager.diff_side` 按 `SHA-256(mode:path:raw_diff)` 缓存已 enrich 的 `DiffResponse` JSON；新增 `CacheStats{hits,misses,hit_rate}` + `GET /repos/:id/diff/cache-stats` 供 E2E 观测真实命中率（替代原「仅 HTTP 200」弱断言）。`ContentRevisionCache::get_or_load_as_bytes` 实现内存→磁盘→loader 三级查找。
+2. **P0-2 DiffRequestChain 前端接线**：`RepoView.vue` 模板新增 `<DiffChainNavigator>`（多文件变更列表），`diffStore.loadChain/loadCommitDiff/setChainIndex` 接入，`diffView` 支持 `mode==='chain'`，懒加载由 store 逐项拉取。
+3. **P0-3 DiffTooBig 阈值**：改为**按文件实际总行数**判定（`count_file_lines` 读工作区文件，避免 git diff hunk 行数漏判），超阈值返回 `AppError::payload_too_large`（HTTP 413 + `DIFF_TOO_BIG` 业务码），不再静默降级。
+4. **P0-4 双实现清理**：删除 `git.rs` 旧 `diff_unstaged`/`diff_staged`/`parse_diff`/`parse_hunk_header`/`lcs_matches`；`git::diff3_blocks` 改为委托 `diff::algo::diff3_blocks`（含 only_one_side_changed / both_sides_same 正确 context 判定），`conflict_versions` 随之修复。
+5. **P0-5 compare_lines_three_way 接线**：`DiffManager::three_way` 公开方法接线算法，供下游 3.4.7 冲突解决调用；补 2 项单测（conflict / only-one-side-changed）。
+**理由**：R1 审计判定 5 项 P0 阻塞（缓存完全未接线、Chain 前端死代码、阈值失效、旧实现 bug 仍主用、三方合并未接线），spec A12/A13/A16/A19/A20 属虚假通过。
+**影响**：删除旧 DiffViewer.vue 181 行死代码；E2E 由 16 项（有效覆盖 ≈3%）扩展到 36 项（35 passed + 1 环境阻塞），新增缓存真实命中/413 阈值/404 sha/路径穿越/CSRF/上限/静态配置断言。
+
+## D8: R1 审计 P1 六项整改
+**决定**：P1-1 sha 不存在返回 404（`commit_exists` 显式检查 `out.success`）；P1-2 `lcs_matches` 改用 `similar::TextDiff::from_slices`（O(n) 内存，替代 O(n*m) DP 表 20GB OOM）；P1-3 Default/Trim 模式消除 `\r`（CRLF/LF 不误判全变更）；P1-4 `MAX_CHAIN_PATHS=100` 上限；P1-5 `is_full_sha` 支持 64 字符 SHA-256；P1-6 `compute_inner_fragments` 合并 word/char 重复代码。
+**理由**：R1 审计 P1 项均影响正确性或可用性（尤其 lcs OOM 与 CRLF 误判）。
 
 # 待解决问题
 
