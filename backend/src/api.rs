@@ -3963,6 +3963,12 @@ async fn get_repository_worktrees(
 /// 调用 `git_discovery::discover(content_roots)` 识别 Git 仓库，
 /// 然后 `GitRepositoryManager::register_project(project_id, discovered)` 注册。
 /// 项目关闭时调用 `unregister_project`（已在 close_project 中调用）。
+///
+/// # P0-4 修复：spawn_blocking 包裹 discover
+///
+/// `git_discovery::discover` 内部用同步 `std::fs` I/O（`is_dir`/`is_file`/`read_to_string`），
+/// 在 `current_thread` tokio 下无 await 点会冻结整个 reactor（阻塞所有其他任务）。
+/// 用 `tokio::task::spawn_blocking` 将同步 I/O 移到独立阻塞线程池执行。
 async fn register_project_git_repos(
     state: &AppState,
     project_id: &str,
@@ -3970,7 +3976,10 @@ async fn register_project_git_repos(
 ) {
     // 用项目根作为内容根扫描 Git 仓库（单内容根，多内容根场景留给后续扩展）
     let content_roots = vec![project_root.to_path_buf()];
-    let discovered = git_discovery::discover(&content_roots);
+    // P0-4: 用 spawn_blocking 包裹同步 discover（含 std::fs I/O），避免冻结 current_thread reactor
+    let discovered = tokio::task::spawn_blocking(move || git_discovery::discover(&content_roots))
+        .await
+        .unwrap_or_default();
     if discovered.is_empty() {
         return;
     }
