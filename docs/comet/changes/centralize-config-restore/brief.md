@@ -55,7 +55,7 @@
 - **不实现同项目多窗口并发配置编辑**（单后端，`open_project` upsert 覆盖）。
 - **不重构前端清理对话框结构**：`ProjectList.vue` 的清理对话框沿用现有实现，只保证与 `project.js` 契约一致。
 - **不改 `DiffManager` / VcsLog / diff 预览对接**（C-1、C-2、D-3 属其它承接方）。
-- **不改 `PUT /api/vfs/:project_id/file` 的写入边界**：该端点属 editor-framework 交付范围，当前允许写入 `.git/` 等目录。本 change 通过关闭 `/projects/:id/file` 的**创建**入口，已断开「先 create 空 hook 文件、再经 vfs 写入脚本、commit 时执行」的注入链；vfs 端点自身的保护需在 editor-framework 承接的独立修复中处理，此处记录为已知限制。
+- **不改 `PUT /api/vfs/:project_id/file` 的写入边界（已知安全缺口，必须由独立 change 承接）**：该端点属 editor-framework 交付范围。本 change 只关闭 `/projects/:id/file` 三个端点的关键目录保护，**并未**消除该端点带来的安全风险。复核实证（真实二进制）：直接 `PUT /api/vfs/:id/file?path=.git/config` 写入 `core.fsmonitor` / `core.hooksPath` 后，一次 `GET /api/repos/:id/status`（只读端点）即可触发命令执行。该缺口由 commit 281f8a6 引入，与本 change 恢复的端点无共同根因，**必须由独立 change（editor-framework 范围）修复，不得视为已解决**。
 
 # 验收示例
 

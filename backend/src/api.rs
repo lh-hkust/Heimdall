@@ -1089,6 +1089,13 @@ async fn create_file(
         .strip_prefix(&ancestor)
         .map_err(|_| AppError::bad_request("目标路径无法解析"))?;
     let target = canon_ancestor.join(remainder);
+    // 链接绕过防护：词法检查看不到 junction/符号链接（`link -> .git`）。
+    // target 已由 canonical 祖先 + 非链接剩余片段组合而成，此处再查一次即可。
+    if let Some(protected) = protected_dir_in(&canon_root, &target) {
+        return Err(AppError::bad_request(format!(
+            "不能在关键目录内创建: {protected}"
+        )));
+    }
     if body.is_dir {
         tokio::fs::create_dir_all(&target)
             .await
@@ -1133,6 +1140,16 @@ async fn delete_file(
     }
     // 语义防护：canonicalize 后确认目标位于项目根内且不是项目根本身
     ensure_within_project(&root, &target).await?;
+    // 链接绕过防护：上一步的词法比对看不到 junction/符号链接（`link -> .git`）。
+    // canonicalize 解析到真实目标后再查一次保护名单。
+    let canon_root = dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_target = dunce::canonicalize(&target)
+        .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
+    if let Some(protected) = protected_dir_in(&canon_root, &canon_target) {
+        return Err(AppError::bad_request(format!(
+            "不能删除关键目录: {protected}"
+        )));
+    }
     if target.is_dir() {
         tokio::fs::remove_dir_all(&target)
             .await
@@ -1163,6 +1180,15 @@ async fn rename_file(
         )));
     }
     ensure_within_project(&root, &old_path).await?;
+    // 链接绕过防护：词法检查看不到 junction/符号链接（`link -> .git`）
+    let canon_root = dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_old = dunce::canonicalize(&old_path)
+        .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
+    if let Some(protected) = protected_dir_in(&canon_root, &canon_old) {
+        return Err(AppError::bad_request(format!(
+            "不能重命名关键目录: {protected}"
+        )));
+    }
     // 新名称不得含路径分隔符、不得为 `..`
     let new_name_invalid = body.new_name.contains('/')
         || body.new_name.contains('\\')
@@ -1179,8 +1205,12 @@ async fn rename_file(
     let new_path = parent.join(&body.new_name);
     // 新名称已拒绝路径分隔符，且父目录在 root 内（已通过 ensure_within_project 校验），
     // 因此 new_path 天然在 root 内——无需再次校验
-    // 同上：重命名到保护名单内的名称同样破坏仓库/IDE 配置
-    if let Some(protected) = protected_dir_in(&root, &new_path) {
+    // 同上：重命名到保护名单内的名称同样破坏仓库/IDE 配置。
+    // 用 canonical 父目录（old_path 的父目录已解析链接）参与比对，防止经
+    // junction 把条目移入真实 `.git` 内。
+    let canon_parent = canon_old.parent().unwrap_or(&canon_root);
+    let canon_new = canon_parent.join(&body.new_name);
+    if let Some(protected) = protected_dir_in(&canon_root, &canon_new) {
         return Err(AppError::bad_request(format!(
             "不能重命名为关键目录: {protected}"
         )));

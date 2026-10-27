@@ -17,6 +17,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { gitIn } from './helpers.mjs';
 
 const BASE = `http://localhost:${process.env.HEIMDALL_PORT || 2652}`;
@@ -208,6 +209,42 @@ console.log('\n[A26] DELETE /projects/:id/file 删除文件与目录');
     !existsSync(join(projectRoot, '.git', 'hooks', 'pre-commit')));
   check('A25 保护后 .git/index.lock 未被创建',
     !existsSync(join(projectRoot, '.git', 'index.lock')));
+
+  // 链接绕过（junction / symlink）：项目内 `link -> .git` 时词法路径看不见 `.git`，
+  // 必须靠 canonicalize 后的二次检查拦截。
+  if (process.platform === 'win32') {
+    const linkPath = join(projectRoot, 'link');
+    const mk = spawnSync('cmd', ['/c', 'mklink', '/J', linkPath, join(projectRoot, '.git')], {
+      windowsHide: true, encoding: 'utf8',
+    });
+    if (mk.status === 0) {
+      const viaLinkCreate = await api('POST', `projects/${projectId}/file`,
+        { path: 'link/hooks/pre-commit' }, CSRF);
+      check('A25 拒绝经 junction 在 .git 内创建 返回 400',
+        viaLinkCreate.status === 400,
+        `status=${viaLinkCreate.status} body=${JSON.stringify(viaLinkCreate.body)}`);
+      check('A25 经 junction 创建后 .git/hooks/pre-commit 仍不存在',
+        !existsSync(join(projectRoot, '.git', 'hooks', 'pre-commit')));
+
+      const viaLinkDelete = await api('DELETE', `projects/${projectId}/file`,
+        { path: 'link/hooks' }, CSRF);
+      check('A26 拒绝经 junction 删除 .git/hooks 返回 400',
+        viaLinkDelete.status === 400,
+        `status=${viaLinkDelete.status} body=${JSON.stringify(viaLinkDelete.body)}`);
+      check('A26 经 junction 删除后 .git/hooks 仍存在',
+        existsSync(join(projectRoot, '.git', 'hooks')));
+
+      const viaLinkRename = await api('POST', `projects/${projectId}/file/rename`,
+        { old_path: 'link/hooks', new_name: 'hooks-moved' }, CSRF);
+      check('A26 拒绝经 junction 重命名 .git/hooks 返回 400',
+        viaLinkRename.status === 400,
+        `status=${viaLinkRename.status} body=${JSON.stringify(viaLinkRename.body)}`);
+      // junction 用 rmdir 移除（不能 remove_dir_all，否则会递归删掉 .git 内容）
+      spawnSync('cmd', ['/c', 'rmdir', linkPath], { windowsHide: true });
+    } else {
+      console.log(`  （提示：mklink 不可用，跳过 junction 断言）`);
+    }
+  }
 
   writeFileSync(join(projectRoot, 'sandbox.txt'), 'x\n');
   const adsNewName = await api('POST', `projects/${projectId}/file/rename`,
