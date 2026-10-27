@@ -50,22 +50,38 @@ impl git_repo::GitCommandRunner for GitExecutor {
         Ok(PathBuf::from(p))
     }
 
-    async fn symbolic_ref_short_head(&self, cwd: &Path) -> Result<String, String> {
+    async fn symbolic_ref_short_head(&self, cwd: &Path) -> Result<Option<String>, String> {
+        // P1-7 修复：区分 detached HEAD 与其他错误（超时/git 不存在/权限错误等）
+        // - detached HEAD → Ok(None)：git 退出码 128 + stderr 含 "HEAD is detached"
+        //   （或 stdout 为空/"HEAD"）
+        // - 其他失败 → Err：非 128 退出码，或 128 但 stderr 不含 detached 标记
+        // - 成功 → Ok(Some(name))
         let out = self
             .run_utf8(cwd, &["symbolic-ref", "--short", "HEAD"], false)
             .await
             .map_err(|e| e.message().to_string())?;
         if !out.success {
+            // git symbolic-ref 在 detached HEAD 时退出码 128，stderr 含 "ref HEAD is not a symbolic ref"
+            // 或 "fatal: ref HEAD is not a symbolic ref"。
+            // 其他 128 错误（如仓库损坏、权限错误）不应误判为 detached HEAD。
+            let stderr = out.stderr.trim();
+            let is_detached = stderr.contains("not a symbolic ref")
+                || stderr.contains("HEAD is detached")
+                || stderr.contains("detached HEAD");
+            if is_detached {
+                return Ok(None);
+            }
             return Err(format!(
-                "git symbolic-ref --short HEAD 失败（可能 detached HEAD）: {}",
-                out.stderr.trim()
+                "git symbolic-ref --short HEAD 失败: {}",
+                stderr
             ));
         }
         let branch = out.stdout.trim().to_string();
         if branch.is_empty() || branch == "HEAD" {
-            return Err("detached HEAD（无当前分支）".to_string());
+            // stdout 为空或 "HEAD" 也视为 detached HEAD
+            return Ok(None);
         }
-        Ok(branch)
+        Ok(Some(branch))
     }
 
     async fn rev_parse_head(&self, cwd: &Path) -> Result<String, String> {

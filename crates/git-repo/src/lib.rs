@@ -38,8 +38,13 @@ pub trait GitCommandRunner: Send + Sync {
     /// `git rev-parse --absolute-git-dir` → canonical gitdir 路径
     async fn rev_parse_absolute_gitdir(&self, cwd: &Path) -> Result<PathBuf, String>;
 
-    /// `git symbolic-ref --short HEAD` → 当前分支名（detached HEAD 时返回 Err）
-    async fn symbolic_ref_short_head(&self, cwd: &Path) -> Result<String, String>;
+    /// `git symbolic-ref --short HEAD` → 当前分支名。
+    ///
+    /// 返回值语义（P1-7 修复：区分 detached HEAD 与其他错误）：
+    /// - `Ok(Some(name))` → 当前分支名（HEAD 指向分支）
+    /// - `Ok(None)` → detached HEAD（HEAD 指向 commit 而非分支）
+    /// - `Err(String)` → 其他错误（git 子进程超时/不存在/权限错误等），调用方应保留旧 `current_branch`
+    async fn symbolic_ref_short_head(&self, cwd: &Path) -> Result<Option<String>, String>;
 
     /// `git rev-parse HEAD` → 当前 HEAD commit hash
     async fn rev_parse_head(&self, cwd: &Path) -> Result<String, String>;
@@ -175,20 +180,40 @@ impl GitRepository {
         }
     }
 
-    /// 刷新仓库状态（D8：不重试 + 保留旧 state）。
+    /// 刷新仓库状态（D8：不重试 + 保留旧 state；P1-7/P1-8 修复）。
     ///
     /// 调用 GitCommandRunner 执行 git 命令刷新 state/current_branch/current_head/remotes/worktrees。
     /// 失败时**不重试**（避免雪崩），**保留旧 state**（避免抖动），记录 warning 日志。
     /// VFS notify 会在下次 `.git/` 变化时再次触发 `refresh_state`；
     /// 定期主动刷新（每 60s）作为 VFS notify 事件丢失的兜底。
+    ///
+    /// # P1-7 修复
+    ///
+    /// `symbolic_ref_short_head` 返回三态：
+    /// - `Ok(Some(name))` → 当前分支；`current_branch=Some(...)`, `current_head=None`
+    /// - `Ok(None)` → detached HEAD；`current_branch=None`, `current_head=Some(hash)`
+    /// - `Err(_)` → 其他错误（超时/git 不存在/权限错误等）；**保留旧 `current_branch`/`current_head`**
+    ///
+    /// # P1-8 修复
+    ///
+    /// `detect_state` 是同步 fs 操作，用 `tokio::task::spawn_blocking` 包裹避免阻塞
+    /// current_thread tokio reactor。
+    /// 注意：`refresh_repo_state` 在 backend 仍持 tokio Mutex 期间 await git 子进程命令
+    /// （最坏 60s），会阻塞 GET /api/repositories/:id/* handler。后续 iteration 考虑三阶段
+    /// 锁模式（阶段 1 持锁读取 → 阶段 2 释放锁异步执行 → 阶段 3 重新持锁写入）。
     pub async fn refresh_state(&mut self, runner: &dyn GitCommandRunner) -> Result<(), String> {
-        // 1. 检测状态机（detect_state 是纯文件系统检查，不会失败）
-        self.state = detect_state(&self.gitdir);
+        // 阶段 2 之 1：detect_state 是同步 fs 操作，用 spawn_blocking 避免阻塞 current_thread reactor（P1-8）
+        let gitdir = self.gitdir.clone();
+        let state = tokio::task::spawn_blocking(move || detect_state(&gitdir))
+            .await
+            .map_err(|e| format!("detect_state join 失败: {}", e))?;
+        self.state = state;
 
-        // 2. 获取当前分支
-        match runner.symbolic_ref_short_head(&self.root).await {
-            Ok(name) => {
-                // 获取分支 hash
+        // 阶段 2 之 2：获取当前分支（三态语义，P1-7）
+        let current_branch_result = runner.symbolic_ref_short_head(&self.root).await;
+        match current_branch_result {
+            Ok(Some(name)) => {
+                // 当前在分支上
                 let hash = runner.rev_parse_head(&self.root).await.unwrap_or_default();
                 self.current_branch = Some(GitBranch {
                     name,
@@ -198,14 +223,21 @@ impl GitRepository {
                 });
                 self.current_head = None; // 当前在分支上，不是 detached
             }
-            Err(_) => {
+            Ok(None) => {
                 // detached HEAD
                 self.current_branch = None;
                 self.current_head = runner.rev_parse_head(&self.root).await.ok();
             }
+            Err(e) => {
+                // 其他错误（超时/git 不存在/权限错误等），保留旧 current_branch/current_head（P1-7 + D8）
+                eprintln!(
+                    "warning: refresh_state symbolic_ref_short_head 失败 for {:?}: {} （保留旧 current_branch/current_head，D8）",
+                    self.root, e
+                );
+            }
         }
 
-        // 3. 获取 remotes
+        // 阶段 2 之 3：获取 remotes
         match runner.remote_v(&self.root).await {
             Ok(output) => {
                 self.remotes = git_remote::parse_remotes(&output);
@@ -219,7 +251,7 @@ impl GitRepository {
             }
         }
 
-        // 4. 获取 worktrees
+        // 阶段 2 之 4：获取 worktrees
         match runner.worktree_list_porcelain(&self.root).await {
             Ok(output) => {
                 self.worktrees = git_worktree::parse_worktree_list_porcelain(&output);
@@ -611,5 +643,128 @@ mod tests {
         let file_path = real_repo.join("src").join("main.rs");
         let repo = manager.find_repo_for_path("project-1", &file_path);
         assert!(repo.is_some(), "Unix 符号链接路径查找应命中（canonical 后比较）");
+    }
+
+    // ===== P1-7 单测：refresh_state 三态语义 + 保留旧 current_branch =====
+
+    /// Mock GitCommandRunner 用于测试 refresh_state 三态语义。
+    struct MockGitCommandRunner {
+        symbolic_ref_result: Result<Option<String>, String>,
+        rev_parse_head_result: Result<String, String>,
+        remote_v_result: Result<String, String>,
+        worktree_list_result: Result<String, String>,
+    }
+
+    #[async_trait::async_trait]
+    impl GitCommandRunner for MockGitCommandRunner {
+        async fn rev_parse_show_toplevel(&self, _cwd: &Path) -> Result<PathBuf, String> {
+            Err("not used".to_string())
+        }
+        async fn rev_parse_absolute_gitdir(&self, _cwd: &Path) -> Result<PathBuf, String> {
+            Err("not used".to_string())
+        }
+        async fn symbolic_ref_short_head(&self, _cwd: &Path) -> Result<Option<String>, String> {
+            self.symbolic_ref_result.clone()
+        }
+        async fn rev_parse_head(&self, _cwd: &Path) -> Result<String, String> {
+            self.rev_parse_head_result.clone()
+        }
+        async fn remote_v(&self, _cwd: &Path) -> Result<String, String> {
+            self.remote_v_result.clone()
+        }
+        async fn worktree_list_porcelain(&self, _cwd: &Path) -> Result<String, String> {
+            self.worktree_list_result.clone()
+        }
+    }
+
+    /// 构造一个用于测试的 GitRepository（含初始 current_branch 用于验证「保留旧值」）。
+    fn make_test_repo_with_initial_branch() -> GitRepository {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut repo = GitRepository::from_discovered(
+            &git_discovery::discover(&[root.clone()]).remove(0),
+        );
+        // 设置初始 current_branch，用于验证 Err 时「保留旧值」
+        repo.current_branch = Some(GitBranch {
+            name: "main".to_string(),
+            hash: "abc123".to_string(),
+            is_local: true,
+            is_remote: false,
+        });
+        repo.current_head = None;
+        // 保留 dir 临时目录不销毁（leak 避免清理时影响 spawn_blocking fs 调用）
+        std::mem::forget(dir);
+        repo
+    }
+
+    #[tokio::test]
+    async fn refresh_state_preserves_old_branch_on_symbolic_ref_error() {
+        // P1-7: symbolic_ref 返回 Err（非 detached HEAD）时，保留旧 current_branch/current_head
+        let mut repo = make_test_repo_with_initial_branch();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Err("git 子进程超时".to_string()),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+        };
+        let old_branch = repo.current_branch.clone();
+        let old_head = repo.current_head.clone();
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        // P1-7 验证：Err 时保留旧 current_branch/current_head，不误判为 detached HEAD
+        assert_eq!(
+            repo.current_branch, old_branch,
+            "P1-7: symbolic_ref 返回 Err 时应保留旧 current_branch，不误判为 detached"
+        );
+        assert_eq!(
+            repo.current_head, old_head,
+            "P1-7: symbolic_ref 返回 Err 时应保留旧 current_head"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_state_sets_none_on_detached_head() {
+        // P1-7: symbolic_ref 返回 Ok(None) → detached HEAD
+        let mut repo = make_test_repo_with_initial_branch();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(None), // detached HEAD
+            rev_parse_head_result: Ok("deadbeef".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        assert_eq!(
+            repo.current_branch, None,
+            "P1-7: detached HEAD (Ok(None)) 时 current_branch 应为 None"
+        );
+        assert_eq!(
+            repo.current_head,
+            Some("deadbeef".to_string()),
+            "P1-7: detached HEAD 时 current_head 应为 Some(hash)"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_state_sets_branch_on_symbolic_ref_ok_some() {
+        // P1-7: symbolic_ref 返回 Ok(Some(name)) → 当前分支
+        let mut repo = make_test_repo_with_initial_branch();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("develop".to_string())),
+            rev_parse_head_result: Ok("facefeed".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        let branch = repo.current_branch.expect("current_branch 应为 Some");
+        assert_eq!(branch.name, "develop");
+        assert_eq!(branch.hash, "facefeed");
+        assert_eq!(repo.current_head, None, "在分支上时 current_head 应为 None");
     }
 }
