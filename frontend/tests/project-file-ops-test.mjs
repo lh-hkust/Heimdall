@@ -181,6 +181,28 @@ console.log('\n[A26] DELETE /projects/:id/file 删除文件与目录');
   check('A26 拒绝重命名「进入」保护名单变体返回 400', renameIntoProtected.status === 400,
     `status=${renameIntoProtected.status}`);
 
+  // NTFS 备用数据流（ADS）通道：`.git::$INDEX_ALLOCATION` 在 Win32 上会把
+  // remove_dir_all / rename 作用到整个 `.git` 目录（一条请求即摧毁仓库）。
+  for (const adsPath of ['.git::$INDEX_ALLOCATION', '.GIT::$INDEX_ALLOCATION', '.git:$DATA']) {
+    const res = await api('DELETE', `projects/${projectId}/file`, { path: adsPath }, CSRF);
+    check(`A26 拒绝 NTFS ADS 通道 ${JSON.stringify(adsPath)} 返回 400`, res.status === 400,
+      `status=${res.status} body=${JSON.stringify(res.body)}`);
+  }
+  check('A26 ADS 尝试后 .git/HEAD 仍存在', existsSync(join(projectRoot, '.git', 'HEAD')));
+  check('A26 ADS 尝试后 .git 目录仍存在', existsSync(join(projectRoot, '.git')));
+
+  const adsRename = await api('POST', `projects/${projectId}/file/rename`,
+    { old_path: '.git::$INDEX_ALLOCATION', new_name: 'stolen' }, CSRF);
+  check('A26 拒绝 ADS 通道重命名返回 400', adsRename.status === 400,
+    `status=${adsRename.status} body=${JSON.stringify(adsRename.body)}`);
+  check('A26 ADS 重命名尝试后 .git 目录仍存在', existsSync(join(projectRoot, '.git')));
+  writeFileSync(join(projectRoot, 'sandbox.txt'), 'x\n');
+  const adsNewName = await api('POST', `projects/${projectId}/file/rename`,
+    { old_path: 'sandbox.txt', new_name: 'x::$INDEX_ALLOCATION' }, CSRF);
+  check('A26 拒绝含 : 的新名称返回 400', adsNewName.status === 400,
+    `status=${adsNewName.status} body=${JSON.stringify(adsNewName.body)}`);
+  check('A26 含 : 新名称被拒后 sandbox.txt 仍存在', existsSync(join(projectRoot, 'sandbox.txt')));
+
   const delRootRes = await api('DELETE', `projects/${projectId}/file`, { path: '.' }, CSRF);
   check('A26 拒绝删除项目根本身返回 400', delRootRes.status === 400,
     `status=${delRootRes.status} body=${JSON.stringify(delRootRes.body)}`);

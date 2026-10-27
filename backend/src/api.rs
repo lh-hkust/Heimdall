@@ -924,15 +924,24 @@ const PROTECTED_DIRS: &[&str] = &[".git", ".idea", ".hg", ".svn"];
 
 /// 规范化路径组件名后与保护名单比对。
 ///
-/// 必须处理三种实际可绕过的变体（否则保护形同虚设）：
+/// 必须处理四种实际可绕过的变体（否则保护形同虚设）：
 /// 1. **大小写**：Windows 文件系统不区分大小写，`.GIT` / `.Git/refs` 指向真实 `.git`；
 /// 2. **尾部点**：Windows 会剥离名称末尾的 `.`，`.git.` 解析为 `.git`；
-/// 3. **尾部空格**：Windows 同样剥离末尾空格，`.git ` 解析为 `.git`。
+/// 3. **尾部空格**：Windows 同样剥离末尾空格，`.git ` 解析为 `.git`；
+/// 4. **NTFS 备用数据流（ADS）**：`.git::$INDEX_ALLOCATION` 在 Win32 上解析为
+///    「`.git` 目录的 `$INDEX_ALLOCATION` 流」，而 `remove_dir_all` 会删除整个 `.git`
+///    目录、`rename` 会移走整个 `.git` 目录。`Path::components()` 不会把 `:` 当作
+///    分隔符，因此该串是**单个**组件，必须按首个 `:` 截断后再比对。
 ///
 /// Unix 上这些名称是不同文件，严格化只会"更保守"（拒绝一个本来无害的名字），
 /// 不影响正确性；因此统一按 Windows 归一化规则处理。
 fn protected_dir_match(name: &str) -> Option<&'static str> {
-    let normalized = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    // ADS：取首个 `:` 之前的部分（`.git::x` / `.git:$DATA` → `.git`）
+    let base = name.split(':').next().unwrap_or(name);
+    let normalized = base.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
     PROTECTED_DIRS
         .iter()
         .find(|d| d.eq_ignore_ascii_case(&normalized))
@@ -957,13 +966,28 @@ fn protected_dir_in(root: &Path, target: &Path) -> Option<&'static str> {
     None
 }
 
-/// 词法防护：拒绝任何含 `..` 组件的路径（不解析即拦截）。
+/// 词法防护：拒绝含 `..` 组件或 NTFS ADS 语法（`name:stream`）的路径。
+///
+/// - `..` 组件：不解析即拦截，避免 `canonicalize` 之前的路径穿越。
+/// - ADS：`.git::$INDEX_ALLOCATION` / `..::$INDEX_ALLOCATION` 在 Win32 上解析为
+///   「某目录的备用数据流」，而 `remove_dir_all` / `rename` 会作用到**整个目录**，
+///   既能越界（`..` 前缀）又能绕过保护名单（`.git` 前缀）。`Path::components()`
+///   不把 `:` 当分隔符，故必须在此按组件名显式拒绝。
+///   文件操作端点的 `path` 是相对项目根的路径，不含盘符，因此拒绝 `:` 无副作用。
+///   `:` 仅在 Windows 有 ADS 语义，Unix 上 `foo:bar` 是合法文件名，故按平台门控。
 fn reject_parent_dir_components(target: &Path) -> AppResult<()> {
-    if target
-        .components()
-        .any(|c| c == std::path::Component::ParentDir)
-    {
-        return Err(AppError::bad_request("路径包含 .. 组件，超出项目根目录"));
+    for component in target.components() {
+        if component == std::path::Component::ParentDir {
+            return Err(AppError::bad_request("路径包含 .. 组件，超出项目根目录"));
+        }
+        #[cfg(target_os = "windows")]
+        if let std::path::Component::Normal(name) = component {
+            if name.to_string_lossy().contains(':') {
+                return Err(AppError::bad_request(
+                    "路径组件包含非法字符 ':'（不支持 NTFS 备用数据流语法）",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1115,8 +1139,16 @@ async fn rename_file(
         )));
     }
     ensure_within_project(&root, &old_path).await?;
-    if body.new_name.contains('/') || body.new_name.contains('\\') || body.new_name == ".." {
-        return Err(AppError::bad_request("新名称不能包含路径分隔符"));
+    // 新名称不得含路径分隔符、不得为 `..`，也不得含 `:`（NTFS ADS 语法，
+// 如 `x::$INDEX_ALLOCATION` 在 Win32 上会作用到同名的真实目录/文件）
+    if body.new_name.contains('/')
+        || body.new_name.contains('\\')
+        || body.new_name.contains(':')
+        || body.new_name == ".."
+    {
+        return Err(AppError::bad_request(
+            "新名称不能包含路径分隔符或 ':'",
+        ));
     }
     let parent = old_path.parent().unwrap_or(&root);
     let new_path = parent.join(&body.new_name);
@@ -5166,6 +5198,25 @@ mod security_tests {
         assert_eq!(protected_dir_match(".git. "), Some(".git"));
         assert_eq!(protected_dir_match(".GIT."), Some(".git"));
         assert_eq!(protected_dir_match(".idea  "), Some(".idea"));
+    }
+
+    /// NTFS 备用数据流（ADS）变体：`.git::$INDEX_ALLOCATION` 在 Win32 上会把
+    /// remove_dir_all / rename 作用到整个 `.git` 目录，必须按首个 `:` 截断后命中。
+    #[test]
+    fn protected_dir_matches_ntfs_ads_variants() {
+        assert_eq!(protected_dir_match(".git::$INDEX_ALLOCATION"), Some(".git"));
+        assert_eq!(protected_dir_match(".GIT::$INDEX_ALLOCATION"), Some(".git"));
+        assert_eq!(protected_dir_match(".git:$DATA"), Some(".git"));
+        assert_eq!(protected_dir_match(".idea::$INDEX_ALLOCATION"), Some(".idea"));
+        assert_eq!(protected_dir_match(".git::$index_allocation."), Some(".git"));
+    }
+
+    /// 仅由 `.`/空格组成的名称不得匹配（trim 后为空 → None）。
+    #[test]
+    fn protected_dir_ignores_dot_and_space_only_names() {
+        assert_eq!(protected_dir_match("..."), None);
+        assert_eq!(protected_dir_match("   "), None);
+        assert_eq!(protected_dir_match(""), None);
     }
 
     /// 普通名称不得被误判（避免误伤正常文件操作）。
