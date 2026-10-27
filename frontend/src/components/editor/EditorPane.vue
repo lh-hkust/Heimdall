@@ -15,6 +15,16 @@
       <div class="empty-hint">从左侧文件列表选择文件打开</div>
     </div>
 
+    <!-- 3.3.4-a VcsLog 框架——VcsLog Tab 分支（早于 detectFileType 调用，对齐 D5 决策） -->
+    <VcsLogPanel
+      v-else-if="tab.tabType === 'vcs-log'"
+      :log-id="tab.logId"
+      :log-project-id="tab.logProjectId"
+      :log-filter="tab.logFilter"
+      @close="$emit('close', tab.path)"
+      @activate="$emit('activate', tab.path)"
+    />
+
     <template v-else>
       <!-- 加载骨架（v-show 保持 editor-host 在 DOM 中，避免 view 销毁） -->
       <div v-show="tab.loading" class="editor-skeleton">
@@ -72,6 +82,8 @@ import { useEditorStore } from '../../stores/editor'
 import { preloadGrammar, getScopeName } from '../../editor/textmate'
 import { createTextMateExtension } from '../../editor/textmateHighlight'
 import { createTextMateHighlighting } from '../../editor/theme'
+// 3.3.4-a VcsLog 框架——VcsLogPanel 组件（tabType==='vcs-log' 时渲染，对齐 D5 决策）
+import VcsLogPanel from '../vcs-log/VcsLogPanel.vue'
 
 const props = defineProps({
   tab: { type: Object, default: null },

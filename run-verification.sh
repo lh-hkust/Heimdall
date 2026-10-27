@@ -128,6 +128,10 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # vfs-test.mjs：V1-V7 全部验收（find_file/list/tree/file/refresh + watcher + 缓存 TTL + 路径遍历）
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vfs-test.mjs
 
+# ---- vcslog-framework 专项套件（3.3.4-a VcsLog 框架：Log 数据模型/PermanentGraph/VisibleGraph/两层降级/编辑器窗口模式）----
+# vcslog-framework-test.mjs：VL-01~VL-16 全部验收（VcsLog API 端点/commits/refs/commit/changes/containing-branches/cache-invalidate/空仓库/detached HEAD/CSRF/分页/filter/多次打开/响应格式）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vcslog-framework-test.mjs
+
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）
 #   + AS-port-leak（update_settings 后端口未泄漏）+ AS-B-err（update_settings save 失败 500 对照基线）

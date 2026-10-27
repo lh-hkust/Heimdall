@@ -154,6 +154,40 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   /**
+   * 3.3.4-a VcsLog 框架——打开 VcsLog Tab（对齐 D5 决策）。
+   *
+   * VcsLog Tab 用 tabType === 'vcs-log' 标识，path 设为 vcs-log://<logId>
+   * （非 null——path=null 会破坏 editor.js 8 处 t.path === path 索引逻辑；
+   * vcs-log://<logId> 不会与文件路径冲突，因文件路径无 :// 协议前缀）。
+   *
+   * @param {string} projectId - 项目 ID
+   * @param {Object|null} filter - 初始过滤条件
+   * @returns {string} logId - 新建的 logId
+   */
+  function openVcsLogTab(projectId, filter = null) {
+    const logId = crypto.randomUUID()
+    const tab = {
+      path: `vcs-log://${logId}`, // 对齐 D5 决策：path=vcs-log://<logId>
+      name: 'VCS Log',
+      tabType: 'vcs-log', // 对齐 D5 决策：tabType 判别
+      logId,
+      logProjectId: projectId,
+      logFilter: filter,
+      // file Tab 专属字段置为默认值（避免 EditorPane 访问未定义字段 panic）
+      content: '',
+      dirty: false,
+      loading: false,
+      error: null,
+      largeFile: false,
+      binary: false,
+      fileType: null,
+    }
+    openTabs.value.push(tab)
+    activeTab.value = tab.path
+    return logId
+  }
+
+  /**
    * 更新 Tab 内容（编辑器输入时）。
    * @param {string} path - 相对路径
    * @param {string} content - 最新内容
@@ -234,6 +268,7 @@ export const useEditorStore = defineStore('editor', () => {
     closeTab,
     closeOthers,
     activateTab,
+    openVcsLogTab,
     updateContent,
     saveFile,
     setSplitMode,

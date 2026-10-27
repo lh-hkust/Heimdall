@@ -112,6 +112,26 @@ impl AppError {
         Self::new("AUTHENTICATION_FAILED", msg, StatusCode::UNAUTHORIZED)
     }
 
+    /// 3.3.4-a VcsLog 框架——PermanentGraph 内存超限（507 Insufficient Storage）。
+    /// PermanentGraph 节点数超过 PERMANENT_GRAPH_MAX_NODES 时触发，降级为最近 N 条子图。
+    pub fn vcs_log_permanent_graph_overflow(msg: impl Into<String>) -> Self {
+        Self::new(
+            "VCS_LOG_PERMANENT_GRAPH_OVERFLOW",
+            msg,
+            StatusCode::INSUFFICIENT_STORAGE,
+        )
+    }
+
+    /// 3.3.4-a VcsLog 框架——ref 解析失败（404 Not Found）。
+    /// resolve_reference 无法解析 ref 名称到 commit hash 时触发。
+    pub fn vcs_log_ref_resolution_failed(msg: impl Into<String>) -> Self {
+        Self::new(
+            "VCS_LOG_REF_RESOLUTION_FAILED",
+            msg,
+            StatusCode::NOT_FOUND,
+        )
+    }
+
     pub fn code(&self) -> &'static str {
         self.code
     }

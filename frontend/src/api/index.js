@@ -5,6 +5,8 @@ export const listProjects = () => client.get('/projects')
 export const openProject = (path) => client.post('/projects', { path })
 export const getProject = (id) => client.get(`/projects/${id}`)
 export const closeProject = (id) => client.delete(`/projects/${id}`)
+export const deleteProjectConfig = (id, configDir) =>
+  client.delete(`/projects/${id}/config`, { params: { config_dir: configDir } })
 export const getProjectTree = (id, path = '.') =>
   client.get(`/projects/${id}/tree`, { params: { path } })
 
@@ -134,6 +136,17 @@ export const getVfsTree = (projectId, depth = 1) =>
   client.get(`/vfs/${projectId}/tree`, { params: { depth } })
 export const getVfsFile = (projectId, path) =>
   client.get(`/vfs/${projectId}/file`, { params: { path } })
+export const vfsFile = getVfsFile  // editor.js alias
+export const vfsSaveFile = (projectId, path, content) =>
+  client.put(`/vfs/${projectId}/file`, { content }, { params: { path } })
+
+// 文件操作（editor-framework 接线：项目树右键菜单）
+export const createFile = (projectId, path, isDir = false) =>
+  client.post(`/projects/${projectId}/file`, { path, is_dir: isDir })
+export const deleteFile = (projectId, path) =>
+  client.delete(`/projects/${projectId}/file`, { params: { path } })
+export const renameFile = (projectId, oldPath, newName) =>
+  client.post(`/projects/${projectId}/file/rename`, { old_path: oldPath, new_name: newName })
 export const refreshVfs = (projectId, path = null) =>
   client.post(`/vfs/${projectId}/refresh`, {}, { params: path ? { path } : {} })
 

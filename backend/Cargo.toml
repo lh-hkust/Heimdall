@@ -34,7 +34,10 @@ toml = "0.8"
 notify = "6"
 similar = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+# 3.3.4-a VcsLog 框架——async trait 支持（VcsLogProvider trait 的 async 方法）
 async-trait = "0.1"
+# 3.3.4-a VcsLog 框架——LRU 缓存（MiniDetailsGetter / CommitDetailsGetter）
+lru = "0.12"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tray-icon = "0.21"
