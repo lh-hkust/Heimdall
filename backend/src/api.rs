@@ -1769,6 +1769,11 @@ async fn diff_unstaged(
         return Err(AppError::bad_request("缺少 path 参数"));
     }
     let _ = crate::sanitize_path(&path)?;
+    // R3 独立验收 A16/A29：diff 端点显式拒绝绝对路径（sanitize_path 全局不拒绝，
+    // 因为 open_project 需要接受绝对路径；此处按端点边界收紧）。
+    if std::path::Path::new(&path).is_absolute() {
+        return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+    }
     let full_path = root.join(&path);
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
@@ -1792,6 +1797,11 @@ async fn diff_staged(
         return Err(AppError::bad_request("缺少 path 参数"));
     }
     let _ = crate::sanitize_path(&path)?;
+    // R3 独立验收 A16/A29：diff 端点显式拒绝绝对路径（sanitize_path 全局不拒绝，
+    // 因为 open_project 需要接受绝对路径；此处按端点边界收紧）。
+    if std::path::Path::new(&path).is_absolute() {
+        return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+    }
     let full_path = root.join(&path);
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
@@ -1824,6 +1834,10 @@ async fn diff_chain(
     // 路径遍历防护：任一 path 越界整体返回 400，不部分成功
     for path in paths {
         let _ = crate::sanitize_path(path)?;
+        // R3 独立验收：chain 端点同样显式拒绝绝对路径
+        if std::path::Path::new(path).is_absolute() {
+            return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+        }
         let full_path = root.join(path);
         if full_path.exists() {
             crate::ensure_within(&root, &full_path)?;

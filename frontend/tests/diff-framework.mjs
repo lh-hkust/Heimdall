@@ -293,6 +293,8 @@ let csrfToken = ''
 // P0-1 修复后：通过 /diff/cache-stats 观测真实 hits/misses（而非仅 HTTP 200）。
 {
   const { repoPath, git, tmp } = setupRepo('cache')
+  // 基线：记录工作区是否已有 .heimdall（区分「本次写入」与「历史残留」）
+  const dotHeimdallBefore = fs.existsSync(path.join(repoPath, '.heimdall'))
   fs.writeFileSync(path.join(repoPath, 'c.txt'), 'c1\nc2\nc3\n')
   git('add', '-A')
   git('commit', '-m', 'init')
@@ -330,9 +332,12 @@ let csrfToken = ''
   const cacheRoot = path.join(home, '.heimdall', 'diff-cache')
   check('A13 cache: user-level cache root exists', fs.existsSync(cacheRoot),
     cacheRoot + (fs.existsSync(cacheRoot) ? ' exists' : ' missing'))
-  check('A13 cache: NOT polluting user workspace (.heimdall absent)',
-    !fs.existsSync(path.join(repoPath, '.heimdall')),
-    path.join(repoPath, '.heimdall') + ' should not exist')
+  // 断言「本次 diff 未新建 .heimdall」（而非要求目录绝对不存在——
+  // 若测试目录被历史版本污染，不应误判当前实现）
+  const dotHeimdallAfter = fs.existsSync(path.join(repoPath, '.heimdall'))
+  check('A13 cache: diff does not create .heimdall in workspace',
+    dotHeimdallAfter === dotHeimdallBefore,
+    `before=${dotHeimdallBefore} after=${dotHeimdallAfter}`)
 
   safeRmSync(tmp)
 }
@@ -420,6 +425,49 @@ let csrfToken = ''
   const ps1 = fs.existsSync(ps1Path) ? fs.readFileSync(ps1Path, 'utf8') : ''
   check('A24 runner: ps1 includes diff-framework (镜像对齐)', ps1.includes('diff-framework.mjs'),
     ps1 ? 'ps1' : 'ps1 missing')
+}
+
+// A17/A18: 性能验收——1000 行 <500ms、10000 行 <2s（端到端计时）
+// R3 独立验收指出此前无任何计时断言，此处补真实耗时测量。
+{
+  const { repoPath, git, tmp } = setupRepo('perf')
+
+  async function timedDiff(id, path, expectStatus = 200) {
+    const t0 = Date.now()
+    const r = await api('GET', `repos/${id}/diff`, { path, highlight: 'by_word' })
+    const ms = Date.now() - t0
+    check(`A17/A18 perf: ${path} status ${expectStatus}`, r.status === expectStatus,
+      `status=${r.status} ${ms}ms`)
+    return ms
+  }
+
+  // 1000 行文件：改 50 行
+  {
+    const base = Array.from({ length: 1000 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    fs.writeFileSync(path.join(repoPath, 'k1000.txt'), base)
+    git('add', '-A'); git('commit', '-qm', 'init1000')
+    const changed = base.split('\n').map((l, i) => (i % 20 === 0 ? l + ' CHANGED' : l)).join('\n')
+    fs.writeFileSync(path.join(repoPath, 'k1000.txt'), changed)
+    const r0 = await api('POST', 'projects', { path: repoPath })
+    const id = r0.body?.id
+    const ms = await timedDiff(id, 'k1000.txt')
+    check('A17 perf: 1000-line diff < 500ms', ms < 500, `actual=${ms}ms`)
+  }
+
+  // 10000 行文件：改 200 行
+  {
+    const base = Array.from({ length: 10000 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    fs.writeFileSync(path.join(repoPath, 'k10000.txt'), base)
+    git('add', '-A'); git('commit', '-qm', 'init10000')
+    const changed = base.split('\n').map((l, i) => (i % 50 === 0 ? l + ' CHANGED' : l)).join('\n')
+    fs.writeFileSync(path.join(repoPath, 'k10000.txt'), changed)
+    const r0 = await api('POST', 'projects', { path: repoPath })
+    const id = r0.body?.id
+    const ms = await timedDiff(id, 'k10000.txt')
+    check('A18 perf: 10000-line diff < 2000ms', ms < 2000, `actual=${ms}ms`)
+  }
+
+  safeRmSync(tmp)
 }
 
 // 汇总

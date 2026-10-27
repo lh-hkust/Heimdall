@@ -95,6 +95,7 @@
               :untracked="repo.status?.untracked || []"
               :conflicted="repo.status?.conflicted || []"
               @open-file="openFile"
+              @open-editor="openInEditor"
               @selection="onSelection"
               @stage-all="stageAll"
               @unstage-all="unstageAll"
@@ -1050,6 +1051,14 @@ async function handleRebaseContinue() {
 }
 
 // ---- Phase 2: log graph ----
+
+// R3 独立验收 A24：ChangeFileList 的 @dblclick 发出 `open-editor`，
+// 此前 RepoView 无监听（孤儿事件）。此处接到编辑器 store，双击打开编辑器 Tab。
+function openInEditor(path) {
+  if (!path) return
+  mainView.value = 'editor'
+  editorStore.openFile(repo.id, path)
+}
 
 function showGraph() {
   mainView.value = 'graph'

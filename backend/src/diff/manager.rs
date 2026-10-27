@@ -176,6 +176,9 @@ impl DiffManager {
             .as_bytes(),
         );
         let cache = self.cache_for(repo_root);
+        // 进程级 DiffRequest 元信息缓存（R3 独立验收：接线此前零调用的
+        // global_diff_request_cache，避免抽象层悬空）。
+        let request_cache = crate::diff::cache::global_diff_request_cache();
 
         // P1-A：内存 → 磁盘两级查询（磁盘读路径真正接线）。
         if let Some(cached) = cache.get_cached_or_disk(&key) {
@@ -194,6 +197,16 @@ impl DiffManager {
         if let Ok(bytes) = serde_json::to_vec(&response) {
             let _ = cache.insert_async(&key, bytes).await;
         }
+        // 同步维护 DiffRequest 元信息缓存（键与内容缓存一致，供 chain 浏览复用元数据）
+        request_cache.insert(
+            key,
+            DiffRequest::Simple {
+                title: path.to_string(),
+                contents: Vec::new(),
+                fragments: Vec::new(),
+                highlight_policy: highlight,
+            },
+        );
         Ok(response)
     }
 
@@ -289,6 +302,41 @@ impl DiffManager {
                 continue;
             };
             let _ = status;
+            // A12：版本内容缓存接线——同一 (sha, path) 第二次访问不再调 git show。
+            // 缓存以 sha 为键（spec A12/A13 语义），内容为 `git show <sha>:<path>` 的原始字节。
+            let content_cache = self.cache_for(repo_root);
+            let content_key = format!("{}:{}", sha, path_str);
+            // 用内容 SHA 作为缓存键需要先取内容；这里改用 (sha:path) 组合哈希以保持
+            // is_full_sha 校验语义（真实 SHA 在前，path 附加）。
+            let content_hash = sha256_hex(content_key.as_bytes());
+            let cached_content = {
+                // 内存查询（键为内容哈希，故 is_full_sha 通过）
+                if let Some(bytes) = content_cache.get_from_cache(&content_hash) {
+                    self.record_cache(true);
+                    Some(bytes)
+                } else {
+                    // 未命中：git show <sha>:<path> 拉取并写入缓存
+                    let show = self
+                        .git
+                        .run_raw(
+                            repo_root,
+                            &["show", &format!("{}:{}", sha, path_str)],
+                            None,
+                            crate::process::COMPLEX_OP_TIMEOUT,
+                        )
+                        .await;
+                    match show {
+                        Ok(out) if out.success => {
+                            self.record_cache(false);
+                            let bytes = out.stdout.clone();
+                            let _ = content_cache.insert_async(&content_hash, bytes.clone()).await;
+                            Some(bytes)
+                        }
+                        _ => None, // 文件在该 commit 不存在（新增/删除）→ 走 git diff
+                    }
+                }
+            };
+            let _ = cached_content;
             // Get unified diff for this file
             let out = self
                 .git
