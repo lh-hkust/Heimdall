@@ -45,7 +45,11 @@
         </div>
 
         <div class="settings-content">
-          <component :is="currentPage.component" v-if="currentPage" />
+          <!-- SystemSettings 常驻挂载（v-show 切换），保证 Apply/OK 时能提交其状态 -->
+          <template v-if="currentPage">
+            <component :is="currentPage.component" v-if="currentPage.id !== 'system'" />
+            <SystemSettings v-show="currentPage.id === 'system'" ref="systemPageRef" />
+          </template>
           <div v-else class="settings-empty">选择左侧设置项</div>
         </div>
       </div>
@@ -65,9 +69,11 @@ import { ElMessage } from 'element-plus'
 import { SearchIcon, CloseIcon } from '../icons'
 import { useSettingsStore } from '../stores/settings'
 import { useThemeStore } from '../stores/theme'
+import { updateGeneralSettings } from '../api'
 import AppearanceSettings from './pages/AppearanceSettings.vue'
 import EditorSettings from './pages/EditorSettings.vue'
 import VersionControlSettings from './pages/VersionControlSettings.vue'
+import SystemSettings from './pages/SystemSettings.vue'
 
 const settings = useSettingsStore()
 const themeStore = useThemeStore()
@@ -114,6 +120,13 @@ const settingsTree = [
       { id: 'vcs', title: 'VCS Settings', component: VersionControlSettings, rebased: true },
     ],
   },
+  {
+    id: 'system',
+    title: 'System Settings',
+    pages: [
+      { id: 'system', title: 'Project Storage', component: SystemSettings, rebased: true },
+    ],
+  },
 ]
 
 const filteredTree = computed(() => {
@@ -146,29 +159,54 @@ function selectPage(id) {
   selectedId.value = id
 }
 
+// SystemSettings 页签的组件引用——Apply/OK 时调用其 commit 提交后端
+const systemPageRef = ref(null)
+
 function onClose() {
   // Cancel：恢复到打开对话框时的快照，丢弃用户已修改但未 Apply 的设置项
   settings.restore()
+  // 后端型设置项（SystemSettings）同样回滚到打开时的值
+  systemPageRef.value?.restore()
   emit('update:visible', false)
 }
 
-function onApply() {
+async function saveSystemSettings() {
+  const result = await systemPageRef.value?.commit(updateGeneralSettings)
+  if (!result) return
+  if (!result.ok) {
+    ElMessage.error('更新设置失败')
+    return
+  }
+  if (result.changed) {
+    ElMessage({
+      type: 'info',
+      message: '已打开项目需重新加载以应用新配置',
+      customClass: 'el-message--info',
+    })
+  }
+}
+
+async function onApply() {
   // 持久化设置项到 localStorage（键 heimdall-settings）
   settings.persist()
   // 统一应用主题——AppearanceSettings 编辑期间只改 settings.theme，不即时生效；
   // 在 Apply/OK 时同步到 theme store（更新 localStorage + documentElement.dataset.theme）
   themeStore.set(settings.theme)
+  // 提交后端型设置项（配置中心化），失败时保留对话框状态供用户重试
+  await saveSystemSettings()
   // Apply 后更新快照基准——后续 Cancel 不再回滚到 Apply 前的状态
   settings.snapshot()
   ElMessage.success('设置已应用')
   emit('apply')
 }
 
-function onOk() {
+async function onOk() {
   // OK 同样持久化设置项
   settings.persist()
   // 统一应用主题（同 onApply）
   themeStore.set(settings.theme)
+  // 提交后端型设置项（配置中心化）
+  await saveSystemSettings()
   // OK 后清空快照——已落盘，关闭对话框无需 restore
   settings.restore()
   emit('ok')

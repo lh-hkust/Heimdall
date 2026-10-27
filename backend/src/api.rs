@@ -27,6 +27,11 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/projects", get(list_projects).post(open_project))
         .route("/projects/:id", get(get_project).delete(close_project))
+        // 3.2.4 配置中心化：注销清理全局配置子目录
+        .route("/projects/:id/config", delete(delete_project_config))
+        // 项目树右键菜单的文件操作（create/delete/rename）
+        .route("/projects/:id/file", post(create_file).delete(delete_file))
+        .route("/projects/:id/file/rename", post(rename_file))
         .route("/projects/:id/tree", get(get_project_tree))
         .route(
             "/projects/:id/view-state",
@@ -664,6 +669,8 @@ async fn open_project(
         (None, true)
     };
 
+    // 3.2.4 配置中心化：计算 dot_idea（默认模式指向项目根 .idea，中心化模式指向全局子目录）
+    let dot_idea = compute_dot_idea(state.as_ref(), &root).await;
     let project = ProjectInfo {
         id,
         path: base_path_str.clone(),
@@ -672,7 +679,7 @@ async fn open_project(
         clean,
         is_git_repo: is_git,
         last_opened: now_unix(),
-        dot_idea: None, // 3.2.4 配置中心化时填充
+        dot_idea,
         git_repository_root: if is_git {
             Some(base_path_str)
         } else {
@@ -757,10 +764,323 @@ async fn close_project(
         state.vfs.unregister_sink(&pk);
     }
     // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
-    state.remove_project(&id).await?;
+    // 3.2.4 配置中心化：返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
+    let orphaned_config_dir = state.remove_project(&id).await?;
     // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
     unregister_project_git_repos(&state, &id);
-    Ok(Json(serde_json::json!({ "closed": true })))
+    Ok(Json(serde_json::json!({
+        "closed": true,
+        "orphaned_config_dir": orphaned_config_dir.map(|p| p.to_string_lossy().to_string()),
+    })))
+}
+
+// ============================================================================
+// 3.2.4 配置中心化：dot_idea 路径决策 + 注销清理
+// ============================================================================
+
+/// 计算项目的 dot_idea 路径（3.2.4 配置中心化）。
+///
+/// 从 AppState 读取 `store_project_settings_in_project_root` 设置值，
+/// 从 `AppConfig::config_dir()` 获取全局配置目录，
+/// 调用 `ProjectStoreDescriptor::new` 计算路径。
+///
+/// 默认模式（store_in_root == true）下 dot_idea 指向 `<project_root>/.idea/`，
+/// **不做创建**（由 IDEA 或后续配置文件写入负责），始终返回 `Some(dot_idea)`。
+///
+/// 配置中心化模式下自动创建全局子目录；创建失败（权限/磁盘/路径无效）时降级为
+/// `None`（内存临时配置不持久化），避免 open_project 因配置目录创建失败而报错。
+async fn compute_dot_idea(state: &AppState, project_root: &Path) -> Option<PathBuf> {
+    let store_in_root = state.store_project_settings_in_project_root();
+    let config_dir = crate::config::AppConfig::config_dir();
+    let desc =
+        crate::project::store::ProjectStoreDescriptor::new(project_root, store_in_root, &config_dir);
+    if store_in_root {
+        // 默认模式：dot_idea 指向项目根 .idea，不做创建（IDEA 管理）
+        return Some(desc.dot_idea);
+    }
+    // 配置中心化模式：自动创建全局子目录；失败降级为 None
+    match tokio::fs::create_dir_all(&desc.dot_idea).await {
+        Ok(_) => Some(desc.dot_idea),
+        Err(e) => {
+            eprintln!(
+                "Heimdall: 创建全局配置子目录 {:?} 失败，降级为内存临时配置: {e}",
+                desc.dot_idea
+            );
+            None
+        }
+    }
+}
+
+/// DELETE /projects/:id/config?path=<dot_idea> —— 删除项目的全局配置子目录（注销清理）。
+///
+/// 查询参数 `?path=`：要清理的全局配置子目录路径（由 close_project 的
+/// `orphaned_config_dir` 返回）。项目已 close（不在列表）时跳过归属校验，
+/// 否则验证 `path` 与该项目 `dot_idea` 一致，防止用合法 path 删除其他项目的全局配置。
+async fn delete_project_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    axum::extract::Query(params): axum::extract::Query<DeleteConfigQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let raw_path = params.path.trim();
+    if raw_path.is_empty() {
+        return Err(AppError::bad_request("path 查询参数必填"));
+    }
+    let path = crate::sanitize_path(raw_path)?;
+    // 归属校验：项目仍在最近列表时，验证其 dot_idea 与传入 path 一致。
+    // 项目已 close（不在列表）时跳过（契约允许 close 后凭 path 清理）。
+    let projects = state.read_projects().await;
+    if let Some(project) = projects.iter().find(|p| p.id == id) {
+        match project.dot_idea.as_ref() {
+            Some(dot_idea) if *dot_idea == path => {}
+            Some(dot_idea) => {
+                return Err(AppError::bad_request(format!(
+                    "拒绝删除：path 与项目 {} 的 dot_idea 不一致（期望 {:?}）",
+                    id, dot_idea
+                )));
+            }
+            None => {
+                return Err(AppError::bad_request(format!(
+                    "拒绝删除：项目 {} 无全局配置目录（默认模式或降级）",
+                    id
+                )));
+            }
+        }
+    }
+    // 路径白名单校验：仅允许删除 <config_dir>/.idea/ 下的全局配置子目录。
+    let config_dir = crate::config::AppConfig::config_dir();
+    let allowed_root = config_dir.join(crate::project::store::DIRECTORY_STORE_FOLDER);
+    // 第一层：词法校验（path 必须以 <config_dir>/.idea/ 开头——避免 canonicalize 不存在路径绕过白名单）
+    if !path.starts_with(&allowed_root) {
+        return Err(AppError::bad_request(
+            "拒绝删除：路径不在全局配置目录下（仅允许清理配置中心化模式的全局 .idea 子目录）",
+        ));
+    }
+    // 二次确认：路径不能等于 config_dir 本身或 allowed_root（避免删除整个 .idea 根）
+    if path == allowed_root || path == config_dir {
+        return Err(AppError::bad_request("拒绝删除：不能删除配置目录根或全局 .idea 根"));
+    }
+    // 第二层：canonicalize 后再次校验白名单（防符号链接逃逸）
+    let canonical_allowed = allowed_root.canonicalize().unwrap_or(allowed_root.clone());
+    let canonical_path = match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            // 目录不存在——幂等处理：视为已清理，返回 cleaned:false（不报错）
+            return Ok(Json(serde_json::json!({ "cleaned": false })));
+        }
+    };
+    if !canonical_path.starts_with(&canonical_allowed) {
+        return Err(AppError::bad_request(
+            "拒绝删除：规范化后路径逃逸全局配置目录（可能符号链接攻击）",
+        ));
+    }
+    match tokio::fs::remove_dir_all(&canonical_path).await {
+        Ok(_) => Ok(Json(serde_json::json!({ "cleaned": true }))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 幂等处理：目录已被外部清理，返回 cleaned:false 不报错
+            Ok(Json(serde_json::json!({ "cleaned": false })))
+        }
+        Err(e) => Err(AppError::internal(format!(
+            "删除全局配置目录 {:?} 失败: {e}",
+            canonical_path
+        ))),
+    }
+}
+
+/// DELETE /api/projects/:id/config 查询参数。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeleteConfigQuery {
+    /// 要清理的全局配置子目录路径（由 close_project 的 orphaned_config_dir 返回）。
+    pub path: String,
+}
+
+// ============================================================================
+// 项目树右键菜单的文件操作（create / delete / rename）
+// ============================================================================
+
+#[derive(serde::Deserialize)]
+struct FileOpRequest {
+    path: String,
+    #[serde(default)]
+    is_dir: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RenameRequest {
+    old_path: String,
+    new_name: String,
+}
+
+/// 词法防护：拒绝任何含 `..` 组件的路径（不解析即拦截）。
+fn reject_parent_dir_components(target: &Path) -> AppResult<()> {
+    if target
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(AppError::bad_request("路径包含 .. 组件，超出项目根目录"));
+    }
+    Ok(())
+}
+
+/// 找到 `target` 最近的存在祖先目录（含自身），用于对可能尚未创建的路径做语义校验。
+///
+/// 创建操作的目标可能不存在，无法直接 `canonicalize`；对最近存在的祖先做
+/// canonicalize 再比对项目根，既保留符号链接防护，又允许逐级创建父目录。
+fn nearest_existing_ancestor(target: &Path) -> Option<PathBuf> {
+    let mut current = Some(target);
+    while let Some(p) = current {
+        if p.exists() {
+            return Some(p.to_path_buf());
+        }
+        current = p.parent();
+    }
+    None
+}
+
+/// 校验目标路径严格位于项目根目录内（防路径穿越）。
+///
+/// 先拒绝含 `..` 组件的原始路径（词法防护），再用 `canonicalize` 解析符号链接
+/// 后做真实路径比较（语义防护），双保险避免 `root/../outside` 绕过 `starts_with`。
+async fn ensure_within_project(root: &Path, target: &Path) -> AppResult<()> {
+    reject_parent_dir_components(target)?;
+    // 语义防护：canonicalize 后比较真实路径
+    let canon_root = dunce::canonicalize(root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_target = dunce::canonicalize(target)
+        .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(AppError::bad_request("路径超出项目根目录"));
+    }
+    // 拒绝 target 等于 root 本身——防止空路径/`.`/`./` 删除整个项目根目录
+    if canon_target == canon_root {
+        return Err(AppError::bad_request("不能操作项目根目录本身"));
+    }
+    Ok(())
+}
+
+/// POST /projects/:id/file —— 在项目根内新建文件或目录。
+///
+/// 父目录可以不存在（逐级创建），因此用「最近存在祖先 canonicalize」做语义校验，
+/// 而非要求父目录已存在。
+async fn create_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<FileOpRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    // 拒绝空路径/`.`/`./`——这些会导致 target = root 本身
+    let trimmed = body.path.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
+        return Err(AppError::bad_request("路径不能为空或项目根目录"));
+    }
+    let raw_target = root.join(&body.path);
+    reject_parent_dir_components(&raw_target)?;
+    // 目标已存在 → 400（先于 canonicalize；避免已存在目标经 strip_prefix 得到空
+    // remainder，join 后变成带尾分隔符的非法路径）
+    if raw_target.exists() {
+        return Err(AppError::bad_request("文件或目录已存在"));
+    }
+    // 新建目标不存在——用最近存在祖先做 canonicalize 语义校验（允许逐级创建父目录）
+    let ancestor = nearest_existing_ancestor(&raw_target)
+        .ok_or_else(|| AppError::bad_request("目标路径无法解析"))?;
+    let canon_root = dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_ancestor =
+        dunce::canonicalize(&ancestor).map_err(|_| AppError::bad_request("目标路径无法解析"))?;
+    if !canon_ancestor.starts_with(&canon_root) {
+        return Err(AppError::bad_request("路径超出项目根目录"));
+    }
+    // 相对已存在祖先的剩余路径片段（均不含 `..`，已在上方拦截；此处非空）
+    let remainder = raw_target
+        .strip_prefix(&ancestor)
+        .map_err(|_| AppError::bad_request("目标路径无法解析"))?;
+    let target = canon_ancestor.join(remainder);
+    if body.is_dir {
+        tokio::fs::create_dir_all(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("创建目录失败: {e}")))?;
+    } else {
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| AppError::internal(format!("创建父目录失败: {e}")))?;
+        }
+        tokio::fs::write(&target, b"")
+            .await
+            .map_err(|e| AppError::internal(format!("创建文件失败: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({ "created": true, "path": body.path })))
+}
+
+/// DELETE /projects/:id/file —— 删除项目根内的文件或目录。
+async fn delete_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<FileOpRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    let target = root.join(&body.path);
+    // 词法防护先行（不依赖目标是否存在）
+    reject_parent_dir_components(&target)?;
+    // 关键目录保护——拒绝删除 .git/.idea/.hg/.svn 等版本控制/IDE 元数据目录，
+    // 避免前端 DELETE /projects/:id/file body {path: ".git"} 一键摧毁仓库
+    const PROTECTED_DIRS: &[&str] = &[".git", ".idea", ".hg", ".svn"];
+    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if PROTECTED_DIRS.contains(&file_name) {
+        return Err(AppError::bad_request(format!(
+            "不能删除关键目录: {file_name}"
+        )));
+    }
+    // 目标不存在 → 404（先于语义校验，避免「不存在」被误报为 400 越界）
+    if !target.exists() {
+        return Err(AppError::not_found("文件或目录不存在"));
+    }
+    // 语义防护：canonicalize 后确认目标位于项目根内且不是项目根本身
+    ensure_within_project(&root, &target).await?;
+    if target.is_dir() {
+        tokio::fs::remove_dir_all(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("删除目录失败: {e}")))?;
+    } else {
+        tokio::fs::remove_file(&target)
+            .await
+            .map_err(|e| AppError::internal(format!("删除文件失败: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({ "deleted": true, "path": body.path })))
+}
+
+/// POST /projects/:id/file/rename —— 重命名项目根内的文件或目录。
+async fn rename_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RenameRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let root = resolve_project_root(&state, &id).await?;
+    let old_path = root.join(&body.old_path);
+    ensure_within_project(&root, &old_path).await?;
+    if body.new_name.contains('/') || body.new_name.contains('\\') || body.new_name == ".." {
+        return Err(AppError::bad_request("新名称不能包含路径分隔符"));
+    }
+    let parent = old_path.parent().unwrap_or(&root);
+    let new_path = parent.join(&body.new_name);
+    // 新名称已拒绝路径分隔符，且父目录在 root 内（已通过 ensure_within_project 校验），
+    // 因此 new_path 天然在 root 内——无需再次校验
+    if new_path.exists() {
+        return Err(AppError::bad_request("目标名称已存在"));
+    }
+    tokio::fs::rename(&old_path, &new_path)
+        .await
+        .map_err(|e| AppError::internal(format!("重命名失败: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "renamed": true,
+        "old_path": body.old_path,
+        "new_name": body.new_name,
+    })))
 }
 
 /// GET /projects/:id/tree?path=. — 结构化文件树（T0: 3.1.2）
@@ -2336,6 +2656,8 @@ async fn init_repo(
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| root.to_string_lossy().to_string());
+    // 3.2.4 配置中心化：init 与 open 一致填充 dot_idea
+    let dot_idea = compute_dot_idea(state.as_ref(), &root).await;
     let project = ProjectInfo {
         id,
         path: root.to_string_lossy().to_string(),
@@ -2344,7 +2666,7 @@ async fn init_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        dot_idea: None,
+        dot_idea,
         git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -2391,6 +2713,8 @@ async fn init_standalone(
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| root.to_string_lossy().to_string());
+    // 3.2.4 配置中心化：init_standalone 与 open_project 一致填充 dot_idea
+    let dot_idea = compute_dot_idea(state.as_ref(), &root).await;
     let project = ProjectInfo {
         id: id.clone(),
         path: root.to_string_lossy().to_string(),
@@ -2399,7 +2723,7 @@ async fn init_standalone(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        dot_idea: None,
+        dot_idea,
         git_repository_root: Some(root.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -2568,6 +2892,8 @@ async fn clone_repo(
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| target.to_string_lossy().to_string());
+    // 3.2.4 配置中心化：clone 与 open_project 一致填充 dot_idea
+    let dot_idea = compute_dot_idea(state.as_ref(), &target).await;
     let project = ProjectInfo {
         id: id.clone(),
         path: target.to_string_lossy().to_string(),
@@ -2576,7 +2902,7 @@ async fn clone_repo(
         clean: true,
         is_git_repo: true,
         last_opened: now_unix(),
-        dot_idea: None,
+        dot_idea,
         git_repository_root: Some(target.to_string_lossy().to_string()),
         default_module: Some(crate::project::model::ModuleInfo::default_for(
             &name,
@@ -4298,13 +4624,44 @@ async fn get_settings(
     }))
 }
 
-/// GeneralSettings DTO（GET/PUT /settings/general）。
+/// GeneralSettings 响应体（GET /settings/general）。
 ///
-/// `vcslog_show_in_editor` 为 VcsLog 设置项（默认 true），`indexing` 与 /settings 共享同一运行时状态。
+/// `/settings/general` 是通用设置的**权威端点**，承载三个运行时设置项。
+/// `/settings` 保留为兼容端点（仅 `indexing` + `vcslog_show_in_editor`），
+/// 两者共享同一持久化路径（`config.toml`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct GeneralSettings {
+    /// 是否将项目级配置存储到项目根目录的 .idea/（默认 true，对齐 Rebased）。
+    pub store_project_settings_in_project_root: bool,
+    /// 是否在编辑器窗口显示 VcsLog（默认 true，Rebased 行为）。
     pub vcslog_show_in_editor: bool,
+    /// 是否启用文件索引（与 /settings 共享同一运行时状态）。
     pub indexing: bool,
+}
+
+/// GeneralSettings 请求体（PUT /settings/general）。
+///
+/// 三个字段均为 `Option`：`None` 表示「本次不修改该字段」（部分更新语义），
+/// 避免只改一项时把其余项重置为默认值（原整体替换语义的丢更新缺陷）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GeneralSettingsReq {
+    #[serde(default)]
+    pub store_project_settings_in_project_root: Option<bool>,
+    #[serde(default)]
+    pub vcslog_show_in_editor: Option<bool>,
+    #[serde(default)]
+    pub indexing: Option<bool>,
+}
+
+/// 构造当前通用设置的响应快照。
+fn current_general_settings(state: &AppState) -> GeneralSettings {
+    GeneralSettings {
+        store_project_settings_in_project_root: state.store_project_settings_in_project_root(),
+        vcslog_show_in_editor: state
+            .vcslog_show_in_editor
+            .load(std::sync::atomic::Ordering::SeqCst),
+        indexing: state.indexing_service.is_enabled(),
+    }
 }
 
 /// GET /settings/general —— 仅需 Host check（读端点无 CSRF）。
@@ -4313,55 +4670,75 @@ async fn get_general_settings(
     headers: HeaderMap,
 ) -> Result<Json<GeneralSettings>, AppError> {
     check_host(&headers)?;
-    Ok(Json(GeneralSettings {
-        vcslog_show_in_editor: state
-            .vcslog_show_in_editor
-            .load(std::sync::atomic::Ordering::SeqCst),
-        indexing: state.indexing_service.is_enabled(),
-    }))
+    Ok(Json(current_general_settings(&state)))
 }
 
-/// PUT /settings/general —— 更新 vcslog_show_in_editor + indexing（须 CSRF + Host 双校验）。
+/// PUT /settings/general —— 部分更新通用设置（须 CSRF + Host 双校验）。
+///
+/// 处理顺序：先更新 AppState 内存值（不重启应用），再持 `config_rw_lock()` 串行化
+/// read-modify-write 持久化到 `config.toml`。保存失败返回 500（不静默吞错）。
 async fn update_general_settings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<GeneralSettings>,
+    Json(req): Json<GeneralSettingsReq>,
 ) -> Result<Json<GeneralSettings>, AppError> {
     check_csrf_and_host(&state, &headers)?;
-    // 更新内存值（切换不重启应用）
-    state
-        .vcslog_show_in_editor
-        .store(req.vcslog_show_in_editor, std::sync::atomic::Ordering::SeqCst);
+
+    // ---- 1. 更新内存值（仅 Some 时，None 保持原值）----
+    if let Some(v) = req.store_project_settings_in_project_root {
+        state.set_store_project_settings_in_project_root(v);
+    }
+    if let Some(v) = req.vcslog_show_in_editor {
+        state
+            .vcslog_show_in_editor
+            .store(v, std::sync::atomic::Ordering::SeqCst);
+    }
     let was_enabled = state.indexing_service.is_enabled();
-    state.indexing_service.set_enabled(req.indexing);
-    // indexing=false→true 切换后，已打开项目需重新扫描（与 /settings 行为一致）
-    if req.indexing && !was_enabled {
-        let projects = state.read_projects().await;
-        for p in &projects {
-            let root = PathBuf::from(&p.path);
-            let pk = crate::config::project_key(&root);
-            state.indexing_service.start_scan(&root, &pk);
+    if let Some(v) = req.indexing {
+        state.indexing_service.set_enabled(v);
+        // indexing=false→true 切换后，已打开项目需重新扫描（与 /settings 行为一致）
+        if v && !was_enabled {
+            let projects = state.read_projects().await;
+            for p in &projects {
+                let root = PathBuf::from(&p.path);
+                let pk = crate::config::project_key(&root);
+                state.indexing_service.start_scan(&root, &pk);
+            }
         }
     }
-    // 持久化到 config.toml（读现有配置 + 更新两个字段 + 原子保存）。
-    // 用 load_for_update_async 而非 load：避免 HEIMDALL_PORT 环境变量被持久化进
-    // 用户配置文件，且不阻塞 current_thread reactor（同步 read_to_string）。
-    let mut config = crate::config::AppConfig::load_for_update_async().await;
-    config.indexing = req.indexing;
-    config.vcslog_show_in_editor = req.vcslog_show_in_editor;
-    if let Err(e) = config.save_atomic().await {
-        eprintln!("Heimdall: 持久化通用设置失败: {e}");
+
+    // ---- 2. 持锁 read-modify-write 持久化 ----
+    {
+        let _rw_guard = crate::config::config_rw_lock().lock().await;
+        // 用 load_for_update_async 而非 load：避免 HEIMDALL_PORT 环境变量被持久化进
+        // 用户配置文件，且不阻塞 current_thread reactor。
+        let mut config = crate::config::AppConfig::load_for_update_async().await;
+        if let Some(v) = req.store_project_settings_in_project_root {
+            config.store_project_settings_in_project_root = v;
+        }
+        if let Some(v) = req.vcslog_show_in_editor {
+            config.vcslog_show_in_editor = v;
+        }
+        if let Some(v) = req.indexing {
+            config.indexing = v;
+        }
+        config.save_atomic().await.map_err(|e| {
+            eprintln!("Heimdall: 持久化通用设置失败: {e}");
+            AppError::internal(format!("保存配置失败: {e}"))
+        })?;
     }
-    Ok(Json(GeneralSettings {
-        vcslog_show_in_editor: req.vcslog_show_in_editor,
-        indexing: req.indexing,
-    }))
+
+    Ok(Json(current_general_settings(&state)))
 }
 
 /// PUT /settings —— 更新运行时设置（indexing + vcslog_show_in_editor，兼容旧客户端）。
 ///
 /// 旧客户端仅传 `indexing` 时，`vcslog_show_in_editor` 由 serde default 回退 true
 /// （与 `Settings::default()` 一致，PUT 语义为整体替换）。
+///
+/// 本端点是兼容入口：**不触碰** `store_project_settings_in_project_root`
+/// （该字段由权威端点 /settings/general 管理），与 /settings/general 共享
+/// `config_rw_lock()` 串行化，避免并发 read-modify-write 丢更新。
 async fn update_settings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -4390,11 +4767,17 @@ async fn update_settings(
     // 持久化到 config.toml（读取现有配置 + 更新两个字段 + 保存）。
     // 用 load_for_update_async 而非 load：避免 HEIMDALL_PORT 环境变量被持久化进
     // 用户配置文件，且不阻塞 current_thread reactor（同步 read_to_string）。
-    let mut config = crate::config::AppConfig::load_for_update_async().await;
-    config.indexing = req.indexing;
-    config.vcslog_show_in_editor = req.vcslog_show_in_editor;
-    if let Err(e) = config.save_atomic().await {
-        eprintln!("Heimdall: 持久化设置失败: {e}");
+    // 持 config_rw_lock 串行化，避免与 /settings/general 并发丢更新；
+    // 只覆盖 indexing + vcslog_show_in_editor，保留 store_project_settings_in_project_root。
+    {
+        let _rw_guard = crate::config::config_rw_lock().lock().await;
+        let mut config = crate::config::AppConfig::load_for_update_async().await;
+        config.indexing = req.indexing;
+        config.vcslog_show_in_editor = req.vcslog_show_in_editor;
+        config.save_atomic().await.map_err(|e| {
+            eprintln!("Heimdall: 持久化设置失败: {e}");
+            AppError::internal(format!("保存配置失败: {e}"))
+        })?;
     }
     Ok(Json(req))
 }

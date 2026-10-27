@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,9 @@ pub struct AppState {
     pub git_executor: Arc<GitExecutor>,
     /// 凭证存储管理器（T0: 3.1.5）—— OS keychain 集成 + GIT_ASKPASS 回调。
     pub credential_store: Arc<CredentialStoreManager>,
+    /// 是否将项目级配置存储到项目根目录的 .idea/（3.2.4 配置中心化）。
+    /// 从 AppConfig 初始化，PUT /api/settings/general 时运行时更新（AtomicBool 支持并发读）。
+    pub store_project_settings_in_project_root: Arc<AtomicBool>,
     /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
     pub indexing_service: Arc<IndexingService>,
     /// Diff 框架管理器（3.3.3）—— Diff 数据模型 / 算法 / 缓存协调。
@@ -128,6 +131,9 @@ impl AppState {
             vfs,
             git_executor,
             credential_store,
+            store_project_settings_in_project_root: Arc::new(AtomicBool::new(
+                config.store_project_settings_in_project_root,
+            )),
             indexing_service,
             diff_manager,
             git_repo_manager,
@@ -153,6 +159,16 @@ impl AppState {
     /// 读取当前生命周期阶段。
     pub fn phase(&self) -> crate::lifecycle::AppPhase {
         crate::lifecycle::AppPhase::from_u8(self.phase.load(Ordering::SeqCst))
+    }
+
+    /// 读取 `store_project_settings_in_project_root` 设置值。
+    pub fn store_project_settings_in_project_root(&self) -> bool {
+        self.store_project_settings_in_project_root.load(Ordering::SeqCst)
+    }
+
+    /// 更新 `store_project_settings_in_project_root` 设置值（运行时切换，PUT /api/settings/general 调用）。
+    pub fn set_store_project_settings_in_project_root(&self, value: bool) {
+        self.store_project_settings_in_project_root.store(value, Ordering::SeqCst);
     }
 
     pub async fn read_projects(&self) -> Vec<ProjectInfo> {
@@ -188,11 +204,18 @@ impl AppState {
         self.save_projects(list).await
     }
 
-    /// 从最近列表中移除指定项目。
-    pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<()> {
+    /// 从最近列表中移除指定项目，返回可清理的全局配置子目录。
+    ///
+    /// 仅配置中心化模式返回非 null——默认模式 dot_idea 指向项目根 .idea，
+    /// 删除会破坏用户 IDEA 配置，必须返回 None
+    /// （对齐 spec A6b「仅配置中心化模式下返回非 null」）。
+    pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<Option<PathBuf>> {
         let mut list = self.read_projects().await;
+        let removed = list.iter().find(|p| p.id == id).cloned();
         list.retain(|p| p.id != id);
-        self.save_projects(list).await
+        self.save_projects(list).await?;
+        let store_in_root = self.store_project_settings_in_project_root();
+        Ok(removed.and_then(|p| if store_in_root { None } else { p.dot_idea }))
     }
 }
 
@@ -215,7 +238,7 @@ mod tests {
     use crate::model::ProjectInfo;
 
     /// 构造一个指向临时 projects.json 的 AppState（隔离测试不污染用户配置）。
-    fn isolated_state(_store_in_root: bool) -> Arc<AppState> {
+    fn isolated_state(store_in_root: bool) -> Arc<AppState> {
         let tmp_dir = std::env::temp_dir().join(format!(
             "heimdall-state-test-{}-{}",
             std::process::id(),
@@ -243,6 +266,7 @@ mod tests {
             vfs,
             git_executor: git_executor.clone(),
             credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
+            store_project_settings_in_project_root: Arc::new(AtomicBool::new(store_in_root)),
             indexing_service,
             diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor)),
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
@@ -277,20 +301,62 @@ mod tests {
         }
     }
 
-    /// remove_project 移除已存在项目不报错。
+    /// 默认模式（store_in_root=true）下 remove_project 返回 None，
+    /// 即使 ProjectInfo.dot_idea = Some(root/.idea) 也不返回（避免误删项目根 .idea）。
     #[tokio::test]
-    async fn remove_project_existing_succeeds() {
+    async fn remove_project_default_mode_returns_none() {
         let state = isolated_state(true);
         let p = make_project("p1", Some(PathBuf::from("/tmp/project-p1/.idea")));
         state.upsert_recent_project(p).await.expect("插入项目");
-        state.remove_project("p1").await.expect("移除项目");
+        let orphaned = state.remove_project("p1").await.expect("移除项目");
+        assert!(
+            orphaned.is_none(),
+            "默认模式应返回 None（避免误删项目根 .idea）"
+        );
     }
 
-    /// remove_project 移除不存在的项目不报错。
+    /// 配置中心化模式（store_in_root=false）下 remove_project 返回 Some(dot_idea)。
     #[tokio::test]
-    async fn remove_nonexistent_project_succeeds() {
+    async fn remove_project_centralized_mode_returns_dot_idea() {
         let state = isolated_state(false);
-        state.remove_project("nonexistent").await.expect("移除不存在的项目应不报错");
+        let dot_idea = PathBuf::from("/tmp/heimdall/.idea/project-key");
+        let p = make_project("p1", Some(dot_idea.clone()));
+        state.upsert_recent_project(p).await.expect("插入项目");
+        let orphaned = state.remove_project("p1").await.expect("移除项目");
+        assert_eq!(
+            orphaned,
+            Some(dot_idea),
+            "配置中心化模式应返回 Some(dot_idea) 供清理"
+        );
+    }
+
+    /// 配置中心化模式下 dot_idea = None 仍返回 None（降级场景）。
+    #[tokio::test]
+    async fn remove_project_centralized_mode_none_dot_idea_returns_none() {
+        let state = isolated_state(false);
+        let p = make_project("p1", None);
+        state.upsert_recent_project(p).await.expect("插入项目");
+        let orphaned = state.remove_project("p1").await.expect("移除项目");
+        assert!(orphaned.is_none(), "dot_idea = None 时应返回 None");
+    }
+
+    /// 移除不存在的项目返回 None 且不报错。
+    #[tokio::test]
+    async fn remove_nonexistent_project_returns_none() {
+        let state = isolated_state(false);
+        let orphaned = state.remove_project("nonexistent").await.expect("移除");
+        assert!(orphaned.is_none(), "移除不存在的项目应返回 None");
+    }
+
+    /// 设置项内存值可读写（运行时切换不重启）。
+    #[tokio::test]
+    async fn store_project_settings_getter_setter_roundtrip() {
+        let state = isolated_state(true);
+        assert!(state.store_project_settings_in_project_root());
+        state.set_store_project_settings_in_project_root(false);
+        assert!(!state.store_project_settings_in_project_root());
+        state.set_store_project_settings_in_project_root(true);
+        assert!(state.store_project_settings_in_project_root());
     }
 
     /// P0-2 回归保护：AppState 注入 VcsLog 数据层，且 Filterer 与 AppState 共享

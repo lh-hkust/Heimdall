@@ -223,6 +223,10 @@ Invoke-Suite 'phase3-ui-smoke-test.mjs' 150 -NoProxy
 # ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
 Invoke-Suite 'project-model-test.mjs' 120 -NoProxy
 
+# ---- 项目树文件操作专项套件（/projects/:id/file 的 create/delete/rename）----
+# A25-A28：创建/删除/重命名 + 越界拒绝 + 关键目录保护 + CSRF + 404
+Invoke-Suite 'project-file-ops-test.mjs' 120 -NoProxy
+
 # ---- file-indexing 专项套件（3.2.3 文件索引：索引禁用/启用/VFS/搜索/设置 + UTF-8 panic 回归）----
 Invoke-Suite 'file-indexing-test.mjs' 120 -NoProxy
 

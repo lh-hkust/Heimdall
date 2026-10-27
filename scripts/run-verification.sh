@@ -123,6 +123,10 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-model-test.mjs
 
+# ---- 项目树文件操作专项套件（/projects/:id/file 的 create/delete/rename）----
+# project-file-ops-test.mjs：A25-A28（创建/删除/重命名 + 越界拒绝 + 关键目录保护 + CSRF + 404）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-file-ops-test.mjs
+
 # ---- file-indexing 专项套件（3.2.3 文件索引：索引禁用/启用/VFS/搜索/设置 + UTF-8 panic 回归）----
 # file-indexing-test.mjs：FI-01~FI-12 全部验收（索引禁用路径 + 启用模式全文搜索 + 增量更新 + 中文行不 panic）
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/file-indexing-test.mjs
@@ -194,6 +198,16 @@ if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: credential-store-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
   timeout 180s node tests/credential-store-test.mjs
+fi
+
+# settings-general-test.mjs：3.2.4 配置中心化 Settings API 往返 + CSRF + 持久化 +
+# 注销清理端到端（close→?path→delete）+ 路径白名单 + 归属校验 + 幂等 + A3/A24 文件系统断言 +
+# A20 部分更新语义 + A22 兼容端点不覆盖新字段。
+# 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + 专用端口 4652-4654），Windows 依赖 GUI 二进制。
+if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
+  echo "SKIP: settings-general-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
+else
+  timeout 180s node tests/settings-general-test.mjs
 fi
 
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）

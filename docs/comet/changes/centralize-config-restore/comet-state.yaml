@@ -1,0 +1,367 @@
+schema: comet.native.v4
+name: centralize-config-restore
+language: zh-CN
+phase: build
+status: active
+state_version: 3
+brief: brief.md
+document_constraints_version: 1
+shape_confirmation_hash: 28dfc8f09d609a763cfb0f2634123acbefd872b9d94598dcb7712da20d29683f
+spec_changes:
+  - capability: heimdall
+    operation: modify
+    source: specs/heimdall/spec.md
+workspace:
+  isolation: worktree
+  change_branch: feature/centralize-config-restore
+  target_branch: feature/vcs-platform
+  finish: null
+loop:
+  stage: building
+  goal_cycle: 1
+  iteration: 1
+  attempt: 0
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: submit-builder-candidate
+acceptance:
+  - id: A1
+    source: specs/heimdall/spec.md
+    text: AppConfig 新增字段默认值为 true Given `AppConfig::default()` When 读取
+      `store_project_settings_in_project_root` Then 值为 `true`
+    result: pending
+    reason: null
+  - id: A2
+    source: specs/heimdall/spec.md
+    text: "AppConfig 新字段 TOML 序列化往返保留 Given `AppConfig {
+      store_project_settings_in_project_root: false, ..Default::default() }`
+      When 序列化为 TOML 再反序列化 Then `store_project_settings_in_project_root` 为
+      `false`"
+    result: pending
+    reason: null
+  - id: A3
+    source: specs/heimdall/spec.md
+    text: config.toml 缺失新字段时回退默认值 Given `config.toml` 仅包含 `port = 3000` When 反序列化
+      `AppConfig` Then `store_project_settings_in_project_root` 为 `true`
+    result: pending
+    reason: null
+  - id: A4
+    source: specs/heimdall/spec.md
+    text: config.toml 新字段类型错误时整体降级 Given `config.toml` 包含
+      `store_project_settings_in_project_root = "yes"`（非 bool） When 通过启动路径加载配置
+      Then `AppConfig` 整体解析失败并降级到 `Self::default()`（新字段为 `true`）
+    result: pending
+    reason: null
+  - id: A5
+    source: specs/heimdall/spec.md
+    text: AppConfig::config_dir 返回配置目录 Given `HEIMDALL_CONFIG_PATH` 未设置 When 调用
+      `AppConfig::config_dir()` Then 返回 `config_file_path()`
+      的父目录（`~/.heimdall/`）
+    result: pending
+    reason: null
+  - id: A6
+    source: specs/heimdall/spec.md
+    text: AppConfig::config_dir 尊重环境变量隔离 Given
+      `HEIMDALL_CONFIG_PATH=/tmp/test/config.toml` When 调用
+      `AppConfig::config_dir()` Then 返回 `/tmp/test/`
+    result: pending
+    reason: null
+  - id: A7
+    source: specs/heimdall/spec.md
+    text: 并发写使用唯一临时文件 Given 连续两次调用 `unique_tmp_path` 处理同一路径 When 比较两次结果 Then
+      两个临时文件路径不相同（PID + 原子计数器后缀）
+    result: pending
+    reason: null
+  - id: A8
+    source: specs/heimdall/spec.md
+    text: 并发 PUT 串行化不丢更新 Given 两个线程各自持有独立的 `current_thread` runtime When 并发执行
+      `config_rw_lock()` 保护的 read-modify-write（一个改
+      `store_project_settings_in_project_root`，一个改 `port`） Then 两者修改都保留在最终
+      `config.toml` 中
+    result: pending
+    reason: null
+  - id: A9
+    source: specs/heimdall/spec.md
+    text: AppState 设置内存值可读写 Given `AppState` 由默认 `AppConfig` 构造 When 调用
+      `set_store_project_settings_in_project_root(false)` 后读取 Then 返回 `false`
+    result: pending
+    reason: null
+  - id: A10
+    source: specs/heimdall/spec.md
+    text: remove_project 在默认模式返回 None Given `store_project_settings_in_project_root
+      == true` 且项目 `dot_idea` 为 `Some(<root>/.idea)` When 调用 `remove_project`
+      Then 返回 `None`（不返回项目根 `.idea`，避免误删）
+    result: pending
+    reason: null
+  - id: A11
+    source: specs/heimdall/spec.md
+    text: remove_project 在配置中心化模式返回 dot_idea Given
+      `store_project_settings_in_project_root == false` 且项目 `dot_idea` 为
+      `Some(<config_dir>/.idea/<key>)` When 调用 `remove_project` Then 返回
+      `Some(<config_dir>/.idea/<key>)`
+    result: pending
+    reason: null
+  - id: A12
+    source: specs/heimdall/spec.md
+    text: remove_project 在降级场景返回 None Given `store_project_settings_in_project_root
+      == false` 且项目 `dot_idea` 为 `None` When 调用 `remove_project` Then 返回 `None`
+    result: pending
+    reason: null
+  - id: A13
+    source: specs/heimdall/spec.md
+    text: remove_project 移除不存在的项目不报错 Given 最近列表中不存在该 id When 调用 `remove_project`
+      Then 返回 `None` 且不报错
+    result: pending
+    reason: null
+  - id: A14
+    source: specs/heimdall/spec.md
+    text: 默认模式下 dot_idea 指向项目根 .idea Given `store_project_settings_in_project_root
+      == true` When `POST /api/projects` 打开项目 Then 返回的 `dot_idea` 等于
+      `<project_root>/.idea` And 后端不创建该目录
+    result: pending
+    reason: null
+  - id: A15
+    source: specs/heimdall/spec.md
+    text: 配置中心化模式下 dot_idea 指向全局子路径并自动创建 Given
+      `store_project_settings_in_project_root == false` When `POST
+      /api/projects` 打开项目 Then 返回的 `dot_idea` 等于
+      `<config_dir>/.idea/<project_key>` And 该目录在文件系统中存在
+    result: pending
+    reason: null
+  - id: A16
+    source: specs/heimdall/spec.md
+    text: 配置中心化模式下项目根不产生 .idea 目录 Given `store_project_settings_in_project_root ==
+      false` When `POST /api/projects` 打开新项目 Then `<project_root>/.idea` 不存在
+    result: pending
+    reason: null
+  - id: A17
+    source: specs/heimdall/spec.md
+    text: 全局子目录创建失败降级为内存临时配置 Given `store_project_settings_in_project_root == false`
+      且目标全局子目录无法创建（父路径为普通文件） When `POST /api/projects` 打开项目 Then 接口仍返回 200 And
+      返回的 `dot_idea` 为 `null`
+    result: pending
+    reason: null
+  - id: A18
+    source: specs/heimdall/spec.md
+    text: init 与 clone 调用点同样填充 dot_idea Given
+      `store_project_settings_in_project_root == true` When 调用 `POST
+      /api/repos/:id/init`、`POST /api/git/init` 或 `POST /api/repos/clone` Then
+      写入最近列表的项目记录中 `dot_idea` 不为 `None`
+    result: pending
+    reason: null
+  - id: A19
+    source: specs/heimdall/spec.md
+    text: 配置中心化模式打开已有 .idea 的项目不迁移不删除 Given `store_project_settings_in_project_root
+      == false` 且项目根已存在旧 `.idea/` When 打开该项目 Then `ProjectInfo.dot_idea` 指向全局子路径
+      And 项目根旧 `.idea/` 仍存在且内容未被改动
+    result: pending
+    reason: null
+  - id: A20
+    source: specs/heimdall/spec.md
+    text: 项目移动后旧全局子目录残留 Given 项目 A 的全局子目录为 `<config_dir>/.idea/path_A` When
+      移动项目目录后重新打开 Then 新位置生成 `<config_dir>/.idea/path_new` And 旧目录
+      `<config_dir>/.idea/path_A` 仍存在
+    result: pending
+    reason: null
+  - id: A21
+    source: specs/heimdall/spec.md
+    text: GET settings/general 返回三个字段 Given 应用已启动且三个设置项均为默认值 When 调用 `GET
+      /api/settings/general`，仅带合法 Host 头 Then 返回 HTTP 200 And 响应体包含
+      `store_project_settings_in_project_root`、`indexing`、`vcslog_show_in_editor`
+    result: pending
+    reason: null
+  - id: A22
+    source: specs/heimdall/spec.md
+    text: 'PUT settings/general 部分更新不重置其他字段 Given `indexing ==
+      true`、`vcslog_show_in_editor ==
+      true`、`store_project_settings_in_project_root == true` When 调用 `PUT
+      /api/settings/general` 仅传 `{ "store_project_settings_in_project_root":
+      false }` Then 返回 HTTP 200 且该字段为 `false` And `indexing` 仍为 `true` And
+      `vcslog_show_in_editor` 仍为 `true` And `config.toml` 持久化该字段为 `false`'
+    result: pending
+    reason: null
+  - id: A23
+    source: specs/heimdall/spec.md
+    text: PUT settings/general CSRF 失败返回 403 Given 应用已启动 When 调用 `PUT
+      /api/settings/general` 缺失或错误 CSRF 头 Then 返回 HTTP 403
+    result: pending
+    reason: null
+  - id: A24
+    source: specs/heimdall/spec.md
+    text: 'PUT settings/general 类型非法返回 400 Given 应用已启动 When 调用 `PUT
+      /api/settings/general` 传 `{ "store_project_settings_in_project_root":
+      "not_a_bool" }` Then 返回 HTTP 400'
+    result: pending
+    reason: null
+  - id: A25
+    source: specs/heimdall/spec.md
+    text: PUT settings/general 保存失败返回 500 Given `config.toml` 所在目录不可写 When 调用 `PUT
+      /api/settings/general` 传入合法请求体 Then 返回 HTTP 500
+    result: pending
+    reason: null
+  - id: A26
+    source: specs/heimdall/spec.md
+    text: 'PUT settings 兼容端点不覆盖新字段 Given `store_project_settings_in_project_root ==
+      false` When 调用 `PUT /api/settings` 仅传 `{ "indexing": false }` Then 返回 HTTP
+      200 And `config.toml` 中 `store_project_settings_in_project_root` 仍为
+      `false` And `config.toml` 中 `indexing` 为 `false`'
+    result: pending
+    reason: null
+  - id: A27
+    source: specs/heimdall/spec.md
+    text: 两个 PUT 端点均不泄漏 HEIMDALL_PORT Given `config.toml` 中 `port = 4651` 且环境变量
+      `HEIMDALL_PORT=4652` When 调用 `PUT /api/settings/general` 或 `PUT
+      /api/settings` Then `config.toml` 中 `port` 仍为 `4651`
+    result: pending
+    reason: null
+  - id: A28
+    source: specs/heimdall/spec.md
+    text: '默认模式 close 返回 orphaned_config_dir 为 null Given
+      `store_project_settings_in_project_root == true` 且项目已打开 When 调用 `DELETE
+      /api/projects/:id` Then 返回 `{ "closed": true, "orphaned_config_dir": null
+      }`'
+    result: pending
+    reason: null
+  - id: A29
+    source: specs/heimdall/spec.md
+    text: 配置中心化模式 close 返回 orphaned_config_dir Given
+      `store_project_settings_in_project_root == false` 且项目已打开 When 调用 `DELETE
+      /api/projects/:id` Then 返回的 `orphaned_config_dir` 等于该项目的 `dot_idea`
+    result: pending
+    reason: null
+  - id: A30
+    source: specs/heimdall/spec.md
+    text: 'DELETE config 清理全局子目录 Given 配置中心化模式项目已 close 且 `orphaned_config_dir` 为
+      `<config_dir>/.idea/<key>` When 调用 `DELETE
+      /api/projects/:id/config?path=<该路径>` 带 CSRF Then 返回 HTTP 200 且 `{
+      "cleaned": true }` And 该目录被删除'
+    result: pending
+    reason: null
+  - id: A31
+    source: specs/heimdall/spec.md
+    text: 'DELETE config 幂等 Given 全局子目录已被删除 When 再次调用 `DELETE
+      /api/projects/:id/config?path=<同一路径>` Then 返回 HTTP 200 且 `{ "cleaned":
+      false }`'
+    result: pending
+    reason: null
+  - id: A32
+    source: specs/heimdall/spec.md
+    text: DELETE config 拒绝白名单外路径 Given 应用已启动 When 分别以
+      `<config_dir>`、`<config_dir>/.idea`、默认模式的项目根 `.idea`、任意无关目录、含符号链接逃逸的路径作为
+      `path` Then 均返回 HTTP 400 且不删除任何目录
+    result: pending
+    reason: null
+  - id: A33
+    source: specs/heimdall/spec.md
+    text: DELETE config 归属校验 Given 项目仍在最近列表中且其 `dot_idea` 为 P When 以 `path=Q`（Q ≠ P
+      但合法位于 `<config_dir>/.idea/` 下）调用 Then 返回 HTTP 400 When 以 `path=P` 调用 Then
+      通过归属校验并返回 HTTP 200
+    result: pending
+    reason: null
+  - id: A34
+    source: specs/heimdall/spec.md
+    text: DELETE config 缺 CSRF 返回 403 Given 应用已启动 When 调用 `DELETE
+      /api/projects/:id/config` 无 CSRF 头 Then 返回 HTTP 403
+    result: pending
+    reason: null
+  - id: A35
+    source: specs/heimdall/spec.md
+    text: 设置对话框显示配置中心化复选框 Given 设置对话框已打开并选择 System Settings 页 When 检查 DOM Then 存在
+      `[data-test="store-project-settings-in-project-root"]` And 存在 `Rebased
+      setting` 徽标与 `Requires reload` 文案
+    result: pending
+    reason: null
+  - id: A36
+    source: specs/heimdall/spec.md
+    text: 设置对话框复选框初值来自后端 Given 后端 `store_project_settings_in_project_root == false`
+      When 打开设置对话框 Then 复选框为未勾选状态
+    result: pending
+    reason: null
+  - id: A37
+    source: specs/heimdall/spec.md
+    text: 切换后 Apply 提示重新加载 Given 用户在设置对话框切换了配置中心化复选框 When 点击 Apply Then 出现 info
+      级提示，文本包含"重新加载" And `PUT /api/settings/general` 返回 200
+    result: pending
+    reason: null
+  - id: A38
+    source: specs/heimdall/spec.md
+    text: '创建文件与目录 Given 项目已打开且 CSRF 有效 When `POST /api/projects/:id/file` 传 `{
+      "path": "a.txt" }` Then 返回 `{ "created": true }` 且项目根下存在 `a.txt` When 传 `{
+      "path": "sub/dir", "is_dir": true }` Then 创建目录 `sub/dir`'
+    result: pending
+    reason: null
+  - id: A39
+    source: specs/heimdall/spec.md
+    text: '创建文件拒绝越界与重复 Given 项目已打开 When `POST /api/projects/:id/file` 分别传 `{ "path":
+      "" }`、`{ "path": "." }`、`{ "path": "../outside.txt" }`、已存在的路径 Then 均返回
+      HTTP 400'
+    result: pending
+    reason: null
+  - id: A40
+    source: specs/heimdall/spec.md
+    text: '删除文件与目录 Given 项目根内存在文件 `a.txt` 与目录 `tmpdir/` When `DELETE
+      /api/projects/:id/file` 传 `{ "path": "a.txt" }` 与 `{ "path": "tmpdir" }`
+      Then 均返回 `{ "deleted": true }` 且目标被删除'
+    result: pending
+    reason: null
+  - id: A41
+    source: specs/heimdall/spec.md
+    text: '删除拒绝关键目录与越界 Given 项目已打开且存在 `.git` When `DELETE /api/projects/:id/file` 传
+      `{ "path": ".git" }`、`{ "path": "." }`、`{ "path": "../outside" }`、不存在的路径
+      Then 前三者返回 HTTP 400，不存在者返回 HTTP 404'
+    result: pending
+    reason: null
+  - id: A42
+    source: specs/heimdall/spec.md
+    text: '重命名文件 Given 项目根内存在 `old.txt` When `POST /api/projects/:id/file/rename` 传
+      `{ "old_path": "old.txt", "new_name": "new.txt" }` Then 返回 `{ "renamed":
+      true }` 且 `new.txt` 存在、`old.txt` 不存在'
+    result: pending
+    reason: null
+  - id: A43
+    source: specs/heimdall/spec.md
+    text: 重命名拒绝非法新名称 Given 项目根内存在 `old.txt` When `new_name` 分别为
+      `a/b`、`a\b`、`..`、已存在的 `existing.txt` Then 均返回 HTTP 400
+    result: pending
+    reason: null
+  - id: A44
+    source: specs/heimdall/spec.md
+    text: 文件操作端点需 CSRF 且项目不存在返回 404 Given 应用已启动但无该项目 When 三个文件操作端点缺 CSRF 调用 Then 返回
+      HTTP 403 When 三个文件操作端点带 CSRF 但项目 id 不存在 Then 返回 HTTP 404
+    result: pending
+    reason: null
+  - id: A45
+    source: specs/heimdall/spec.md
+    text: settings-general E2E 全绿并纳入回归入口 Given 重新构建的 release 二进制 When 运行
+      `frontend/tests/settings-general-test.mjs` Then 0 failed And
+      `scripts/run-verification.sh` 与 `scripts/run-verification.ps1` 均包含该套件
+    result: pending
+    reason: null
+  - id: A46
+    source: specs/heimdall/spec.md
+    text: 项目文件操作 E2E 覆盖三个端点 Given 重新构建的 release 二进制与运行中的共享后端 When 运行
+      `frontend/tests/project-file-ops-test.mjs` Then
+      覆盖创建、删除、重命名、越界拒绝、关键目录保护、CSRF、404 场景 And 两个 runner 均包含该套件
+    result: pending
+    reason: null
+builder_handoff: null
+blockers: []
+verification: null
+history: []
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pending
+verification_report: null
+archived: false
+created_at: 2026-10-27T10:05:04.733Z

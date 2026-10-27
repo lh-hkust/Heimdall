@@ -11,8 +11,40 @@
 //! 预留配置中心化项目键算法接口（沿用 Rebased 相对路径算法），供 3.2.4 阶段使用。
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+
+/// 临时文件计数器（PID + 全局递增计数器组合，保证并发 PUT 不写同一 tmp 文件）。
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 配置读-改-写串行化锁。
+///
+/// PUT /settings 与 PUT /settings/general 的 read-modify-write（load → 改字段 → save_atomic）
+/// 在并发请求下会丢失更新（两个请求都读旧值，各自改各自字段，后写覆盖先写）。
+/// 用静态 Mutex 串行化整段 read-modify-write，保证同一时刻只有一个请求在读写 config.toml。
+/// （tokio::sync::Mutex::new 非 const 函数，不能用 static 直接初始化，用 OnceLock 惰性构造）
+static CONFIG_RW_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+/// 获取配置读-改-写串行化锁。
+pub fn config_rw_lock() -> &'static tokio::sync::Mutex<()> {
+    CONFIG_RW_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// 生成唯一的临时文件路径（`<base>.<pid>.<counter>.tmp`）。
+///
+/// 原 `with_extension("toml.tmp")` 在并发 PUT 时所有请求写同一 `config.toml.tmp`，
+/// 导致丢失更新或 rename 失败 500。改用 PID + 全局递增计数器后缀，每次写入唯一 tmp 文件。
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let counter = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let ext = path
+        .extension()
+        .map(|e| format!("{}.{}.{}.tmp", e.to_string_lossy(), pid, counter))
+        .unwrap_or_else(|| format!("{}.{}.tmp", pid, counter));
+    path.with_extension(ext)
+}
 
 /// 应用全局配置（从 ~/.heimdall/config.toml 加载，环境变量覆盖优先级最高）。
 ///
@@ -31,6 +63,9 @@ pub struct AppConfig {
     pub max_body_size: usize,
     /// 最近项目列表最大长度（默认 20）
     pub max_recent_projects: usize,
+    /// 是否将项目级配置存储到项目根目录的 .idea/（默认 true，对齐 Rebased 默认值）。
+    /// false 时配置中心化到全局目录 <config_dir>/.idea/<project_key>/。
+    pub store_project_settings_in_project_root: bool,
     /// 是否启用文件索引（默认 true，对齐 Rebased GeneralSettings.indexing）。
     /// 索引禁用时跳过 trigram 全量扫描，但 VFS 初始刷新仍执行。
     pub indexing: bool,
@@ -92,6 +127,7 @@ impl Default for AppConfig {
             api_prefix: DEFAULT_API_PREFIX.to_string(),
             max_body_size: DEFAULT_MAX_BODY_SIZE,
             max_recent_projects: DEFAULT_MAX_RECENT_PROJECTS,
+            store_project_settings_in_project_root: true,
             indexing: DEFAULT_INDEXING,
             vcslog_show_in_editor: DEFAULT_VCSLOG_SHOW_IN_EDITOR,
         }
@@ -116,36 +152,44 @@ impl AppConfig {
         home.join(".heimdall").join("config.toml")
     }
 
+    /// 全局配置目录路径（`~/.heimdall/`）。
+    ///
+    /// 返回 `config_file_path()` 的父目录，尊重 `HEIMDALL_CONFIG_PATH` 环境变量。
+    /// 供 `ProjectStoreDescriptor::new` 和测试隔离使用，确保测试不污染用户配置目录。
+    pub fn config_dir() -> PathBuf {
+        Self::config_file_path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
     /// 从 TOML 字符串解析配置。解析失败时返回 Err。
     pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(s)
     }
 
     /// 原子保存配置到配置文件（temp + rename）。
+    ///
+    /// 临时文件用 PID + 计数器后缀命名，避免并发 PUT 写同一 `config.toml.tmp` 竞态。
     pub async fn save_atomic(&self) -> std::io::Result<()> {
         let path = Self::config_file_path();
-        let data = toml::to_string_pretty(self).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("序列化配置失败: {e}"))
-        })?;
-        // 确保目录存在
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let tmp = path.with_extension("toml.tmp");
-        tokio::fs::write(&tmp, &data).await?;
-        tokio::fs::rename(&tmp, &path).await?;
-        Ok(())
+        Self::save_atomic_to_inner(self, &path).await
     }
 
     /// 原子保存配置到指定路径（供集成测试隔离）。
     pub async fn save_atomic_to(&self, path: &Path) -> std::io::Result<()> {
+        Self::save_atomic_to_inner(self, path).await
+    }
+
+    async fn save_atomic_to_inner(&self, path: &Path) -> std::io::Result<()> {
         let data = toml::to_string_pretty(self).map_err(|e| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, format!("序列化配置失败: {e}"))
         })?;
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let tmp = path.with_extension("toml.tmp");
+        // 唯一 tmp 文件名，避免并发写竞态
+        let tmp = unique_tmp_path(path);
         tokio::fs::write(&tmp, &data).await?;
         tokio::fs::rename(&tmp, path).await?;
         Ok(())
@@ -233,7 +277,9 @@ impl AppConfig {
 ///   再合并连续分隔符（对齐 Java `Paths.get` 规范化），例 `D:\dev\foo` → `D\dev\foo`
 ///
 /// 同一台机器上同一项目根路径始终映射到同一全局子目录，无随机性、无时间戳。
-/// 同一算法供 3.2.4 阶段实现配置中心化路径重定向使用。
+/// 双重用途：
+/// 1. VFS 缓存键命名空间（`crate::vfs` 模块用作内存缓存键）
+/// 2. 配置中心化路径组件（`crate::project::store::ProjectStoreDescriptor` 用作文件系统路径组件）
 ///
 /// 对齐 Rebased `NestedProjectStorePathManager.toRelativeWithNoDriveLetterSyntax()`：
 /// - Windows: `pathString.replaceFirst(':', '\\')`（只替换第一个冒号）
@@ -251,6 +297,9 @@ pub fn project_key(project_root: &Path) -> String {
     };
     // 去掉开头分隔符（Linux 的 `/` 或 Windows 的 `\`）
     let trimmed = s.trim_start_matches(['/', '\\']);
+    // 去掉尾部斜杠（`/home/user/projects/foo/` 与 `/home/user/projects/foo` 应映射同一 key，
+    // 避免残留重复全局子目录——对齐 Java Paths.get 规范化）
+    let trimmed = trimmed.trim_end_matches(['/', '\\']);
     // 合并连续分隔符（对齐 Java Paths.get 规范化：`D\\dev\foo` → `D\dev\foo`）
     merge_separators(trimmed)
 }
@@ -350,6 +399,10 @@ mod tests {
         assert_eq!(config.max_body_size, 1024 * 1024);
         assert_eq!(config.max_recent_projects, 20);
         assert_eq!(config.indexing, true);
+        assert!(
+            config.store_project_settings_in_project_root,
+            "默认值应为 true（对齐 Rebased）"
+        );
     }
 
     #[test]
@@ -396,6 +449,150 @@ indexing = false
 "#;
         let config = AppConfig::from_toml_str(toml).expect("解析");
         assert_eq!(config.indexing, false);
+    }
+
+    /// 配置中心化设置项默认值 true（对齐 Rebased）。
+    #[test]
+    fn app_config_store_in_project_root_defaults_true() {
+        assert!(AppConfig::default().store_project_settings_in_project_root);
+    }
+
+    /// 配置中心化设置项 TOML 序列化/反序列化往返保留。
+    #[test]
+    fn app_config_store_in_project_root_roundtrip() {
+        let config = AppConfig {
+            store_project_settings_in_project_root: false,
+            ..AppConfig::default()
+        };
+        let toml_text = toml::to_string_pretty(&config).expect("序列化");
+        let parsed = AppConfig::from_toml_str(&toml_text).expect("反序列化");
+        assert!(
+            !parsed.store_project_settings_in_project_root,
+            "roundtrip 后应为 false"
+        );
+    }
+
+    /// config.toml 缺失该字段时回退默认值 true。
+    #[test]
+    fn app_config_missing_store_in_project_root_uses_default() {
+        let config = AppConfig::from_toml_str("port = 3000\n").expect("解析部分 TOML");
+        assert!(
+            config.store_project_settings_in_project_root,
+            "缺失字段应回退默认值 true"
+        );
+    }
+
+    /// config.toml 该字段类型错误时整体解析失败（启动路径降级默认值）。
+    #[test]
+    fn app_config_store_in_project_root_type_error_rejects_config() {
+        let result = AppConfig::from_toml_str("store_project_settings_in_project_root = \"yes\"\n");
+        assert!(result.is_err(), "非 bool 值应导致整个 AppConfig 解析失败");
+    }
+
+    /// AppConfig::config_dir 返回 config_file_path 的父目录。
+    #[test]
+    fn config_dir_returns_parent_of_config_file_path() {
+        let _guard = env_lock().lock().unwrap();
+        unsafe {
+            std::env::remove_var(CONFIG_PATH_ENV);
+        }
+        let dir = AppConfig::config_dir();
+        let expected = AppConfig::config_file_path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap();
+        assert_eq!(dir, expected);
+        assert!(dir.ends_with(".heimdall"), "默认应为 ~/.heimdall，实际 {:?}", dir);
+    }
+
+    /// AppConfig::config_dir 尊重 HEIMDALL_CONFIG_PATH 环境变量（测试隔离）。
+    #[test]
+    fn config_dir_respects_env_override() {
+        let _guard = env_lock().lock().unwrap();
+        let path = PathBuf::from("/tmp/test/config.toml");
+        unsafe {
+            std::env::set_var(CONFIG_PATH_ENV, &path);
+        }
+        let dir = AppConfig::config_dir();
+        assert_eq!(dir, PathBuf::from("/tmp/test"));
+        let restore = std::env::var(CONFIG_PATH_ENV).ok();
+        unsafe {
+            std::env::remove_var(CONFIG_PATH_ENV);
+        }
+        let _ = restore;
+    }
+
+    /// unique_tmp_path 每次生成不同路径（并发写不撞同一临时文件）。
+    #[test]
+    fn unique_tmp_path_yields_distinct_paths() {
+        let base = PathBuf::from("/tmp/config.toml");
+        let a = unique_tmp_path(&base);
+        let b = unique_tmp_path(&base);
+        assert_ne!(a, b, "同一路径两次生成应不同");
+        assert!(a.to_string_lossy().ends_with(".tmp"));
+        assert!(b.to_string_lossy().ends_with(".tmp"));
+    }
+
+    /// 并发写 config.toml 不丢更新（CONFIG_RW_LOCK 串行化 read-modify-write）。
+    ///
+    /// 用 std::thread::spawn + 各自 current_thread runtime 实现真并发
+    /// （项目 tokio 仅启用 rt feature，无 rt-multi-thread）。
+    #[test]
+    fn save_atomic_concurrent_writes_do_not_lose_updates() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "heimdall-config-concurrent-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("创建临时目录");
+        let path = tmp_dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "port = 3001\nstore_project_settings_in_project_root = true\n",
+        )
+        .expect("写初始配置");
+        unsafe {
+            std::env::set_var(CONFIG_PATH_ENV, &path);
+        }
+
+        let handle_a = std::thread::spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime A");
+            rt.block_on(async {
+                let _rw_guard = config_rw_lock().lock().await;
+                let mut c = AppConfig::load_for_update_async().await;
+                c.store_project_settings_in_project_root = false;
+                c.save_atomic().await.expect("A 保存");
+            });
+        });
+        let handle_b = std::thread::spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime B");
+            rt.block_on(async {
+                let _rw_guard = config_rw_lock().lock().await;
+                let mut c = AppConfig::load_for_update_async().await;
+                c.port = 3002;
+                c.save_atomic().await.expect("B 保存");
+            });
+        });
+        handle_a.join().expect("线程 A");
+        handle_b.join().expect("线程 B");
+
+        let final_text = std::fs::read_to_string(&path).expect("读最终配置");
+        let final_cfg = AppConfig::from_toml_str(&final_text).expect("解析最终配置");
+        assert!(
+            !final_cfg.store_project_settings_in_project_root,
+            "A 的 store_project_settings_in_project_root 修改应保留（不被 B 覆盖）"
+        );
+        assert_eq!(final_cfg.port, 3002, "B 的 port 修改应保留");
+        unsafe {
+            std::env::remove_var(CONFIG_PATH_ENV);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -477,6 +674,26 @@ csrf_token_header = "x-custom"
         assert_eq!(project_key(&path), r"D\dev\foo");
     }
 
+    /// 尾部斜杠剥离——`foo/` 与 `foo` 应映射同一 key（避免残留重复全局子目录）。
+    #[test]
+    fn project_key_strips_trailing_separator() {
+        let with_trailing = PathBuf::from("/home/user/projects/foo/");
+        let without = PathBuf::from("/home/user/projects/foo");
+        assert_eq!(
+            project_key(&with_trailing),
+            project_key(&without),
+            "尾部斜杠不应产生不同 project_key"
+        );
+        assert_eq!(project_key(&with_trailing), "home/user/projects/foo");
+    }
+
+    /// 同一项目根路径多次调用返回相同结果（确定性映射）。
+    #[test]
+    fn project_key_deterministic() {
+        let p = PathBuf::from("/home/user/projects/foo");
+        assert_eq!(project_key(&p), project_key(&p));
+    }
+
     #[test]
     fn project_key_root_path_empty_after_trim() {
         let path = PathBuf::from("/");
@@ -551,6 +768,7 @@ csrf_token_header = "x-custom"
             api_prefix: "/api".to_string(),
             max_body_size: 2048,
             max_recent_projects: 10,
+            store_project_settings_in_project_root: true,
             indexing: true,
             vcslog_show_in_editor: true,
         };

@@ -208,6 +208,49 @@ console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + 
       cfgAfterBack.includes('port = 4651') && !cfgAfterBack.includes('port = 4652'),
       `config.toml 内容: ${cfgAfterBack.slice(0, 300)}`);
 
+    // A20: 部分更新语义——只传一个字段时其余字段保持原值（不重置为默认）。
+    // 先固化基线（indexing=true、vcslog=false、store=true），再只传 store=false。
+    await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: true, indexing: true, vcslog_show_in_editor: false },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    const putPartial = await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: false },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    let partialBody = null;
+    try { partialBody = JSON.parse(putPartial.body); } catch (_) {}
+    check('A20 部分更新：只传 store 字段返回 200 且该字段生效',
+      putPartial.status === 200 && partialBody
+        && partialBody.store_project_settings_in_project_root === false,
+      `status=${putPartial.status} body=${putPartial.body}`);
+    check('A20 部分更新：indexing 保持原值 true（未被重置）',
+      partialBody && partialBody.indexing === true,
+      `body=${putPartial.body}`);
+    check('A20 部分更新：vcslog_show_in_editor 保持原值 false（未被重置为默认 true）',
+      partialBody && partialBody.vcslog_show_in_editor === false,
+      `body=${putPartial.body}`);
+
+    // A22: PUT /api/settings（兼容端点）不得覆盖 store_project_settings_in_project_root。
+    // 当前 store=false（上一步写入），调用 /settings 后应仍为 false。
+    const putCompat = await httpRequest('PUT', `${base}/api/settings`,
+      { indexing: true },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    const getAfterCompat = await httpGet(`${base}/api/settings/general`, { Host: `localhost:${port}` });
+    let compatBody = null;
+    try { compatBody = JSON.parse(getAfterCompat.body); } catch (_) {}
+    check('A22 /settings 兼容端点返回 200',
+      putCompat.status === 200, `status=${putCompat.status}`);
+    check('A22 /settings 兼容端点不覆盖 store_project_settings_in_project_root（仍为 false）',
+      compatBody && compatBody.store_project_settings_in_project_root === false,
+      `body=${getAfterCompat.body}`);
+    check('A22 /settings 持久化 indexing 到 config.toml',
+      readFileSync(cfgPath, 'utf8').includes('indexing = true'),
+      `config.toml: ${readFileSync(cfgPath, 'utf8').slice(0, 300)}`);
+
+    // 恢复 store=true，避免影响后续断言
+    await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: true, vcslog_show_in_editor: true },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+
     // P1-6: 并发 PUT 不丢更新——两个 PUT 顺序 await（current_thread runtime 串行）
     // 真正的并发验证在 config/mod.rs 单测中（unique_tmp_path_yields_distinct_paths +
     // save_atomic_concurrent_writes_do_not_lose_updates）。这里仅验证 API 层无 500
