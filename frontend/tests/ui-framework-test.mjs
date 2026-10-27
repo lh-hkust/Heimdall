@@ -152,8 +152,16 @@ check('A16 Rebased setting 徽标存在',
 check('A16 Requires reload 文案存在',
   await page.locator('.settings-reload-hint', { hasText: 'Requires reload' }).count() > 0);
 
-// --- A18: 复选框初值来自后端（默认模式下为 true → 已勾选）---
-check('A18 复选框初值反映后端设置（默认 true → 勾选）', await storeCheckbox.isChecked());
+// --- A18: 复选框初值来自后端（不硬编码 true，避免依赖宿主 config.toml 的具体值）---
+const generalSettings = await page.evaluate(async () => {
+  const r = await fetch('/api/settings/general');
+  return r.ok ? r.json() : null;
+});
+const backendStoreValue = generalSettings?.store_project_settings_in_project_root;
+check('A18 复选框初值与 GET /settings/general 一致',
+  typeof backendStoreValue === 'boolean'
+    && (await storeCheckbox.isChecked()) === backendStoreValue,
+  `backend=${backendStoreValue} checked=${await storeCheckbox.isChecked()}`);
 
 // --- A17: 切换后 Apply 提示重新加载 ---
 console.log('\n[A17] 切换后 Apply 提示重新加载');
@@ -171,12 +179,20 @@ check('A17 Apply 触发 PUT /api/settings/general 200',
 const toastText = await page.locator('.el-message--info').first().innerText().catch(() => '');
 check('A17 出现含「重新加载」的 info 级提示', toastText.includes('重新加载'),
   `toast="${toastText}"`);
-// 还原：切回勾选并 Apply，避免影响后续断言
+// 还原为测试前的后端值（本套件共享宿主后端，必须恢复原值避免污染用户 config.toml）。
+// 用切回 + Apply 而非直接调 API，顺带验证第二次切换同样生效。
 await page.waitForTimeout(600);
 await storeCheckbox.click();
 await page.waitForTimeout(200);
 await page.locator('.settings-btn-ok', { hasText: 'Apply' }).click();
 await page.waitForTimeout(800);
+const restoredSettings = await page.evaluate(async () => {
+  const r = await fetch('/api/settings/general');
+  return r.ok ? r.json() : null;
+});
+check('A17 测试后配置中心化设置已还原为原值',
+  restoredSettings?.store_project_settings_in_project_root === backendStoreValue,
+  `before=${backendStoreValue} after=${restoredSettings?.store_project_settings_in_project_root}`);
 
 // Close settings
 await page.locator('.settings-close').click();

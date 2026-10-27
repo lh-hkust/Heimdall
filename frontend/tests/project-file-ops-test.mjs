@@ -160,6 +160,27 @@ console.log('\n[A26] DELETE /projects/:id/file 删除文件与目录');
   }
   check('A26 嵌套保护后 .git/objects 仍在', existsSync(join(projectRoot, '.git', 'objects')));
 
+  // Windows 大小写不敏感 + 尾点/尾空格归一化变体（同源绕过路径）：
+  // `.GIT` / `.Git/refs` / `.git.` / `.git ` 在 Windows 上都指向真实 `.git`。
+  for (const variant of ['.GIT', '.Git/refs', '.git.', '.git ', '.IDEA']) {
+    const res = await api('DELETE', `projects/${projectId}/file`, { path: variant }, CSRF);
+    check(`A26 拒绝大小写/尾点变体 ${JSON.stringify(variant)} 返回 400`, res.status === 400,
+      `status=${res.status} body=${JSON.stringify(res.body)}`);
+  }
+  check('A26 变体尝试后 .git/HEAD 仍存在', existsSync(join(projectRoot, '.git', 'HEAD')));
+  check('A26 变体尝试后 .git/refs 仍存在', existsSync(join(projectRoot, '.git', 'refs')));
+
+  // 重命名方向同样受保护（旧名与目标名双向）
+  const renameProtected = await api('POST', `projects/${projectId}/file/rename`,
+    { old_path: '.Git/refs', new_name: 'refs-moved' }, CSRF);
+  check('A26 拒绝重命名大小写变体关键目录返回 400', renameProtected.status === 400,
+    `status=${renameProtected.status}`);
+  check('A26 重命名尝试后 .git/refs 仍存在', existsSync(join(projectRoot, '.git', 'refs')));
+  const renameIntoProtected = await api('POST', `projects/${projectId}/file/rename`,
+    { old_path: 'existing.txt', new_name: '.IDEA' }, CSRF);
+  check('A26 拒绝重命名「进入」保护名单变体返回 400', renameIntoProtected.status === 400,
+    `status=${renameIntoProtected.status}`);
+
   const delRootRes = await api('DELETE', `projects/${projectId}/file`, { path: '.' }, CSRF);
   check('A26 拒绝删除项目根本身返回 400', delRootRes.status === 400,
     `status=${delRootRes.status} body=${JSON.stringify(delRootRes.body)}`);

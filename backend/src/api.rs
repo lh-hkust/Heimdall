@@ -875,6 +875,13 @@ async fn delete_project_config(
             "拒绝删除：规范化后路径逃逸全局配置目录（可能符号链接攻击）",
         ));
     }
+    // canonicalize 后再次拒绝根相等：Windows 文件系统不区分大小写且会归一化尾点/尾空格，
+    // 词法层的 `path == allowed_root` 可被 `.IDEA` / `.idea.` 绕过，而 `starts_with` 对
+    // 「等值」也返回 true——因此必须在此处显式拦截，否则会删掉整个全局 .idea 根。
+    let canonical_config_dir = config_dir.canonicalize().unwrap_or(config_dir.clone());
+    if canonical_path == canonical_allowed || canonical_path == canonical_config_dir {
+        return Err(AppError::bad_request("拒绝删除：不能删除配置目录根或全局 .idea 根"));
+    }
     match tokio::fs::remove_dir_all(&canonical_path).await {
         Ok(_) => Ok(Json(serde_json::json!({ "cleaned": true }))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -915,6 +922,23 @@ struct RenameRequest {
 /// 版本控制 / IDE 元数据目录名（删除文件操作的保护名单）。
 const PROTECTED_DIRS: &[&str] = &[".git", ".idea", ".hg", ".svn"];
 
+/// 规范化路径组件名后与保护名单比对。
+///
+/// 必须处理三种实际可绕过的变体（否则保护形同虚设）：
+/// 1. **大小写**：Windows 文件系统不区分大小写，`.GIT` / `.Git/refs` 指向真实 `.git`；
+/// 2. **尾部点**：Windows 会剥离名称末尾的 `.`，`.git.` 解析为 `.git`；
+/// 3. **尾部空格**：Windows 同样剥离末尾空格，`.git ` 解析为 `.git`。
+///
+/// Unix 上这些名称是不同文件，严格化只会"更保守"（拒绝一个本来无害的名字），
+/// 不影响正确性；因此统一按 Windows 归一化规则处理。
+fn protected_dir_match(name: &str) -> Option<&'static str> {
+    let normalized = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    PROTECTED_DIRS
+        .iter()
+        .find(|d| d.eq_ignore_ascii_case(&normalized))
+        .copied()
+}
+
 /// 检查目标路径（相对项目根）的**任一**组件是否命中保护名单。
 ///
 /// 仅比对 `file_name()` 会漏掉 `.git/objects`、`.idea/modules.toml` 等嵌套路径，
@@ -924,7 +948,7 @@ fn protected_dir_in(root: &Path, target: &Path) -> Option<&'static str> {
     for component in rel.components() {
         if let std::path::Component::Normal(name) = component {
             if let Some(name) = name.to_str() {
-                if let Some(hit) = PROTECTED_DIRS.iter().find(|d| **d == name) {
+                if let Some(hit) = protected_dir_match(name) {
                     return Some(hit);
                 }
             }
@@ -5109,5 +5133,46 @@ async fn refresh_state_after_command(state: &AppState, project_id: &str, repo_ro
         .find_repo_for_path(project_id, repo_root)
     {
         crate::git_repo_adapter::refresh_repo_state(&repo, state.git_executor.as_ref()).await;
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::{protected_dir_match, PROTECTED_DIRS};
+
+    /// 小写原名命中。
+    #[test]
+    fn protected_dir_matches_canonical_names() {
+        for name in PROTECTED_DIRS {
+            assert_eq!(protected_dir_match(name), Some(*name), "{name} 应命中");
+        }
+    }
+
+    /// Windows 大小写不敏感变体：`.GIT` / `.Git` / `.IDEA` 实际指向真实目录。
+    #[test]
+    fn protected_dir_matches_uppercase_variants() {
+        assert_eq!(protected_dir_match(".GIT"), Some(".git"));
+        assert_eq!(protected_dir_match(".Git"), Some(".git"));
+        assert_eq!(protected_dir_match(".IDEA"), Some(".idea"));
+        assert_eq!(protected_dir_match(".Hg"), Some(".hg"));
+        assert_eq!(protected_dir_match(".SVN"), Some(".svn"));
+    }
+
+    /// Windows 归一化变体：尾部点 / 尾部空格会被文件系统剥离。
+    #[test]
+    fn protected_dir_matches_trailing_dot_and_space_variants() {
+        assert_eq!(protected_dir_match(".git."), Some(".git"));
+        assert_eq!(protected_dir_match(".git "), Some(".git"));
+        assert_eq!(protected_dir_match(".git. "), Some(".git"));
+        assert_eq!(protected_dir_match(".GIT."), Some(".git"));
+        assert_eq!(protected_dir_match(".idea  "), Some(".idea"));
+    }
+
+    /// 普通名称不得被误判（避免误伤正常文件操作）。
+    #[test]
+    fn protected_dir_does_not_match_normal_names() {
+        for name in ["git", "readme.md", ".gitignore", ".github", "src", "idea", "git."] {
+            assert_eq!(protected_dir_match(name), None, "{name} 不应命中");
+        }
     }
 }

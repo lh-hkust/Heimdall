@@ -428,6 +428,17 @@ console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
       deleteBad.status === 400,
       `status=${deleteBad.status} body=${deleteBad.body}`);
 
+    // P1-2: 拒绝删除全局 .idea 根的大小写/尾点变体（Windows 归一化后可绕过词法比较）
+    for (const variant of ['.IDEA', '.idea.', '.idea ']) {
+      const badRoot = path.join(tmpDir, variant);
+      const res = await httpRequest('DELETE',
+        `${base}/api/projects/${projectId}/config?path=${encodeURIComponent(badRoot)}`,
+        null,
+        { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+      check(`P1-2 DELETE config 拒绝全局 .idea 根变体 ${JSON.stringify(variant)} 返回 400`,
+        res.status === 400, `status=${res.status} body=${res.body}`);
+    }
+
     // P1-2: 拒绝删除任意路径
     const arbitraryPath = path.join(os.tmpdir(), 'arbitrary-test-dir-' + Date.now());
     mkdirSync(arbitraryPath, { recursive: true });
