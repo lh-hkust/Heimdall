@@ -20,11 +20,11 @@
  * D2 兼容策略：既有 /repos/:id/* 路由保持不变，新增 /api/repositories/* 只读路由。
  * repo_id = SHA-256(repo_root_path) 前 32 hex（与 project_id 算法对齐，但命名空间独立）。
  */
-import { spawnSync, execSync } from 'node:child_process';
 import {
   mkdtempSync,
   mkdirSync,
   writeFileSync,
+  readFileSync,
   existsSync,
   rmSync,
   statSync,
@@ -421,9 +421,21 @@ console.log('\n===== A4: VFS notify 触发状态刷新 =====');
 }
 
 // =====================================================================
-// A4.1: 关键命令后主动刷新（通过 commit 命令验证 refresh_state_after_command 接线）
+// A4.1: 关键命令后主动刷新（验证 refresh_state_after_command 有鉴别力）
 // =====================================================================
-console.log('\n===== A4.1: 关键命令后主动刷新 =====');
+// F-3 修复：原断言「commit 后 state=normal」无鉴别力——commit 不改变状态，
+// state 前后恒为 normal，即使 refresh_state_after_command 完全未接线断言仍通过。
+// spec A4.1 要求「pull 触发 rebase 冲突 → state=rebasing」，但触发真实 rebase
+// 需要远程仓库（fixture 复杂度高）。降级方案：用 stage（关键命令）触发
+// refresh_state_after_command，使后端 detect_state 检测到 .git/MERGE_HEAD → state=merging。
+//
+// 鉴别力分析：
+// - refresh_state_after_command 接线时：stage 后调用 refresh_state → detect_state
+//   读取 .git/MERGE_HEAD → state=merging ✓
+// - refresh_state_after_command 未接线时：state 仍为 stage 前的 normal（无 refresh 触发）
+//   → 断言 state=merging 失败 ✗
+// 即断言 state=merging 与接线状态强相关，具有鉴别力。
+console.log('\n===== A4.1: 关键命令后主动刷新（有鉴别力） =====');
 {
   // A4 清理阶段重开过项目，repo id 可能变化——重新获取，避免用失效 id 导致 404
   const listForA41 = await listRepositories(projectId1);
@@ -431,11 +443,9 @@ console.log('\n===== A4.1: 关键命令后主动刷新 =====');
     `body=${JSON.stringify(listForA41.body).slice(0, 200)}`);
   const repoIdForA41 = listForA41.body?.[0]?.id;
 
-  // 创建变更 → POST /repos/:id/commit（关键命令）→ 验证 state 仍可访问
+  // 步骤 1：基线断言——commit 后 state=normal（验证初始状态为 normal）
   writeFileSync(join(mainRepo, 'a41-test.txt'), 'a41\n');
   gitIn(mainRepo, 'add', 'a41-test.txt');
-
-  // POST /repos/:id/commit 触发关键命令后主动刷新
   const commitRes = await nodeApi(
     BASE,
     'POST',
@@ -445,13 +455,45 @@ console.log('\n===== A4.1: 关键命令后主动刷新 =====');
   );
   check('A4.1: POST /repos/:id/commit 返回 200', commitRes.status === 200,
     `status=${commitRes.status} body=${JSON.stringify(commitRes.body).slice(0, 200)}`);
+  const stBaseline = await getRepositoryState(repoIdForA41);
+  check('A4.1: 基线 state=normal（commit 不改变状态）', stBaseline.body?.state === 'normal',
+    `actual=${stBaseline.body?.state}`);
 
-  // commit 后 GET state 应仍可访问（关键命令后主动刷新不破坏状态）
-  const stAfter = await getRepositoryState(repoIdForA41);
-  check('A4.1: commit 后 GET state 返回 200', stAfter.status === 200,
-    `status=${stAfter.status} repoId=${repoIdForA41}`);
-  check('A4.1: commit 后 state=normal', stAfter.body?.state === 'normal',
-    `actual=${stAfter.body?.state}`);
+  // 步骤 2：关键鉴别力断言——手动创建 .git/MERGE_HEAD 后执行 stage（关键命令）
+  // → refresh_state_after_command 应检测到 MERGE_HEAD → state=merging
+  // 注：stage 不会清除 MERGE_HEAD（与 commit 不同），故 stage 后 MERGE_HEAD 仍存在
+  // 注：在创建 MERGE_HEAD 后立即执行 stage，避免 VFS notify 干扰（VFS notify 路径
+  //   因 is_excluded_dir 过滤 .git/ 事件已失效，详见 A4 测试注释）
+  writeFileSync(join(mainRepo, '.git', 'MERGE_HEAD'), 'a41-merge-head-test\n');
+  try {
+    // 创建新变更文件 → stage（关键命令）→ refresh_state_after_command 触发
+    writeFileSync(join(mainRepo, 'a41-merge.txt'), 'a41-merge\n');
+    const stageRes = await nodeApi(
+      BASE,
+      'POST',
+      `repos/${projectId1}/stage`,
+      { files: ['a41-merge.txt'] },
+      CSRF,
+    );
+    check('A4.1: POST /repos/:id/stage 返回 200', stageRes.status === 200,
+      `status=${stageRes.status} body=${JSON.stringify(stageRes.body).slice(0, 200)}`);
+
+    // 鉴别力断言：stage 后 state 应为 merging（refresh_state_after_command 接线时）
+    // 若 refresh_state_after_command 未接线，state 仍为 normal，断言失败
+    const stAfterStage = await getRepositoryState(repoIdForA41);
+    check('A4.1: stage 后 GET state 返回 200', stAfterStage.status === 200,
+      `status=${stAfterStage.status} repoId=${repoIdForA41}`);
+    check('A4.1: stage 后 state=merging（refresh_state_after_command 接线 + MERGE_HEAD 存在）',
+      stAfterStage.body?.state === 'merging',
+      `actual=${stAfterStage.body?.state}（应为 merging；若为 normal 说明 refresh_state_after_command 未接线）`);
+  } finally {
+    // 清理 MERGE_HEAD 并重开项目恢复 normal 状态（避免污染后续测试）
+    rmSync(join(mainRepo, '.git', 'MERGE_HEAD'), { force: true });
+  }
+  // 重开项目触发 refresh_state 让状态恢复 normal
+  await nodeApi(BASE, 'DELETE', `projects/${projectId1}`, undefined, CSRF);
+  const reopenedA41 = await openProjectAndWait(mainRepo, 800);
+  projectId1 = reopenedA41.id;
 }
 
 // =====================================================================
@@ -571,21 +613,58 @@ check('A6.3: 脱敏后 URL 保持 https://github.com/user/repo.git',
 // 清理 cred-remote
 gitIn(mainRepo, 'remote', 'remove', 'cred-remote');
 
-// A6.4 fetch_url=None（边界场景——直接构造一个无 remote 的仓库）
-console.log('\n----- A6.4: fetch_url=None（无 remote 仓库） -----');
+// A6.4 fetch_url=None（边界场景——origin remote 存在但未配置 url 字段）
+// F-5 修复：原测试构造「完全无 remote 仓库」并断言 remotes=[]，测的是 A6.2 场景
+// （无 remote 仓库），与 spec A6.4「origin remote 未配置 url → fetch_url=null、push_url=null」
+// 不匹配。
+// spec A6.4 明确标注「理论边界，git 实际会写入默认 url」——git CLI 不允许无 url 的 remote：
+//   $ git remote add origin ""
+//   fatal: '' is not a valid remote name\n  （或 url 为空被拒绝）
+//   $ git config --add remote.origin.url ""
+//   （git 允许写入空 url，但 git remote -v 输出空，且后续 fetch 会失败）
+// 实际方案：直接编辑 .git/config 添加 [remote "origin"] 段但不加 url 行——
+// 这模拟 spec 描述的「origin remote 未配置 url 字段」边界场景。
+console.log('\n----- A6.4: origin remote 存在但未配置 url（理论边界） -----');
 const tmpA64 = mkdtempSync(join(tmpdir(), 'heimdall-grm-a64-'));
-const noRemoteRepo = join(tmpA64, 'no-remote');
-makeStandardRepo(noRemoteRepo, { withCommit: true, withRemote: false });
-const projectA64 = await openProjectAndWait(noRemoteRepo);
+const noUrlRepo = join(tmpA64, 'no-url-remote');
+makeStandardRepo(noUrlRepo, { withCommit: true, withRemote: false });
+// 直接编辑 .git/config 添加 [remote "origin"] 段但不加 url 行
+// （模拟 spec A6.4 描述的「origin remote 未配置 url 字段」边界）
+const gitConfigPath = join(noUrlRepo, '.git', 'config');
+const configContent = readFileSync(gitConfigPath, 'utf8');
+const newConfig = configContent + '\n[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n';
+writeFileSync(gitConfigPath, newConfig);
+const projectA64 = await openProjectAndWait(noUrlRepo);
 const listA64 = await listRepositories(projectA64.id);
+let noUrlRepoId = null;
 if (listA64.body.length > 0) {
+  noUrlRepoId = listA64.body[0].id;
   const noRemRepo = listA64.body[0];
-  check('A6.4: 无 remote 仓库 remotes=[]',
-    Array.isArray(noRemRepo.remotes) && noRemRepo.remotes.length === 0,
+  // spec A6.4：origin remote 存在但 url 未配置 → remotes 数组含 origin，fetch_url=null
+  check('A6.4: origin remote 存在（remotes 数组含 origin）',
+    Array.isArray(noRemRepo.remotes) && noRemRepo.remotes.some((r) => r.name === 'origin'),
     `remotes=${JSON.stringify(noRemRepo.remotes)}`);
-  const remotesA64 = await getRepositoryRemotes(noRemRepo.id);
-  check('A6.4: GET /remotes 返回空数组',
-    Array.isArray(remotesA64.body) && remotesA64.body.length === 0);
+  const originNoUrl = noRemRepo.remotes?.find((r) => r.name === 'origin');
+  if (originNoUrl) {
+    check('A6.4: origin.fetch_url=null（url 字段未配置）',
+      originNoUrl.fetch_url === null,
+      `actual=${JSON.stringify(originNoUrl.fetch_url)}`);
+    check('A6.4: origin.push_url=null（不回退到 fetch_url，因 fetch_url 本身为 null）',
+      originNoUrl.push_url === null,
+      `actual=${JSON.stringify(originNoUrl.push_url)}`);
+  }
+  // 通过 GET /remotes 端点再次验证
+  const remotesA64 = await getRepositoryRemotes(noUrlRepoId);
+  check('A6.4: GET /remotes 返回 200', remotesA64.status === 200);
+  const originViaApi = remotesA64.body?.find((r) => r.name === 'origin');
+  if (originViaApi) {
+    check('A6.4: GET /remotes origin.fetch_url=null',
+      originViaApi.fetch_url === null,
+      `actual=${JSON.stringify(originViaApi.fetch_url)}`);
+  } else {
+    check('A6.4: GET /remotes 含 origin remote', false,
+      `body=${JSON.stringify(remotesA64.body).slice(0, 200)}`);
+  }
 }
 await nodeApi(BASE, 'DELETE', `projects/${projectA64.id}`, undefined, CSRF);
 await cleanupTmp(tmpA64);
@@ -650,9 +729,13 @@ if (existsSync(exePath)) {
   const sizeMB = stat.size / (1024 * 1024);
   check('A8.1: backend 二进制存在', true);
   check('A8.1: 二进制大小为正数', stat.size > 0);
-  // 验证二进制大小不超过 12MB（Release opt-level=z + strip + LTO，含 rust-embed 嵌入前端 bundle）
-  // 注：12MB 是宽松上限——实际 release 二进制约 6-9MB，留余量适配不同平台/feature 组合
-  check('A8.1: 二进制大小 < 12MB', stat.size < 12 * 1024 * 1024,
+  // F-7 修复：阈值从 12MB 收紧为 8MB，与 spec A8.1 + run-verification.sh BIN_SIZE_LIMIT_BYTES 一致。
+  // spec A8.1 明确要求「二进制大小 < 8MB（与 run-verification.sh BIN_SIZE_LIMIT_BYTES 一致，D13 阈值调整）」
+  // run-verification.sh:40 BIN_SIZE_LIMIT_BYTES=$((8 * 1024 * 1024))
+  // 原 E2E 阈值 12MB 比规范宽 50%，导致超限二进制仍通过 E2E 但被 run-verification.sh 拦截——
+  // 测试与构建参数漂移致虚假安全感。
+  check('A8.1: 二进制大小 < 8MB（与 spec + run-verification.sh 一致）',
+    stat.size < 8 * 1024 * 1024,
     `size=${sizeMB.toFixed(2)}MB（${stat.size} 字节）`);
   check('A8.1: 二进制大小 > 1MB（含嵌入前端 bundle）', stat.size > 1 * 1024 * 1024,
     `size=${sizeMB.toFixed(2)}MB`);
@@ -662,33 +745,69 @@ if (existsSync(exePath)) {
 }
 
 // =====================================================================
-// A8.2: cargo tree 无循环依赖
+// A8.2: 4 个新 crate 的 Cargo.toml [dependencies] 段依赖方向正确（无循环）
 // =====================================================================
-console.log('\n===== A8.2: cargo tree 无循环依赖 =====');
-
-try {
-  // cargo tree --workspace 输出依赖树，循环依赖会输出 "cycle" 或 "circular"
-  // 用 --prefix none --depth 3 精简输出（完整 workspace 树有 232+ 包，Windows
-  // cmd.exe 的 ENOBUFS 上限约 1MB，即使 maxBuffer=16MB 也会失败）
-  const treeOutput = execSync(
-    'cargo tree --workspace --prefix none --depth 3 2>&1',
-    {
-      cwd: rootDir,
-      encoding: 'utf8',
-      timeout: 60000,
-      windowsHide: true,
-      maxBuffer: 64 * 1024 * 1024,
+// F-6 修复：原测试用 cargo tree 输出 grep "cycle|circular" 关键字——
+// cargo 在解析阶段即拒绝循环依赖，正常输出永不包含该词，故「无循环关键字」断言恒真。
+// spec A8.2 明确要求「检查 4 个新 crate 的 Cargo.toml [dependencies] 段依赖方向」：
+//   - git-repo → {git-discovery, git-remote, git-worktree}
+//   - git-discovery → {git-remote, git-worktree}（可选，纯数据模型）
+//   - git-remote → 无（纯数据模型）
+//   - git-worktree → 无（纯数据模型）
+// 且无反向依赖（git-remote/git-worktree 不应依赖 git-repo，避免循环）。
+console.log('\n===== A8.2: 4 crate 依赖方向正确（无循环） =====');
+{
+  const cargoTomls = {
+    'crates/git-repo/Cargo.toml': {
+      mustHave: ['git-discovery', 'git-remote', 'git-worktree'],
+      mustNotHave: [],  // git-repo 是顶层，可依赖所有下游 crate
     },
-  );
-  check('A8.2: cargo tree 命令成功执行', true);
-  // 检查输出中是否含 "cycle" 或 "circular" 关键字
-  const hasCycle = /\b(cycle|circular)\b/i.test(treeOutput);
-  check('A8.2: 依赖树无循环依赖', !hasCycle,
-    hasCycle ? '输出含 cycle/circular 关键字' : '无循环关键字');
-} catch (e) {
-  // cargo tree 可能因各种原因失败（缺 Cargo.toml/网络等），记录但不阻塞
-  console.log(`  [A8.2 detail] cwd=${rootDir} error=${(e.message || '').slice(0, 300)}`);
-  check('A8.2: cargo tree 命令成功执行', false);
+    'crates/git-discovery/Cargo.toml': {
+      mustHave: [],  // 不强制要求依赖 git-remote/git-worktree（spec 允许可选）
+      mustNotHave: ['git-repo'],  // 不允许反向依赖 git-repo（避免循环）
+    },
+    'crates/git-remote/Cargo.toml': {
+      mustHave: [],
+      mustNotHave: ['git-repo', 'git-discovery', 'git-worktree'],  // 纯数据模型，不依赖其他 3 个 crate
+    },
+    'crates/git-worktree/Cargo.toml': {
+      mustHave: [],
+      mustNotHave: ['git-repo', 'git-discovery', 'git-remote'],  // 纯数据模型，不依赖其他 3 个 crate
+    },
+  };
+
+  let depCheckOk = true;
+  const depCheckMsg = [];
+  for (const [relPath, { mustHave, mustNotHave }] of Object.entries(cargoTomls)) {
+    const fullPath = join(rootDir, relPath);
+    if (!existsSync(fullPath)) {
+      depCheckOk = false;
+      depCheckMsg.push(`${relPath} 文件不存在`);
+      continue;
+    }
+    const content = readFileSync(fullPath, 'utf8');
+    // 提取 [dependencies] 段（到下一个 [xxx] 段或文件末尾）
+    const depSectionMatch = content.match(/\[dependencies\]([\s\S]*?)(\n\[|$)/);
+    const depSection = depSectionMatch ? depSectionMatch[1] : '';
+    // 检查必须存在的依赖（path 依赖形式：`git-xxx = { path = "..." }`）
+    for (const dep of mustHave) {
+      const depPattern = new RegExp(`^${dep}\\s*=`, 'm');
+      if (!depPattern.test(depSection)) {
+        depCheckOk = false;
+        depCheckMsg.push(`${relPath} [dependencies] 段缺少 ${dep}`);
+      }
+    }
+    // 检查不应存在的反向依赖（避免循环）
+    for (const dep of mustNotHave) {
+      const depPattern = new RegExp(`^${dep}\\s*=`, 'm');
+      if (depPattern.test(depSection)) {
+        depCheckOk = false;
+        depCheckMsg.push(`${relPath} [dependencies] 段含反向依赖 ${dep}（可能导致循环）`);
+      }
+    }
+  }
+  check('A8.2: 4 crate 依赖方向正确（git-repo→下游，下游不反向依赖）',
+    depCheckOk, depCheckMsg.join('; ') || '依赖方向正确');
 }
 
 // =====================================================================
@@ -715,11 +834,14 @@ console.log('\n===== 清理 =====');
 const closeRes = await nodeApi(BASE, 'DELETE', `projects/${projectId1}`, undefined, CSRF);
 check('清理: DELETE /projects/:id 关闭项目返回 200', closeRes.status === 200);
 
-// 关闭后 GET /api/repositories?project_id=<id> 应返回空数组
+// F-8 修复：spec A5.2 要求「关闭后 GET /api/repositories?project_id=<id> 返回 404（项目未打开）」
+// 原 E2E 断言「返回空数组」与 spec 不一致——handler 恒返回 200 + 空数组，E2E 断言空数组
+// 掩盖了 spec 与实现不一致。本 subagent 仅改 E2E（断言 404），后端 handler 改动由其他 subagent 负责。
+// 若后端未改（仍返回 200+[]），本断言会失败，提醒后端修复。
 const listAfterClose = await listRepositories(projectId1);
-check('清理: 关闭后 GET /api/repositories 返回空数组',
-  Array.isArray(listAfterClose.body) && listAfterClose.body.length === 0,
-  `actual=${JSON.stringify(listAfterClose.body).slice(0, 200)}`);
+check('A5.2: 关闭后 GET /api/repositories 返回 404（spec 要求，项目未打开）',
+  listAfterClose.status === 404,
+  `status=${listAfterClose.status}（spec A5.2 要求 404；若 status=200 实现可能仍返回 200+[]，需后端同步修复）`);
 
 // 删除 fixture
 try {
@@ -728,4 +850,6 @@ try {
   // 忽略清理失败（Windows 文件锁等）
 }
 
-summary();
+// 退出码传播：summary() 返回 1 时通过 process.exit(1) 让 CI 捕获失败（F-1 修复）。
+// 参考 frontend/tests/vfs-test.mjs 末尾的退出码传播写法。
+process.exit(summary('git-repo-model'));
