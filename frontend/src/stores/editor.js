@@ -14,6 +14,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { vfsFile, vfsSaveFile } from '../api'
 import { detectFileType, getFileName } from '../editor/fileTypes'
+import { useVcsLogStore } from './vcsLog'
 
 export const useEditorStore = defineStore('editor', () => {
   /** 已打开文件 Tab 列表 */
@@ -115,6 +116,15 @@ export const useEditorStore = defineStore('editor', () => {
       }
     }
     const idx = openTabs.value.findIndex((t) => t.path === path)
+    // D5 双向同步：VcsLog Tab 关闭时同步清理 vcsLog store 的 Log 状态与
+    // PermanentGraph 引用计数，否则 logTabs 只增不减（内存泄漏 + 跨 Tab 串扰）。
+    if (tab.tabType === 'vcs-log' && tab.logId) {
+      try {
+        useVcsLogStore().closeLogTab(tab.logId)
+      } catch (e) {
+        // 一方失败不阻断另一方（对齐 D5 决策）
+      }
+    }
     openTabs.value.splice(idx, 1)
     if (activeTab.value === path) {
       // 激活相邻 Tab（优先右侧，其次左侧）
@@ -139,6 +149,16 @@ export const useEditorStore = defineStore('editor', () => {
         )
       } catch {
         return // 用户取消
+      }
+    }
+    // D5 双向同步：被批量关闭的 VcsLog Tab 需同步清理 vcsLog store 状态
+    for (const t of others) {
+      if (t.tabType === 'vcs-log' && t.logId) {
+        try {
+          useVcsLogStore().closeLogTab(t.logId)
+        } catch (e) {
+          // 一方失败不阻断另一方（对齐 D5 决策）
+        }
       }
     }
     openTabs.value = openTabs.value.filter((t) => t.path === path)
@@ -166,6 +186,10 @@ export const useEditorStore = defineStore('editor', () => {
    */
   function openVcsLogTab(projectId, filter = null) {
     const logId = crypto.randomUUID()
+    // D5 双向同步：必须在 push Tab 前创建 vcsLog store 的 Log 状态。
+    // VcsLogPanel 的全部 computed 读 logTabs.get(logId)，state 不存在时
+    // setVisibleGraph/setLoading/setFilter 全部静默 no-op → 图表永久空态。
+    useVcsLogStore().createLogTab(projectId, filter, logId)
     const tab = {
       path: `vcs-log://${logId}`, // 对齐 D5 决策：path=vcs-log://<logId>
       name: 'VCS Log',

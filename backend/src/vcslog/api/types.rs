@@ -326,7 +326,12 @@ impl Default for SignatureStatus {
 /// - 多类过滤 AND 组合（Branch=main AND Author=alice）
 /// - 同类多值 OR 组合（Branch=[main, dev] = main OR dev）
 /// - Range filter 与其他 filter AND 组合
+///
+/// `#[serde(default)]` 允许部分字段缺失（如只传 `{"branch":["main"]}`），
+/// 缺失字段用 `Default::default()` 填充（Vec=空、Option=None）。
+/// 否则 serde 会要求 JSON 必须包含全部 9 个字段，导致合法的部分 filter 被拒为 400。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VcsLogFilter {
     pub branch: Vec<String>,                 // Branch filter（多选，OR）
     pub author: Vec<VcsUser>,                // Author filter（多选，OR）

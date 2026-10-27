@@ -243,14 +243,10 @@ impl PermanentGraphBuilder {
     }
 }
 
-/// 简化版日志警告（避免引入 tracing/log 依赖到单测）。
+/// 日志警告（P2-7 修复：生产路径改用项目统一的 tracing 日志，
+/// 与 api.rs 等模块一致；单测无 subscriber 时 tracing 为空操作，不污染测试输出）。
 fn tracing_log_warn(msg: String) {
-    // 简化版：用 eprintln 输出警告（生产环境可替换为 tracing::warn!）
-    // 单测环境不输出（避免污染测试输出）
-    #[cfg(not(test))]
-    eprintln!("[WARN] {}", msg);
-    #[cfg(test)]
-    let _ = msg; // 单测环境静默
+    tracing::warn!("{}", msg);
 }
 
 #[cfg(test)]
