@@ -428,6 +428,36 @@ pub struct GitRepositoryManager {
     >,
 }
 
+/// 从 linked worktree / 子模块的 gitdir 路径反推父仓 id（A5/A7 修复）。
+///
+/// linked worktree 的 gitdir 形如 `<main>/.git/worktrees/<name>`，
+/// 子模块的 gitdir 形如 `<main>/.git/modules/<path>`。
+/// 取 `.git` 之前的路径作为主仓根，计算其 repo_id。
+fn derive_parent_id_from_gitdir(disc: &git_discovery::DiscoveredRepo) -> Option<String> {
+    // 用 Path 组件解析（不手工拼字符串，避免 Windows 盘符/前导斜杠差异）
+    // linked worktree gitdir: `<main>/.git/worktrees/<name>`
+    // submodule gitdir:      `<main>/.git/modules/<path>`
+    let mut main_root = disc.gitdir.clone();
+    let mut found = false;
+    // 向上找名为 `.git` 的组件，其父目录即主仓根
+    while let Some(parent) = main_root.parent() {
+        if parent.file_name().map(|n| n == ".git").unwrap_or(false) {
+            if let Some(grand) = parent.parent() {
+                main_root = grand.to_path_buf();
+                found = true;
+            }
+            break;
+        }
+        main_root = parent.to_path_buf();
+    }
+    if !found {
+        return None;
+    }
+    // 与 GitRepository::compute_id 的输入保持完全一致（canonical 后的 root）
+    let canonical = dunce::canonicalize(&main_root).unwrap_or(main_root);
+    Some(GitRepository::compute_id(&canonical))
+}
+
 impl GitRepositoryManager {
     pub fn new() -> Self {
         Self {
@@ -452,9 +482,33 @@ impl GitRepositoryManager {
     ) -> Vec<String> {
         let mut repos = self.repos.lock().unwrap();
         let inner = repos.entry(project_id.to_string()).or_default();
+        // A5 修复：先算父仓 id（kind != Submodule/WorktreeLinked 的第一个），供子模块/
+        // linked worktree 设置 parent_repo_id（此前恒为 None，关联丢失）
+        let parent_id = discovered
+            .iter()
+            .find(|d| {
+                d.kind != git_discovery::DiscoveredRepoKind::Submodule
+                    && d.kind != git_discovery::DiscoveredRepoKind::WorktreeLinked
+            })
+            .map(|d| GitRepository::compute_id(&d.root));
         let mut repo_ids = Vec::new();
         for disc in &discovered {
-            let repo = GitRepository::from_discovered(disc);
+            // 子模块/linked worktree 需要 parent_repo_id：
+            // - 同一项目内注册时用列表中的主仓 id
+            // - linked worktree 作为独立项目打开时（列表只有它自己），从 gitdir 路径
+            //   `<main>/.git/worktrees/<name>` 反推主仓路径计算 parent id
+            let parent = if disc.kind == git_discovery::DiscoveredRepoKind::Submodule
+                || disc.kind == git_discovery::DiscoveredRepoKind::WorktreeLinked
+            {
+                parent_id.clone().or_else(|| derive_parent_id_from_gitdir(disc))
+            } else {
+                None
+            };
+            let repo = if parent.is_some() {
+                GitRepository::from_discovered_with_parent(disc, parent)
+            } else {
+                GitRepository::from_discovered(disc)
+            };
             let repo_id = repo.id.clone();
             // P0-6 增量合并：已存在同 repo_id 的不重建（保留旧 state/current_branch 避免抖动）
             if !inner.contains_key(&repo_id) {

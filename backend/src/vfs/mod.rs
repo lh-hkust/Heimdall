@@ -788,6 +788,15 @@ impl VirtualFileSystem {
             .unwrap_or_else(|p| p.into_inner())
             .len()
     }
+
+    /// 指定项目是否已注册指定用途的 watcher（P0-1 修复：GitDir 复用 Indexing watcher 前探测）。
+    pub fn has_watcher(&self, project_root: &Path, kind: WatcherKind) -> bool {
+        let pk = project_key(project_root);
+        self.watchers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(&(pk, kind))
+    }
 }
 
 /// 从 `std::fs::Metadata` 构造 `FileMetadata`——读取 symlink 元数据需用 `symlink_metadata`。
