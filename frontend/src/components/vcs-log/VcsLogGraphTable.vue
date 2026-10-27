@@ -15,13 +15,16 @@
   - 每行独立 SVG（不用全局 SVG defs/use，避免 1000+ commit 性能崩溃）
   - 距底 200px 触发 loadMore + isLoading 防重复
   - CSS 变量用 var(--ide-*)，选择器用 vcslog- 前缀
+  - 真实渲染：节点/边均来自 VisibleGraph 的 node_elements / edge_elements，
+    无数据时显示空状态，禁止伪造 commit 数据（R2 P1-5 整改）
+  - emits: select-commit / load-more / context-menu / hover / hover-end
 -->
 <template>
   <div class="vcslog-graph-table">
     <!-- 空仓库空状态（对齐 D18 边界场景 1） -->
     <div v-if="!isLoading && !loadError && visibleNodeCount === 0" class="vcslog-empty">
       <div class="vcslog-empty-icon">📋</div>
-      <div class="vcslog-empty-text">仓库无提交</div>
+      <div class="vcslog-empty-text">{{ emptyText }}</div>
     </div>
 
     <!-- 加载中状态 -->
@@ -45,7 +48,7 @@
       <!-- spacer 占位总行高，确保 scrollHeight 正确 -->
       <div
         class="vcslog-graph-spacer"
-        :style="{ paddingTop: startIdx * ROW_H + 'px', paddingBottom: (totalNodes - endIdx) * ROW_H + 'px' }"
+        :style="{ paddingTop: topPad + 'px', paddingBottom: bottomPad + 'px' }"
       >
         <div
           v-for="node in visibleNodes"
@@ -54,11 +57,13 @@
           :class="{ 'vcslog-current': node.isCurrent }"
           @click="onRowClick(node)"
           @contextmenu.prevent="onContextMenu($event, node)"
+          @mouseenter="onRowHover($event, node)"
+          @mouseleave="onRowLeave"
         >
           <!-- 图表列：SVG 分支线 + 节点圆点 -->
-          <div class="vcslog-graph-col">
-            <svg :width="GRAPH_W" :height="ROW_H" class="vcslog-graph-svg">
-              <!-- 分支线（edges） -->
+          <div class="vcslog-graph-col" :style="{ width: graphWidth + 'px' }">
+            <svg :width="graphWidth" :height="ROW_H" class="vcslog-graph-svg">
+              <!-- 分支线（edges）——从 VisibleGraph.edge_elements 按 child_node 匹配当前行 -->
               <line
                 v-for="edge in edgesFor(node)"
                 :key="edge.key"
@@ -71,7 +76,7 @@
               />
               <!-- 节点圆点 -->
               <circle
-                :cx="NODE_X"
+                :cx="nodeX(node.column)"
                 :cy="ROW_H / 2"
                 :r="NODE_R"
                 class="vcslog-node"
@@ -84,7 +89,10 @@
           <div class="vcslog-info-col">
             <span class="vcslog-hash">{{ node.shortHash }}</span>
             <span class="vcslog-msg">{{ node.message }}</span>
-            <span class="vcslog-meta">{{ node.author }} · {{ node.relativeDate }}</span>
+            <!-- author / date 可能缺失（后端未提供），避免渲染悬空分隔符 -->
+            <span v-if="node.author || node.relativeDate" class="vcslog-meta">
+              {{ [node.author, node.relativeDate].filter(Boolean).join(' · ') }}
+            </span>
             <span v-if="node.isCurrent" class="vcslog-current-chip">当前</span>
           </div>
         </div>
@@ -94,7 +102,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
 const props = defineProps({
   /** Log Tab 的 UUID */
@@ -119,11 +127,12 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['select-commit', 'load-more'])
+const emit = defineEmits(['select-commit', 'load-more', 'context-menu', 'hover', 'hover-end'])
 
 // 固定行高 28px（对齐 IntelliJ 经典 VcsLog A17）
 const ROW_H = 28
 const GRAPH_W = 80
+const COL_W = 14
 const NODE_X = 40
 const NODE_R = 4
 
@@ -133,33 +142,142 @@ const startIdx = ref(0)
 const endIdx = ref(50)
 const containerHeight = ref(800)
 
+// 节点列坐标（第 0 列固定 40px，每列递增 14px）
+function nodeX(column) {
+  return NODE_X + (Number(column) || 0) * COL_W
+}
+
+// 节点打印元素（真实数据来源：VisibleGraph.node_elements，snake_case 来自后端序列化）
+// 无 node_elements（VisibleGraph 未就绪 / 空过滤结果）时返回空数组，由空状态兜底
+const nodeElements = computed(() => {
+  const elements = props.visibleGraph?.node_elements
+  return Array.isArray(elements) ? elements : []
+})
+
+// 边打印元素（真实数据来源：VisibleGraph.edge_elements）
+const edgeElements = computed(() => {
+  const elements = props.visibleGraph?.edge_elements
+  return Array.isArray(elements) ? elements : []
+})
+
+// 图列宽度随最大列数自适应（至少保留默认宽度，避免多列被裁切）
+const graphWidth = computed(() => {
+  if (nodeElements.value.length === 0) return GRAPH_W
+  let maxColumn = 0
+  for (const el of nodeElements.value) {
+    const column = Number(el.column) || 0
+    if (column > maxColumn) maxColumn = column
+  }
+  return Math.max(GRAPH_W, NODE_X * 2 + maxColumn * COL_W)
+})
+
 // 总节点数
-const totalNodes = computed(() => props.visibleGraph?.visibleNodes?.length || 0)
+const totalNodes = computed(() => nodeElements.value.length)
 
 // 可见节点数
 const visibleNodeCount = computed(() => totalNodes.value)
 
-// 可见节点列表（虚拟滚动 slice）
+// spacer 占位（过滤后节点数变少时 startIdx/endIdx 可能越界，需夹紧避免负 padding）
+const topPad = computed(() => Math.max(0, Math.min(startIdx.value, totalNodes.value)) * ROW_H)
+const bottomPad = computed(() =>
+  Math.max(0, totalNodes.value - Math.min(endIdx.value, totalNodes.value)) * ROW_H
+)
+
+// 空状态文案：区分「Provider 未就绪」与「无匹配提交」，不伪造数据
+const emptyText = computed(() =>
+  props.visibleGraph ? '无匹配提交' : 'VCS Log Provider 未就绪'
+)
+
+// merge commit 集合：出边数 >= 2 的 child_node（node_elements 无 is_merge 字段）
+const mergeNodeIds = computed(() => {
+  const ids = new Set()
+  for (const el of edgeElements.value) {
+    if (el.is_merge === true) ids.add(el.child_node)
+  }
+  return ids
+})
+
+// 可见节点列表（虚拟滚动 slice，从 node_elements 读取真实字段）
 const visibleNodes = computed(() => {
-  if (!props.visibleGraph?.visibleNodes) return []
-  // 简化版：从 visibleGraph 提取节点信息
-  return props.visibleGraph.visibleNodes.slice(startIdx.value, endIdx.value).map((nodeId, idx) => {
-    const realIdx = startIdx.value + idx
+  return nodeElements.value.slice(startIdx.value, endIdx.value).map((el) => {
+    const commitHash = el.commit_hash || ''
+    const nodeId = el.node_id
     return {
-      hash: `node-${nodeId}`,
-      shortHash: `${nodeId}`.substring(0, 7),
-      message: `Commit ${nodeId}`,
-      author: 'Author',
-      relativeDate: '2 days ago',
-      isCurrent: realIdx === 0, // 简化版：第一个节点为 current
+      nodeId,
+      // hash 仅作 v-for :key 与事件载荷（后端未提供 commit_hash 时用 node_id 兜底标识）
+      hash: commitHash || `node-${nodeId}`,
+      shortHash: (commitHash || `${nodeId}`).slice(0, 7),
+      message: el.subject || el.message || '',
+      author: el.author || '',
+      relativeDate: el.relative_date || '',
+      isCurrent: el.is_current_head === true,
+      isBranchHead: el.is_branch_head === true,
+      isMerge: el.is_merge === true || mergeNodeIds.value.has(nodeId),
+      column: Number(el.column) || 0,
     }
   })
 })
 
-// 计算节点的边（简化版）
+// 边按 child_node / parent_node 建索引，避免每行全量遍历
+const edgesByChild = computed(() => {
+  const index = new Map()
+  for (const el of edgeElements.value) {
+    const list = index.get(el.child_node)
+    if (list) {
+      list.push(el)
+    } else {
+      index.set(el.child_node, [el])
+    }
+  }
+  return index
+})
+
+const edgesByParent = computed(() => {
+  const index = new Map()
+  for (const el of edgeElements.value) {
+    const list = index.get(el.parent_node)
+    if (list) {
+      list.push(el)
+    } else {
+      index.set(el.parent_node, [el])
+    }
+  }
+  return index
+})
+
+// 计算当前行涉及的边（出边向下 + 入边从上方接入），供 SVG line 渲染
+// 说明：行高固定 28px，出边画到本行底部、入边从本行顶部画入，构成相邻行连线
 function edgesFor(node) {
-  // 简化版：返回空数组（实际从 visibleGraph.edge_elements 提取）
-  return []
+  if (node.nodeId === undefined || node.nodeId === null) return []
+  const edges = []
+
+  const outgoing = edgesByChild.value.get(node.nodeId) || []
+  for (let i = 0; i < outgoing.length; i++) {
+    const el = outgoing[i]
+    edges.push({
+      key: `out-${el.child_node}-${el.parent_node}-${i}`,
+      x1: nodeX(el.child_column),
+      y1: ROW_H / 2,
+      x2: nodeX(el.parent_column),
+      y2: ROW_H,
+      merge: el.is_merge === true,
+    })
+  }
+
+  const incoming = edgesByParent.value.get(node.nodeId) || []
+  for (let i = 0; i < incoming.length; i++) {
+    const el = incoming[i]
+    edges.push({
+      key: `in-${el.child_node}-${el.parent_node}-${i}`,
+      x1: nodeX(el.parent_column),
+      y1: 0,
+      x2: nodeX(node.column),
+      y2: ROW_H / 2,
+      merge: el.is_merge === true,
+    })
+  }
+
+  return edges
 }
 
 // 滚动事件处理（虚拟滚动 + 距底 200px 触发 loadMore）
@@ -188,10 +306,32 @@ function onRowClick(node) {
   emit('select-commit', node.hash)
 }
 
-// 右键菜单
+// 右键菜单：选中 commit 并交由 VcsLogPanel 弹出 VcsLogContextMenu
 function onContextMenu(event, node) {
-  // 简化版：仅选中 commit，实际弹出 VcsLogContextMenu
   emit('select-commit', node.hash)
+  emit('context-menu', {
+    x: event.clientX,
+    y: event.clientY,
+    hash: node.hash,
+    isMerge: node.isMerge,
+  })
+}
+
+// hover：交由 VcsLogPanel 延迟显示 VcsLogTooltip
+function onRowHover(event, node) {
+  emit('hover', {
+    x: event.clientX,
+    y: event.clientY,
+    hash: node.hash,
+    author: node.author,
+    date: node.relativeDate,
+    subject: node.message,
+  })
+}
+
+// 离开行：关闭 tooltip
+function onRowLeave() {
+  emit('hover-end')
 }
 
 // 重试
@@ -205,6 +345,27 @@ onMounted(function () {
     containerHeight.value = scrollContainer.value.clientHeight
     endIdx.value = Math.ceil(containerHeight.value / ROW_H) + 20
   }
+})
+
+// 数据到达时重算可视窗口（首屏为空态时 scrollContainer 不存在，需在数据到位后补算）
+watch(totalNodes, function (count) {
+  if (count === 0) {
+    startIdx.value = 0
+    endIdx.value = 50
+    return
+  }
+  // 过滤后节点数可能变少，夹紧 startIdx 避免 slice 越界导致整表空白
+  if (startIdx.value > count - 1) {
+    startIdx.value = 0
+    if (scrollContainer.value) scrollContainer.value.scrollTop = 0
+  }
+  if (scrollContainer.value) {
+    containerHeight.value = scrollContainer.value.clientHeight
+  }
+  endIdx.value = Math.min(
+    startIdx.value + Math.ceil(containerHeight.value / ROW_H) + 20,
+    count
+  )
 })
 
 // 卸载时清理（前端规范：页面卸载时先注销事件监听再删除 DOM）

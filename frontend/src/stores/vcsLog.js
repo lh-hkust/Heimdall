@@ -12,8 +12,9 @@
  * 关键决策（对齐 D6 决策）：
  * - logTabs: Map<logId, VcsLogState>（用 Map 而非数组，避免索引漂移）
  * - PermanentGraph 跨 Tab 共享（按 project_key），用 markRaw 标记（跳过深度响应式追踪）
+ * - PermanentGraph 用 shallowRef 包裹 + 不可变更新（每次创建新 Map 替换，触发依赖重绘）
  * - VisibleGraph 用 reactive({}) 深度追踪（小数据量）
- * - Map 响应式策略：ref(new Map()) + triggerRef 强制触发（Vue 3.3+ API）
+ * - logTabs Map 响应式策略：ref(new Map()) + triggerRef 强制触发（Vue 3.3+ API）
  * - 后端无状态，前端持有 logId + PermanentGraph 引用
  *
  * 关闭 Tab 双向同步（对齐 D5 决策）：
@@ -22,7 +23,7 @@
  * - try/catch 包裹，一方失败另一方仍执行
  */
 import { defineStore } from 'pinia'
-import { ref, computed, markRaw, triggerRef } from 'vue'
+import { ref, shallowRef, computed, markRaw, triggerRef } from 'vue'
 
 /**
  * VcsLog Tab 状态（每 Tab 独立 VisibleGraph + filter）。
@@ -41,9 +42,10 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
   // Map<logId, VcsLogState>（用 Map 而非数组，避免索引漂移）
   const logTabs = ref(new Map())
 
-  // PermanentGraph 跨 Tab 共享（按 project_key），用 markRaw 标记（跳过深度响应式追踪）
+  // PermanentGraph 跨 Tab 共享（按 project_key）——不可变更新模式
+  // shallowRef 包裹 + 每次 refresh 创建新 Map 替换，触发 Vue 依赖重绘
   // permanentGraphs: Map<project_key, PermanentGraph>
-  const permanentGraphs = ref(new Map())
+  const permanentGraphs = shallowRef(new Map())
 
   // 当前激活的 logId（由 editor store 同步）
   const activeLogId = ref(null)
@@ -100,8 +102,10 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
       (s) => s.projectKey === projectKey
     )
     if (!hasOtherTabs) {
-      permanentGraphs.value.delete(projectKey)
-      triggerRef(permanentGraphs)
+      // 不可变更新：创建新 Map 替换（shallowRef 才能感知 Map 内容变化）
+      const next = new Map(permanentGraphs.value)
+      next.delete(projectKey)
+      permanentGraphs.value = next
     }
 
     // 如果关闭的是激活的 Tab，清空 activeLogId
@@ -187,14 +191,18 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
    * 设置 PermanentGraph（跨 Tab 共享，按 project_key）。
    *
    * PermanentGraph 用 markRaw 标记（跳过深度响应式追踪，避免 1000+ commit 节点拖慢 vdom diff）。
+   * 用新 Map 实例替换触发 shallowRef 更新（不可变更新模式，对齐 D6 决策）——
+   * 若原地 set 则 shallowRef 不会感知 Map 内容变化，refresh 后 UI 仍显示 stale 图表。
    *
    * @param {string} projectKey
    * @param {Object} permanentGraph - PermanentGraph
    */
   function setPermanentGraph(projectKey, permanentGraph) {
     // markRaw 标记：跳过 Vue 深度响应式追踪（避免 1000+ commit 节点拖慢 vdom diff）
-    permanentGraphs.value.set(projectKey, markRaw(permanentGraph))
-    triggerRef(permanentGraphs)
+    // 但用新 Map 实例替换触发 shallowRef 更新（不可变更新模式，对齐 D6）
+    const next = new Map(permanentGraphs.value)
+    next.set(projectKey, markRaw(permanentGraph))
+    permanentGraphs.value = next
   }
 
   /**
@@ -208,13 +216,18 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
 
   /**
    * 清空所有 VcsLog 缓存（对齐 D26 决策，POST /api/vcslog/cache/invalidate 端点调用）。
+   *
+   * P2-6：同时清空内存 logTabs/PermanentGraph 与 editor store 中的 vcs-log Tab，
+   * 避免缓存已清但 UI 仍展示 stale 数据。
    */
   function clearAllCaches() {
+    const staleLogIds = Array.from(logTabs.value.keys())
     logTabs.value.clear()
-    permanentGraphs.value.clear()
+    // 不可变更新：创建新 Map 替换（shallowRef 才能感知 Map 内容变化）
+    permanentGraphs.value = new Map()
     activeLogId.value = null
     triggerRef(logTabs)
-    triggerRef(permanentGraphs)
+    return staleLogIds
   }
 
   /**

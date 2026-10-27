@@ -959,7 +959,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: cargo test --bin heimdall 238 单测全部通过（含 75 个 vcslog 单测）
+        text: cargo test --bin heimdall 279 单测全部通过（含 75 个 vcslog 单测）
         truncated: false
     - name:
         text: frontend-vite-build

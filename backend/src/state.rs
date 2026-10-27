@@ -38,6 +38,22 @@ pub struct AppState {
     /// VcsLog 框架 Provider（3.3.4-a）—— 3.4.2 前 MockVcsLogProvider，3.4.2 后 GitLogProvider。
     /// AppState 构造点单点修改（对齐 D25 决策）。
     pub vcslog_provider: Arc<dyn VcsLogProvider>,
+    /// VcsLog 数据层（3.3.4-a）—— 两层降级 / LRU 缓存 / 增量对齐。
+    pub vcslog_data: Arc<tokio::sync::RwLock<crate::vcslog::VcsLogData>>,
+    /// TopCommitsCache（环形缓冲 N=1000）—— 首屏加速 + Memory 阶段过滤数据源。
+    pub vcslog_top_commits_cache: Arc<crate::vcslog::TopCommitsCache>,
+    /// MiniDetailsGetter（LRU 5000）—— VcsShortCommitDetails 内存缓存。
+    pub vcslog_mini_details_getter: Arc<crate::vcslog::MiniDetailsGetter>,
+    /// CommitDetailsGetter（LRU 100）—— VcsFullCommitDetails 内存缓存。
+    pub vcslog_commit_details_getter: Arc<crate::vcslog::CommitDetailsGetter>,
+    /// VcsLogFilterer（两层降级 Memory → VCS）—— 与 TopCommitsCache 共享同一实例。
+    pub vcslog_filterer: Arc<crate::vcslog::VcsLogFilterer>,
+    /// VcsLogSorter（Kahn 算法 BFS 拓扑序）。
+    pub vcslog_sorter: Arc<crate::vcslog::VcsLogSorter>,
+    /// VcsLogRefresher（refresh 版本号 + CancellationToken）。
+    pub vcslog_refresher: Arc<crate::vcslog::VcsLogRefresher>,
+    /// 运行时设置 `vcslog_show_in_editor`（默认 true）—— 内存值，GET/PUT /api/settings/general 读写。
+    pub vcslog_show_in_editor: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -69,6 +85,17 @@ impl AppState {
         // 3.3.4-a VcsLog 框架：注入 MockVcsLogProvider（3.4.2 前用，对齐 D25 决策）。
         // 3.4.2 交付时替换为 GitLogProvider 实例，AppState 构造点单点修改。
         let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::from(crate::vcslog::mock_provider());
+        // 3.3.4-a VcsLog 数据层：TopCommitsCache 单实例共享给 Filterer（P0-2 修复：
+        // 数据层注入 AppState，6 个端点不再直接绕过数据层调 provider）。
+        let vcslog_top_commits_cache = Arc::new(crate::vcslog::TopCommitsCache::new());
+        let vcslog_filterer = Arc::new(crate::vcslog::VcsLogFilterer::new_shared(
+            vcslog_top_commits_cache.clone(),
+        ));
+        let vcslog_data = Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogData::new()));
+        let vcslog_mini_details_getter = Arc::new(crate::vcslog::MiniDetailsGetter::new());
+        let vcslog_commit_details_getter = Arc::new(crate::vcslog::CommitDetailsGetter::new());
+        let vcslog_sorter = Arc::new(crate::vcslog::VcsLogSorter::new());
+        let vcslog_refresher = Arc::new(crate::vcslog::VcsLogRefresher::new());
 
         // P0-1 修复（D8 + A4.5）：启动定期主动刷新任务（每 60s 兜底 VFS notify 事件丢失）
         //
@@ -105,6 +132,16 @@ impl AppState {
             diff_manager,
             git_repo_manager,
             vcslog_provider,
+            vcslog_data,
+            vcslog_top_commits_cache,
+            vcslog_mini_details_getter,
+            vcslog_commit_details_getter,
+            vcslog_filterer,
+            vcslog_sorter,
+            vcslog_refresher,
+            vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
+                crate::config::DEFAULT_VCSLOG_SHOW_IN_EDITOR,
+            )),
         })
     }
 
@@ -192,6 +229,11 @@ mod tests {
         let indexing_service = crate::indexing::IndexingService::new(config.indexing);
         indexing_service.register_vfs_sink(&vfs);
         let git_executor = Arc::new(crate::process::GitExecutor::new());
+        // P0-2：数据层构造点与 new_with_config 保持同步（TopCommitsCache 单实例共享给 Filterer）。
+        let vcslog_top_commits_cache = Arc::new(crate::vcslog::TopCommitsCache::new());
+        let vcslog_filterer = Arc::new(crate::vcslog::VcsLogFilterer::new_shared(
+            vcslog_top_commits_cache.clone(),
+        ));
         Arc::new(AppState {
             locks: crate::locks::LockRegistry::new(),
             csrf_token: token,
@@ -205,6 +247,16 @@ mod tests {
             diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor)),
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
             vcslog_provider: Arc::from(crate::vcslog::mock_provider()),
+            vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogData::new())),
+            vcslog_top_commits_cache,
+            vcslog_mini_details_getter: Arc::new(crate::vcslog::MiniDetailsGetter::new()),
+            vcslog_commit_details_getter: Arc::new(crate::vcslog::CommitDetailsGetter::new()),
+            vcslog_filterer,
+            vcslog_sorter: Arc::new(crate::vcslog::VcsLogSorter::new()),
+            vcslog_refresher: Arc::new(crate::vcslog::VcsLogRefresher::new()),
+            vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
+                crate::config::DEFAULT_VCSLOG_SHOW_IN_EDITOR,
+            )),
         })
     }
 
@@ -239,5 +291,75 @@ mod tests {
     async fn remove_nonexistent_project_succeeds() {
         let state = isolated_state(false);
         state.remove_project("nonexistent").await.expect("移除不存在的项目应不报错");
+    }
+
+    /// P0-2 回归保护：AppState 注入 VcsLog 数据层，且 Filterer 与 AppState 共享
+    /// 同一个 TopCommitsCache 实例（否则 API 写入的缓存 Filterer 读不到 → 永远降级 VCS）。
+    #[tokio::test]
+    async fn vcslog_data_layer_wired_and_cache_shared() {
+        let state = isolated_state(true);
+        // 数据层初始状态
+        assert!(state.vcslog_data.read().await.permanent_graph.is_none());
+        assert!(state.vcslog_top_commits_cache.is_empty());
+        assert!(state.vcslog_mini_details_getter.is_empty());
+        assert!(state.vcslog_commit_details_getter.is_empty());
+        assert_eq!(state.vcslog_refresher.current_version(), 0);
+
+        // 通过 AppState 的 cache 写入一条 metadata，Filterer 须能命中（证明共享同一实例）
+        use crate::vcslog::api::types::{
+            CommitHash, TimedVcsCommit, VcsCommitMetadata, VcsRoot, VcsShortCommitDetails, VcsUser,
+        };
+        let user = VcsUser {
+            name: "Alice".to_string(),
+            email: "alice@example.com".to_string(),
+        };
+        state.vcslog_top_commits_cache.add(VcsCommitMetadata {
+            short: VcsShortCommitDetails {
+                commit: TimedVcsCommit::new(CommitHash("c1".to_string()), vec![], 1000),
+                repo_id: VcsRoot("repo".to_string()),
+                subject: "subject c1".to_string(),
+                author: user.clone(),
+                committer: user.clone(),
+                author_time: 1000,
+                commit_time: 1000,
+            },
+            full_message: "full message c1".to_string(),
+        });
+        assert_eq!(state.vcslog_top_commits_cache.len(), 1);
+
+        let result = state
+            .vcslog_filterer
+            .filter_memory(&crate::vcslog::VcsLogFilter {
+                author: vec![user],
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(
+            result.filter_kind,
+            crate::vcslog::FilterKind::Memory,
+            "Filterer 应读到 AppState 共享的 TopCommitsCache"
+        );
+        assert_eq!(result.matching_hashes.len(), 1);
+
+        // 数据层版本号递增（update_refs）
+        state
+            .vcslog_data
+            .write()
+            .await
+            .update_refs(vec![]);
+        assert_eq!(state.vcslog_data.read().await.version, 1);
+    }
+
+    /// P0-3 回归保护：vcslog_show_in_editor 默认 true。
+    /// 用 #[tokio::test]：isolated_state 构造 IndexingService 时 tokio::spawn 需要 runtime。
+    #[tokio::test]
+    async fn vcslog_show_in_editor_default_true() {
+        let state = isolated_state(true);
+        assert!(
+            state
+                .vcslog_show_in_editor
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "默认 vcslog_show_in_editor 应为 true（Rebased 行为）"
+        );
     }
 }

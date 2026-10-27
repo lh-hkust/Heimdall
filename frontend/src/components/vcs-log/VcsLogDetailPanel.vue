@@ -13,6 +13,7 @@
   - 3.3.3 未交付前 Diff 预览占位提示
   - GPG 四态（Verified/Unverified/Unknown/None），3.4.2 实现前默认 Unknown
   - VcsChange 独立类型（is_binary 检测）
+  - Refs 面板循环渲染 VcsLogRefLabel（R2 P1-2 接线），refs 为空时显示空态
 -->
 <template>
   <div class="vcslog-detail-panel">
@@ -41,7 +42,13 @@
       <div class="vcslog-detail-section">
         <div class="vcslog-detail-label">Refs</div>
         <div class="vcslog-detail-refs">
-          <span class="vcslog-ref-label vcslog-ref-branch">main</span>
+          <VcsLogRefLabel
+            v-for="ref in visibleRefs"
+            :key="`${ref.ref_type}-${ref.name}`"
+            :name="ref.name"
+            :ref-type="ref.ref_type || 'Branch'"
+          />
+          <span v-if="visibleRefs.length === 0" class="vcslog-refs-empty">无 ref</span>
         </div>
       </div>
 
@@ -72,6 +79,9 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
+import VcsLogRefLabel from './VcsLogRefLabel.vue'
+
 const props = defineProps({
   /** 选中的 commit hash */
   commitHash: {
@@ -83,6 +93,21 @@ const props = defineProps({
     type: String,
     required: true,
   },
+  /** 当前 commit 的 refs（{ commit_hash, name, ref_type } 列表） */
+  refs: {
+    type: Array,
+    default: () => [],
+  },
+})
+
+// 仅展示属于当前 commit 的 refs（refs 传入全量时按 commit_hash 过滤）
+const visibleRefs = computed(() => {
+  const list = props.refs
+  if (!Array.isArray(list)) return []
+  if (!props.commitHash) return []
+  return list.filter(
+    (ref) => ref && (!ref.commit_hash || ref.commit_hash === props.commitHash)
+  )
 })
 </script>
 
@@ -159,18 +184,10 @@ const props = defineProps({
   flex-wrap: wrap;
 }
 
-.vcslog-ref-label {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 3px;
-  font-size: 11px;
-  border: 1px solid;
-}
-
-.vcslog-ref-branch {
-  background: var(--ide-vcs-branch-bg, #e6f3ff);
-  color: var(--ide-vcs-branch-text, #4a87d6);
-  border-color: var(--ide-vcs-branch-border, #4a87d6);
+/* Ref 标签样式由 VcsLogRefLabel 组件自身维护，此处仅保留空态样式 */
+.vcslog-refs-empty {
+  color: var(--ide-text-secondary, #999);
+  font-size: 12px;
 }
 
 .vcslog-detail-branches {

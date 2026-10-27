@@ -37,13 +37,40 @@ pub struct EdgePrintElement {
     pub is_merge: bool,
 }
 
-/// 节点打印元素（供前端 SVG 渲染节点圆点）。
+/// 节点打印元素（供前端 SVG 渲染节点圆点 + 提交行信息）。
+///
+/// commit_hash / subject / author / relative_date 为表格行展示字段，供前端
+/// VcsLogGraphTable 渲染真实提交信息（避免前端伪造 mock 数据）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodePrintElement {
     pub node_id: NodeId,
     pub column: usize,
     pub is_branch_head: bool,
     pub is_current_head: bool,
+    /// commit 完整 hash（前端显示 short hash 时自行截断）
+    #[serde(default)]
+    pub commit_hash: String,
+    /// commit subject（单行摘要）
+    #[serde(default)]
+    pub subject: String,
+    /// 作者名
+    #[serde(default)]
+    pub author: String,
+    /// 相对时间（如 "2 days ago"）
+    #[serde(default)]
+    pub relative_date: String,
+    /// 是否为 merge commit（多 parent）
+    #[serde(default)]
+    pub is_merge: bool,
+}
+
+/// 节点展示元数据（可选注入，供 build 填充 NodePrintElement 的展示字段）。
+#[derive(Debug, Clone, Default)]
+pub struct NodeDisplayMeta {
+    pub commit_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub relative_date: String,
 }
 
 use serde::{Deserialize, Serialize};
@@ -61,21 +88,52 @@ impl VisibleGraph {
         matching_heads: Vec<NodeId>,
         current_head: Option<NodeId>,
     ) -> Self {
+        Self::build_with_meta(permanent, visible_nodes, matching_heads, current_head, None)
+    }
+
+    /// 构建 VisibleGraph，并注入节点展示元数据（供前端渲染真实提交行）。
+    ///
+    /// `meta` 为 `None` 时展示字段留空（保持与旧 `build` 行为一致）。
+    pub fn build_with_meta(
+        permanent: Arc<PermanentGraph>,
+        visible_nodes: Vec<NodeId>,
+        matching_heads: Vec<NodeId>,
+        current_head: Option<NodeId>,
+        meta: Option<&std::collections::HashMap<NodeId, NodeDisplayMeta>>,
+    ) -> Self {
+        // merge commit 判定：节点出边数 >= 2
+        let merge_nodes: std::collections::HashSet<NodeId> = {
+            let mut counts: std::collections::HashMap<NodeId, usize> =
+                std::collections::HashMap::new();
+            for (child, _parent) in &permanent.edges {
+                *counts.entry(*child).or_insert(0) += 1;
+            }
+            counts
+                .into_iter()
+                .filter(|(_, n)| *n >= 2)
+                .map(|(id, _)| id)
+                .collect()
+        };
+
         // 生成 NodePrintElement
         let node_elements: Vec<NodePrintElement> = visible_nodes
             .iter()
             .map(|&node_id| {
-                let column = permanent
-                    .layout
-                    .column_of(node_id)
-                    .unwrap_or(0);
+                let column = permanent.layout.column_of(node_id).unwrap_or(0);
                 let is_branch_head = permanent.branch_heads.contains(&node_id);
                 let is_current_head = current_head == Some(node_id);
+                let is_merge = merge_nodes.contains(&node_id);
+                let m = meta.and_then(|map| map.get(&node_id));
                 NodePrintElement {
                     node_id,
                     column,
                     is_branch_head,
                     is_current_head,
+                    commit_hash: m.map(|x| x.commit_hash.clone()).unwrap_or_default(),
+                    subject: m.map(|x| x.subject.clone()).unwrap_or_default(),
+                    author: m.map(|x| x.author.clone()).unwrap_or_default(),
+                    relative_date: m.map(|x| x.relative_date.clone()).unwrap_or_default(),
+                    is_merge,
                 }
             })
             .collect();

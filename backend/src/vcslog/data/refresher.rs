@@ -76,19 +76,33 @@ impl VcsLogRefresher {
 
     /// 触发新 refresh（取消旧 refresh + 版本号递增）。
     ///
+    /// P0-4 修复：原实现三步（置 true → 版本号 +1 → 置 false）非原子，
+    /// 且 `is_cancelled` 只看 `cancel_flag`——新 refresh 把标志重置为 false 后，
+    /// 旧 refresh 任务再查会误判"未取消"，竞态下旧结果覆盖新结果。
+    /// 现改为：先递增版本号（旧任务立刻通过版本号比对失效），再重置取消标志。
     /// 返回新版本号，旧 refresh 结果（版本号不匹配）丢弃。
     pub fn trigger_refresh(&self) -> u64 {
-        // 取消旧 refresh
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        // 版本号递增
+        // 1. 版本号递增（先递增：旧任务的 result_version 立即失配）
         let new_version = self.current_version.fetch_add(1, Ordering::SeqCst) + 1;
-        // 重置取消标志（新 refresh 开始）
+        // 2. 取消旧 refresh（短暂置 true 后立即重置，配合版本号比对保证正确性）
+        self.cancel_flag.store(true, Ordering::SeqCst);
+        // 3. 重置取消标志（新 refresh 开始）
         self.cancel_flag.store(false, Ordering::SeqCst);
         new_version
     }
 
-    /// 检查是否被取消（旧 refresh 任务调用）。
-    pub fn is_cancelled(&self) -> bool {
+    /// 检查指定版本号的 refresh 任务是否被取消（旧 refresh 任务调用）。
+    ///
+    /// P0-4 修复：同时检查 `cancel_flag` 与版本号失配——
+    /// 只要传入的 `result_version` 不是当前版本，该任务即视为被取消（其结果应丢弃）。
+    /// 仅看 `cancel_flag` 会被下一次 `trigger_refresh` 的重置操作掩盖。
+    pub fn is_cancelled(&self, result_version: u64) -> bool {
+        self.cancel_flag.load(Ordering::SeqCst)
+            || result_version != self.current_version.load(Ordering::SeqCst)
+    }
+
+    /// 仅检查取消标志（无版本号语境，如 UI 主动取消当前 refresh）。
+    pub fn is_cancel_flag_set(&self) -> bool {
         self.cancel_flag.load(Ordering::SeqCst)
     }
 
@@ -137,9 +151,10 @@ impl VcsLogRefresher {
             }
         }
 
-        // 全量重建触发条件：新增 + 变化的 ref 数 > 10% 总 ref 数
+        // 全量重建触发条件：新增 + 变化 + 删除的 ref 数 > 10% 总 ref 数
+        // P1-6 修复：removed_refs 也属于 ref 集合变化，须计入 changed_count
         let total_refs = old_refs.len().max(new_refs.len());
-        let changed_count = added_refs.len() + changed_refs.len();
+        let changed_count = added_refs.len() + changed_refs.len() + removed_refs.len();
         let needs_full_rebuild = if total_refs > 0 {
             changed_count * 10 > total_refs // > 10%
         } else {
@@ -216,7 +231,35 @@ mod tests {
         // 触发新 refresh，旧 refresh 被取消
         let v2 = refresher.trigger_refresh();
         assert_eq!(v2, 2);
-        assert!(!refresher.is_cancelled(), "新 refresh 启动后取消标志应重置");
+        assert!(
+            !refresher.is_cancel_flag_set(),
+            "新 refresh 启动后取消标志应重置"
+        );
+    }
+
+    /// P0-4：旧版本 refresh 任务须被取消（版本号失配），新版本不被取消。
+    ///
+    /// 回归保护：原实现 is_cancelled() 只看 cancel_flag，trigger_refresh 重置标志后
+    /// 旧任务会误判"未取消"，旧结果可能覆盖新结果。
+    #[test]
+    fn refresher_old_version_task_cancelled_by_version_mismatch() {
+        let refresher = VcsLogRefresher::new();
+        let v1 = refresher.trigger_refresh();
+        assert_eq!(v1, 1);
+        // 旧任务在 v1 时刻未被取消
+        assert!(!refresher.is_cancelled(v1), "当前版本任务不应被取消");
+
+        // 触发新 refresh（v2），旧 v1 任务须被取消
+        let v2 = refresher.trigger_refresh();
+        assert_eq!(v2, 2);
+        assert!(refresher.is_cancelled(v1), "旧版本 v1 任务应被取消");
+        assert!(!refresher.is_cancelled(v2), "新版本 v2 任务不应被取消");
+
+        // 再触发一次（v3），v2 任务也须被取消
+        let v3 = refresher.trigger_refresh();
+        assert!(refresher.is_cancelled(v1));
+        assert!(refresher.is_cancelled(v2));
+        assert!(!refresher.is_cancelled(v3));
     }
 
     #[test]
@@ -288,6 +331,40 @@ mod tests {
 
         let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
         assert!(result.needs_full_rebuild, "新增 > 10% 应触发全量重建");
+    }
+
+    /// P1-6：删除 refs 也计入全量重建触发条件。
+    ///
+    /// 回归保护：原实现 changed_count 只算 added + changed，大量 ref 被删除
+    /// （如批量删除分支）不会触发全量重建，留下已删除 ref 的可达 commit 残留。
+    #[test]
+    fn refresher_removed_refs_counted_for_full_rebuild() {
+        let refresher = VcsLogRefresher::new();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{}", i), "c1")).collect();
+        // 删除 2 个 ref（20% > 10%），无新增无变化——仅靠 removed_refs 触发全量重建
+        let new_refs: Vec<VcsRef> = old_refs.iter().take(8).cloned().collect();
+
+        let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
+        assert_eq!(result.removed_refs.len(), 2);
+        assert!(result.added_refs.is_empty());
+        assert!(result.changed_refs.is_empty());
+        assert!(
+            result.needs_full_rebuild,
+            "删除 2/10 refs（20% > 10%）应触发全量重建"
+        );
+    }
+
+    /// 删除 refs 未超 10% 时不触发全量重建（阈值边界不回归）。
+    #[test]
+    fn refresher_removed_refs_under_10_percent_no_full_rebuild() {
+        let refresher = VcsLogRefresher::new();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{}", i), "c1")).collect();
+        // 删除 1 个 ref（10% = 10%，不 > 10%）
+        let new_refs: Vec<VcsRef> = old_refs.iter().take(9).cloned().collect();
+
+        let result = refresher.compute_incremental_refs(&old_refs, &new_refs);
+        assert_eq!(result.removed_refs.len(), 1);
+        assert!(!result.needs_full_rebuild, "删除 10% 不应触发全量重建");
     }
 
     #[test]
