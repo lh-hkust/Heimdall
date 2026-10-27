@@ -59,6 +59,18 @@ async function openProjectAndWait(repoPath, waitMs = 800) {
   return r.body;
 }
 
+// ---- 辅助：清理项目临时目录（等 watcher 句柄释放后删目录）----
+// Windows 上 PollWatcher 持有的目录句柄在 close_project 后仍需时间释放
+// （WATCHER_SHUTDOWN_TIMEOUT_SECS=5s），直接 rmSync 会 EPERM。
+async function cleanupTmp(tmp) {
+  await new Promise((r) => setTimeout(r, 6000));
+  try {
+    rmSync(tmp, { recursive: true, force: true });
+  } catch (e) {
+    console.log(`  [cleanup warn] rmSync ${tmp} 失败: ${e.code}（句柄未及时释放，忽略）`);
+  }
+}
+
 // ---- 辅助：列出项目下所有 GitRepository ----
 async function listRepositories(projectId) {
   const r = await nodeApi(BASE, 'GET', `repositories?project_id=${projectId}`, undefined, CSRF);
@@ -245,7 +257,7 @@ if (bareList.body.length > 0) {
 }
 // 清理 bare 项目
 await nodeApi(BASE, 'DELETE', `projects/${bareProject.id}`, undefined, CSRF);
-rmSync(tmpBare, { recursive: true, force: true });
+await cleanupTmp(tmpBare);
 
 // =====================================================================
 // A3/A3.1-A3.9: 状态机 9 个 Scenario（核心）
@@ -498,7 +510,7 @@ if (parentEntity) {
 
 // 关闭项目
 await nodeApi(BASE, 'DELETE', `projects/${projectA5.id}`, undefined, CSRF);
-rmSync(tmpA5, { recursive: true, force: true });
+await cleanupTmp(tmpA5);
 
 // =====================================================================
 // A6/A6.1/A6.3/A6.4: 远程配置（单/多 remote + URL 脱敏 + fetch_url=None 边界）
@@ -576,7 +588,7 @@ if (listA64.body.length > 0) {
     Array.isArray(remotesA64.body) && remotesA64.body.length === 0);
 }
 await nodeApi(BASE, 'DELETE', `projects/${projectA64.id}`, undefined, CSRF);
-rmSync(tmpA64, { recursive: true, force: true });
+await cleanupTmp(tmpA64);
 
 // =====================================================================
 // A7: linked worktree（真实 git worktree add fixture）
@@ -656,14 +668,16 @@ console.log('\n===== A8.2: cargo tree 无循环依赖 =====');
 
 try {
   // cargo tree --workspace 输出依赖树，循环依赖会输出 "cycle" 或 "circular"
+  // 用 --prefix none --depth 3 精简输出（完整 workspace 树有 232+ 包，Windows
+  // cmd.exe 的 ENOBUFS 上限约 1MB，即使 maxBuffer=16MB 也会失败）
   const treeOutput = execSync(
-    'cargo tree --workspace --no-dedupe -e features 2>&1',
+    'cargo tree --workspace --prefix none --depth 3 2>&1',
     {
       cwd: rootDir,
       encoding: 'utf8',
       timeout: 60000,
       windowsHide: true,
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: 64 * 1024 * 1024,
     },
   );
   check('A8.2: cargo tree 命令成功执行', true);
@@ -673,7 +687,8 @@ try {
     hasCycle ? '输出含 cycle/circular 关键字' : '无循环关键字');
 } catch (e) {
   // cargo tree 可能因各种原因失败（缺 Cargo.toml/网络等），记录但不阻塞
-  check('A8.2: cargo tree 命令成功执行', false, `error: ${(e.message || '').slice(0, 200)}`);
+  console.log(`  [A8.2 detail] cwd=${rootDir} error=${(e.message || '').slice(0, 300)}`);
+  check('A8.2: cargo tree 命令成功执行', false);
 }
 
 // =====================================================================
@@ -708,7 +723,7 @@ check('清理: 关闭后 GET /api/repositories 返回空数组',
 
 // 删除 fixture
 try {
-  rmSync(tmpRoot1, { recursive: true, force: true });
+  await cleanupTmp(tmpRoot1);
 } catch (_) {
   // 忽略清理失败（Windows 文件锁等）
 }
