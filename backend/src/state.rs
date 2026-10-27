@@ -59,70 +59,10 @@ pub struct AppState {
     pub vcslog_show_in_editor: Arc<std::sync::atomic::AtomicBool>,
     /// 60s 定期刷新任务的 JoinHandle（N-7 修复：shutdown 时可取消，避免后台任务悬挂）。
     pub refresh_task: RefreshTaskHandle,
-    /// VFS GitDir sink 刷新任务的在跑项目集合（D-R3-6 修复：同一项目同时只跑 1 个 refresh）。
-    pub git_refresh_inflight: GitRefreshInflight,
 }
 
 /// 60s 定期刷新任务的句柄槽位（N-7：shutdown 钩子 abort）。
 pub type RefreshTaskHandle = Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>;
-
-/// GitDir sink 刷新任务的按项目节流槽位（D-R3-6：事件合并）。
-#[derive(Default)]
-pub struct GitRefreshSlots {
-    /// 当前有刷新任务在跑的项目
-    inflight: HashSet<String>,
-    /// 在跑期间又收到事件的项目（完成后补跑一次，避免事件被吞掉后状态滞后）
-    pending: HashSet<String>,
-}
-
-/// 同一项目在跑的 GitDir sink 刷新任务槽位句柄（D-R3-6：事件合并节流）。
-pub type GitRefreshInflight = Arc<std::sync::Mutex<GitRefreshSlots>>;
-
-/// GitDir sink 刷新任务的合并节流守卫（D-R3-6）。
-///
-/// 构造时把 project_id 放入 inflight 集合，Drop 时移除——即使任务 panic
-/// 或被 abort，也不会让该项目的后续事件被永久跳过。
-pub struct GitRefreshGuard {
-    project_id: String,
-    inflight: GitRefreshInflight,
-}
-
-impl GitRefreshGuard {
-    /// 尝试占用某项目的刷新名额（D-R3-6）。
-    ///
-    /// - 返回 `Some(guard)`：本项目当前无任务在跑，调用方可以执行 refresh
-    /// - 返回 `None`：已有任务在跑；本次事件被合并，同时登记 pending 让在跑任务
-    ///   完成后再补跑一次（保证合并窗口内到达的事件不会丢）
-    pub fn try_acquire(inflight: &GitRefreshInflight, project_id: &str) -> Option<Self> {
-        let mut slots = inflight.lock().unwrap_or_else(|e| e.into_inner());
-        if !slots.inflight.insert(project_id.to_string()) {
-            slots.pending.insert(project_id.to_string());
-            return None;
-        }
-        Some(Self {
-            project_id: project_id.to_string(),
-            inflight: inflight.clone(),
-        })
-    }
-
-    /// 本次刷新是否还有被合并的事件需要补跑一次（D-R3-6）。
-    ///
-    /// 在 guard 存活期间（任务仍在跑）调用；有 pending 时取出并返回 true，
-    /// 调用方应再执行一次 refresh 以覆盖合并窗口内到达的事件。
-    pub fn take_pending(&self) -> bool {
-        let mut slots = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-        slots.pending.remove(&self.project_id)
-    }
-}
-
-impl Drop for GitRefreshGuard {
-    fn drop(&mut self) {
-        let mut slots = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-        slots.inflight.remove(&self.project_id);
-        // 释放名额时丢弃残留 pending（本轮任务已结束，后续事件会重新抢占名额）
-        slots.pending.remove(&self.project_id);
-    }
-}
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -233,7 +173,6 @@ impl AppState {
                 config.vcslog_show_in_editor,
             )),
             refresh_task,
-            git_refresh_inflight: Arc::new(std::sync::Mutex::new(GitRefreshSlots::default())),
         })
     }
 
@@ -250,18 +189,6 @@ impl AppState {
         if let Some(h) = handle {
             h.abort();
         }
-    }
-
-    /// 尝试获取某项目的 GitDir sink 刷新"在跑"名额（D-R3-6 事件合并）。
-    ///
-    /// 返回 `Some(guard)` 表示可以执行 refresh；返回 `None` 表示该项目已有任务在跑，
-    /// 本次事件应直接跳过（合并到在跑任务的下一次状态读取）。
-    /// guard Drop 时自动释放名额。
-    pub fn try_begin_git_refresh(
-        &self,
-        project_id: &str,
-    ) -> Option<GitRefreshGuard> {
-        GitRefreshGuard::try_acquire(&self.git_refresh_inflight, project_id)
     }
 
     /// 设置当前生命周期阶段。
@@ -383,7 +310,6 @@ mod tests {
             )),
             // 测试 fixture 不启动 60s 刷新任务（无 tokio runtime 依赖），句柄为空
             refresh_task: Arc::new(std::sync::Mutex::new(None)),
-            git_refresh_inflight: Arc::new(std::sync::Mutex::new(GitRefreshSlots::default())),
         })
     }
 
@@ -515,66 +441,12 @@ mod tests {
 
     /// D-R3-6：同一项目同时只允许一个 sink 刷新任务（后续事件被合并跳过）；
     /// guard 释放后下一个事件可再次获得名额。
-    #[tokio::test]
-    async fn git_refresh_merge_throttle_per_project() {
-        let state = isolated_state(false);
-        let guard = state
-            .try_begin_git_refresh("p1")
-            .expect("首次应获得刷新名额");
-        assert!(
-            state.try_begin_git_refresh("p1").is_none(),
-            "同一项目已有任务在跑时，后续事件必须被合并跳过"
-        );
-        // 不同项目互不影响（per-project keying）
-        let other = state
-            .try_begin_git_refresh("p2")
-            .expect("不同项目应独立获得名额");
-        drop(other);
-        drop(guard);
-        assert!(
-            state.try_begin_git_refresh("p1").is_some(),
-            "guard Drop 后应释放名额，允许下一轮事件触发刷新"
-        );
-    }
-
+    
     /// D-R3-6：guard 在 panic 展开时也释放名额（Drop 语义），不会永久阻塞该项目。
-    #[tokio::test]
-    async fn git_refresh_guard_released_on_panic() {
-        let state = isolated_state(false);
-        let inflight = state.git_refresh_inflight.clone();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = state.try_begin_git_refresh("p1").expect("获得名额");
-            panic!("模拟 sink 任务 panic");
-        }));
-        assert!(result.is_err(), "闭包应 panic");
-        let slots = inflight.lock().unwrap();
-        assert!(
-            slots.inflight.is_empty() && slots.pending.is_empty(),
-            "panic 展开时 GitRefreshGuard Drop 应清除 inflight/pending 记录"
-        );
-        drop(slots);
-        assert!(state.try_begin_git_refresh("p1").is_some(), "panic 后名额应可重新获取");
-    }
-
+    
     /// D-R3-6：刷新进行中到达的事件登记为 pending，任务完成前可取出补跑一次，
     /// 不会因为合并窗口而永久丢失状态更新。
-    #[tokio::test]
-    async fn git_refresh_pending_replayed_after_inflight() {
-        let state = isolated_state(false);
-        let guard = state.try_begin_git_refresh("p1").expect("首次获得名额");
-        assert!(
-            state.try_begin_git_refresh("p1").is_none(),
-            "在跑期间的事件应被合并（跳过）"
-        );
-        assert!(guard.take_pending(), "被合并的事件应登记 pending 并可取出补跑");
-        assert!(!guard.take_pending(), "pending 只能补跑一次");
-        drop(guard);
-        assert!(
-            state.try_begin_git_refresh("p1").is_some(),
-            "guard 释放后名额应可重新获取"
-        );
-    }
-
+    
     /// N-7：cancel_refresh_task 幂等——句柄为空时重复调用不 panic。
     #[tokio::test]
     async fn cancel_refresh_task_is_idempotent() {
