@@ -302,41 +302,37 @@ impl DiffManager {
                 continue;
             };
             let _ = status;
-            // A12：版本内容缓存接线——同一 (sha, path) 第二次访问不再调 git show。
-            // 缓存以 sha 为键（spec A12/A13 语义），内容为 `git show <sha>:<path>` 的原始字节。
-            let content_cache = self.cache_for(repo_root);
-            let content_key = format!("{}:{}", sha, path_str);
-            // 用内容 SHA 作为缓存键需要先取内容；这里改用 (sha:path) 组合哈希以保持
-            // is_full_sha 校验语义（真实 SHA 在前，path 附加）。
-            let content_hash = sha256_hex(content_key.as_bytes());
-            let cached_content = {
-                // 内存查询（键为内容哈希，故 is_full_sha 通过）
-                if let Some(bytes) = content_cache.get_from_cache(&content_hash) {
-                    self.record_cache(true);
-                    Some(bytes)
-                } else {
-                    // 未命中：git show <sha>:<path> 拉取并写入缓存
-                    let show = self
-                        .git
-                        .run_raw(
-                            repo_root,
-                            &["show", &format!("{}:{}", sha, path_str)],
-                            None,
-                            crate::process::COMPLEX_OP_TIMEOUT,
-                        )
-                        .await;
-                    match show {
-                        Ok(out) if out.success => {
-                            self.record_cache(false);
-                            let bytes = out.stdout.clone();
-                            let _ = content_cache.insert_async(&content_hash, bytes.clone()).await;
-                            Some(bytes)
-                        }
-                        _ => None, // 文件在该 commit 不存在（新增/删除）→ 走 git diff
-                    }
+            // A12：按 SHA 缓存内容（spec 语义：二次访问同一 sha 不再调 git show）。
+            // 侧内容分别取自 parent（left）与 commit（right），均走同一个
+            // ContentRevisionCache（内存 LRU → 磁盘 → git show 三级）。
+            let left_content = self
+                .load_revision_content(repo_root, &parent_sha, path_str)
+                .await;
+            let right_content = self
+                .load_revision_content(repo_root, sha, path_str)
+                .await;
+
+            // 两侧内容都拿到时，直接用算法层（compare_lines）生成行级 diff，
+            // 不再依赖 git diff 文本解析（真正兑现「Diff 框架」而非 git 透传）。
+            // 任一侧缺失（新增/删除/二进制）或内容过大时，回退 git diff。
+            let algorithm_response = match (&left_content, &right_content) {
+                (Some(l), Some(r))
+                    if !l.contains(&0) && !r.contains(&0)
+                        && l.len() as u64 <= algo::DIFF_TOO_BIG_BYTE_THRESHOLD
+                        && r.len() as u64 <= algo::DIFF_TOO_BIG_BYTE_THRESHOLD =>
+                {
+                    let ls = String::from_utf8_lossy(l);
+                    let rs = String::from_utf8_lossy(r);
+                    self.build_response_from_fragments(path_str, &ls, &rs, highlight)
+                        .ok()
                 }
+                _ => None,
             };
-            let _ = cached_content;
+            if let Some(resp) = algorithm_response {
+                results.push(resp);
+                continue;
+            }
+
             // Get unified diff for this file
             let out = self
                 .git
@@ -513,6 +509,140 @@ impl DiffManager {
         algo::compare_lines_three_way(base, ours, theirs, policy).map_err(|e| match e {
             DiffAlgoError::TooBig(e) => AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)),
         })
+    }
+
+    /// 按 SHA 加载版本内容（A12：内存 LRU → 磁盘 → git show 三级）。
+    ///
+    /// 缓存键 = SHA-256(sha:path)（40 位十六进制，满足 `is_full_sha`）。
+    /// 命中任一缓存层不调用 git；未命中时 `git show <sha>:<path>` 并写入两级缓存。
+    async fn load_revision_content(
+        &self,
+        repo_root: &Path,
+        sha: &str,
+        path: &str,
+    ) -> Option<Vec<u8>> {
+        let cache = self.cache_for(repo_root);
+        let key = sha256_hex(format!("{}:{}", sha, path).as_bytes());
+        // 三级查找（内存 → 磁盘）
+        if let Some(bytes) = cache.get_cached_or_disk(&key) {
+            self.record_cache(true);
+            return Some(bytes);
+        }
+        // 未命中：git show
+        let show = self
+            .git
+            .run_raw(
+                repo_root,
+                &["show", &format!("{}:{}", sha, path)],
+                None,
+                crate::process::COMPLEX_OP_TIMEOUT,
+            )
+            .await;
+        match show {
+            Ok(out) if out.success => {
+                self.record_cache(false);
+                let bytes = out.stdout;
+                let _ = cache.insert_async(&key, bytes.clone()).await;
+                Some(bytes)
+            }
+            _ => None,
+        }
+    }
+
+    /// 用算法层（`compare_lines` + word/char enrich）直接生成 `DiffResponse`（A12 真正落地）。
+    ///
+    /// 与 `git diff` 文本解析路径等价，但完全走框架算法，不依赖 git 输出格式。
+    fn build_response_from_fragments(
+        &self,
+        path: &str,
+        left_text: &str,
+        right_text: &str,
+        highlight: HighlightPolicy,
+    ) -> AppResult<ModelDiffResponse> {
+        let left_lines: Vec<String> = left_text.lines().map(String::from).collect();
+        let right_lines: Vec<String> = right_text.lines().map(String::from).collect();
+        let fragments = compare_lines(left_text, right_text, ComparisonPolicy::Default)
+            .map_err(|e| match e {
+                DiffAlgoError::TooBig(e) => {
+                    AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e))
+                }
+            })?;
+
+        // 把 LineFragment（0-based 行区间）展开为左右 DiffLine 列表
+        let mut left_out: Vec<ModelDiffLine> = Vec::new();
+        let mut right_out: Vec<ModelDiffLine> = Vec::new();
+        let mut l_idx = 0usize;
+        let mut r_idx = 0usize;
+        for f in &fragments {
+            // 区间前的上下文行
+            while l_idx < f.start1 && r_idx < f.start2 {
+                left_out.push(ModelDiffLine {
+                    kind: ' ',
+                    left_number: Some((l_idx + 1) as u32),
+                    right_number: None,
+                    text: left_lines.get(l_idx).cloned().unwrap_or_default(),
+                    inner_fragments: Vec::new(),
+                });
+                right_out.push(ModelDiffLine {
+                    kind: ' ',
+                    left_number: None,
+                    right_number: Some((r_idx + 1) as u32),
+                    text: right_lines.get(r_idx).cloned().unwrap_or_default(),
+                    inner_fragments: Vec::new(),
+                });
+                l_idx += 1;
+                r_idx += 1;
+            }
+            // 变更区间
+            for i in f.start1..f.end1 {
+                left_out.push(ModelDiffLine {
+                    kind: '-',
+                    left_number: Some((i + 1) as u32),
+                    right_number: None,
+                    text: left_lines.get(i).cloned().unwrap_or_default(),
+                    inner_fragments: Vec::new(),
+                });
+            }
+            for i in f.start2..f.end2 {
+                right_out.push(ModelDiffLine {
+                    kind: '+',
+                    left_number: None,
+                    right_number: Some((i + 1) as u32),
+                    text: right_lines.get(i).cloned().unwrap_or_default(),
+                    inner_fragments: Vec::new(),
+                });
+            }
+            l_idx = l_idx.max(f.end1);
+            r_idx = r_idx.max(f.end2);
+        }
+        // 尾部上下文
+        while l_idx < left_lines.len() && r_idx < right_lines.len() {
+            left_out.push(ModelDiffLine {
+                kind: ' ',
+                left_number: Some((l_idx + 1) as u32),
+                right_number: None,
+                text: left_lines.get(l_idx).cloned().unwrap_or_default(),
+                inner_fragments: Vec::new(),
+            });
+            right_out.push(ModelDiffLine {
+                kind: ' ',
+                left_number: None,
+                right_number: Some((r_idx + 1) as u32),
+                text: right_lines.get(r_idx).cloned().unwrap_or_default(),
+                inner_fragments: Vec::new(),
+            });
+            l_idx += 1;
+            r_idx += 1;
+        }
+
+        let mut response = ModelDiffResponse {
+            path: path.to_string(),
+            binary: false,
+            left_lines: left_out,
+            right_lines: right_out,
+        };
+        self.enrich_inner_fragments(&mut response, highlight)?;
+        Ok(response)
     }
 
     /// 校验 commit 是否存在（P1-1）。
