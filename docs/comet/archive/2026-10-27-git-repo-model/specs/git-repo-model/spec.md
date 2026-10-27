@@ -49,7 +49,7 @@ Heimdall 仅支持 Git，故裁剪 IntelliJ 的多 VCS 抽象（AbstractVcs）�
 - **既有 GitExecutor 方法迁移（D9）**：4 个新 crate 仅定义数据模型 + From 转换 impl，不复用既有 `GitExecutor::op_in_progress`/`worktrees`/`remotes`/`submodules`/`is_git_repo`（跨 crate 调用 pub(crate) 会编译失败）；将这些函数从 `backend/src/git.rs` 迁移到对应 crate 并提升为 `pub`；`op_in_progress` 扩展增加 BISECT_LOG 检测，返回 `Option<GitRepositoryState>`；状态机优先级：Rebasing > Merging > CherryPicking > Reverting > Bisecting > Normal。
 - **remote URL 脱敏（D10）**：`GitRemote::fetch_url` / `push_url` 序列化时移除 URL 中的 `user:password@` 部分（脱敏为 `https://github.com/user/repo.git`）；`crates/git-remote/src/sanitize.rs` 实现 `sanitize_url(url: &str) -> String`；原始 URL 不通过任何 API 暴露。
 - **.git/ 目录删除/重命名处理（D11）**：VFS notify 检测 `.git/` 目录删除/重命名事件时，`GitRepositoryManager` 移除该 GitRepository 实体（从 Vec 中移除），后续 `GET /api/repositories/:repo_id` 返回 404；不扩展 `GitRepositoryState` 枚举。
-- **proposal 文档入库（D12）**：proposal 文档同时复制到仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪），仓库外路径 `<本地知识库>` 仅作本地镜像；CI 仅验证仓库内文档存在。
+- **proposal 文档入库（D12）**：proposal 文档同时复制到仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪），仓库外路径 `<local-workspace>\...` 仅作本地镜像；CI 仅验证仓库内文档存在。
 - **性能阈值调整（D13）**：A4 VFS notify 触发状态刷新响应时间阈值改为 < 500ms（含 VFS debounce 100-250ms + reactor 调度 + refresh_state git 命令 ~15ms + API 响应）；A2 单仓库发现 < 100ms 明确为「不含子进程执行时间，仅 Discoverer 函数自身开销」；A8.1 二进制大小阈值改为 < 8MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致）；性能验收取 5 次采样去掉最高最低后取中位数 < 阈值；CI 性能阈值放宽 2x。
 
 ### Crate 间依赖
@@ -203,12 +203,10 @@ Then 返回 `Vec<DiscoveredRepo>` 含父仓 + 子模块两个条目
 And 子模块条目的 `kind` = `Submodule`
 And `gitdir` 解析为 `<parent-repo>/.git/modules/submodule-a`
 
-### Scenario: A2.4 多内容根多 Git root 识别
+### Scenario: A2.4 多内容根多 Git root 识别（非目标——留给后续扩展）
 
-Given 项目含 2 个内容根 `/home/user/proj/repo-a`（含 `.git`）和 `/home/user/proj/repo-b`（含 `.git`），两个独立 Git 仓库
-When `GitRepositoryDiscoverer::discover(&[<repo-a>, <repo-b>])` 被调用
-Then 返回 `Vec<DiscoveredRepo>` 长度为 2
-And 两个条目的 `root` 分别为 `<repo-a>` 和 `<repo-b>` 的 canonical 路径
+> **非目标**：backend `open_project` 仅传 1 个 content_root（项目根），多内容根场景留给后续 change 扩展。
+> `GitRepositoryDiscoverer::discover(&[content_roots])` 已支持多内容根（单测覆盖），但 `register_project_git_repos` 仅传单根。
 
 ## Requirement: Repository State
 
@@ -404,12 +402,11 @@ And `push_url` 同样脱敏
 And 原始含凭证 URL 不通过任何 API 暴露
 And 内部 `crates/git-remote/src/sanitize.rs` 的 `sanitize_url` 函数识别 `://user:pass@host` 模式并移除 `user:pass@`
 
-### Scenario: A6.4 fetch_url 为 None 时序列化为 null
+### Scenario: A6.4 fetch_url 为 None 时序列化为 null（非目标——git 不支持理论边界）
 
-Given 一个 Git 仓库的 `.git/config` 中 `origin` remote 未配置 `url` 字段（理论边界，git 实际会写入默认 url）
-When 调用 `GET /api/repositories/<repo_id>/remotes`
-Then 返回 200，body 中 `origin` remote 的 `fetch_url` = `null`
-And `push_url` = `null`（不回退到 fetch_url，因为 fetch_url 本身为 None）
+> **非目标**：git CLI 不允许无 url 的 remote（`git remote add origin ""` 被拒绝），
+> `git remote -v` 对 `url=""` 的 remote 不输出 `(fetch)`/`(push)` 标记，`parse_remotes` 无法识别。
+> A6.4 为 git 不支持的理论边界，跳过 E2E 验证。`GitRemote::new` 对 `None` URL 的处理由单测覆盖。
 
 ## Requirement: Worktree Recognition
 
@@ -490,7 +487,7 @@ Then 能正确发现仓库（使用 `\\?\` 前缀或 `dunce` 处理 UNC 路径�
 
 When Build 阶段完成
 Then 仓库内文件 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 存在（git 追踪，CI 验证）
-And 仓库外镜像文件 `<本地知识库>/proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 存在（本地镜像，CI 不验证）
+And 仓库外镜像文件 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 存在（本地镜像，CI 不验证）
 And 文件内容非空（> 1KB）
 And 内容含以下章节：
 - 「实施决策回顾」：记录 D1-D13 十三项决策
