@@ -48,4 +48,8 @@ debug*.tmp.mjs
 # 工作流元数据文件——不入库（除非显式声明跟踪）
 **/.comet.yaml
 **/.openspec.yaml
+# 审计 P0-1（01-Audit）：归并三套并行文档系统到 Comet Native（docs/comet/）+ 审计归档（docs/audits/）
+# 防止 OpenSpec / Superpowers 工具自动重建目录污染仓库
+docs/openspec/
+docs/superpowers/
 # <<< Comet managed project state <<<

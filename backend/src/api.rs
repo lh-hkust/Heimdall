@@ -381,6 +381,8 @@ fn check_csrf_and_host(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
         .map(|v| v == state.csrf_token)
         .unwrap_or(false)
     {
+        // 审计 P0-3（02-Audit）：CSRF 校验失败记 WARN 级日志（安全事件审计）
+        tracing::warn!("CSRF 校验失败");
         return Err(AppError::forbidden("CSRF 校验失败"));
     }
     Ok(())

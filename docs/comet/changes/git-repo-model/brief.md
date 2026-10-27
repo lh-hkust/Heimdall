@@ -6,7 +6,7 @@
 
 ## 来源覆盖
 
-来源文档：`<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repository-model.md`，读取状态 `complete`。
+来源文档：`<本地知识库>/proposals\phase-2-vcs-platform\01-git-repository-model.md`，读取状态 `complete`。
 
 | 来源单元（章节） | 读取状态 | 保留语义 | Spec 位置 | 验收 ID | 覆盖状态 | 理由/替代关系 |
 |----|----|----|----|----|----|----|
@@ -30,7 +30,7 @@
 ## 用户决策汇总
 
 - **D1 代码组织**：新建 4 个独立 crate（Cargo workspace）。根 `Cargo.toml` 声明 workspace，`backend/` 与新 crate 同为 workspace member。
-- **D2 UI 集成范围**：本 change 仅实现后端模型 + REST API；UI 状态栏显示当前分支/状态留给后续 change；额外输出一个 proposal 文档到 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\` 目录。
+- **D2 UI 集成范围**：本 change 仅实现后端模型 + REST API；UI 状态栏显示当前分支/状态留给后续 change；额外输出一个 proposal 文档到 `<本地知识库>/proposals\phase-2-vcs-platform\` 目录。
 - **D3 状态检测策略**：VFS notify 监听 `.git` 元数据变化 + 关键 git 命令（fetch/pull/push/rebase/merge/checkout 等）执行后主动刷新状态（双保险）。
 - **D4 范围裁剪**：多仓库映射 + 子模块识别 + Worktree 仅识别（不实现 add/remove 操作）。
 
@@ -57,7 +57,7 @@
 - **A7 Worktree 仅识别**：仓库含 2 个 worktree（主仓 + linked worktree）→ GitRepositoryManager 为每个 worktree 创建独立 GitRepository → GET /api/repositories?project_id=<id> 返回 2 个实体；不实现 add/remove 操作。
 - **A8 Cargo workspace**：根 `Cargo.toml` 声明 workspace 含 `backend/` + 4 个新 crate（`crates/git-repo`、`crates/git-discovery`、`crates/git-remote`、`crates/git-worktree`）；`cargo build --release --manifest-path backend/Cargo.toml` 仍产出 `backend/target/release/heimdall` 二进制（向后兼容 AGENTS.md 构建命令）。
 - **A9 跨平台路径**：Windows 路径（含盘符、反斜杠、大小写不敏感）与 Unix 路径（符号链接）均能正确发现仓库根；canonicalize 后路径比较。
-- **A10 Proposal 文档输出**：在 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\` 目录下生成一个新 proposal 文档（命名 `05-git-repo-model-followup.md`），记录本 change 实施后的设计决策、后续 change 拆分建议、与原 proposal 01 的差异。
+- **A10 Proposal 文档输出**：在 `<本地知识库>/proposals\phase-2-vcs-platform\` 目录下生成一个新 proposal 文档（命名 `05-git-repo-model-followup.md`），记录本 change 实施后的设计决策、后续 change 拆分建议、与原 proposal 01 的差异。
 
 # 约束与不变量
 
@@ -79,7 +79,7 @@
 - **D1 代码组织（用户确认）**：新建 4 个独立 crate（Cargo workspace），对齐 proposal §4.1 建议与 Rebased 原项目模块边界。workspace 根 `Cargo.toml` 声明 member；`backend/` 保留主 bin；4 个新 crate 位于 `crates/` 目录。
   - **理由**：proposal §4.1 明确建议；用户选定；4 个 crate 边界清晰，便于后续 3.3.2/3.4.1/3.4.2 复用。
   - **如何应用**：根 `Cargo.toml` `[workspace] members = ["backend", "crates/git-repo", "crates/git-discovery", "crates/git-remote", "crates/git-worktree"]`；workspace 共享 `Cargo.lock`；4 个 crate 间依赖：`git-repo` 依赖 `git-discovery`/`git-remote`/`git-worktree`；`backend` 依赖 `git-repo`。
-- **D2 UI 集成范围（用户确认）**：本 change 仅后端模型 + REST API；UI 状态栏留后续 change；额外输出 proposal 文档到 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\`。
+- **D2 UI 集成范围（用户确认）**：本 change 仅后端模型 + REST API；UI 状态栏留后续 change；额外输出 proposal 文档到 `<本地知识库>/proposals\phase-2-vcs-platform\`。
   - **理由**：proposal §1.3 排除分支操作 UI（留给 3.4.4）；本 change 聚焦仓库模型抽象基座。
   - **如何应用**：新增 `/api/repositories`、`/api/repositories/:id/state`、`/api/repositories/:id/remotes` 等只读路由；既有 `/repos/:id/*` 路由保持不变；Build 末尾生成 proposal 文档。
 - **D3 状态检测策略（用户确认）**：VFS notify 监听 `.git` 元数据变化 + 关键 git 命令执行后主动刷新。
@@ -109,9 +109,9 @@
 - **D11 .git/ 目录被删除/重命名处理（审视 F.1 + F.2 修复）**：VFS notify 检测 `.git/` 目录删除/重命名事件时，`GitRepositoryManager` 移除该 GitRepository 实体（从 Vec 中移除），后续 `GET /api/repositories/:repo_id` 返回 404；不扩展 `GitRepositoryState` 枚举（不新增 Missing 变体，避免状态机膨胀）。
   - **理由**：`.git/` 删除意味着仓库实体不再存在，保留实体标记 Missing 会引入状态机复杂度；404 语义清晰。
   - **如何应用**：`GitRepositoryManager::on_git_change` 检测路径是 `.git/` 根目录删除（事件 path == `.git` 且 kind == Remove）→ 调用 `unregister_repo(repo_id)`；`GET /api/repositories/:repo_id` 在实体不存在时返回 404。
-- **D12 proposal 文档入库策略（审视 I.1 修复）**：proposal 文档同时复制一份到仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪），仓库外路径 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 仅作为本地镜像；命名改为 `01-git-repo-model-followup.md`（与原 proposal 01 关联，语义更清晰，避免与既有 02/03/04 序号冲突）。
+- **D12 proposal 文档入库策略（审视 I.1 修复）**：proposal 文档同时复制一份到仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪），仓库外路径 `<本地知识库>/proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 仅作为本地镜像；命名改为 `01-git-repo-model-followup.md`（与原 proposal 01 关联，语义更清晰，避免与既有 02/03/04 序号冲突）。
   - **理由**：AGENTS.md 强调"测试用例入库作为验收证据"；proposal 文档作为设计决策记录也应入库；仓库外路径在 CI 环境不存在。
-  - **如何应用**：Build 阶段在仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 生成主文档（git 追踪）；同时复制到 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 作为本地镜像；CI 仅验证仓库内文档存在，不验证仓库外路径。
+  - **如何应用**：Build 阶段在仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 生成主文档（git 追踪）；同时复制到 `<本地知识库>/proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 作为本地镜像；CI 仅验证仓库内文档存在，不验证仓库外路径。
 - **D13 性能阈值调整（审视 E.2 + A-4 修复）**：A4 VFS notify 触发状态刷新响应时间 < 200ms 调整为 < 500ms（含 VFS debounce 100-250ms + reactor 调度 + refresh_state git 命令 ~15ms + API 响应）；A2 单仓库发现 < 100ms 明确为「不含子进程执行时间，仅 Discoverer 函数自身开销」；A8.1 二进制大小 < 20MB 调整为 < 8MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致）。
   - **理由**：VFS notify PollWatcher 含 250ms debounce，< 200ms 物理不可能；A2 < 100ms 含子进程调用无法稳定达成；二进制阈值与脚本不一致会被 pre-commit 钩子拦截。
   - **如何应用**：spec A4 阈值改为 < 500ms；spec A2 明确"不含子进程"；spec A8.1 阈值改为 < 8MB；性能验收取 5 次采样去掉最高最低后取中位数 < 阈值；CI 性能阈值放宽 2x（如 CI A4 < 1000ms）。
@@ -123,7 +123,7 @@
   2. **数据模型（D5+D9）**：`GitRepository`（id/root/gitdir/kind/state/current_branch/current_head/remotes/branches/worktrees/submodules/parent_repo_id）+ `GitRepositoryState` 枚举（Normal/Merging/Rebasing/Reverting/CherryPicking/Bisecting）+ `GitRemote`（name/fetch_url/push_url，URL 脱敏）+ `GitBranch`（name/hash/is_local/is_remote）+ `GitRepositoryManager`（多仓库映射）+ `GitRepositoryDiscoverer`（扫描 + .gitmodules + worktree 识别）；4 个新 crate 仅定义数据模型 + From 转换 impl，既有 `GitExecutor::op_in_progress`/`worktrees`/`remotes`/`submodules`/`is_git_repo` 函数从 `backend/src/git.rs` 迁移到对应 crate 并提升为 `pub`；`op_in_progress` 扩展增加 BISECT_LOG 检测，返回 `Option<GitRepositoryState>`。
   3. **REST API（新增只读，既有路由追加 refresh_state）**：新增 `GET /api/repositories?project_id=<id>`、`GET /api/repositories/:repo_id`、`GET /api/repositories/:repo_id/state`、`GET /api/repositories/:repo_id/remotes`、`GET /api/repositories/:repo_id/branches`、`GET /api/repositories/:repo_id/worktrees`；既有 `/repos/:id/pull`、`/repos/:id/fetch`、`/repos/:id/push`、`/repos/:id/merge`、`/repos/:id/rebase`、`/repos/:id/cherry-pick`、`/repos/:id/revert`、`/repos/:id/checkout`、`/repos/:id/commit`、`/repos/:id/stage` 路由处理函数末尾追加 `refresh_state` 调用（best-effort，不改变响应结构）。
   4. **状态检测（D3+D7+D8+D11）**：复用既有 `VirtualFileSystem::start_watcher`，新增 `WatcherKind` 枚举 + `start_watcher_with_kind` API，watchers HashMap key 改为 `(project_key, WatcherKind)` 复合 key；事件 sink 链中 `GitRepositoryManager` 过滤 `.git/` 路径前缀事件触发 `refresh_state`；关键 git 命令执行后主动刷新（双保险）；`refresh_state` 失败时不重试，保留旧 state，记录 warning；定期主动刷新（每 60s）作为 VFS notify 事件丢失的兜底；`.git/` 目录删除/重命名时移除 GitRepository 实体，后续返回 404。
-  5. **proposal 文档输出（D12）**：Build 末尾在仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 生成主文档（git 追踪），同时复制到 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 作为本地镜像。
+  5. **proposal 文档输出（D12）**：Build 末尾在仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 生成主文档（git 追踪），同时复制到 `<本地知识库>/proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 作为本地镜像。
   6. **验收（D13 调整阈值）**：A1-A10 共 10 项验收，A4 响应时间阈值改为 < 500ms（含 VFS debounce）；A2 < 100ms 明确为不含子进程；A8.1 二进制大小阈值改为 < 8MB（与 run-verification.sh 一致）；性能验收取 5 次采样中位数；CI 性能阈值放宽 2x。
   7. **非目标（补充）**：UI 集成、Worktree/Submodule 操作命令、remote add/remove/rename 命令、托管平台识别、状态变化事件广播机制、变更跟踪/Diff/Log 功能；既有 `/repos/:id/*` 路由的接口签名与响应结构保持向后兼容（仅追加 `refresh_state` 调用）。
   8. **孤儿测试防护**：Build 阶段必须 `grep git-repo-model run-verification.sh` 返回 ≥ 1 行，确认 `frontend/tests/git-repo-model.mjs` 已接入；返回 0 行视为 P0 阻塞，不得归档。
@@ -137,4 +137,4 @@
 - 向后兼容验证：既有 `/repos/:id/status`、`/repos/:id/branches` 等 MVP 路由不破坏；既有 E2E 套件全绿
 - 性能验证：单仓库发现 < 100ms；多仓库（10+）发现 < 500ms；状态检测响应 < 200ms
 - 跨平台验证：Windows 路径（盘符、反斜杠、大小写）+ Unix 路径（符号链接）均能发现仓库根
-- Proposal 文档验证：`<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\05-git-repo-model-followup.md` 存在且内容非空
+- Proposal 文档验证：`<本地知识库>/proposals\phase-2-vcs-platform\05-git-repo-model-followup.md` 存在且内容非空

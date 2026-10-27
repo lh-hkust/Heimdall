@@ -50,6 +50,24 @@ Heimdall 是桌面应用，不是服务器：
 - 不依赖外部静态资源文件（图标除外，可选）
 - 安装包通过 NSIS 向导分发，便携版直接解压即用
 
+#### 4.1 rust-embed 增量缓存坑防御
+
+用户记忆 `experience_rust-embed-incremental-cache-stale-frontend.md` 警示：`cargo build --release` 增量编译可能跳过 rust-embed 嵌入（0.51s 跳过 vs 58s 全量），导致修改前端后跑 `build-dist` 仍嵌入旧前端 bundle。
+
+**强制约束**：所有 `cargo build --release` 调用前必须 `touch src/main.rs` 强制重编译。`scripts/build-dist.sh:91` 与 `scripts/build-dist.ps1:133` 已实施此防御。
+
+#### 4.2 workspace 重构前置约束
+
+当前 backend 是**单 crate**（`backend/Cargo.toml` 是 `[package]` 段开头，非 workspace root），profile.release 放在 `backend/Cargo.toml` 是正确位置。
+
+**未来若重构为 Cargo workspace**（如合入 git-repo-model change 的多 crate 结构），重构前必须：
+
+1. 创建仓库根 `Cargo.toml` 含 `[workspace] members = ["backend", ...]`
+2. 创建 `.cargo/config.toml` 显式 `[build] target-dir = "backend/target"`（保持路径不变，避免破坏所有体积断言与脚本路径）
+3. 将 `backend/Cargo.toml` 的 `[profile.release]` 迁移到 workspace root `Cargo.toml`（用户记忆 `experience_cargo-workspace-target-dir-not-in-workspace-section.md`：member crate 的 profile 会被忽略，导致二进制膨胀）
+4. **禁止**在 `[workspace]` 段写 `target-dir`（unused manifest key 警告，须用 `.cargo/config.toml`）
+5. 重构后立即 `cargo build --release` 验证体积在 `BIN_SIZE_LIMIT_BYTES`（当前 8MB）内
+
 ## 默认端口号 2652
 
 **端口号：2652**
