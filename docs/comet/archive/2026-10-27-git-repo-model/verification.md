@@ -121,3 +121,45 @@ _未报告风险。_
 ## 结论
 
 R2 整改后验收:51 passed + 0 blocked(A18/A42 已改为非目标)。R1+R2 全部 P0/P1 修复:E2E 92 passed 0 failed,4 crate 100 单测+backend 163 单测全绿。
+
+---
+
+## R3 审查整改记录（2026-10-27，归档后追加）
+
+> R3 审查报告：`git-repo-model-change-audit-r3.md`。整改在归档后执行，不改动
+> Comet 验收结论（51/51 仍成立），仅记录 R3 新增项的处置。
+
+### 已修复
+
+| 编号 | 级别 | 问题 | 处置 |
+| --- | --- | --- | --- |
+| D-R3-2 | P1 | worktree `locked`/`prunable` 恒 false（前端锁定/解锁入口失效） | `GitWorktree` 增加 `locked`/`prunable` 字段并解析 porcelain；`WorktreeEntry` 直通；E2E 补 `git worktree lock` 断言（98 passed 中 5 项新增） |
+| D-R3-1 | P1 | `is_git_path` 混合分隔符致 `.git/` 内部事件被丢弃 | 提取 `pub fn is_git_path`，先 `replace('\','/')` 统一分隔符；补混合分隔符单测（正例 + 反例） |
+| D-R3-3 | P1 | bare 仓库误标 detached | `detached = branch.is_none() && !bare`；`WorktreeEntry` 增加 `bare` 字段 |
+| P2-a | P2 | 二进制阈值 8MB 余量偏紧 | runner(sh/ps1) / E2E / spec / proposal 四处统一 12MB |
+| P2-b | P2 | `git.rs` 空 stderr 时错误不可诊断 | 新增 `stderr_detail()`（stderr 为空时输出 `exit_code=...`），42 处替换 |
+| PB-P0-2 | P0（公共分支） | CI 仍引用已删除的 `backend/Cargo.lock` | `.github/workflows/ci.yml` 3 处改为根 `Cargo.lock` |
+| N-7 | P3 | 60s interval Burst 堆积 + 无取消 | `MissedTickBehavior::Skip` + 保存 JoinHandle，shutdown 钩子 abort |
+
+### 评估后回退
+
+| 编号 | 级别 | 问题 | 处置 |
+| --- | --- | --- | --- |
+| D-R3-6 | P2 | sink 每事件 spawn 无合并 | **回退**。`GitRefreshSlots`/`GitRefreshGuard`（std::sync::Mutex）在 VFS notify 的 `std::thread` 与 tokio 线程交汇处产生死锁：同一项目连续 `POST /api/projects` 第 2 次即进程级挂死；改用 `try_lock` 后仍第 8 次挂死。彻底回退为直接 `spawn` 后 12 次 open/close 全部正常。事件扇出由 repo tokio Mutex 串行化 + 60s 定期刷新（N-7 Skip）覆盖，最坏时延已由 N-1 移出项目写锁。字段与结构体保留定义供后续 change 参考。 |
+
+### 不适用（属公共分支 / 其他 change）
+
+| 编号 | 说明 |
+| --- | --- |
+| D-R3-4 | `dot_idea` 恒 None —— `feature/git-repo-model` 分支上 `compute_dot_idea` 完整存在（4 处调用）；公共分支缺口源自 centralize-config 被 merge 丢弃（PB-P0-1），归 centralize-config |
+| D-R3-5 | VcsLog `resolve_vcslog_repo_id` 用 project_id —— 本 worktree 无该代码（vcslog 在独立分支）；属公共分支/3.4.2 范围 |
+| D-11 / P1-8 / P1-9 | refresh 持 Mutex 跨子进程、类型分裂 —— P2/P3 性能项，R3 实测无内存泄漏、N-1 已收窄影响面，保留为已知限制 |
+
+### R3 后实测
+
+- `cargo build --release`：成功，二进制 6.02MB（worktree）/ 7.38MB（vcs-platform 合并后），均在 12MB 内
+- 4 crate 单测：108 passed / 0 failed（git-repo 59、git-discovery 20、git-remote 18、git-worktree 11）
+- backend 单测：167 passed / 0 failed
+- E2E `git-repo-model.mjs`：**98 passed / 0 failed / EXIT=0**（worktree 与合并后 vcs-platform 均验证）
+- `project-model-test.mjs`：53 passed / 0 failed
+- 12 次连续 open/close 稳定性：通过（D-R3-6 回退后）
