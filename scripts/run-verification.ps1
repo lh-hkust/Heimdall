@@ -202,6 +202,10 @@ Invoke-Suite 'pipe-buffer-deadlock-test.mjs' 120
 Invoke-Suite 'audit3-discard-test.mjs' 120
 Invoke-Suite 'audit3-reset-test.mjs' 120
 Invoke-Suite 'coverage-gap-test.mjs' 180
+# 3.3.1 git-repo-model：GitRepository 抽象 + /api/repositories/* REST API（180s timeout）
+# F-9 修复：原 ps1 未接入 git-repo-model.mjs，Windows 用户走 ps1 时本 change 的 E2E 从不执行。
+# 与 run-verification.sh:101 对称（NO_PROXY + HEIMDALL_TEST + HEIMDALL_PORT 三件套）。
+Invoke-Suite 'git-repo-model.mjs' 180 -NoProxy
 
 # Phase 2 套件（NO_PROXY 环境变量防代理拦截 localhost）
 Invoke-Suite 'phase2-line-staging-test.mjs' 60 -NoProxy

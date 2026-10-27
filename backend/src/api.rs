@@ -751,6 +751,10 @@ async fn close_project(
         // 取消索引扫描 + 清理索引数据
         let pk = crate::config::project_key(&root);
         state.indexing_service.cancel_and_clear(&pk).await;
+        // R2 修复（N-2 sink 累积泄漏）：注销该项目的所有项目级 sink（如 GitDir sink），
+        // 避免 close_project 后 sink 仍留在 sinks Vec 中无界累积 + 事件扇出放大。
+        // 全局 sink（pk=None 的 IndexingService sink）不受影响。
+        state.vfs.unregister_sink(&pk);
     }
     // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
     state.remove_project(&id).await?;
@@ -1428,6 +1432,8 @@ async fn checkout_branch(
         match unstash {
             Ok(v) => {
                 // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+                // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+                drop(_write_guard);
                 refresh_state_after_command(&state, &id, &root).await;
                 return Ok(Json(v));
             }
@@ -1438,6 +1444,8 @@ async fn checkout_branch(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({
         "success": true,
@@ -1590,6 +1598,8 @@ async fn stage(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "staged": req.files.len() })))
 }
@@ -1615,6 +1625,8 @@ async fn unstage(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "unstaged": req.files.len() })))
 }
@@ -1654,6 +1666,8 @@ async fn commit(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "committed": true })))
 }
@@ -2103,6 +2117,8 @@ async fn fetch(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "fetched": true })))
 }
@@ -2142,6 +2158,8 @@ async fn pull(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "pulled": true })))
 }
@@ -2191,6 +2209,8 @@ async fn push(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "pushed": true })))
 }
@@ -2213,6 +2233,8 @@ async fn merge(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "merged": true })))
 }
@@ -2234,6 +2256,8 @@ async fn merge_abort(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
@@ -2285,6 +2309,8 @@ async fn reset(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "reset": true })))
 }
@@ -2325,7 +2351,20 @@ async fn init_repo(
             &root.to_string_lossy(),
         )),
     };
-    state.upsert_recent_project(project).await?;
+    state.upsert_recent_project(project.clone()).await?;
+    // D-9 修复（R2 跨 change 对接）：init_repo 与 open_project 保持生命周期一致，
+    // 启动 VFS watcher + 索引扫描 + 注册 GitRepository 到 GitRepositoryManager。
+    // 旧实现只 upsert_recent_project，无 watcher / 无 register，导致 init 后
+    // `GET /api/repositories?project_id=` 返回空（A4 即时路径完全失效）。
+    if let Err(e) = state.vfs.start_watcher(&root) {
+        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+    }
+    if state.indexing_service.is_enabled() {
+        let pk = crate::config::project_key(&root);
+        state.indexing_service.start_scan(&root, &pk);
+    }
+    // init_repo 创建的就是 Git 仓库，is_git 恒为 true
+    register_project_git_repos(state.as_ref(), &project.id, &root).await;
     Ok(Json(serde_json::json!({ "initialized": true })))
 }
 
@@ -2367,7 +2406,20 @@ async fn init_standalone(
             &root.to_string_lossy(),
         )),
     };
-    state.upsert_recent_project(project).await?;
+    state.upsert_recent_project(project.clone()).await?;
+    // D-9 修复（R2 跨 change 对接）：init_standalone 与 open_project 保持生命周期一致，
+    // 启动 VFS watcher + 索引扫描 + 注册 GitRepository 到 GitRepositoryManager。
+    // 旧实现只 upsert_recent_project，无 watcher / 无 register，导致 init 后
+    // `GET /api/repositories?project_id=` 返回空（A4 即时路径完全失效）。
+    if let Err(e) = state.vfs.start_watcher(&root) {
+        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+    }
+    if state.indexing_service.is_enabled() {
+        let pk = crate::config::project_key(&root);
+        state.indexing_service.start_scan(&root, &pk);
+    }
+    // init_standalone 创建的就是 Git 仓库，is_git 恒为 true
+    register_project_git_repos(state.as_ref(), &project.id, &root).await;
     Ok(Json(serde_json::json!({ "initialized": true, "id": id })))
 }
 
@@ -2531,7 +2583,20 @@ async fn clone_repo(
             &target.to_string_lossy(),
         )),
     };
-    state.upsert_recent_project(project).await?;
+    state.upsert_recent_project(project.clone()).await?;
+    // D-9 修复（R2 跨 change 对接）：clone_repo 与 open_project 保持生命周期一致，
+    // 启动 VFS watcher + 索引扫描 + 注册 GitRepository 到 GitRepositoryManager。
+    // 旧实现只 upsert_recent_project，无 watcher / 无 register，导致 clone 后
+    // `GET /api/repositories?project_id=` 返回空（A4 即时路径完全失效）。
+    if let Err(e) = state.vfs.start_watcher(&target) {
+        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+    }
+    if state.indexing_service.is_enabled() {
+        let pk = crate::config::project_key(&target);
+        state.indexing_service.start_scan(&target, &pk);
+    }
+    // clone_repo 创建的就是 Git 仓库，is_git 恒为 true
+    register_project_git_repos(state.as_ref(), &project.id, &target).await;
     Ok(Json(serde_json::json!({ "cloned": true, "id": id })))
 }
 
@@ -2972,6 +3037,8 @@ async fn rebase_abort(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
@@ -3001,6 +3068,8 @@ async fn rebase_continue(
     let out = result?;
     if out.success {
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
@@ -3133,6 +3202,8 @@ async fn cherry_pick(
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "cherry_picked": true })))
     } else {
@@ -3177,6 +3248,8 @@ async fn cherry_pick_abort(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
@@ -3206,6 +3279,8 @@ async fn cherry_pick_continue(
     let out = out?;
     if out.success {
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
@@ -3244,6 +3319,8 @@ async fn cherry_pick_skip(
     let out = out?;
     if out.success {
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "skipped": true })))
     } else {
@@ -3317,6 +3394,8 @@ async fn revert(
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "reverted": true })))
     } else {
@@ -3356,6 +3435,8 @@ async fn revert_abort(
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+    drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
@@ -3384,6 +3465,8 @@ async fn revert_continue(
     let out = out?;
     if out.success {
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
@@ -3422,6 +3505,8 @@ async fn revert_skip(
     let out = out?;
     if out.success {
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "skipped": true })))
     } else {
@@ -3500,6 +3585,8 @@ async fn rebase_interactive(
     };
     if out.success {
         // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
+        drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "rebased": true })))
     } else {
@@ -4332,6 +4419,12 @@ async fn list_repositories(
     let project_id = params
         .get("project_id")
         .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    // F-8 修复：spec A5.2 要求「项目未打开时返回 404」。
+    // 用 GitRepositoryManager.is_project_registered 判断项目是否已注册（open_project 时注册，
+    // close_project 时注销）。未注册 → 404；已注册但无 Git 仓库 → 200+[]。
+    if !state.git_repo_manager.is_project_registered(project_id) {
+        return Err(AppError::not_found("项目未打开或已关闭"));
+    }
     let repos = state.git_repo_manager.list_repos(project_id);
     // 序列化每个 GitRepository（持有 tokio 锁）
     let mut arr: Vec<serde_json::Value> = Vec::with_capacity(repos.len());
@@ -4470,9 +4563,22 @@ async fn register_project_git_repos(
     // 用项目根作为内容根扫描 Git 仓库（单内容根，多内容根场景留给后续扩展）
     let content_roots = vec![project_root.to_path_buf()];
     // P0-4: 用 spawn_blocking 包裹同步 discover（含 std::fs I/O），避免冻结 current_thread reactor
-    let discovered = tokio::task::spawn_blocking(move || git_discovery::discover(&content_roots))
+    // R2 N-6: 区分 JoinError（panic）与正常空结果，避免静默吞没 panic
+    //   原实现 `.unwrap_or_default()` 在 JoinError（panic）时静默返回空 Vec，无日志，
+    //   导致 discover 失败时项目不注册 GitRepository 但调用方无感知。
+    //   改用 match 显式区分：JoinError 时 eprintln 记录并 return；正常空 Vec 也 return。
+    let discovered = match tokio::task::spawn_blocking(move || git_discovery::discover(&content_roots))
         .await
-        .unwrap_or_default();
+    {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!(
+                "warning: register_project_git_repos discover spawn_blocking 失败(项目 {}): {:?}(不注册 GitRepository)",
+                project_id, e
+            );
+            return;
+        }
+    };
     if discovered.is_empty() {
         return;
     }
@@ -4508,6 +4614,8 @@ async fn register_project_git_repos(
         let manager = state.git_repo_manager.clone();
         let executor = state.git_executor.clone();
         let pid = project_id.to_string();
+        // R2 修复（D-2 串扰）：用 project_key 作为 sink 分区键，事件分发时只投递本项目的 sink
+        let pk = crate::config::project_key(project_root);
         // VFS sink 传入的是相对 project_root 的路径；on_git_change → find_repo_for_path
         // 需要绝对路径（canonicalize + starts_with 比较）。在此闭包中捕获 project_root
         // 拼成绝对路径，否则 .git/ 事件永远匹配不到 repo（A4 即时路径失效）。
@@ -4544,7 +4652,7 @@ async fn register_project_git_repos(
                     .await;
             });
         });
-        if let Err(e) = state.vfs.register_sink(crate::vfs::WatcherKind::GitDir, sink) {
+        if let Err(e) = state.vfs.register_sink(Some(&pk), crate::vfs::WatcherKind::GitDir, sink) {
             eprintln!(
                 "warning: VFS GitDir sink 注册失败(项目 {}): {:?}",
                 project_id, e

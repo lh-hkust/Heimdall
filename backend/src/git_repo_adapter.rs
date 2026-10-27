@@ -124,15 +124,26 @@ impl git_repo::GitCommandRunner for GitExecutor {
         Ok(out.stdout)
     }
 
-    /// `git for-each-ref --format='%(refname:short) %(objectname) %(objecttype)' refs/heads refs/remotes`
-    /// → 返回本地 + 远程分支列表（每行 "name hash type"），供 `git_repo::parse_branches` 解析。
+    /// `git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes`
+    /// → 返回本地 + 远程分支列表（每行 "refname hash"，refname 含 `refs/heads/` 或 `refs/remotes/` 前缀），
+    ///   供 `git_repo::parse_branches` 解析。
+    ///
+    /// # R2 N-4 修复：用完整 refname 替代 refname:short
+    ///
+    /// 原实现用 `%(refname:short)` 输出短名（如 `main` / `origin/main`），`parse_branches`
+    /// 用 `name.contains('/')` 判定本地/远程。但本地分支允许含 `/`（如 `feature/foo`），
+    /// 短名 `feature/foo` 含 `/` 会被误判为远程分支。
+    ///
+    /// 改用 `%(refname)` 输出完整 refname（`refs/heads/main` / `refs/remotes/origin/main`），
+    /// `parse_branches` 用前缀 `refs/heads/` / `refs/remotes/` 精确分类，本地分支 `feature/foo`
+    /// 输出 `refs/heads/feature/foo` 正确判为本地。
     async fn for_each_ref_branches(&self, cwd: &Path) -> Result<String, String> {
         let out = self
             .run_utf8(
                 cwd,
                 &[
                     "for-each-ref",
-                    "--format=%(refname:short) %(objectname) %(objecttype)",
+                    "--format=%(refname) %(objectname)",
                     "refs/heads",
                     "refs/remotes",
                 ],

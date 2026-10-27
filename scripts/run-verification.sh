@@ -45,7 +45,7 @@ if [ -f "$BIN_PATH" ]; then
     echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (8MB)" >&2
     exit 1
   fi
-  echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 6MB)"
+  echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 8MB)"
 else
   echo "warn: release binary not found at $BIN_PATH (跳过体积断言，需先构建)"
 fi
