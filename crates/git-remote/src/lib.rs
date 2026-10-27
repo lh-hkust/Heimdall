@@ -169,9 +169,11 @@ pub fn parse_remotes(git_remote_v_output: &str) -> Vec<GitRemote> {
             None => continue,
         };
         let entry = by_name.entry(name).or_insert((None, None));
+        // F-5/A6.4：空字符串 url 转为 None（origin remote 存在但 url 未配置）
+        let url_opt = if url.is_empty() { None } else { Some(url) };
         match kind {
-            RemoteKind::Fetch => entry.0 = Some(url),
-            RemoteKind::Push => entry.1 = Some(url),
+            RemoteKind::Fetch => entry.0 = url_opt,
+            RemoteKind::Push => entry.1 = url_opt,
         }
     }
     by_name
@@ -209,10 +211,9 @@ fn parse_remote_line(line: &str) -> Option<(String, String, RemoteKind)> {
         return None;
     }
     // name 之后跳过连续空白，剩余即为 URL（含空格也整体保留）
+    // F-5/A6.4：url 为空字符串时仍返回 Some（origin remote 存在但 url=""），
+    // 由 parse_remotes 把空字符串转为 None（fetch_url=None 语义）。
     let url = without_kind[first_ws..].trim_start();
-    if url.is_empty() {
-        return None;
-    }
     Some((name.to_string(), url.to_string(), kind))
 }
 

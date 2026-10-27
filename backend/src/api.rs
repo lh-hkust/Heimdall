@@ -3988,6 +3988,12 @@ async fn list_repositories(
     let project_id = params
         .get("project_id")
         .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    // F-8 修复：spec A5.2 要求「项目未打开时返回 404」。
+    // 用 GitRepositoryManager.is_project_registered 判断项目是否已注册（open_project 时注册，
+    // close_project 时注销）。未注册 → 404；已注册但无 Git 仓库 → 200+[]。
+    if !state.git_repo_manager.is_project_registered(project_id) {
+        return Err(AppError::not_found("项目未打开或已关闭"));
+    }
     let repos = state.git_repo_manager.list_repos(project_id);
     // 序列化每个 GitRepository（持有 tokio 锁）
     let mut arr: Vec<serde_json::Value> = Vec::with_capacity(repos.len());

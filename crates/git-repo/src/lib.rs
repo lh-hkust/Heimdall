@@ -588,6 +588,14 @@ impl GitRepositoryManager {
         path_index.remove(project_id);
     }
 
+    /// 检查 project_id 是否已注册（F-8：list_repositories 用此判断 404 语义）。
+    ///
+    /// 项目通过 `register_project` 注册，通过 `unregister_project`（close_project 调用）注销。
+    /// 未注册时 `GET /api/repositories?project_id=` 应返回 404（spec A5.2）。
+    pub fn is_project_registered(&self, project_id: &str) -> bool {
+        self.repos.lock().unwrap().contains_key(project_id)
+    }
+
     /// 列出项目下的所有 GitRepository（克隆 Arc 引用）。
     pub fn list_repos(&self, project_id: &str) -> Vec<Arc<tokio::sync::Mutex<GitRepository>>> {
         let repos = self.repos.lock().unwrap();
