@@ -1275,19 +1275,22 @@ impl GitExecutor {
     // ---- remotes ----
 
     pub async fn remotes(&self, repo_root: &Path) -> AppResult<Vec<RemoteInfo>> {
+        // D-6 修复（R2 跨 change 对接）：改用 `git_remote::parse_remotes` 解析，
+        // 复用 crate 的 `sanitize_url` 脱敏逻辑（D10：原始 URL 不通过任何 API 暴露）。
+        // 旧实现直接 `split_whitespace` 解析 `git remote -v` 输出，未调用 `sanitize_url`，
+        // `.git/config` 含 `https://user:token@host` 时活跃路由 `/repos/:id/remotes`
+        // 原样返回 `RemoteInfo{url}` 泄漏凭证。新实现经 `parse_remotes` → `GitRemote::new`
+        // → `sanitize_url` 脱敏后再转换为 `RemoteInfo`（字段名向后兼容）。
         let out = self.run_utf8(repo_root, &["remote", "-v"], false).await?;
-        let mut remotes = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for line in out.stdout.lines() {
-            let mut parts = line.split_whitespace();
-            let name = parts.next().unwrap_or("").to_string();
-            let url = parts.next().unwrap_or("").to_string();
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            remotes.push(RemoteInfo { name, url });
-        }
-        Ok(remotes)
+        let git_remotes = git_remote::parse_remotes(&out.stdout);
+        // 转换为 RemoteInfo（向后兼容字段名：RemoteInfo.url ← GitRemote.fetch_url）
+        Ok(git_remotes
+            .into_iter()
+            .map(|gr| RemoteInfo {
+                name: gr.name,
+                url: gr.fetch_url.unwrap_or_default(), // 已脱敏
+            })
+            .collect())
     }
 
     // ---- stash ----
@@ -2383,58 +2386,35 @@ impl GitExecutor {
 
     /// `git worktree list --porcelain` → parsed entries.
     pub async fn worktrees(&self, repo_root: &Path) -> AppResult<Vec<crate::model::WorktreeEntry>> {
+        // D-12 修复（R2 跨 change 对接）：改用 `git_worktree::parse_worktree_list_porcelain`
+        // 解析，统一与 `git-repo` crate 的 `refresh_state` 走同一解析器（D9 承诺迁移）。
+        // 旧实现手工 split_prefix 解析与 crate 解析器双份并存，行为差异：
+        // - 旧实现识别 `locked` / `prunable` 字段；crate 解析器明确「不识别 lock 状态」(spec A7)
+        // - 旧实现默认 `main=false`，由后续 canonicalize 比对标记 main 字段
+        // 新实现保留 main 标记逻辑（crate 解析器不识别 main，需 backend 补标记）。
         let out = self
             .run_utf8(repo_root, &["worktree", "list", "--porcelain"], false)
             .await?;
         if !out.success {
             return Err(AppError::git_error(format!("git worktree list 失败: {}", out.stderr.trim())));
         }
-        let mut entries = Vec::new();
-        let mut cur: Option<crate::model::WorktreeEntry> = None;
-        for raw in out.stdout.lines() {
-            let line = raw.trim_end();
-            if line.is_empty() {
-                if let Some(e) = cur.take() {
-                    entries.push(e);
+        let git_worktrees = git_worktree::parse_worktree_list_porcelain(&out.stdout);
+        let mut entries: Vec<crate::model::WorktreeEntry> = git_worktrees
+            .into_iter()
+            .map(|gw| {
+                // GitWorktree 无 detached 字段，用 branch.is_none() 推断（先取 detached 再 move branch）
+                let detached = gw.branch.is_none();
+                crate::model::WorktreeEntry {
+                    path: gw.path,
+                    branch: gw.branch,
+                    head: if gw.head.is_empty() { None } else { Some(gw.head) },
+                    detached,
+                    locked: false,                // GitWorktree 不识别 locked（spec A7 已声明非目标）
+                    prunable: false,              // 同上
+                    main: false,                  // 后续 canonicalize 比对补标记
                 }
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("worktree ") {
-                let e = cur.get_or_insert(crate::model::WorktreeEntry {
-                    path: rest.to_string(),
-                    branch: None,
-                    head: None,
-                    detached: false,
-                    locked: false,
-                    prunable: false,
-                    main: false,
-                });
-                e.path = rest.to_string();
-            } else if let Some(rest) = line.strip_prefix("HEAD ") {
-                if let Some(e) = cur.as_mut() {
-                    e.head = Some(rest.to_string());
-                }
-            } else if let Some(rest) = line.strip_prefix("branch ") {
-                if let Some(e) = cur.as_mut() {
-                    e.branch = Some(rest.trim_start_matches("refs/heads/").to_string());
-                }
-            } else if line == "detached" {
-                if let Some(e) = cur.as_mut() {
-                    e.detached = true;
-                }
-            } else if line == "locked" || line.starts_with("locked ") {
-                if let Some(e) = cur.as_mut() {
-                    e.locked = true;
-                }
-            } else if line == "prunable" {
-                if let Some(e) = cur.as_mut() {
-                    e.prunable = true;
-                }
-            }
-        }
-        if let Some(e) = cur.take() {
-            entries.push(e);
-        }
+            })
+            .collect();
         // Mark the main worktree: path equals the repo root (canonicalized).
         let root_canon = crate::fsutil::canonicalize_quiet(repo_root);
         for e in &mut entries {
@@ -2491,6 +2471,22 @@ impl GitExecutor {
 
     /// List submodules: parse .gitmodules (if present) + `git submodule status`.
     pub async fn submodules(&self, repo_root: &Path) -> AppResult<Vec<crate::model::SubmoduleEntry>> {
+        // D-12 决策（R2 跨 change 对接）：submodules 保留既有实现，不迁移到
+        // `git_discovery::parse_gitmodules_content`。
+        //
+        // 原因：本方法需要合并 `git submodule status` 输出（含 sha + status flag）与
+        // `.gitmodules` 解析（含 path → url 映射），并按 path 合并两者；crate 解析器
+        // 仅返回 `DiscoveredSubmodule{path, url, branch}`，不含 status/head 字段，
+        // 无法直接替代。强行迁移会丢失 status_flag（normal/uninitialized/out-of-date/conflict）
+        // 与 head sha，破坏 `/repos/:id/submodules` 端点的返回结构。
+        //
+        // D9 部分迁移：`git-repo` crate 的 `refresh_state` 已用 `parse_gitmodules_content`
+        // 填充 `GitRepository.submodules`（SubmoduleRef 类型，仅 path/url/branch），
+        // 与本方法返回的 `SubmoduleEntry`（含 status/head）是两种不同视图：
+        // - `GitRepository.submodules`（crate）：仓库识别视图，仅 path/url/branch
+        // - `SubmoduleEntry`（backend）：UI 详细视图，含 status/head
+        // 两者并存是设计意图（D9 部分迁移），非双实现冲突。
+        //
         // No .gitmodules => no submodules (the common case; must not 500).
         if !repo_root.join(".gitmodules").exists() {
             return Ok(Vec::new());

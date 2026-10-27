@@ -55,10 +55,17 @@ pub trait GitCommandRunner: Send + Sync {
     /// `git worktree list --porcelain` → 输出字符串（供 `parse_worktree_list_porcelain` 解析）
     async fn worktree_list_porcelain(&self, cwd: &Path) -> Result<String, String>;
 
-    /// `git for-each-ref --format='%(refname:short) %(objectname) %(objecttype)' refs/heads refs/remotes`
-    /// → 返回本地+远程分支列表（每行 "name hash type"）。
+    /// `git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes`
+    /// → 返回本地+远程分支列表（每行 "refname hash"，refname 含 `refs/heads/` 或 `refs/remotes/` 前缀）。
     ///
     /// 输出供 `parse_branches` 解析为 `Vec<GitBranch>`。
+    ///
+    /// # R2 N-4 修复：用完整 refname 替代 refname:short
+    ///
+    /// 原实现用 `%(refname:short)` 输出短名（如 `main` / `origin/main`），`parse_branches`
+    /// 用 `name.contains('/')` 判定本地/远程。但本地分支允许含 `/`（如 `feature/foo`），
+    /// 短名 `feature/foo` 含 `/` 会被误判为远程分支。改用 `%(refname)` 输出完整 refname
+    /// （`refs/heads/main` / `refs/remotes/origin/main`），`parse_branches` 用前缀精确分类。
     async fn for_each_ref_branches(&self, cwd: &Path) -> Result<String, String>;
 }
 
@@ -121,22 +128,29 @@ impl From<git_discovery::DiscoveredSubmodule> for SubmoduleRef {
     }
 }
 
-/// 解析 `git for-each-ref --format='%(refname:short) %(objectname) %(objecttype)' refs/heads refs/remotes`
+/// 解析 `git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes`
 /// 输出为 `Vec<GitBranch>`。
 ///
 /// 输入格式（每行）：
 /// ```text
-/// main abc1234567890abcdef1234567890abcdef1234 commit
-/// origin/main def1234567890abcdef1234567890abcdef1234 commit
+/// refs/heads/main abc1234567890abcdef1234567890abcdef1234
+/// refs/remotes/origin/main def1234567890abcdef1234567890abcdef1234
+/// refs/heads/feature/foo ghi1234567890abcdef1234567890abcdef1234
 /// ```
 ///
-/// - 第一列 `name`：分支短名（`refname:short`），本地分支无 `/`，远程分支形如 `origin/main`
+/// - 第一列 `refname`：完整 refname（`refs/heads/<name>` 表示本地分支，`refs/remotes/<remote>/<name>` 表示远程跟踪分支）
 /// - 第二列 `hash`：指向的 commit hash
-/// - 第三列 `objecttype`：通常为 `commit`，被忽略
 ///
-/// 判定规则：
-/// - `name` 含 `/` → 远程跟踪分支（`is_remote=true, is_local=false`）
-/// - `name` 不含 `/` → 本地分支（`is_local=true, is_remote=false`）
+/// # R2 N-4 修复：用完整 refname 前缀分类
+///
+/// 原实现用 `%(refname:short)` 短名 + `name.contains('/')` 判定本地/远程，但本地分支允许
+/// 含 `/`（如 `feature/foo`），短名 `feature/foo` 含 `/` 会被误判为远程分支。
+///
+/// 改用 `%(refname)` 完整 refname + 前缀 `refs/heads/` / `refs/remotes/` 精确分类：
+/// - `refs/heads/<name>` → 本地分支（`is_local=true, is_remote=false`），`name` 为 `refs/heads/` 后部分
+/// - `refs/remotes/<name>` → 远程跟踪分支（`is_local=false, is_remote=true`），`name` 为 `refs/remotes/` 后部分
+///   （形如 `origin/main`，保留 remote 前缀便于 UI 区分）
+/// - 其他 ref（如 `refs/tags/`）→ 跳过
 pub fn parse_branches(for_each_ref_output: &str) -> Vec<GitBranch> {
     let mut branches = Vec::new();
     for line in for_each_ref_output.lines() {
@@ -144,16 +158,26 @@ pub fn parse_branches(for_each_ref_output: &str) -> Vec<GitBranch> {
         if line.is_empty() {
             continue;
         }
-        let parts: Vec<&str> = line.split_whitespace().collect();
+        // 用 splitn(2, ' ') 而非 split_whitespace，避免 hash 含空格（理论上不会，但更稳健）
+        let parts: Vec<&str> = line.splitn(2, ' ').collect();
         if parts.len() < 2 {
             continue;
         }
-        let name = parts[0].to_string();
-        let hash = parts[1].to_string();
-        // refname:short 对本地分支形如 "main"，对远程分支形如 "origin/main"
-        // 用包含 '/' 判定本地/远程（本地分支名不允许含 '/'）
-        let is_remote = name.contains('/');
-        let is_local = !is_remote;
+        let refname = parts[0]; // 完整 refname: refs/heads/main 或 refs/remotes/origin/main
+        let hash = parts[1].trim().to_string();
+        if hash.is_empty() {
+            continue;
+        }
+        // 用前缀精确分类（R2 N-4 修复：替代 name.contains('/')）
+        let (is_local, is_remote, name) = if let Some(short) = refname.strip_prefix("refs/heads/") {
+            (true, false, short.to_string())
+        } else if let Some(short) = refname.strip_prefix("refs/remotes/") {
+            // 远程跟踪分支：name 保留 remote 前缀（如 "origin/main"），便于 UI 区分
+            (false, true, short.to_string())
+        } else {
+            // 其他 ref（如 refs/tags/、refs/stash 等），跳过
+            continue;
+        };
         branches.push(GitBranch {
             name,
             hash,
@@ -393,7 +417,8 @@ impl GitRepository {
 
 /// 多仓库管理器（对齐 Rebased `GitRepositoryManager`）。
 ///
-/// 维护 `HashMap<ProjectId, HashMap<RepoId, Arc<tokio::sync::Mutex<GitRepository>>>>` 双层 map。
+/// 维护 `HashMap<ProjectId, HashMap<RepoId, Arc<tokio::sync::Mutex<GitRepository>>>>` 双层 map
+/// + 路径索引 `HashMap<ProjectId, Vec<(canonical_root, RepoId)>>`（R2 N-3 修复）。
 /// 一个项目可含多个 Git root（多内容根 + 子模块 + linked worktree）。
 ///
 /// # P0-5 修复：双层 map 替代 Vec + try_lock
@@ -407,6 +432,20 @@ impl GitRepository {
 /// - `get_repo` 直接 `inner.get(repo_id)` O(1) 索引
 /// - `unregister_repo` 直接 `inner.remove(repo_id)` O(1) 删除
 /// - `find_repo_for_path` 仍需遍历比对 root（非高频路径，`try_lock` 仅读 root 可接受）
+///
+/// # R2 N-3 修复：path_index 无锁查找替代 find_repo_for_path 的 try_lock
+///
+/// R1 把 `find_repo_for_path` 接到 `on_git_change`（A4/A4.3）与 `refresh_state_after_command`
+/// （A4.1）热路径，并发刷新时 `try_lock` 失败 → 静默跳过该 repo → A4/A4.1/A4.3 静默失效。
+///
+/// 新增 `path_index: HashMap<ProjectId, Vec<(canonical_root, RepoId)>>` 路径索引，
+/// `find_repo_for_path` 仅持外层 std Mutex 查索引（无内层 tokio Mutex 锁），命中后返回
+/// `Arc<tokio::sync::Mutex<GitRepository>>`，由调用方决定是否 `.lock().await`。
+///
+/// - `register_project` 时同步更新 `path_index`（push `(canonical_root, repo_id)`）
+/// - `unregister_project` 时清空 `path_index[project_id]`
+/// - `unregister_repo` 时从 `path_index[project_id]` 移除对应条目
+/// - 嵌套仓库时取最长前缀匹配（子仓优先）
 ///
 /// # P0-6 修复：register_project 增量合并
 ///
@@ -425,6 +464,12 @@ pub struct GitRepositoryManager {
             String,
             std::collections::HashMap<String, Arc<tokio::sync::Mutex<GitRepository>>>,
         >,
+    >,
+    /// 路径索引：ProjectId → Vec<(canonical_root, RepoId)>，用于 find_repo_for_path 无锁查找
+    /// （R2 N-3 修复：避免 try_lock 在热路径静默跳过）。
+    /// root 在 repo 生命周期内不变，缓存 canonical_root 避免每次查找都 try_lock 读 root。
+    path_index: std::sync::Mutex<
+        std::collections::HashMap<String, Vec<(PathBuf, String)>>,
     >,
 }
 
@@ -462,6 +507,7 @@ impl GitRepositoryManager {
     pub fn new() -> Self {
         Self {
             repos: std::sync::Mutex::new(std::collections::HashMap::new()),
+            path_index: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -482,6 +528,9 @@ impl GitRepositoryManager {
     ) -> Vec<String> {
         let mut repos = self.repos.lock().unwrap();
         let inner = repos.entry(project_id.to_string()).or_default();
+        // R2 N-3: 同步维护 path_index（与 repos 共享同一 project_id）
+        let mut path_index = self.path_index.lock().unwrap();
+        let index_entry = path_index.entry(project_id.to_string()).or_default();
         // A5 修复：先算父仓 id（kind != Submodule/WorktreeLinked 的第一个），供子模块/
         // linked worktree 设置 parent_repo_id（此前恒为 None，关联丢失）
         let parent_id = discovered
@@ -512,6 +561,17 @@ impl GitRepositoryManager {
             let repo_id = repo.id.clone();
             // P0-6 增量合并：已存在同 repo_id 的不重建（保留旧 state/current_branch 避免抖动）
             if !inner.contains_key(&repo_id) {
+                // R2 N-3: 同步更新 path_index（仅新增条目时插入，避免重复 push）
+                // canonical_root 与 repo.root 在 repo 生命周期内不变，缓存避免每次查找 try_lock
+                let canon_root = dunce::canonicalize(&disc.root)
+                    .unwrap_or_else(|_| disc.root.clone());
+                // 避免重复 push（同 project_id 二次 register_project 时，已存在的 repo_id 不应再 push）
+                let already_indexed = index_entry
+                    .iter()
+                    .any(|(r, rid)| rid == &repo_id && r == &canon_root);
+                if !already_indexed {
+                    index_entry.push((canon_root, repo_id.clone()));
+                }
                 inner.insert(repo_id.clone(), Arc::new(tokio::sync::Mutex::new(repo)));
             }
             repo_ids.push(repo_id);
@@ -523,6 +583,9 @@ impl GitRepositoryManager {
     pub fn unregister_project(&self, project_id: &str) {
         let mut repos = self.repos.lock().unwrap();
         repos.remove(project_id);
+        // R2 N-3: 同步清空 path_index[project_id]
+        let mut path_index = self.path_index.lock().unwrap();
+        path_index.remove(project_id);
     }
 
     /// 列出项目下的所有 GitRepository（克隆 Arc 引用）。
@@ -552,33 +615,61 @@ impl GitRepositoryManager {
 
     /// 根据文件路径查找所属 GitRepository（spec A5.1）。
     ///
-    /// # P0-5 说明：find_repo_for_path 仍用 try_lock
+    /// # R2 N-3 修复：path_index 无锁查找替代 try_lock
     ///
-    /// `find_repo_for_path` 必须遍历所有 repo 比对 root 路径（无 repo_id 索引可走），
-    /// 因此仍需 `try_lock` 读取 `repo_guard.root`：
-    /// - 锁占用时跳过该 repo（可接受：find_repo_for_path 非高频路径，调用方应再次重试或降级）
-    /// - 仅读 root 路径做比对，不长期持锁
+    /// R1 把 `find_repo_for_path` 接到 `on_git_change`（A4/A4.3）与 `refresh_state_after_command`
+    /// （A4.1）热路径，原实现用 `try_lock` 读 `repo_guard.root`，并发刷新时锁占用 → 静默跳过
+    /// 该 repo → A4/A4.1/A4.3 静默失效。
+    ///
+    /// 改用 `path_index: HashMap<ProjectId, Vec<(canonical_root, RepoId)>>` 路径索引：
+    /// - 仅持外层 std Mutex 查索引（无内层 tokio Mutex 锁）
+    /// - 命中后用 `repo_id` 直接索引 `repos[project_id][repo_id]`（双层 map O(1)）
+    /// - 嵌套仓库时取最长前缀匹配（子仓优先，避免父仓遮蔽子仓）
+    ///
+    /// root 在 repo 生命周期内不变，缓存 canonical_root 避免每次查找都 try_lock 读 root。
     pub fn find_repo_for_path(
         &self,
         project_id: &str,
         file_path: &Path,
     ) -> Option<Arc<tokio::sync::Mutex<GitRepository>>> {
+        let repo_id = self.find_repo_id_for_path(project_id, file_path)?;
+        // 用 repo_id 直接索引（双层 map O(1)，无 try_lock）
         let repos = self.repos.lock().unwrap();
-        let inner = repos.get(project_id)?;
+        repos.get(project_id)?.get(&repo_id).cloned()
+    }
+
+    /// 根据文件路径查找所属 GitRepository 的 repo_id（R2 N-3 修复：无锁查找）。
+    ///
+    /// 与 `find_repo_for_path` 共享 `path_index`，但仅返回 `repo_id`（不 clone Arc），
+    /// 供 `on_git_change` Remove 分支调用 `unregister_repo` 时使用，避免不必要的 Arc clone。
+    ///
+    /// # 算法
+    ///
+    /// 1. canonicalize `file_path`（D13 跨平台路径处理）
+    /// 2. 遍历 `path_index[project_id]`，找 `canon_file.starts_with(canonical_root)` 的条目
+    /// 3. 嵌套仓库时取最长前缀匹配（子仓优先，避免父仓遮蔽子仓）
+    /// 4. 命中后返回 `repo_id`，调用方用 `get_repo(project_id, repo_id)` 获取 Arc
+    pub fn find_repo_id_for_path(&self, project_id: &str, file_path: &Path) -> Option<String> {
         // canonicalize 后比较（D13 跨平台路径处理）
         let canon_file = dunce::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
-        // 遍历所有 repo，用 try_lock（仅用于读取 root 比对，不长期持锁）
-        // try_lock 失败时跳过该 repo（可接受，因为 find_repo_for_path 不是高频路径）
-        for repo in inner.values() {
-            if let Ok(repo_guard) = repo.try_lock() {
-                let canon_root = dunce::canonicalize(&repo_guard.root)
-                    .unwrap_or_else(|_| repo_guard.root.clone());
-                if canon_file.starts_with(&canon_root) {
-                    return Some(repo.clone());
+        // R2 N-3: 仅持外层 std Mutex 查 path_index（无内层 tokio Mutex 锁）
+        let path_index = self.path_index.lock().unwrap();
+        let entries = path_index.get(project_id)?;
+        // 找最长前缀匹配（嵌套仓库时子仓优先）
+        let mut best: Option<(&PathBuf, &String)> = None;
+        for (root, rid) in entries.iter() {
+            if canon_file.starts_with(root) {
+                // PathBuf 无 len() 方法，用 as_os_str().len() 比较路径长度
+                let root_len = root.as_os_str().len();
+                let is_longer = best
+                    .map(|(b_root, _): (&PathBuf, &String)| root_len > b_root.as_os_str().len())
+                    .unwrap_or(true);
+                if is_longer {
+                    best = Some((root, rid));
                 }
             }
         }
-        None
+        best.map(|(_, rid)| rid.clone())
     }
 
     /// 注销单个 repo（.git/ 删除时调用，D11）。
@@ -588,11 +679,23 @@ impl GitRepositoryManager {
     /// 原实现 `repo_list.retain(|r| r.try_lock()...)` 锁占用时 `unwrap_or(true)` 保留实体
     /// → `.git/` 删除时实体被误保留。双层 map 直接 `inner.remove(repo_id)` O(1) 删除，
     /// 无需 `try_lock`。
+    ///
+    /// # R2 N-3 修复：同步清理 path_index
+    ///
+    /// `unregister_repo` 时同步从 `path_index[project_id]` 移除对应 `(canonical_root, repo_id)`
+    /// 条目，避免 path_index 累积已注销的 repo 条目（否则后续 find_repo_for_path 命中已注销
+    /// repo 的 root，但 `repos[project_id][repo_id]` 已被 remove → 返回 None，逻辑正确但
+    /// 浪费一次索引查找）。
     pub fn unregister_repo(&self, project_id: &str, repo_id: &str) {
         let mut repos = self.repos.lock().unwrap();
         if let Some(inner) = repos.get_mut(project_id) {
             // 双层 map 直接按 repo_id remove，无需 try_lock
             inner.remove(repo_id);
+        }
+        // R2 N-3: 同步从 path_index 移除对应条目
+        let mut path_index = self.path_index.lock().unwrap();
+        if let Some(entries) = path_index.get_mut(project_id) {
+            entries.retain(|(_, rid)| rid != repo_id);
         }
     }
 
@@ -603,6 +706,14 @@ impl GitRepositoryManager {
     /// 1. 过滤 `.git/` 路径前缀事件（非 `.git/` 路径直接 return，避免无意义 refresh）
     /// 2. `.git/` 整体删除（`path == .git` 且 `kind == Remove`）调用 `unregister_repo`（D11）
     /// 3. 其他 `.git/` 变化触发 `refresh_state`（D8：失败不重试 + 保留旧 state）
+    ///
+    /// # R2 N-5 修复：is_git_path 精确判定 + Remove 分支额外校验
+    ///
+    /// 原实现 `is_git_path` 用 `path_str.ends_with(".git")` 宽泛匹配，会把项目内名为
+    /// `foo.git` 的普通文件/目录也当作 git 路径，删除时误触发 `unregister_repo`。
+    /// 改用 `path.file_name() == Some(".git")` 精确判定 `.git` 目录/文件本身，
+    /// 并在 Remove 分支额外校验删除的是 `.git` 本身（而非 `.git/MERGE_HEAD` 等内部文件），
+    /// 才调用 `unregister_repo`。
     ///
     /// # 失败处理
     ///
@@ -621,27 +732,34 @@ impl GitRepositoryManager {
         git_executor: &dyn crate::GitCommandRunner,
     ) {
         let path_str = path.to_string_lossy();
-        // 过滤非 .git/ 路径（避免无意义 refresh_state 调用）
-        // 跨平台：检查 /.git/、\.git\、以 /.git 或 \.git 结尾（.git 目录本身）
+        // R2 N-5: 精确判定 .git 路径
+        // - /.git/ 或 \.git\ → .git 目录内部文件事件（如 .git/HEAD、.git/MERGE_HEAD）
+        // - path.file_name() == ".git" → .git 目录/文件本身（如 .../repo/.git）
+        // 移除原 ends_with(".git") 宽泛匹配（会把 foo.git 误判为 git 路径）
         let is_git_path = path_str.contains("/.git/")
             || path_str.contains("\\.git\\")
-            || path_str.ends_with("/.git")
-            || path_str.ends_with("\\.git")
-            || path_str.ends_with(".git");
+            || path.file_name().map(|n| n == ".git").unwrap_or(false);
         if !is_git_path {
             return;
         }
 
-        // D11：.git/ 目录整体删除处理——unregister_repo
+        // R2 N-5: D11 .git/ 目录整体删除处理——unregister_repo
+        // 仅当删除的是 .git 目录/文件本身（file_name == ".git"）才注销，避免删除 .git/MERGE_HEAD
+        // 等内部文件时误触发 unregister_repo
         if matches!(kind, notify::event::EventKind::Remove(_)) {
-            if let Some(repo) = self.find_repo_for_path(project_id, path) {
-                let repo_id = repo.lock().await.id.clone();
-                self.unregister_repo(project_id, &repo_id);
-                return;
+            let is_dot_git_itself = path.file_name().map(|n| n == ".git").unwrap_or(false);
+            if is_dot_git_itself {
+                // R2 N-3: 用 find_repo_id_for_path 无锁查找（避免 try_lock 在热路径静默跳过）
+                if let Some(repo_id) = self.find_repo_id_for_path(project_id, path) {
+                    self.unregister_repo(project_id, &repo_id);
+                    return;
+                }
             }
+            // 其他 Remove 事件（如 .git/MERGE_HEAD 删除）→ 落到下面 refresh_state 分支
         }
 
         // 其他 .git/ 变化——触发 refresh_state（D8：失败不重试 + 保留旧 state）
+        // R2 N-3: find_repo_for_path 用 path_index 无锁查找，不会因 try_lock 失败静默跳过
         if let Some(repo) = self.find_repo_for_path(project_id, path) {
             crate::refresh_repo_state_external(&repo, git_executor).await;
         }
@@ -959,6 +1077,257 @@ mod tests {
         );
     }
 
+    // ===== R2 N-3 新增单测：path_index 无锁查找替代 try_lock =====
+
+    /// R2 N-3：find_repo_for_path 在内层 tokio Mutex 被持有（模拟 refresh_state 进行中）
+    /// 时仍能正确返回 Arc，不因 try_lock 失败而静默跳过。
+    ///
+    /// 原实现用 try_lock 读 repo_guard.root，并发刷新时锁占用 → 静默跳过 → A4/A4.1/A4.3 静默失效。
+    /// 改用 path_index 无锁查找后，find_repo_for_path 仅持外层 std Mutex 查索引，
+    /// 不触碰内层 tokio Mutex，并发刷新时仍能正确返回 Arc。
+    #[tokio::test]
+    async fn n3_find_repo_for_path_no_try_lock_when_inner_mutex_held() {
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src").join("main.rs"), "fn main() {}").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        assert_eq!(repo_ids.len(), 1);
+        let repo_id = repo_ids[0].clone();
+
+        // 持有内层 tokio Mutex 写锁，模拟 refresh_state 进行中
+        let repo_arc = manager
+            .get_repo("project-1", &repo_id)
+            .expect("get_repo 应返回 Some");
+        let _guard = repo_arc.lock().await;
+
+        // 关键断言：即使内层 tokio Mutex 被持有，find_repo_for_path 仍应返回 Some
+        // 原实现用 try_lock 会失败返回 None（静默跳过），导致 on_git_change / refresh_state_after_command
+        // 在并发刷新时静默失效（A4/A4.1/A4.3 失效）
+        let file_path = root.join("src").join("main.rs");
+        let found = manager.find_repo_for_path("project-1", &file_path);
+        assert!(
+            found.is_some(),
+            "R2 N-3: find_repo_for_path 用 path_index 无锁查找，应返回 Some，不受内层 tokio Mutex 锁状态影响"
+        );
+
+        // find_repo_id_for_path 也应正确返回 repo_id
+        let found_id = manager.find_repo_id_for_path("project-1", &file_path);
+        assert_eq!(
+            found_id,
+            Some(repo_id.clone()),
+            "R2 N-3: find_repo_id_for_path 应返回正确的 repo_id"
+        );
+
+        // 释放锁后仍应正常工作
+        drop(_guard);
+        let found2 = manager.find_repo_for_path("project-1", &file_path);
+        assert!(found2.is_some(), "R2 N-3: 释放锁后 find_repo_for_path 仍应返回 Some");
+    }
+
+    /// R2 N-3：path_index 在 unregister_repo 时同步清理，避免累积已注销的 repo 条目。
+    #[tokio::test]
+    async fn n3_path_index_cleaned_after_unregister_repo() {
+        let manager = GitRepositoryManager::new();
+        let dir1 = tempdir().unwrap();
+        let dir2 = tempdir().unwrap();
+        fs::create_dir_all(dir1.path().join(".git")).unwrap();
+        fs::write(dir1.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(dir2.path().join(".git")).unwrap();
+        fs::write(dir2.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered =
+            git_discovery::discover(&[dir1.path().to_path_buf(), dir2.path().to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        assert_eq!(repo_ids.len(), 2);
+
+        // 注销 dir1 对应 repo
+        manager.unregister_repo("project-1", &repo_ids[0]);
+
+        // path_index 应已移除 dir1 条目，find_repo_id_for_path(dir1) 应返回 None
+        let found_id = manager.find_repo_id_for_path("project-1", dir1.path());
+        assert!(
+            found_id.is_none(),
+            "R2 N-3: unregister_repo 后 path_index 应移除对应条目，find_repo_id_for_path 应返回 None"
+        );
+
+        // dir2 条目应保留
+        let found_id2 = manager.find_repo_id_for_path("project-1", dir2.path());
+        assert_eq!(
+            found_id2,
+            Some(repo_ids[1].clone()),
+            "R2 N-3: unregister_repo 后其他 repo 的 path_index 条目应保留"
+        );
+    }
+
+    /// R2 N-3：path_index 在 unregister_project 时同步清空。
+    #[tokio::test]
+    async fn n3_path_index_cleaned_after_unregister_project() {
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered = git_discovery::discover(&[dir.path().to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        assert_eq!(repo_ids.len(), 1);
+
+        // 注销整个项目
+        manager.unregister_project("project-1");
+
+        // path_index[project-1] 应已清空，find_repo_id_for_path 返回 None
+        let found_id = manager.find_repo_id_for_path("project-1", dir.path());
+        assert!(
+            found_id.is_none(),
+            "R2 N-3: unregister_project 后 path_index 应清空，find_repo_id_for_path 应返回 None"
+        );
+    }
+
+    /// R2 N-3：path_index 增量合并——同 project_id 二次 register_project 时不重复 push 已存在的条目。
+    #[tokio::test]
+    async fn n3_path_index_incremental_no_duplicate() {
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        // 第一次注册
+        let discovered1 = git_discovery::discover(&[dir.path().to_path_buf()]);
+        let repo_ids1 = manager.register_project("project-1", discovered1);
+        assert_eq!(repo_ids1.len(), 1);
+
+        // 第二次注册（同 repo_id）
+        let discovered2 = git_discovery::discover(&[dir.path().to_path_buf()]);
+        let repo_ids2 = manager.register_project("project-1", discovered2);
+        assert_eq!(repo_ids2.len(), 1);
+
+        // path_index 不应有重复条目（验证：find_repo_id_for_path 仍返回单一 repo_id）
+        let found_id = manager.find_repo_id_for_path("project-1", dir.path());
+        assert_eq!(
+            found_id,
+            Some(repo_ids1[0].clone()),
+            "R2 N-3: 二次 register_project 不应导致 path_index 重复条目"
+        );
+
+        // 直接检查 path_index 内部条目数（通过 find_repo_id_for_path 间接验证：
+        // 若有重复，unregister_repo 后仍能找到（重复条目未清理），但本测试通过单次查找验证）
+        // 注：path_index 是私有字段，无法直接断言 len，但通过功能正确性间接验证
+    }
+
+    /// R2 N-5：is_git_path 精确判定——删除 `foo.git` 文件不应触发 unregister_repo。
+    #[tokio::test]
+    async fn n5_on_git_change_remove_foo_dot_git_does_not_unregister() {
+        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
+        // 在项目根下创建名为 `foo.git` 的普通文件（非 .git 目录）
+        let foo_git_file = root.join("foo.git");
+        fs::write(&foo_git_file, "not a git directory").unwrap();
+
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // 删除 foo.git 文件——不应触发 unregister_repo
+        manager
+            .on_git_change(
+                &project_id,
+                &foo_git_file,
+                notify::event::EventKind::Remove(notify::event::RemoveKind::Any),
+                &runner,
+            )
+            .await;
+        // 验证：repo 仍存在（未被误注销）
+        let repo = manager.get_repo(&project_id, &repo_id);
+        assert!(
+            repo.is_some(),
+            "R2 N-5: 删除 foo.git 文件不应触发 unregister_repo，repo 应仍存在"
+        );
+    }
+
+    /// R2 N-5：删除 `.git` 目录本身（file_name == ".git"）应触发 unregister_repo。
+    #[tokio::test]
+    async fn n5_on_git_change_remove_dot_git_dir_itself_unregisters() {
+        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // 删除 .git 目录本身（file_name == ".git"）——应触发 unregister_repo
+        let git_dir = root.join(".git");
+        manager
+            .on_git_change(
+                &project_id,
+                &git_dir,
+                notify::event::EventKind::Remove(notify::event::RemoveKind::Any),
+                &runner,
+            )
+            .await;
+        // 验证：repo 已被注销
+        let repo = manager.get_repo(&project_id, &repo_id);
+        assert!(
+            repo.is_none(),
+            "R2 N-5: 删除 .git 目录本身应触发 unregister_repo，repo 应已被移除"
+        );
+    }
+
+    /// R2 N-5：删除 `.git/MERGE_HEAD`（内部文件）不应触发 unregister_repo，应触发 refresh_state。
+    #[tokio::test]
+    async fn n5_on_git_change_remove_git_internal_file_triggers_refresh_not_unregister() {
+        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
+        // 初始化 current_branch 为 "feature-branch" 模拟旧 state
+        {
+            let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
+            let mut g = repo.lock().await;
+            g.current_branch = Some(GitBranch {
+                name: "feature-branch".to_string(),
+                hash: "oldhash".to_string(),
+                is_local: true,
+                is_remote: false,
+            });
+        }
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("develop".to_string())),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // 删除 .git/MERGE_HEAD（内部文件）——应触发 refresh_state，不应触发 unregister_repo
+        let merge_head = root.join(".git").join("MERGE_HEAD");
+        manager
+            .on_git_change(
+                &project_id,
+                &merge_head,
+                notify::event::EventKind::Remove(notify::event::RemoveKind::Any),
+                &runner,
+            )
+            .await;
+        // 验证：repo 仍存在（未被注销）
+        let repo = manager.get_repo(&project_id, &repo_id);
+        assert!(
+            repo.is_some(),
+            "R2 N-5: 删除 .git/MERGE_HEAD 不应触发 unregister_repo，repo 应仍存在"
+        );
+        // 验证：触发了 refresh_state（current_branch 应更新为 "develop"）
+        let repo_arc = repo.unwrap();
+        let g = repo_arc.lock().await;
+        assert_eq!(
+            g.current_branch.as_ref().unwrap().name,
+            "develop",
+            "R2 N-5: 删除 .git/MERGE_HEAD 应触发 refresh_state，current_branch 应更新为 develop"
+        );
+    }
+
     #[test]
     fn repo_kind_from_discovered_kind() {
         assert_eq!(
@@ -1229,11 +1598,11 @@ mod tests {
 
     #[test]
     fn parse_branches_parses_local_and_remote() {
-        // P0-3: parse_branches 正确解析本地 + 远程分支
-        let input = "main abc1234567890abcdef1234567890abcdef1234 commit\n\
-                     origin/main def1234567890abcdef1234567890abcdef1234 commit\n\
-                     develop ghi1234567890abcdef1234567890abcdef1234 commit\n\
-                     origin/develop jkl1234567890abcdef1234567890abcdef1234 commit";
+        // R2 N-4: parse_branches 正确解析本地 + 远程分支（用完整 refname 前缀分类）
+        let input = "refs/heads/main abc1234567890abcdef1234567890abcdef1234\n\
+                     refs/remotes/origin/main def1234567890abcdef1234567890abcdef1234\n\
+                     refs/heads/develop ghi1234567890abcdef1234567890abcdef1234\n\
+                     refs/remotes/origin/develop jkl1234567890abcdef1234567890abcdef1234";
         let branches = parse_branches(input);
         assert_eq!(branches.len(), 4, "应解析出 4 个分支");
 
@@ -1243,7 +1612,7 @@ mod tests {
         assert!(branches[0].is_local);
         assert!(!branches[0].is_remote);
 
-        // 远程 origin/main
+        // 远程 origin/main（name 保留 remote 前缀，便于 UI 区分）
         assert_eq!(branches[1].name, "origin/main");
         assert_eq!(branches[1].hash, "def1234567890abcdef1234567890abcdef1234");
         assert!(!branches[1].is_local);
@@ -1260,6 +1629,48 @@ mod tests {
         assert!(!branches[3].is_local);
     }
 
+    /// R2 N-4 新增：本地分支名含 `/`（如 `feature/foo`）应正确判为本地分支，
+    /// 不被 `name.contains('/')` 误判为远程分支。
+    #[test]
+    fn parse_branches_local_branch_with_slash_not_misclassified_as_remote() {
+        // R2 N-4: 本地分支 feature/foo 含 '/'，原实现用 name.contains('/') 会误判为远程
+        // 改用完整 refname 前缀分类后，refs/heads/feature/foo 正确判为本地
+        let input = "refs/heads/feature/foo abc1234567890abcdef1234567890abcdef1234\n\
+                     refs/remotes/origin/feature/foo def1234567890abcdef1234567890abcdef1234";
+        let branches = parse_branches(input);
+        assert_eq!(branches.len(), 2, "应解析出 2 个分支");
+
+        // 本地 feature/foo（含 '/' 但属于 refs/heads/，应判为本地）
+        assert_eq!(branches[0].name, "feature/foo");
+        assert_eq!(branches[0].hash, "abc1234567890abcdef1234567890abcdef1234");
+        assert!(
+            branches[0].is_local,
+            "R2 N-4: refs/heads/feature/foo 应判为本地分支，不应因 name 含 '/' 被误判为远程"
+        );
+        assert!(!branches[0].is_remote);
+
+        // 远程 origin/feature/foo
+        assert_eq!(branches[1].name, "origin/feature/foo");
+        assert!(!branches[1].is_local);
+        assert!(branches[1].is_remote);
+    }
+
+    /// R2 N-4 新增：refs/tags/ 等非分支 ref 应被跳过（不污染 branches 列表）。
+    #[test]
+    fn parse_branches_skips_non_branch_refs() {
+        let input = "refs/heads/main abc1234567890abcdef1234567890abcdef1234\n\
+                     refs/tags/v1.0.0 def1234567890abcdef1234567890abcdef1234\n\
+                     refs/remotes/origin/main ghi1234567890abcdef1234567890abcdef1234\n\
+                     refs/stash jkl1234567890abcdef1234567890abcdef1234";
+        let branches = parse_branches(input);
+        // 仅 refs/heads/main 和 refs/remotes/origin/main 应被解析，refs/tags/ 和 refs/stash 跳过
+        assert_eq!(branches.len(), 2, "R2 N-4: 仅 refs/heads/ 和 refs/remotes/ 应被解析");
+        assert_eq!(branches[0].name, "main");
+        assert!(branches[0].is_local);
+        assert_eq!(branches[1].name, "origin/main");
+        assert!(branches[1].is_remote);
+    }
+
     #[test]
     fn parse_branches_empty_input() {
         // P0-3: 空输入 → 空 Vec
@@ -1271,16 +1682,16 @@ mod tests {
     fn parse_branches_skips_blank_lines_and_short_lines() {
         // P0-3: 跳过空行与字段不足 2 个的行
         // "singlefield" / "alone" 只有 1 个字段，应被跳过
-        let input = "\n\nmain abc123 commit\n\n\nsinglefield\nalone\n\n";
+        let input = "\n\nrefs/heads/main abc1234567890abcdef1234567890abcdef1234\n\n\nsinglefield\nalone\n\n";
         let branches = parse_branches(input);
-        // 仅 "main abc123 commit" 是有效行（"singlefield"/"alone" 字段不足 2 应被跳过）
+        // 仅 "refs/heads/main abc123..." 是有效行（"singlefield"/"alone" 字段不足 2 应被跳过）
         assert_eq!(branches.len(), 1, "应仅保留 1 个有效分支");
         assert_eq!(branches[0].name, "main");
     }
 
     #[tokio::test]
     async fn refresh_state_fills_branches_from_for_each_ref() {
-        // P0-3: refresh_state 正确填充 self.branches
+        // P0-3 + R2 N-4: refresh_state 正确填充 self.branches（完整 refname 格式）
         let mut repo = make_test_repo_with_initial_branch();
         let initial_branches_count = repo.branches.len();
         assert_eq!(initial_branches_count, 0, "初始 branches 应为空");
@@ -1291,8 +1702,8 @@ mod tests {
             remote_v_result: Ok(String::new()),
             worktree_list_result: Ok(String::new()),
             for_each_ref_branches_result: Ok(
-                "main abc1234567890abcdef1234567890abcdef1234 commit\n\
-                 origin/main def1234567890abcdef1234567890abcdef1234 commit"
+                "refs/heads/main abc1234567890abcdef1234567890abcdef1234\n\
+                 refs/remotes/origin/main def1234567890abcdef1234567890abcdef1234"
                     .to_string(),
             ),
         };
