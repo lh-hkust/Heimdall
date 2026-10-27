@@ -112,9 +112,9 @@
 - **D12 proposal 文档入库策略（审视 I.1 修复）**：proposal 文档同时复制一份到仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪），仓库外路径 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 仅作为本地镜像；命名改为 `01-git-repo-model-followup.md`（与原 proposal 01 关联，语义更清晰，避免与既有 02/03/04 序号冲突）。
   - **理由**：AGENTS.md 强调"测试用例入库作为验收证据"；proposal 文档作为设计决策记录也应入库；仓库外路径在 CI 环境不存在。
   - **如何应用**：Build 阶段在仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 生成主文档（git 追踪）；同时复制到 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 作为本地镜像；CI 仅验证仓库内文档存在，不验证仓库外路径。
-- **D13 性能阈值调整（审视 E.2 + A-4 修复）**：A4 VFS notify 触发状态刷新响应时间 < 200ms 调整为 < 500ms（含 VFS debounce 100-250ms + reactor 调度 + refresh_state git 命令 ~15ms + API 响应）；A2 单仓库发现 < 100ms 明确为「不含子进程执行时间，仅 Discoverer 函数自身开销」；A8.1 二进制大小 < 20MB 调整为 < 6MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致）。
+- **D13 性能阈值调整（审视 E.2 + A-4 修复）**：A4 VFS notify 触发状态刷新响应时间 < 200ms 调整为 < 500ms（含 VFS debounce 100-250ms + reactor 调度 + refresh_state git 命令 ~15ms + API 响应）；A2 单仓库发现 < 100ms 明确为「不含子进程执行时间，仅 Discoverer 函数自身开销」；A8.1 二进制大小 < 20MB 调整为 < 8MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致）。
   - **理由**：VFS notify PollWatcher 含 250ms debounce，< 200ms 物理不可能；A2 < 100ms 含子进程调用无法稳定达成；二进制阈值与脚本不一致会被 pre-commit 钩子拦截。
-  - **如何应用**：spec A4 阈值改为 < 500ms；spec A2 明确"不含子进程"；spec A8.1 阈值改为 < 6MB；性能验收取 5 次采样去掉最高最低后取中位数 < 阈值；CI 性能阈值放宽 2x（如 CI A4 < 1000ms）。
+  - **如何应用**：spec A4 阈值改为 < 500ms；spec A2 明确"不含子进程"；spec A8.1 阈值改为 < 8MB；性能验收取 5 次采样去掉最高最低后取中位数 < 阈值；CI 性能阈值放宽 2x（如 CI A4 < 1000ms）。
 
 # 待解决问题
 
@@ -124,7 +124,7 @@
   3. **REST API（新增只读，既有路由追加 refresh_state）**：新增 `GET /api/repositories?project_id=<id>`、`GET /api/repositories/:repo_id`、`GET /api/repositories/:repo_id/state`、`GET /api/repositories/:repo_id/remotes`、`GET /api/repositories/:repo_id/branches`、`GET /api/repositories/:repo_id/worktrees`；既有 `/repos/:id/pull`、`/repos/:id/fetch`、`/repos/:id/push`、`/repos/:id/merge`、`/repos/:id/rebase`、`/repos/:id/cherry-pick`、`/repos/:id/revert`、`/repos/:id/checkout`、`/repos/:id/commit`、`/repos/:id/stage` 路由处理函数末尾追加 `refresh_state` 调用（best-effort，不改变响应结构）。
   4. **状态检测（D3+D7+D8+D11）**：复用既有 `VirtualFileSystem::start_watcher`，新增 `WatcherKind` 枚举 + `start_watcher_with_kind` API，watchers HashMap key 改为 `(project_key, WatcherKind)` 复合 key；事件 sink 链中 `GitRepositoryManager` 过滤 `.git/` 路径前缀事件触发 `refresh_state`；关键 git 命令执行后主动刷新（双保险）；`refresh_state` 失败时不重试，保留旧 state，记录 warning；定期主动刷新（每 60s）作为 VFS notify 事件丢失的兜底；`.git/` 目录删除/重命名时移除 GitRepository 实体，后续返回 404。
   5. **proposal 文档输出（D12）**：Build 末尾在仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 生成主文档（git 追踪），同时复制到 `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md` 作为本地镜像。
-  6. **验收（D13 调整阈值）**：A1-A10 共 10 项验收，A4 响应时间阈值改为 < 500ms（含 VFS debounce）；A2 < 100ms 明确为不含子进程；A8.1 二进制大小阈值改为 < 6MB（与 run-verification.sh 一致）；性能验收取 5 次采样中位数；CI 性能阈值放宽 2x。
+  6. **验收（D13 调整阈值）**：A1-A10 共 10 项验收，A4 响应时间阈值改为 < 500ms（含 VFS debounce）；A2 < 100ms 明确为不含子进程；A8.1 二进制大小阈值改为 < 8MB（与 run-verification.sh 一致）；性能验收取 5 次采样中位数；CI 性能阈值放宽 2x。
   7. **非目标（补充）**：UI 集成、Worktree/Submodule 操作命令、remote add/remove/rename 命令、托管平台识别、状态变化事件广播机制、变更跟踪/Diff/Log 功能；既有 `/repos/:id/*` 路由的接口签名与响应结构保持向后兼容（仅追加 `refresh_state` 调用）。
   8. **孤儿测试防护**：Build 阶段必须 `grep git-repo-model run-verification.sh` 返回 ≥ 1 行，确认 `frontend/tests/git-repo-model.mjs` 已接入；返回 0 行视为 P0 阻塞，不得归档。
   9. **静态断言盲区防护**：A8/A8.1/A8.2 验收必须真实执行 `cargo build --release` + `stat` + `cargo tree`；禁止 TOML 字符串 includes 静态断言；跨平台单测用 `#[cfg(windows)]` / `#[cfg(unix)]` 平台隔离；A4 VFS notify 单测用 `Vfs::debug_send_event` 注入事件绕过 debounce + E2E 真实文件创建两层验证。

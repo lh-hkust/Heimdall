@@ -50,7 +50,7 @@ Heimdall 仅支持 Git，故裁剪 IntelliJ 的多 VCS 抽象（AbstractVcs）�
 - **remote URL 脱敏（D10）**：`GitRemote::fetch_url` / `push_url` 序列化时移除 URL 中的 `user:password@` 部分（脱敏为 `https://github.com/user/repo.git`）；`crates/git-remote/src/sanitize.rs` 实现 `sanitize_url(url: &str) -> String`；原始 URL 不通过任何 API 暴露。
 - **.git/ 目录删除/重命名处理（D11）**：VFS notify 检测 `.git/` 目录删除/重命名事件时，`GitRepositoryManager` 移除该 GitRepository 实体（从 Vec 中移除），后续 `GET /api/repositories/:repo_id` 返回 404；不扩展 `GitRepositoryState` 枚举。
 - **proposal 文档入库（D12）**：proposal 文档同时复制到仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪），仓库外路径 `<local-workspace>\...` 仅作本地镜像；CI 仅验证仓库内文档存在。
-- **性能阈值调整（D13）**：A4 VFS notify 触发状态刷新响应时间阈值改为 < 500ms（含 VFS debounce 100-250ms + reactor 调度 + refresh_state git 命令 ~15ms + API 响应）；A2 单仓库发现 < 100ms 明确为「不含子进程执行时间，仅 Discoverer 函数自身开销」；A8.1 二进制大小阈值改为 < 6MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致）；性能验收取 5 次采样去掉最高最低后取中位数 < 阈值；CI 性能阈值放宽 2x。
+- **性能阈值调整（D13）**：A4 VFS notify 触发状态刷新响应时间阈值改为 < 500ms（含 VFS debounce 100-250ms + reactor 调度 + refresh_state git 命令 ~15ms + API 响应）；A2 单仓库发现 < 100ms 明确为「不含子进程执行时间，仅 Discoverer 函数自身开销」；A8.1 二进制大小阈值改为 < 8MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致）；性能验收取 5 次采样去掉最高最低后取中位数 < 阈值；CI 性能阈值放宽 2x。
 
 ### Crate 间依赖
 
@@ -446,7 +446,7 @@ And `[workspace.dependencies]` 段可选定义共享依赖（如 `serde`、`toki
 When 执行 `cargo build --release --manifest-path backend/Cargo.toml`
 Then 构建成功，退出码 0
 And 二进制产出位于 `backend/target/release/heimdall.exe`（Windows）或 `backend/target/release/heimdall`（Unix）（依赖根 `Cargo.toml` `[workspace] target-dir = "backend/target"` 显式声明，D6）
-And 二进制大小 < 6MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致，D13 阈值调整；真实 `stat` 二进制大小，禁止用 `cargo build --dry-run` 静态断言）
+And 二进制大小 < 8MB（与 `run-verification.sh` BIN_SIZE_LIMIT_BYTES 一致，D13 阈值调整；真实 `stat` 二进制大小，禁止用 `cargo build --dry-run` 静态断言）
 And 既有 `run-verification.sh`、`scripts/build-dist.ps1`、`scripts/build-dist.sh`、`githooks/pre-commit` 中所有 `backend/Cargo.toml` 与 `backend/target/` 路径引用保持有效
 And 既有 `backend/Cargo.lock` 已删除，根 `Cargo.lock` 为唯一 lockfile
 
