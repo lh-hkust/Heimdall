@@ -4189,14 +4189,10 @@ async fn register_project_git_repos(
         // 需要绝对路径（canonicalize + starts_with 比较）。在此闭包中捕获 project_root
         // 拼成绝对路径，否则 .git/ 事件永远匹配不到 repo（A4 即时路径失效）。
         let project_root_owned = project_root.to_path_buf();
-        // D-R3-6：只 clone inflight 集合句柄（不捕获 AppState 本身，避免
-        // AppState → VFS → sink → AppState 的 Arc 循环引用使 shutdown 信号不可达）
-        let inflight = state.git_refresh_inflight.clone();
         let sink: crate::vfs::FileChangeSink = Arc::new(move |_pk: &str, path: &Path, kind: crate::vfs::VfsEventKind| {
             let manager = manager.clone();
             let executor = executor.clone();
             let pid = pid.clone();
-            let inflight = inflight.clone();
             // 相对路径 → 绝对路径（VFS 传递的是相对 project_root 的 rel）
             let path = if path.is_absolute() {
                 path.to_path_buf()
