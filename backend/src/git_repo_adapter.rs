@@ -123,6 +123,31 @@ impl git_repo::GitCommandRunner for GitExecutor {
         }
         Ok(out.stdout)
     }
+
+    /// `git for-each-ref --format='%(refname:short) %(objectname) %(objecttype)' refs/heads refs/remotes`
+    /// → 返回本地 + 远程分支列表（每行 "name hash type"），供 `git_repo::parse_branches` 解析。
+    async fn for_each_ref_branches(&self, cwd: &Path) -> Result<String, String> {
+        let out = self
+            .run_utf8(
+                cwd,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname:short) %(objectname) %(objecttype)",
+                    "refs/heads",
+                    "refs/remotes",
+                ],
+                false,
+            )
+            .await
+            .map_err(|e| e.message().to_string())?;
+        if !out.success {
+            return Err(format!(
+                "git for-each-ref 失败: {}",
+                out.stderr.trim()
+            ));
+        }
+        Ok(out.stdout)
+    }
 }
 
 /// 刷新单个 GitRepository 的状态（D8：失败不重试 + 保留旧 state）。
