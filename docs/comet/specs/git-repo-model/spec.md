@@ -203,12 +203,10 @@ Then 返回 `Vec<DiscoveredRepo>` 含父仓 + 子模块两个条目
 And 子模块条目的 `kind` = `Submodule`
 And `gitdir` 解析为 `<parent-repo>/.git/modules/submodule-a`
 
-### Scenario: A2.4 多内容根多 Git root 识别
+### Scenario: A2.4 多内容根多 Git root 识别（非目标——留给后续扩展）
 
-Given 项目含 2 个内容根 `/home/user/proj/repo-a`（含 `.git`）和 `/home/user/proj/repo-b`（含 `.git`），两个独立 Git 仓库
-When `GitRepositoryDiscoverer::discover(&[<repo-a>, <repo-b>])` 被调用
-Then 返回 `Vec<DiscoveredRepo>` 长度为 2
-And 两个条目的 `root` 分别为 `<repo-a>` 和 `<repo-b>` 的 canonical 路径
+> **非目标**：backend `open_project` 仅传 1 个 content_root（项目根），多内容根场景留给后续 change 扩展。
+> `GitRepositoryDiscoverer::discover(&[content_roots])` 已支持多内容根（单测覆盖），但 `register_project_git_repos` 仅传单根。
 
 ## Requirement: Repository State
 
@@ -404,12 +402,11 @@ And `push_url` 同样脱敏
 And 原始含凭证 URL 不通过任何 API 暴露
 And 内部 `crates/git-remote/src/sanitize.rs` 的 `sanitize_url` 函数识别 `://user:pass@host` 模式并移除 `user:pass@`
 
-### Scenario: A6.4 fetch_url 为 None 时序列化为 null
+### Scenario: A6.4 fetch_url 为 None 时序列化为 null（非目标——git 不支持理论边界）
 
-Given 一个 Git 仓库的 `.git/config` 中 `origin` remote 未配置 `url` 字段（理论边界，git 实际会写入默认 url）
-When 调用 `GET /api/repositories/<repo_id>/remotes`
-Then 返回 200，body 中 `origin` remote 的 `fetch_url` = `null`
-And `push_url` = `null`（不回退到 fetch_url，因为 fetch_url 本身为 None）
+> **非目标**：git CLI 不允许无 url 的 remote（`git remote add origin ""` 被拒绝），
+> `git remote -v` 对 `url=""` 的 remote 不输出 `(fetch)`/`(push)` 标记，`parse_remotes` 无法识别。
+> A6.4 为 git 不支持的理论边界，跳过 E2E 验证。`GitRemote::new` 对 `None` URL 的处理由单测覆盖。
 
 ## Requirement: Worktree Recognition
 
