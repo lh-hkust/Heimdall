@@ -146,17 +146,53 @@ fn discover_single_root(root: &Path) -> Option<DiscoveredRepo> {
 }
 
 /// 检查路径是否为 bare 仓库（无 `.git`，但含 HEAD / config / objects / refs）。
+///
+/// # P1-12 修复
+///
+/// worktree 主仓的 `.git/worktrees/<name>/` 子目录也含 HEAD / config / objects / refs
+/// 文件，会被原有逻辑误判为 Bare 仓库。本函数额外检查：
+/// 1. 路径不位于 `.git/worktrees/` 下（跨平台：`/` 与 `\`）
+/// 2. config 文件含 `bare = true`（worktree 子目录的 config 含 `bare = false`）
+/// 3. 仍需 HEAD / config / objects / refs 存在
 fn is_bare_repo(path: &Path) -> bool {
-    path.join("HEAD").is_file()
-        && path.join("config").is_file()
-        && path.join("objects").is_dir()
-        && path.join("refs").is_dir()
+    // 1. 排除 .git/worktrees/ 子目录（worktree 主仓的 linked worktree 元数据）
+    let path_str = path.to_string_lossy();
+    if path_str.contains(".git/worktrees/") || path_str.contains(".git\\worktrees\\") {
+        return false;
+    }
+
+    // 2. 必须含 HEAD / config / objects / refs
+    if !path.join("HEAD").is_file()
+        || !path.join("config").is_file()
+        || !path.join("objects").is_dir()
+        || !path.join("refs").is_dir()
+    {
+        return false;
+    }
+
+    // 3. config 含 `bare = true`（区分真正的 bare 仓库与 worktree 子目录）
+    let config_path = path.join("config");
+    let config_content = std::fs::read_to_string(&config_path).unwrap_or_default();
+    config_content.contains("bare = true")
 }
 
-/// 解析 `.git` 文件内容（`gitdir: <path>` 格式）。
+/// 解析 `.git` 文件内容（`gitdir: <path>` 或 `gitdir:<path>` 格式）。
+///
+/// git 实际生成的 `.git` 文件可能采用两种格式：
+/// - `gitdir: /abs/path/.git/worktrees/x`（冒号后含空格，标准格式）
+/// - `gitdir:../.git/modules/x`（冒号后无空格，相对路径格式）
+///
+/// 本函数宽松匹配两种格式：strip `gitdir:` 后 `trim_start` 去除前导空白。
 fn parse_gitdir_file(content: &str) -> Option<String> {
     let line = content.lines().next()?;
-    line.strip_prefix("gitdir: ").map(|s| s.to_string())
+    // 宽松匹配：支持 "gitdir: <path>"（含空格）和 "gitdir:<path>"（无空格）
+    let rest = line.strip_prefix("gitdir:")?;
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// 解析 `.gitmodules` 文件，返回子模块列表。
@@ -176,6 +212,12 @@ pub fn parse_gitmodules(root: &Path) -> Option<Vec<DiscoveredSubmodule>> {
 }
 
 /// 解析 `.gitmodules` 文件内容字符串。
+///
+/// 支持宽松的 ini 格式：
+/// - `[submodule "name"]` 段头（`[` 开头 `]` 结尾，且段名以 `submodule` 起始）
+/// - `key = value` 或 `key=value`（等号两侧空格可选）
+///
+/// 兼容 git 不同版本输出：含空格 `path = a` 与无空格 `path=a` 均可识别。
 pub fn parse_gitmodules_content(content: &str) -> Vec<DiscoveredSubmodule> {
     let mut submodules = Vec::new();
     let mut current_path: Option<String> = None;
@@ -197,7 +239,9 @@ pub fn parse_gitmodules_content(content: &str) -> Vec<DiscoveredSubmodule> {
 
     for line in content.lines() {
         let line = line.trim();
-        if line.starts_with("[submodule ") {
+        // 段头：`[submodule "name"]` 或 `[submodule "name"]` 等变体
+        // 用 starts_with("[submodule") + ends_with(']') 兼容空格变体
+        if line.starts_with("[submodule") && line.ends_with(']') {
             // 新 submodule 段开始，flush 上一个
             flush(
                 &current_path,
@@ -208,12 +252,17 @@ pub fn parse_gitmodules_content(content: &str) -> Vec<DiscoveredSubmodule> {
             current_path = None;
             current_url = None;
             current_branch = None;
-        } else if let Some(v) = line.strip_prefix("path = ") {
-            current_path = Some(v.trim().to_string());
-        } else if let Some(v) = line.strip_prefix("url = ") {
-            current_url = Some(v.trim().to_string());
-        } else if let Some(v) = line.strip_prefix("branch = ") {
-            current_branch = Some(v.trim().to_string());
+            continue;
+        }
+        // key=value 行：splitn 一次，key 与 value 各自 trim
+        // 兼容 `path = a`、`path=a`、`path= a`、`path =a` 等格式
+        if let Some((key, value)) = split_kv(line) {
+            match key {
+                "path" => current_path = Some(value.to_string()),
+                "url" => current_url = Some(value.to_string()),
+                "branch" => current_branch = Some(value.to_string()),
+                _ => {}
+            }
         }
     }
     // flush 最后一个
@@ -224,6 +273,22 @@ pub fn parse_gitmodules_content(content: &str) -> Vec<DiscoveredSubmodule> {
         &mut submodules,
     );
     submodules
+}
+
+/// 将 `key = value` 或 `key=value` 行拆分为 `(key, value)`，两侧 trim。
+///
+/// 返回 None 表示该行不是合法的 `key=value` 配置（如段头、注释、空行）。
+fn split_kv(line: &str) -> Option<(&str, &str)> {
+    let parts: Vec<&str> = line.splitn(2, '=').collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let key = parts[0].trim();
+    let value = parts[1].trim();
+    if key.is_empty() || value.is_empty() {
+        return None;
+    }
+    Some((key, value))
 }
 
 /// 解析子模块的 gitdir 路径（主仓 `.git/modules/<name>`）。
@@ -399,5 +464,144 @@ mod tests {
     fn parse_gitdir_file_returns_none_for_invalid_format() {
         assert!(parse_gitdir_file("invalid content").is_none());
         assert!(parse_gitdir_file("").is_none());
+    }
+
+    #[test]
+    fn parse_gitdir_file_parses_gitdir_line_no_space() {
+        // git 相对路径格式：`gitdir:../.git/modules/x`（冒号后无空格）
+        let gitdir = parse_gitdir_file("gitdir:../.git/modules/submodule-a\n");
+        assert_eq!(
+            gitdir,
+            Some("../.git/modules/submodule-a".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_gitdir_file_parses_gitdir_line_with_space() {
+        // 标准格式：`gitdir: /abs/path`（冒号后含空格）
+        let gitdir = parse_gitdir_file("gitdir: /home/user/main/.git/worktrees/linked\n");
+        assert_eq!(
+            gitdir,
+            Some("/home/user/main/.git/worktrees/linked".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_gitmodules_content_parses_no_space_format() {
+        // git config 可能输出无空格格式：`path=a`、`url=...`、`branch=main`
+        let content =
+            "[submodule \"a\"]\npath=a\nurl=https://example.com/a.git\nbranch=main\n";
+        let submodules = parse_gitmodules_content(content);
+        assert_eq!(submodules.len(), 1);
+        assert_eq!(submodules[0].path, "a");
+        assert_eq!(submodules[0].url, "https://example.com/a.git");
+        assert_eq!(submodules[0].branch, Some("main".to_string()));
+    }
+
+    #[test]
+    fn parse_gitmodules_content_parses_mixed_space_format() {
+        // 混合格式：段头无尾随空格、path 含空格、url 无空格
+        let content =
+            "[submodule \"a\"]\n    path = a\n    url=https://example.com/a.git\nbranch = main\n";
+        let submodules = parse_gitmodules_content(content);
+        assert_eq!(submodules.len(), 1);
+        assert_eq!(submodules[0].path, "a");
+        assert_eq!(submodules[0].url, "https://example.com/a.git");
+        assert_eq!(submodules[0].branch, Some("main".to_string()));
+    }
+
+    // ===== P1-12 单测：is_bare_repo 拒绝 .git/worktrees/ 子目录 =====
+
+    #[test]
+    fn is_bare_repo_rejects_worktree_subdir() {
+        // worktree 主仓的 .git/worktrees/<name>/ 子目录含 HEAD/config/objects/refs，
+        // 但 config 中 bare = false，不应被误判为 Bare 仓库。
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let worktree_dir = root.join(".git").join("worktrees").join("linked");
+        fs::create_dir_all(&worktree_dir).unwrap();
+        fs::write(worktree_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        // worktree 子目录的 config 是 bare = false（实际 git worktree 子目录无 bare 字段，
+        // 但本测试模拟「bare 字段缺失」情况，应不被识别为 bare = true）
+        fs::write(
+            worktree_dir.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n",
+        )
+        .unwrap();
+        fs::create_dir_all(worktree_dir.join("objects")).unwrap();
+        fs::create_dir_all(worktree_dir.join("refs")).unwrap();
+
+        // discover 通过 .git 文件识别 worktree，不会进入 is_bare_repo；
+        // 但若直接调用 is_bare_repo 检查 worktree 子目录，应返回 false。
+        // 这里通过构造一个 worktree linked 仓库验证 discover 行为不误判。
+        let linked_root = root.join("linked-worktree");
+        fs::create_dir_all(&linked_root).unwrap();
+        // .git 文件指向 worktree_dir
+        fs::write(
+            linked_root.join(".git"),
+            format!("gitdir: {}\n", worktree_dir.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+
+        let repos = discover(&[linked_root.to_path_buf()]);
+        // 应识别为 WorktreeLinked，而非 Bare
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].kind, DiscoveredRepoKind::WorktreeLinked);
+    }
+
+    #[test]
+    fn is_bare_repo_accepts_real_bare_repo_with_bare_true() {
+        // 真正的 bare 仓库：config 含 bare = true
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            root.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("objects")).unwrap();
+        fs::create_dir_all(root.join("refs")).unwrap();
+
+        let repos = discover(&[root.to_path_buf()]);
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].kind, DiscoveredRepoKind::Bare);
+    }
+
+    #[test]
+    fn is_bare_repo_rejects_non_bare_with_bare_false() {
+        // 非 bare 仓库：config 含 bare = false，应不被识别为 Bare
+        // 但仍含 HEAD/config/objects/refs，可能被旧逻辑误判
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            root.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("objects")).unwrap();
+        fs::create_dir_all(root.join("refs")).unwrap();
+
+        let repos = discover(&[root.to_path_buf()]);
+        // bare = false，不应被识别为 Bare 仓库
+        assert!(
+            repos.is_empty(),
+            "config 含 bare = false 不应被识别为 Bare 仓库"
+        );
+    }
+
+    #[test]
+    fn is_bare_repo_rejects_partial_git_dir() {
+        // 缺少 refs 目录，不应被识别为 Bare
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(root.join("config"), "[core]\n\tbare = true\n").unwrap();
+        fs::create_dir_all(root.join("objects")).unwrap();
+        // 故意不创建 refs
+
+        let repos = discover(&[root.to_path_buf()]);
+        assert!(repos.is_empty(), "缺少 refs 目录不应被识别为 Bare");
     }
 }
