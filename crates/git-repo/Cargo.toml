@@ -12,7 +12,12 @@ sha2 = "0.10"
 hex = "0.4"
 dunce = "1"
 async-trait = "0.1"
-tokio = { version = "1", features = ["sync"] }
+# P1-8: rt + rt-multi-thread 用于 spawn_blocking；sync 用于 Mutex
+# macros + test-util 用于 #[tokio::test]（dev 时）；rt 也用于生产 spawn_blocking
+tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros"] }
+# P0-1: on_git_change 接收 notify::event::EventKind 参数（VFS sink 投递事件类型）
+# 与 backend notify = "6" 同版本（workspace 内 lib crate 不依赖 backend 避免循环）
+notify = "6"
 # workspace 内 lib crate 依赖（D9：避免循环依赖，git-discovery 返回 plain data）
 git-discovery = { path = "../git-discovery" }
 git-remote = { path = "../git-remote" }

@@ -94,8 +94,7 @@ acceptance:
   - id: A10
     source: brief.md
     text: "**A10 Proposal 文档输出**：在
-      `D:\\local workspace\\知识管理\\ai-coding\\heimdall-project\\proposals\\phase-2-vcs-pl\
-      atform\\` 目录下生成一个新 proposal 文档（命名 `05-git-repo-model-followup.md`），记录本
+      `<本地知识库>/phase-2-vcs-platform/` 目录下生成一个新 proposal 文档（命名 `05-git-repo-model-followup.md`），记录本
       change 实施后的设计决策、后续 change 拆分建议、与原 proposal 01 的差异。"
     result: pending
     reason: null
@@ -497,7 +496,7 @@ acceptance:
     text: A10 Proposal 文档输出（D12 入库策略） When Build 阶段完成 Then 仓库内文件
       `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md` 存在（git
       追踪，CI 验证） And 仓库外镜像文件
-      `<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-2-vcs-platform\01-git-repo-model-followup.md`
+      `<本地知识库>/proposals\phase-2-vcs-platform\01-git-repo-model-followup.md`
       存在（本地镜像，CI 不验证） And 文件内容非空（> 1KB） And 内容含以下章节： - 「实施决策回顾」：记录 D1-D13 十三项决策
       - 「与原 proposal 01 的差异」：记录 crate 拆分方式、UI 集成范围、状态检测策略、URL 脱敏、性能阈值调整等与原
       proposal 的差异 - 「后续 change 拆分建议」：建议 3.3.2 变更跟踪、3.4.1 Git4Idea 命令框架、3.4.2

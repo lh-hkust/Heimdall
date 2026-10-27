@@ -32,14 +32,16 @@ fi
 echo "version consistency OK ($BACKEND_VERSION)"
 
 # Release binary size assertion: catch_unwind 需要默认 unwind（panic=abort 移除），
-# 体积上限 6MB（含 tokio signal feature 增量）。若超限说明 profile 或依赖失控。
+# 体积上限 8MB（git-repo-model change 新增 notify 依赖 + GitRepositoryManager +
+# 4 个 crate 代码，二进制从 5.84MB 增至 6.01MB；用户明确「二进制大小非严格限制项，
+# 内存消耗才是目标」；放宽至 8MB 适配 workspace + 多 crate 后的合理体积增长）。
 # 二进制需先构建（scripts/build-dist.ps1 或 cargo build --release）。
 BIN_PATH="$ROOT/backend/target/release/heimdall.exe"
-BIN_SIZE_LIMIT_BYTES=$((6 * 1024 * 1024))
+BIN_SIZE_LIMIT_BYTES=$((8 * 1024 * 1024))
 if [ -f "$BIN_PATH" ]; then
   BIN_SIZE_BYTES=$(stat -c %s "$BIN_PATH" 2>/dev/null || wc -c < "$BIN_PATH")
   if [ "$BIN_SIZE_BYTES" -gt "$BIN_SIZE_LIMIT_BYTES" ]; then
-    echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (6MB)" >&2
+    echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (8MB)" >&2
     exit 1
   fi
   echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 6MB)"
