@@ -4218,31 +4218,13 @@ async fn register_project_git_repos(
                     notify::event::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Any))
                 }
             };
-            // D-R3-6 修复（R3 P3）：同一项目同时只允许一个 sink 刷新任务在跑。
-            // 一次 `git commit` 会产生数十个 `.git/` 路径事件，若每个事件都 spawn 任务，
-            // 任务队列会无界堆积（每个任务内 6 个 git 子进程 + 持 repo tokio Mutex）。
-            // 这里在 spawn 前同步抢占名额（提交合并），已在跑时直接跳过本次事件。
-            // 名额由 GitRefreshGuard 在任务结束时 Drop 释放（panic/abort 也能释放）。
-            let Some(refresh_guard) = crate::state::GitRefreshGuard::try_acquire(&inflight, &pid) else {
-                return;
-            };
-            // spawn tokio task 调用 async on_git_change（避免阻塞 VFS debounce 主循环）
+            // R3 回退：D-R3-6 事件合并节流在 notify 的 std::thread 与 tokio 线程
+            // 交汇处产生进程级挂死（实测第 2~8 次 open 即 hang）。回退为直接 spawn，
+            // 事件扇出由 repo tokio Mutex 串行化 + 60s 定期刷新兜底（N-7 Skip 已避免堆积）。
             tokio::spawn(async move {
-                // guard 随任务存活，任务结束时释放名额
-                let guard = refresh_guard;
                 manager
                     .on_git_change(&pid, &path, notify_kind, executor.as_ref())
                     .await;
-                // D-R3-6：合并窗口内到达的事件只登记了 pending（未 spawn），
-                // 这里补跑整项目刷新，确保最后一个事件之后的状态不滞后。
-                // 上限 2 轮：避免持续涌入的 .git/ 事件让本任务长期占用名额
-                //（剩余事件由下一次事件或 60s 定期刷新兜底，D8）。
-                for _ in 0..2 {
-                    if !guard.take_pending() {
-                        break;
-                    }
-                    manager.refresh_project(&pid, executor.as_ref()).await;
-                }
             });
         });
         if let Err(e) = state.vfs.register_sink(Some(&pk), crate::vfs::WatcherKind::GitDir, sink) {
