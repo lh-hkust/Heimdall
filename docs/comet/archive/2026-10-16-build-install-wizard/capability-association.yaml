@@ -7,7 +7,7 @@ current_hash: 142b1bd84980ada8cd82f6c43c5207fc42b9ee743570fc80980307bdadd8bd9b
 confidence: high
 query: 当前缺少构建脚本，也没有安装包，希望增加：1. 免安装、直接运行的便携版；2.
   安装包支持用户选择安装引导的语言、安装路径，自动停止正在运行的进程，可以释放为多个文件、动态链接库；3. 卸载允许用户确定是否删除程序数据。对标
-  rebased 项目(D:\OpenSource\DetachHead\rebased)的构建、安装向导规格。
+  rebased 项目(https://github.com/DetachHead/rebased)的构建、安装向导规格。
 reason: 当前总 Spec 已命中，并找到 1 个历史来源；已核对当前能力文件，匹配 9 个查询词（high）
 historical_sources:
   - docs/comet/archive/2026-10-13-rebased-web-git-tool/specs/heimdall/spec.md

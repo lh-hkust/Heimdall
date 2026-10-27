@@ -8,7 +8,7 @@
 
 ### 来源 1：Rebased 实施计划 §3.1.5 凭证存储
 
-- 来源定位：`<local-workspace>\知识管理\ai-coding\rebased-web\analysis\implementation-plan.md` §3.1.5
+- 来源定位：`本地知识库（rebased-web/analysis/）implementation-plan.md` §3.1.5
 - 读取状态：complete
 - 保留语义：可执行需求来源
 - Spec 位置：specs/heimdall/spec.md → `## Requirement: credential-store 凭证存储（T0: 3.1.5）`
@@ -18,7 +18,7 @@
 
 ### 来源 2：Rebased runtime-exec 分析报告 §5 凭证存储规格
 
-- 来源定位：`<local-workspace>\知识管理\ai-coding\rebased-web\analysis\runtime-exec\README.md` §5（第 358-391 行）
+- 来源定位：`本地知识库（rebased-web/analysis/）runtime-exec\README.md` §5（第 358-391 行）
 - 读取状态：complete
 - 保留语义：可执行需求来源
 - Spec 位置：specs/heimdall/spec.md → `## Requirement: credential-store 凭证存储（T0: 3.1.5）`
@@ -28,7 +28,7 @@
 
 ### 来源 3：Rebased runtime-exec 分析报告 §3.4 外部进程认证助手
 
-- 来源定位：`<local-workspace>\知识管理\ai-coding\rebased-web\analysis\runtime-exec\README.md` §3.4（第 229-252 行）
+- 来源定位：`本地知识库（rebased-web/analysis/）runtime-exec\README.md` §3.4（第 229-252 行）
 - 读取状态：complete
 - 保留语义：可执行需求来源
 - Spec 位置：specs/heimdall/spec.md → `## Requirement: credential-store 凭证存储（T0: 3.1.5）` → GIT_ASKPASS 机制
@@ -38,7 +38,7 @@
 
 ### 来源 4：Rebased 原版 GitHttpGuiAuthenticator 源码
 
-- 来源定位：`D:\OpenSource\DetachHead\rebased\plugins\git4idea\backend\src\commands\GitHttpGuiAuthenticator.java`（makeKey 方法，第 572-583 行）
+- 来源定位：`https://github.com/DetachHead/rebased\plugins\git4idea\backend\src\commands\GitHttpGuiAuthenticator.java`（makeKey 方法，第 572-583 行）
 - 读取状态：complete
 - 保留语义：可执行需求来源
 - Spec 位置：specs/heimdall/spec.md → `## Requirement: credential-store 凭证存储（T0: 3.1.5）` → 凭证索引方案

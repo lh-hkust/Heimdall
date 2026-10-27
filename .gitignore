@@ -40,4 +40,10 @@ debug*.tmp.mjs
 !/.comet/
 /.comet/*
 !/.comet/config.yaml
+# 审计 P1 #2/P1 #3：嵌套 .comet/ 子目录污染——根 .comet/ 通过 unignore 排除但子目录未排除
+# 用 **/.comet/ 排除任意深度的嵌套 .comet/ 目录（如 docs/openspec/changes/.../.comet/）
+**/.comet/
+# 工作流元数据文件——不入库（除非显式声明跟踪）
+**/.comet.yaml
+**/.openspec.yaml
 # <<< Comet managed project state <<<

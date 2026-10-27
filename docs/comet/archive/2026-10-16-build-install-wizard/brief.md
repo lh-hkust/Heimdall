@@ -1,6 +1,6 @@
 # Outcome
 
-为 Heimdall 补齐「构建脚本 + 发行产物」：产出**免安装便携版**与**安装向导安装包**两种 Windows 分发形态，安装/卸载体验对标 rebased（`D:\OpenSource\DetachHead\rebased`，IntelliJ 平台 Windows 发行基于 NSIS 安装器）的「构建、安装向导」规格。同时补齐配套的构建脚本（一键产出各分发产物）与文档。
+为 Heimdall 补齐「构建脚本 + 发行产物」：产出**免安装便携版**与**安装向导安装包**两种 Windows 分发形态，安装/卸载体验对标 rebased（`https://github.com/DetachHead/rebased`，IntelliJ 平台 Windows 发行基于 NSIS 安装器）的「构建、安装向导」规格。同时补齐配套的构建脚本（一键产出各分发产物）与文档。
 
 # Scope
 
@@ -8,7 +8,7 @@
 
 ### 来源文档
 
-- **参考项目（构建/安装向导规格来源）**：`D:\OpenSource\DetachHead\rebased` — complete（本次通过对源码的直接调查确认）
+- **参考项目（构建/安装向导规格来源）**：`https://github.com/DetachHead/rebased` — complete（本次通过对源码的直接调查确认）
 - **项目现状**：Heimdall 仓库（`backend/`、`frontend/`、`run-verification.sh`、`RELEASING.md`）— complete
 
 ### 来源单元覆盖状态

@@ -10,10 +10,10 @@
 
 | 来源 | 读取状态 | 说明 |
 |------|---------|------|
-| `<local-workspace>\知识管理\ai-coding\ai-coding-proj\rebased-web\analysis\rebased-project-analysis.md` 第八节「建议的功能优先级」 | complete | 用户指定的本次需求来源：Phase 2 为 5 项（行级暂存、三路冲突解决、Git 日志图、Stash 管理、Tag 管理） |
+| `本地知识库（rebased-project-analysis.md）` 第八节「建议的功能优先级」 | complete | 用户指定的本次需求来源：Phase 2 为 5 项（行级暂存、三路冲突解决、Git 日志图、Stash 管理、Tag 管理） |
 | `docs/comet/specs/heimdall/spec.md`（已归档正式 Spec，Phase 1 归档时确认） | complete | 项目正式交付计划：Phase 2 为 9 项（含 Blame/Annotate、Reset --hard、项目历史管理、分支删除） |
 | `docs/comet/archive/2026-10-13-rebased-web-git-tool/brief.md` | complete | Phase 1 归档 brief，Phase 2 清单同正式 Spec（9 项） |
-| rebased 项目源码（`D:\OpenSource\DetachHead\rebased`） | partial | 行级暂存参考 `GitStageLineStatusTracker`、冲突解决参考 `GitMergeHandler`/`GitConflictResolver`；Phase 1 已通过 subagent 全量分析，本次按需查阅 |
+| rebased 项目源码（`https://github.com/DetachHead/rebased`） | partial | 行级暂存参考 `GitStageLineStatusTracker`、冲突解决参考 `GitMergeHandler`/`GitConflictResolver`；Phase 1 已通过 subagent 全量分析，本次按需查阅 |
 
 ### 来源单元覆盖状态
 

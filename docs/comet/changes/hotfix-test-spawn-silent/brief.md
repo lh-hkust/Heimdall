@@ -1,6 +1,6 @@
 # 目标
 
-修复测试缺陷：E2E / 后端集成测试在 Windows 上频繁弹出 CMD 控制台窗口（标题含 `D:\DevOps\SCM\Git\ucrt64\bin`，即本机 git.exe 所在目录），并修复由此引发的 git add/commit 偶发失败（错误 2147942632 = 0x800700e8 ERROR_NO_DATA）。所有测试子进程须静默执行，不干扰前台任务。
+修复测试缺陷：E2E / 后端集成测试在 Windows 上频繁弹出 CMD 控制台窗口（标题含 git.exe 所在目录路径，即本机 Git 安装路径），并修复由此引发的 git add/commit 偶发失败（错误 2147942632 = 0x800700e8 ERROR_NO_DATA）。所有测试子进程须静默执行，不干扰前台任务。
 
 # 范围
 
@@ -21,6 +21,6 @@
 
 ## 验收
 
-- 全量验证 `bash run-verification.sh` 通过（Windows 本地）
+- 全量验证 `bash scripts/run-verification.sh` 通过（Windows 本地）
 - 后端 `cargo test`（dev + release）通过
 - 无 CMD 弹窗：验证期间不出现标题为 git 目录的控制台窗口

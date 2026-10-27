@@ -46,7 +46,7 @@ npm run build
 ### 一键验证（全部 E2E 套件）
 
 ```bash
-bash run-verification.sh
+bash scripts/run-verification.sh
 ```
 
 脚本会在 `HEIMDALL_PORT=2652` 启动 release 后端并依次运行 `frontend/tests/` 下全部 Playwright 套件。运行前需先完成上述两端构建。完整验证结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`。
@@ -69,7 +69,7 @@ HEIMDALL_PORT=2652 node tests/e2e-smoke.mjs
 格式：`<type>(<scope>): <subject>`
 
 - `<type>` 为下表之一。
-- `<scope>` 可选，建议取 `backend` / `frontend` / `tests` / `docs` / `ci` / `release` 等。
+- `<scope>` 可选，建议取模块名优先（参考 `git log --oneline` 中已用 scope，如 `backend` / `frontend` / `tests` / `docs` / `ci` / `release` / `comet` / `audit` / `ui-framework` / `editor-framework` / `file-indexing` / `centralize-config` / `platform-core` / `vcslog-framework` 等）；新增 scope 在使用前请先与维护者确认。
 - `<subject>` 建议用中文（与项目语言一致）；如用英文须在项目内保持一致。以动词开头、结尾不加句号。
 
 | 类型 | 用途 |
@@ -81,6 +81,9 @@ HEIMDALL_PORT=2652 node tests/e2e-smoke.mjs
 | `refactor:` | 重构（不改变行为） |
 | `chore:` | 杂项（依赖、构建脚本、配置等） |
 | `style:` | 格式调整（不影响逻辑） |
+| `perf:` | 性能优化（不改变行为的性能改进） |
+| `build:` | 构建系统或外部依赖变更（Cargo.toml/package.json/CI workflow 等） |
+| `ci:` | CI 配置变更（`.github/workflows/`、commitlint 配置等） |
 
 示例：
 
@@ -93,13 +96,25 @@ test: 新增 pipe 缓冲区死锁回归用例
 
 ### 激活本地钩子（一次性，新克隆/首次配置必做）
 
-仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）。`.git/hooks/` 默认仅有 sample，必须显式激活 `core.hooksPath` 才生效：
+仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单 + 内部路径泄漏黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）。`.git/hooks/` 默认仅有 sample，必须显式激活 `core.hooksPath` 才生效：
 
 ```bash
 git config core.hooksPath githooks
 ```
 
 不执行此命令则本地钩子不运行（仅 CI commitlint job 兜底远程校验）。
+
+### 提交前检查项清单
+
+| 检查项 | 类型 | 描述 | 失败后果 |
+| --- | --- | --- | --- |
+| 版本一致性 | **自动**（pre-commit） | `backend/Cargo.toml` 与 `frontend/package.json` 的 `version` 字段一致 | 提交被拒绝 |
+| 失效归档路径 | **自动**（pre-commit） | 不得引用已归档的 `docs/comet/changes/<change>/` 路径 | 提交被拒绝 |
+| 内部路径泄漏 | **自动**（pre-commit） | 不得入库 `<local-workspace>` / `D:\OpenSource` / `D:\GitRepo` / `D:\DevOps` 等开发者本地路径 | 提交被拒绝 |
+| Commit 格式 | **自动**（commit-msg + CI commitlint） | Conventional Commits（type/scope/subject 格式） | 提交被拒绝 |
+| 测试语法 | 手动 | `node --check frontend/tests/<your-test>.mjs` | CI 失败 |
+| 受影响套件 | 手动 | 运行相关 E2E 套件（功能联动时跑全量 `bash scripts/run-verification.sh`） | CI 失败 |
+| 验证原则 | 手动 | 遵循 [`docs/verification-principles.md`](docs/verification-principles.md) | CI 失败或归档审计失败 |
 
 ## PR 流程
 
@@ -108,7 +123,7 @@ git config core.hooksPath githooks
 3. 本地跑通测试（见下节"测试要求"）。
 4. 推送分支并创建 PR 至 `main`。
 5. 审查通过后合并；建议 Squash 合并并保留规范化 commit message。
-6. 涉及前后端联动改动时，合并前执行 `bash run-verification.sh` 全量验证。
+6. 涉及前后端联动改动时，合并前执行 `bash scripts/run-verification.sh` 全量验证。
 
 ## 测试要求
 
@@ -120,15 +135,9 @@ git config core.hooksPath githooks
    node --check frontend/tests/<your-test>.mjs
    ```
 
-2. **相关套件通过**：运行受影响的测试套件（见上文"单独运行"）；涉及功能联动时运行全量 `bash run-verification.sh`。
+2. **相关套件通过**：运行受影响的测试套件（见上文"单独运行"）；涉及功能联动时运行全量 `bash scripts/run-verification.sh`。
 3. **遵循验证原则**：自动化验证的应该/禁止项见 [`docs/verification-principles.md`](docs/verification-principles.md)——涉及编译器/打包器必须真实编译并断言产物；安装/卸载验证一律静默模式 + 产物/注册表断言；禁止交互弹窗式自动化验证。
 
 ## 勿提交清单
 
-以下内容**不得**入库（`.gitignore` 已覆盖大部分，提交前用 `git status` 复核）：
-
-- `frontend/node_modules/`、`backend/target/`、`frontend/dist/`
-- `*.log`（运行日志、测试日志）
-- `.cac/`（CodeAgent 本地状态）
-- 测试临时文件（`debug*.tmp.mjs` 等调试残留）
-- 含**内部镜像 URL** 的配置（npm registry 必须保持公共源可解析，如 `https://registry.npmjs.org/`）；引入任何内部地址前先与维护者确认
+详见 [`AGENTS.md`](AGENTS.md)「do-not-commit 清单」与「测试产物策略」。提交前用 `git status` 复核；CI 兜底校验版本一致性、commit 格式、失效归档路径、内部路径泄漏（见上文「提交前检查项清单」）。
