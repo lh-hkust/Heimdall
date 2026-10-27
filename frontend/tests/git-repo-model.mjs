@@ -689,13 +689,14 @@ if (existsSync(exePath)) {
   const sizeMB = stat.size / (1024 * 1024);
   check('A8.1: backend 二进制存在', true);
   check('A8.1: 二进制大小为正数', stat.size > 0);
-  // F-7 修复：阈值从 12MB 收紧为 8MB，与 spec A8.1 + run-verification.sh BIN_SIZE_LIMIT_BYTES 一致。
-  // spec A8.1 明确要求「二进制大小 < 8MB（与 run-verification.sh BIN_SIZE_LIMIT_BYTES 一致，D13 阈值调整）」
-  // run-verification.sh:40 BIN_SIZE_LIMIT_BYTES=$((8 * 1024 * 1024))
-  // 原 E2E 阈值 12MB 比规范宽 50%，导致超限二进制仍通过 E2E 但被 run-verification.sh 拦截——
-  // 测试与构建参数漂移致虚假安全感。
-  check('A8.1: 二进制大小 < 8MB（与 spec + run-verification.sh 一致）',
-    stat.size < 8 * 1024 * 1024,
+  // R3 P2 统一：阈值恢复为 12MB，与 spec A8.1 + run-verification.sh BIN_SIZE_LIMIT_BYTES 一致。
+  // spec A8.1 明确要求「二进制大小 < 12MB（与 run-verification.sh BIN_SIZE_LIMIT_BYTES 一致，D13 阈值调整）」
+  // run-verification.sh BIN_SIZE_LIMIT_BYTES=$((12 * 1024 * 1024))；scripts/run-verification.ps1 同步。
+  // 依据：用户明确「二进制上限可放宽 12MB 甚至 40MB 内均可，内存消耗极低才是核心目标」；
+  // 当前实测约 6.99MB，8MB 阈值余量仅 12.6% 偏紧，12MB 保留合理增长空间。
+  // 关键约束：本阈值必须与 run-verification.sh/ps1 保持同一数值（防阈值多副本漂移）。
+  check('A8.1: 二进制大小 < 12MB（与 spec + run-verification.sh/ps1 一致）',
+    stat.size < 12 * 1024 * 1024,
     `size=${sizeMB.toFixed(2)}MB（${stat.size} 字节）`);
   check('A8.1: 二进制大小 > 1MB（含嵌入前端 bundle）', stat.size > 1 * 1024 * 1024,
     `size=${sizeMB.toFixed(2)}MB`);

@@ -96,7 +96,9 @@ VFS notify 监听 `.git` 元数据变化 + 关键 git 命令执行后主动刷�
 - A4 VFS notify 触发状态刷新响应时间阈值改为 < 500ms（含 VFS debounce 100-250ms + reactor
   调度 + refresh_state git 命令 ~15ms + API 响应）
 - A2 单仓库发现 < 100ms 明确为「不含子进程执行时间，仅 Discoverer 函数自身开销」
-- A8.1 二进制大小阈值改为 < 6MB（与 `run-verification.sh` `BIN_SIZE_LIMIT_BYTES` 一致）
+- A8.1 二进制大小阈值改为 < 12MB（与 `run-verification.sh` / `scripts/run-verification.ps1`
+  `BIN_SIZE_LIMIT_BYTES` 一致；R3 P2 统一：用户明确「二进制上限可放宽 12MB 甚至 40MB 内均可，
+  内存消耗极低才是核心目标」，实测约 6.99MB，8MB 阈值余量仅 12.6% 偏紧）
 - 性能验收取 5 次采样去掉最高最低后取中位数 < 阈值
 - CI 性能阈值放宽 2x
 
@@ -117,7 +119,7 @@ VFS notify 监听 `.git` 元数据变化 + 关键 git 命令执行后主动刷�
 | remote URL 脱敏 | proposal 未提及 | 移除 user:password@（D10） |
 | .git/ 删除处理 | proposal 未提及 | 移除实体返回 404（D11） |
 | proposal 文档入库 | proposal 未提及 | 仓库内 + 仓库外镜像（D12） |
-| 性能阈值 | §5.2 < 200ms | A4 < 500ms（含 debounce）；A2 < 100ms 不含子进程；A8.1 < 6MB（D13） |
+| 性能阈值 | §5.2 < 200ms | A4 < 500ms（含 debounce）；A2 < 100ms 不含子进程；A8.1 < 12MB（D13 + R3 P2） |
 
 ## 后续 change 拆分建议
 
