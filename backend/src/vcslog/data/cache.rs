@@ -74,6 +74,12 @@ impl TopCommitsCache {
         inner.commits.len()
     }
 
+    /// 缓存容量（Memory 阶段可安全处理的 commit 数上限）。
+    pub fn capacity(&self) -> usize {
+        let inner = self.inner.lock().expect("TopCommitsCache lock poisoned");
+        inner.capacity
+    }
+
     /// 清空缓存。
     pub fn clear(&self) {
         let mut inner = self.inner.lock().expect("TopCommitsCache lock poisoned");

@@ -19,6 +19,9 @@
   - IntelliJ 经典 UI 风格（A17）：行高 28px、节点圆点 r=4、分支线粗细 1.5px
   - CSS 变量复用：--ide-bg、--ide-border、--ide-accent 等
   - 主题切换用 CSS 变量自动响应（对齐 D29 决策）
+
+  R2 P1-2 接线：VcsLogGraphTable 通过 context-menu / hover / hover-end 事件
+  驱动 VcsLogContextMenu（右键）与 VcsLogTooltip（hover 500ms 延迟显示）。
 -->
 <template>
   <div class="vcslog-panel">
@@ -39,6 +42,9 @@
           :load-error="loadError"
           @select-commit="onSelectCommit"
           @load-more="onLoadMore"
+          @context-menu="onContextMenu"
+          @hover="onHover"
+          @hover-end="onHoverEnd"
         />
       </div>
 
@@ -47,18 +53,44 @@
         <VcsLogDetailPanel
           :commit-hash="selectedCommitHash"
           :project-id="logProjectId"
+          :refs="logRefs"
         />
       </div>
     </div>
+
+    <!-- 右键菜单（自定义绝对定位 div，对齐 A17） -->
+    <VcsLogContextMenu
+      :visible="ctxMenu.visible"
+      :x="ctxMenu.x"
+      :y="ctxMenu.y"
+      :is-merge-commit="ctxMenu.isMerge"
+      @action="onContextAction"
+      @close="closeContextMenu"
+    />
+
+    <!-- Hover tooltip（延迟 500ms 显示） -->
+    <VcsLogTooltip
+      :visible="tooltip.visible"
+      :x="tooltip.x"
+      :y="tooltip.y"
+      :commit-hash="tooltip.hash"
+      :author="tooltip.author"
+      :date="tooltip.date"
+      :subject="tooltip.subject"
+    />
   </div>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useVcsLogStore } from '../../stores/vcsLog'
+// R2 接线：Panel 主动拉取 commits（含 VisibleGraph）+ refs
+import { vcslogCommits, vcslogRefs } from '../../api'
 import VcsLogGraphTable from './VcsLogGraphTable.vue'
 import VcsLogFilterBar from './VcsLogFilterBar.vue'
 import VcsLogDetailPanel from './VcsLogDetailPanel.vue'
+import VcsLogContextMenu from './VcsLogContextMenu.vue'
+import VcsLogTooltip from './VcsLogTooltip.vue'
 
 const props = defineProps({
   /** Log Tab 的 UUID（不传整个 tab 对象，对齐 D5 决策） */
@@ -76,10 +108,24 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  /** 当前 commit 的 refs（父层可传入初始值；未传时 Panel 自行从 refs 端点加载） */
+  logRefs: {
+    type: Array,
+    default: () => [],
+  },
 })
 
+// R2 接线：refs 由 Panel 自行拉取（props 仅作初始值，避免父层层层透传）
+const logRefs = ref(props.logRefs || [])
+
 // emit 事件名用 kebab-case（前端规范）
-const emit = defineEmits(['close', 'activate', 'filter-change', 'refresh'])
+const emit = defineEmits([
+  'close',
+  'activate',
+  'filter-change',
+  'refresh',
+  'context-action',
+])
 
 const vcsLogStore = useVcsLogStore()
 
@@ -132,6 +178,151 @@ function onSelectCommit(commitHash) {
   selectedCommitHash.value = commitHash
   vcsLogStore.setSelectedCommit(props.logId, commitHash)
 }
+
+// ---- 右键菜单（VcsLogContextMenu 接线，对齐 D23 决策）----
+const ctxMenu = reactive({
+  visible: false,
+  x: 0,
+  y: 0,
+  hash: null,
+  isMerge: false,
+})
+
+function onContextMenu(payload) {
+  // 右键时关闭 tooltip，避免两个浮层重叠
+  onHoverEnd()
+  ctxMenu.x = payload.x
+  ctxMenu.y = payload.y
+  ctxMenu.hash = payload.hash
+  ctxMenu.isMerge = payload.isMerge === true
+  ctxMenu.visible = true
+}
+
+function closeContextMenu() {
+  ctxMenu.visible = false
+}
+
+// 菜单动作：当前仅选中 commit 并由父层处理，后续 3.4.2 接入真实 git 操作
+function onContextAction(action) {
+  emit('context-action', action, ctxMenu.hash)
+  closeContextMenu()
+}
+
+// ---- Hover tooltip（VcsLogTooltip 接线，500ms 延迟显示 / 200ms 延迟隐藏）----
+const TOOLTIP_SHOW_DELAY = 500
+const TOOLTIP_HIDE_DELAY = 200
+
+const tooltip = reactive({
+  visible: false,
+  x: 0,
+  y: 0,
+  hash: '',
+  author: '',
+  date: '',
+  subject: '',
+})
+
+let tooltipShowTimer = null
+let tooltipHideTimer = null
+
+function clearTooltipTimers() {
+  if (tooltipShowTimer !== null) {
+    clearTimeout(tooltipShowTimer)
+    tooltipShowTimer = null
+  }
+  if (tooltipHideTimer !== null) {
+    clearTimeout(tooltipHideTimer)
+    tooltipHideTimer = null
+  }
+}
+
+function onHover(payload) {
+  clearTooltipTimers()
+  // 延迟显示，避免快速划过时闪烁
+  tooltipShowTimer = setTimeout(function () {
+    tooltipShowTimer = null
+    tooltip.x = payload.x
+    tooltip.y = payload.y
+    tooltip.hash = payload.hash || ''
+    tooltip.author = payload.author || ''
+    tooltip.date = payload.date || ''
+    tooltip.subject = payload.subject || ''
+    tooltip.visible = true
+  }, TOOLTIP_SHOW_DELAY)
+}
+
+function onHoverEnd() {
+  clearTooltipTimers()
+  if (!tooltip.visible) return
+  // 延迟隐藏，避免鼠标在行间移动时闪烁
+  tooltipHideTimer = setTimeout(function () {
+    tooltipHideTimer = null
+    tooltip.visible = false
+  }, TOOLTIP_HIDE_DELAY)
+}
+
+// 左键点击菜单外 / Esc 关闭右键菜单（自定义浮层无全局点击拦截）
+// 注意：右键触发的 mousedown 为 button=2，直接跳过，交由 contextmenu 事件打开菜单；
+// 菜单内部点击不关闭，否则 v-if 移除节点会导致 click 动作丢失。
+function onDocumentMouseDown(event) {
+  if (!ctxMenu.visible) return
+  if (event.button !== 0) return
+  if (event.target instanceof Element && event.target.closest('.vcslog-ctx-menu')) return
+  closeContextMenu()
+}
+
+function onDocumentKeyDown(event) {
+  if (event.key === 'Escape' && ctxMenu.visible) closeContextMenu()
+}
+
+// R2 接线：Log Tab 挂载时主动拉取 commits（含 VisibleGraph 打印元素）+ refs，
+// 写入 vcsLog store 供 VcsLogGraphTable / VcsLogDetailPanel 消费。
+// 职责内聚在 Panel（Log 容器），避免 EditorPane/RepoView 层层透传。
+async function loadLogData() {
+  vcsLogStore.setLoading(props.logId, true)
+  vcsLogStore.setLoadError(props.logId, null)
+  try {
+    const [commitsRes, refsRes] = await Promise.all([
+      vcslogCommits(props.logProjectId, {
+        page: 1,
+        perPage: 200,
+        filter: currentFilter.value,
+      }),
+      vcslogRefs(props.logProjectId).catch(() => null),
+    ])
+    const payload = commitsRes?.data || commitsRes || {}
+    // 后端返回 node_elements / edge_elements（VisibleGraph 打印元素）
+    const visibleGraph =
+      Array.isArray(payload.node_elements) && payload.node_elements.length > 0
+        ? {
+            node_elements: payload.node_elements,
+            edge_elements: payload.edge_elements || [],
+          }
+        : null
+    vcsLogStore.setVisibleGraph(props.logId, visibleGraph)
+    const refs = refsRes?.data || refsRes
+    if (Array.isArray(refs)) {
+      logRefs.value = refs
+    }
+  } catch (e) {
+    vcsLogStore.setLoadError(props.logId, e?.message || '加载 VCS Log 失败')
+  } finally {
+    vcsLogStore.setLoading(props.logId, false)
+  }
+}
+
+onMounted(function () {
+  document.addEventListener('mousedown', onDocumentMouseDown)
+  document.addEventListener('keydown', onDocumentKeyDown)
+  loadLogData()
+})
+
+// 组件卸载时清理定时器与全局监听（前端规范 G.MEM.01：先注销监听/定时器再销毁）
+onBeforeUnmount(function () {
+  clearTooltipTimers()
+  document.removeEventListener('mousedown', onDocumentMouseDown)
+  document.removeEventListener('keydown', onDocumentKeyDown)
+})
 
 // 加载更多
 function onLoadMore() {

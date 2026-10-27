@@ -161,3 +161,26 @@ export const searchContent = (projectId, q) =>
 // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
 export const getSettings = () => client.get('/settings')
 export const updateSettings = (settings) => client.put('/settings', settings)
+
+// ---- VcsLog 框架（3.3.4-a）----
+// commits 端点返回 commits + refs + VisibleGraph 打印元素（node_elements/edge_elements）
+export const vcslogCommits = (projectId, { page = 1, perPage = 100, filter = null } = {}) =>
+  client.get(`/vcslog/${projectId}/commits`, {
+    params: {
+      page,
+      per_page: perPage,
+      ...(filter ? { filter: JSON.stringify(filter) } : {}),
+    },
+  })
+export const vcslogRefs = (projectId) => client.get(`/vcslog/${projectId}/refs`)
+export const vcslogCommitDetail = (projectId, hash) =>
+  client.get(`/vcslog/${projectId}/commit/${hash}`)
+export const vcslogCommitChanges = (projectId, hash) =>
+  client.get(`/vcslog/${projectId}/commit/${hash}/changes`)
+export const vcslogContainingBranches = (projectId, hash) =>
+  client.get(`/vcslog/${projectId}/containing-branches/${hash}`)
+export const vcslogCacheInvalidate = () => client.post('/vcslog/cache/invalidate')
+
+// 设置（3.3.4-a D12）—— vcslog_show_in_editor
+export const getGeneralSettings = () => client.get('/settings/general')
+export const updateGeneralSettings = (settings) => client.put('/settings/general', settings)

@@ -34,6 +34,9 @@ pub struct AppConfig {
     /// 是否启用文件索引（默认 true，对齐 Rebased GeneralSettings.indexing）。
     /// 索引禁用时跳过 trigram 全量扫描，但 VFS 初始刷新仍执行。
     pub indexing: bool,
+    /// 是否在编辑器窗口显示 VcsLog（默认 true，Rebased 行为）。
+    /// 运行时可改，通过 GET/PUT /api/settings/general 读写。
+    pub vcslog_show_in_editor: bool,
 }
 
 /// 默认端口：2652。
@@ -64,6 +67,9 @@ pub const DEFAULT_MAX_RECENT_PROJECTS: usize = 20;
 /// 默认启用文件索引（对齐 Rebased GeneralSettings.indexing 默认值 true）
 pub const DEFAULT_INDEXING: bool = true;
 
+/// 默认在编辑器窗口显示 VcsLog（Rebased 行为）
+pub const DEFAULT_VCSLOG_SHOW_IN_EDITOR: bool = true;
+
 /// 索引/搜索扫描排除目录（单一来源常量，扫描和搜索共用）。
 /// 覆盖主流语言构建产物与 VCS 目录。
 pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
@@ -87,6 +93,7 @@ impl Default for AppConfig {
             max_body_size: DEFAULT_MAX_BODY_SIZE,
             max_recent_projects: DEFAULT_MAX_RECENT_PROJECTS,
             indexing: DEFAULT_INDEXING,
+            vcslog_show_in_editor: DEFAULT_VCSLOG_SHOW_IN_EDITOR,
         }
     }
 }
@@ -168,6 +175,22 @@ impl AppConfig {
             }
         }
         (config, loaded_from_file)
+    }
+
+    /// 读取配置用于「读-改-写」更新（不应用环境变量覆盖）。
+    ///
+    /// 写端点（PUT /settings、PUT /settings/general）须用它读取现有配置：
+    /// `load()` 会把 `HEIMDALL_PORT` 环境变量写入 `port`，随后 `save_atomic` 会把它
+    /// 持久化进用户 config.toml，造成环境变量泄漏覆盖文件中的端口（项目已知缺陷模式）。
+    ///
+    /// 用 `tokio::fs` 而非同步读取：axum handler 运行在 `current_thread` reactor，
+    /// 同步 IO 会冻结整个 runtime（项目记忆 experience_current-thread-tokio-sync-io-freezes-reactor）。
+    pub async fn load_for_update_async() -> Self {
+        let path = Self::config_file_path();
+        match tokio::fs::read_to_string(&path).await {
+            Ok(content) => Self::from_toml_str(&content).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
     }
 
     /// 从配置文件加载，文件不存在或解析失败时降级到默认值。
@@ -265,12 +288,21 @@ fn merge_separators(s: &str) -> String {
 pub struct Settings {
     /// 是否启用文件索引（与 `AppConfig.indexing` 同一字段，运行时可改）
     pub indexing: bool,
+    /// 是否在编辑器窗口显示 VcsLog（默认 true，Rebased 行为）
+    #[serde(default = "default_vcslog_show_in_editor")]
+    pub vcslog_show_in_editor: bool,
+}
+
+/// serde 默认值：`vcslog_show_in_editor=true`（旧客户端 PUT /settings 仅传 indexing 时回退默认值）。
+fn default_vcslog_show_in_editor() -> bool {
+    DEFAULT_VCSLOG_SHOW_IN_EDITOR
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             indexing: DEFAULT_INDEXING,
+            vcslog_show_in_editor: DEFAULT_VCSLOG_SHOW_IN_EDITOR,
         }
     }
 }
@@ -280,6 +312,7 @@ impl Settings {
     pub fn from_config(config: &AppConfig) -> Self {
         Self {
             indexing: config.indexing,
+            vcslog_show_in_editor: config.vcslog_show_in_editor,
         }
     }
 }
@@ -324,6 +357,27 @@ mod tests {
         // Default impl 必须显式设 indexing=true（不依赖 bool::default()=false）
         assert_eq!(AppConfig::default().indexing, true);
         assert_eq!(Settings::default().indexing, true);
+    }
+
+    #[test]
+    fn vcslog_show_in_editor_defaults_to_true() {
+        // P0-3：Default impl 与 serde(default) 都须回退 true（Rebased 行为）
+        assert_eq!(AppConfig::default().vcslog_show_in_editor, true);
+        assert_eq!(Settings::default().vcslog_show_in_editor, true);
+        let config = AppConfig::from_toml_str("port = 4000\n").expect("解析部分 TOML");
+        assert_eq!(config.vcslog_show_in_editor, true);
+        // 旧客户端 PUT /settings 仅传 indexing → vcslog_show_in_editor 回退默认 true
+        let settings: Settings = serde_json::from_str(r#"{"indexing": false}"#).expect("反序列化");
+        assert!(!settings.indexing);
+        assert_eq!(settings.vcslog_show_in_editor, true);
+    }
+
+    #[test]
+    fn vcslog_show_in_editor_false_roundtrip() {
+        let toml = "vcslog_show_in_editor = false\n";
+        let config = AppConfig::from_toml_str(toml).expect("解析");
+        assert_eq!(config.vcslog_show_in_editor, false);
+        assert_eq!(Settings::from_config(&config).vcslog_show_in_editor, false);
     }
 
     #[test]
@@ -498,6 +552,7 @@ csrf_token_header = "x-custom"
             max_body_size: 2048,
             max_recent_projects: 10,
             indexing: true,
+            vcslog_show_in_editor: true,
         };
         // save_atomic 是 async，用 current_thread runtime 同步执行
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -554,6 +609,38 @@ csrf_token_header = "x-custom"
         assert_eq!(loaded.port, 4000);
 
         // 清理
+        unsafe {
+            std::env::remove_var(CONFIG_PATH_ENV);
+            std::env::remove_var("HEIMDALL_PORT");
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn load_for_update_does_not_apply_env_port_override() {
+        // 写端点用 load_for_update 读-改-写：HEIMDALL_PORT 不得泄漏进 config.toml
+        let _guard = env_lock().lock().unwrap();
+        let tmp_dir = std::env::temp_dir().join(format!("heimdall-load-for-update-{}", std::process::id()));
+        let path = tmp_dir.join("config.toml");
+        let config = AppConfig {
+            port: 4651,
+            ..AppConfig::default()
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(config.save_atomic_to(&path)).expect("保存测试配置");
+        unsafe {
+            std::env::set_var(CONFIG_PATH_ENV, &path);
+            std::env::set_var("HEIMDALL_PORT", "4652");
+        }
+
+        // load() 应用 env 覆盖（启动路径）
+        assert_eq!(AppConfig::load().0.port, 4652);
+        // load_for_update_async() 不应用 env 覆盖（读-改-写路径）
+        assert_eq!(rt.block_on(AppConfig::load_for_update_async()).port, 4651);
+
         unsafe {
             std::env::remove_var(CONFIG_PATH_ENV);
             std::env::remove_var("HEIMDALL_PORT");
