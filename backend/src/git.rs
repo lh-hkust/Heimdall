@@ -14,6 +14,17 @@ pub(crate) use crate::process::event::CONFLICT_SIGNALS;
 use crate::process::event::ConflictDetector;
 use crate::process::event::EventDetector;
 
+// P0-2 R1 整改：op_in_progress 委托 crates/git-repo/src/state.rs::detect_state,
+// 统一优先级为 spec A3.7。detect_state 是纯 fs 检测函数,返回 GitRepositoryState,
+// 由 op_in_progress 转换为 Option<String>（向后兼容 13 处 api.rs 调用点）。
+//
+// remotes/is_git_repo/worktrees/submodules 4 个方法保留在 GitExecutor 不迁移：
+// 它们依赖 GitExecutor.run_utf8 等 GitExecutor 内部状态（并发控制、超时、UTF-8 解码）,
+// crate 化会破坏封装；crates/git-repo 提供 parse_remotes / parse_worktree_list_porcelain
+// /parse_gitmodules_content 等纯解析函数,backend 调用 GitExecutor 方法获取 git 子进程输出后
+// 调用 crate 解析函数（D9 已在 git-repo/src/lib.rs refresh_state 接线）。
+use git_repo::{detect_state, GitRepositoryState};
+
 /// T0: 3.1.5 凭证存储——认证失败 stderr 模式（git 401/凭证过期）
 /// 注意：不含 "Host key verification failed"（known_hosts 问题，非凭证问题）。
 pub(crate) const AUTH_FAILURE_SIGNALS: &[&str] = &[
@@ -113,7 +124,8 @@ impl GitExecutor {
         // Merge/rebase in progress: check MERGE_HEAD / rebase-merge dirs.
         resp.merge_in_progress = is_merge_or_rebase_in_progress(repo_root);
         resp.rebase_in_progress = is_rebase_in_progress(repo_root);
-        // Unified op-in-progress discriminator (rebase > revert > cherry-pick > merge).
+        // Unified op-in-progress discriminator（优先级 A3.7：rebase > merge > cherry-pick > revert > bisect），
+        // 委托 crates/git-repo/src/state.rs::detect_state，详见 op_in_progress 文档。
         resp.op_in_progress = self.op_in_progress(repo_root).await;
         // Current branch.
         if let Ok(head) = self
@@ -136,7 +148,18 @@ impl GitExecutor {
     }
 
     /// Detect which Git operation is currently in progress for this repo.
-    /// Precedence: rebase > revert > cherry-pick > merge.
+    ///
+    /// 委托 `crates/git-repo/src/state.rs::detect_state`,统一优先级为 spec A3.7：
+    /// rebase > merge > cherry-pick > revert > bisect > normal。
+    ///
+    /// 旧实现优先级「rebase > revert > cherry-pick > merge」与 `detect_state` 冲突,
+    /// 当 `MERGE_HEAD` + `CHERRY_PICK_HEAD` 同时存在时旧实现返回 `merge` 而 `detect_state`
+    /// 返回 `Merging`,但 `MERGE_HEAD` + `REVERT_HEAD` 同时存在时旧实现返回 `revert` 而
+    /// `detect_state` 返回 `Merging` —— 委托 `detect_state` 后两者一致返回 `merge`。
+    ///
+    /// 优先级与 `detect_state` 一致,对齐 spec A3.7。
+    /// 签名返回 `Option<String>` 向后兼容 backend/src/api.rs 13 处调用点
+    /// （line 1007/1454/1736/2687/2766/2789/2828/2859/2937/2960/2998/3052）。
     ///
     /// Uses `git rev-parse --git-path` so linked worktrees (where `.git` is a
     /// file pointing at the real gitdir) resolve the correct state files.
@@ -147,26 +170,16 @@ impl GitExecutor {
         // path and must stay well under the 500ms refresh budget).
         let gitdir = self.git_dir(repo_root).await?;
         let gitdir = Path::new(&gitdir);
-        // rebase: rebase-merge or rebase-apply directory
-        if gitdir.join("rebase-merge").is_dir() || gitdir.join("rebase-apply").is_dir() {
-            return Some("rebase".to_string());
+        // 委托 detect_state，统一优先级为 Rebasing > Merging > CherryPicking > Reverting > Bisecting > Normal（A3.7）。
+        let state = detect_state(gitdir);
+        match state {
+            GitRepositoryState::Merging => Some("merge".to_string()),
+            GitRepositoryState::Rebasing => Some("rebase".to_string()),
+            GitRepositoryState::CherryPicking => Some("cherry-pick".to_string()),
+            GitRepositoryState::Reverting => Some("revert".to_string()),
+            GitRepositoryState::Bisecting => Some("bisect".to_string()),
+            GitRepositoryState::Normal => None,
         }
-        // revert: REVERT_HEAD — must be checked BEFORE CHERRY_PICK_HEAD
-        // (git revert and cherry-pick share the sequencer but the HEAD files
-        // are mutually exclusive; checking REVERT_HEAD first prevents a revert
-        // conflict from being misreported as cherry-pick).
-        if gitdir.join("REVERT_HEAD").exists() {
-            return Some("revert".to_string());
-        }
-        // cherry-pick: CHERRY_PICK_HEAD
-        if gitdir.join("CHERRY_PICK_HEAD").exists() {
-            return Some("cherry-pick".to_string());
-        }
-        // merge: MERGE_HEAD
-        if gitdir.join("MERGE_HEAD").exists() {
-            return Some("merge".to_string());
-        }
-        None
     }
 
     /// Resolve the real git directory (`.git` file or directory) for a repo.
@@ -1991,6 +2004,7 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
                     left_number: Some(left_no),
                     right_number: None,
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 left_no += 1;
             }
@@ -2000,6 +2014,7 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
                     left_number: None,
                     right_number: Some(right_no),
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 right_no += 1;
             }
@@ -2009,12 +2024,14 @@ fn parse_diff(path: &str, raw: &str) -> AppResult<DiffResponse> {
                     left_number: Some(left_no),
                     right_number: None,
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 right_lines.push(DiffLine {
                     kind,
                     left_number: None,
                     right_number: Some(right_no),
                     text: text.to_string(),
+                    inner_fragments: Vec::new(),
                 });
                 left_no += 1;
                 right_no += 1;

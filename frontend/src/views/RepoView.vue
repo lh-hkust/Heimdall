@@ -224,16 +224,15 @@
           />
         </template>
         <template v-else-if="mainView === 'graph'">
-          <LogGraph
-            :nodes="repo.graph"
-            :has-more="repo.graphHasMore"
-            :loading="graphLoading"
-            :busy="!!opInProgress"
+          <!-- 3.3.4-a VcsLog 框架——切换为新 VcsLogGraphTable（D11/D39 决策） -->
+          <!-- 旧 LogGraph.vue 保留 1 release 周期（标记 deprecated），1 release 后删除 -->
+          <VcsLogGraphTable
+            :log-id="currentLogId"
+            :visible-graph="currentVisibleGraph"
+            :is-loading="graphLoading"
+            :load-error="null"
+            @select-commit="handleCommitSelect"
             @load-more="loadMoreGraph"
-            @back-list="mainView = 'diff'"
-            @cherry-pick="handleCommitCherryPick"
-            @revert="handleCommitRevert"
-            @select="handleCommitSelect"
           />
         </template>
         <template v-else-if="mainView === 'blame'">
@@ -280,11 +279,14 @@
             </template>
           </MainAreaHeader>
           <div v-if="diffMultiHint" class="diff-hint">{{ diffMultiHint }}</div>
-          <DiffViewer
+          <!-- 3.3.3：双栏 Diff Viewer（纯 DOM 虚拟滚动 + word 级高亮 + 折叠未变更 + 同步滚动） -->
+          <SimpleDiffViewer
             :diff="diffView"
             :empty-text="diffEmptyText"
             :selectable="lineOpsEnabled"
             :selected-keys="selectedKeys"
+            :highlight="diffHighlight"
+            :collapse-threshold="6"
             @select="onLineSelect"
           />
         </template>
@@ -343,7 +345,9 @@ import { useRemoteStore } from '../stores/remote'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
 import CommitHistory from '../components/CommitHistory.vue'
-import DiffViewer from '../components/DiffViewer.vue'
+// 3.3.3：双栏 Diff Viewer（替代旧 DiffViewer，新增 word 级高亮 + 折叠 + 同步滚动）
+import SimpleDiffViewer from '../components/diff/SimpleDiffViewer.vue'
+import DiffChainNavigator from '../components/diff/DiffChainNavigator.vue'
 import BranchSelector from '../components/BranchSelector.vue'
 import RemotePanel from '../components/RemotePanel.vue'
 import MergeDialog from '../components/MergeDialog.vue'
@@ -351,6 +355,8 @@ import ResetDialog from '../components/ResetDialog.vue'
 import MainAreaHeader from '../components/MainAreaHeader.vue'
 import ConflictViewer from '../components/ConflictViewer.vue'
 import LogGraph from '../components/LogGraph.vue'
+// 3.3.4-a VcsLog 框架——新 VcsLogGraphTable 替代旧 LogGraph（D11/D39 决策）
+import VcsLogGraphTable from '../components/vcs-log/VcsLogGraphTable.vue'
 import BlameView from '../components/BlameView.vue'
 import StashDialog from '../components/StashDialog.vue'
 import TagDialog from '../components/TagDialog.vue'
@@ -446,6 +452,16 @@ const mainView = ref('diff') // diff | conflict | graph | blame
 const selectedLineKeys = ref([])
 const selectedLineAnchor = ref(null)
 const graphLoading = ref(false)
+// 3.3.4-a VcsLog 框架——currentLogId/currentVisibleGraph（简化版，从 vcsLog store 读取）
+const currentLogId = ref(null)
+const currentVisibleGraph = computed(() => null) // 3.4.2 GitLogProvider 实现后填充
+// mainView='graph' 时自动创建/激活 VcsLog Tab
+watch(mainView, (newView) => {
+  if (newView === 'graph' && !currentLogId.value) {
+    // 简化版：直接生成 logId，不通过 editor store（避免 VcsLog Tab 与 graph 视图冲突）
+    currentLogId.value = crypto.randomUUID()
+  }
+})
 const blameLoading = ref(false)
 const savedViewState = ref(null)
 
@@ -625,6 +641,9 @@ const diffView = computed(() => {
   return diffStore.unstaged
 })
 
+// 3.3.3：HighlightPolicy 切换（by_line / by_word / by_char / none）
+const diffHighlight = ref('by_word')
+
 // F-02: Diff 空态文案——区分"无选择"、"多选提示"、"未跟踪文件"
 const diffEmptyText = computed(() => {
   if (diffStore.mode === 'untracked') return '新文件（未跟踪），尚未纳入版本控制'
@@ -755,11 +774,11 @@ async function doLineStage(action) {
     await repo.stageLines(diffStore.currentPath, action, selectedLines.value)
     ElMessage.success(action === 'stage' ? '行级暂存成功' : action === 'unstage' ? '行级取消暂存成功' : '行级回滚成功')
     selectedLineKeys.value = []
-    // Reload the diff for the current mode.
+    // Reload the diff for the current mode（3.3.3：传入 HighlightPolicy）
     if (diffStore.mode === 'staged') {
-      await diffStore.loadStaged(repo.id, diffStore.currentPath)
+      await diffStore.loadStaged(repo.id, diffStore.currentPath, diffHighlight.value)
     } else {
-      await diffStore.loadUnstaged(repo.id, diffStore.currentPath)
+      await diffStore.loadUnstaged(repo.id, diffStore.currentPath, diffHighlight.value)
     }
   } catch (e) {
     ElMessage.error(handleError(e, '行级操作失败'))
@@ -788,9 +807,9 @@ async function openFile(path, mode) {
     return
   }
   if (mode === 'staged') {
-    await diffStore.loadStaged(repo.id, path)
+    await diffStore.loadStaged(repo.id, path, diffHighlight.value)
   } else {
-    await diffStore.loadUnstaged(repo.id, path)
+    await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
   }
 }
 

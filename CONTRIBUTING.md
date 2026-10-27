@@ -138,6 +138,36 @@ git config core.hooksPath githooks
 2. **相关套件通过**：运行受影响的测试套件（见上文"单独运行"）；涉及功能联动时运行全量 `bash scripts/run-verification.sh`。
 3. **遵循验证原则**：自动化验证的应该/禁止项见 [`docs/verification-principles.md`](docs/verification-principles.md)——涉及编译器/打包器必须真实编译并断言产物；安装/卸载验证一律静默模式 + 产物/注册表断言；禁止交互弹窗式自动化验证。
 
+## 文档更新触发清单
+
+> **审计 P0-3（01-Audit）：定义"什么时候需要新增 / 更新 / 归档文档"的触发清单，避免文档与代码不同步。**
+
+| 触发事件 | 必须更新 | 责任人 |
+| --- | --- | --- |
+| 新增 feature 上线 | `CHANGELOG.md` + `docs/how-to/` 或 `docs/tutorials/`（如适用） | 开发者 |
+| 新增 / 修改 API 端点 | `docs/reference/api-endpoints.md` | 后端开发者 |
+| 新增 / 修改 CLI 参数 | `docs/reference/cli-arguments.md` | 后端开发者 |
+| 新增 / 修改配置项 | `docs/reference/configuration.md` | 后端开发者 |
+| 新增 / 修改环境变量 | `docs/reference/environment-variables.md` | 后端开发者 |
+| 新增 / 修改键盘快捷键 | `docs/reference/keyboard-shortcuts.md` | 前端开发者 |
+| 设计决策变更 | 新增 `docs/explanation/adrs/000X-*.md` + 更新 `docs/explanation/design-principles.md`（如影响原则） | Tech Lead |
+| 新增依赖（crate / npm） | 新增 ADR（评估内存/体积影响，对齐「极低内存优先」原则） | 引入者 |
+| Comet change 归档 | `CHANGELOG.md`（追加条目）+ `docs/comet/specs/<capability>/spec.md`（如 spec 变更） | Comet 流程 |
+| 修复 P0/P1 bug | `docs/how-to/troubleshoot.md`（如适用） | 修复者 |
+| 工作流变更（如改 Comet 配置） | `AGENTS.md` + `.comet/config.yaml` 注释 | Tech Lead |
+| 新增测试套件 | `scripts/run-verification.sh` + `scripts/run-verification.ps1`（双侧同步）+ `frontend/tests/build-dist-test.mjs`（断言套件集对齐） | 测试开发者 |
+
+## change scope 确定 / 归档标准
+
+| 标准 | 阈值 | 处理 |
+| --- | --- | --- |
+| change tasks 数 | > 12 | 拆分为 Supervisor + Child（参考用户记忆 `experience_large-change-split-into-supervisor-plus-children.md`） |
+| change 影响文件数 | > 8 | 评估拆分 |
+| change 跨多个 capability | 是 | 按 capability 拆分 |
+| change 验收通过 | 全部 acceptance passed | 可归档 |
+| change 归档前 | `CHANGELOG.md` 已追加条目 | 强制检查 |
+| change 归档后 | `docs/comet/changes/<name>/` 删除 | 强制清理（避免 stale change 阻塞新 change 创建） |
+
 ## 勿提交清单
 
 详见 [`AGENTS.md`](AGENTS.md)「do-not-commit 清单」与「测试产物策略」。提交前用 `git status` 复核；CI 兜底校验版本一致性、commit 格式、失效归档路径、内部路径泄漏（见上文「提交前检查项清单」）。

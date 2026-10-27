@@ -1,4 +1,4 @@
-﻿; Heimdall installer English strings (MUI2 LangStrings)
+; Heimdall installer English strings (MUI2 LangStrings)
 
 LangString INSTALLER_TITLE ${LANG_ENGLISH} "Heimdall Setup"
 LangString INSTALLER_SUBTITLE ${LANG_ENGLISH} "Heimdall - low-memory Git management tool"
@@ -33,7 +33,5 @@ LangString choose_empty_folder ${LANG_ENGLISH} "$INSTDIR is not empty.$\nPlease 
 LangString cannot_write_dir ${LANG_ENGLISH} "Cannot write to $INSTDIR. Please choose another location."
 LangString out_of_disk_space ${LANG_ENGLISH} "Error: Not enough disk space!"
 LangString installed_version_detected ${LANG_ENGLISH} "Heimdall $R1 is already installed at $R2.$\nDo you want to uninstall the old version and continue?"
-LangString upgrade_proceed ${LANG_ENGLISH} "Uninstall old version and continue"
-LangString upgrade_cancel ${LANG_ENGLISH} "Cancel"
 LangString data_delete_failed ${LANG_ENGLISH} "Some data files in $PROFILE\.heimdall are in use and cannot be deleted. Please close related programs and retry manually."
 LangString file_delete_failed ${LANG_ENGLISH} "Some files could not be deleted. Please close Heimdall and retry manually. Remaining path: $INSTDIR"

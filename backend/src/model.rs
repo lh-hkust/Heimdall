@@ -57,6 +57,10 @@ pub struct DiffLine {
     pub left_number: Option<u32>,
     pub right_number: Option<u32>,
     pub text: String,
+    /// 行内 word / char 级 fragments（3.3.3 Diff 框架新增，HighlightPolicy=BY_WORD/BY_CHAR 时填充）。
+    /// 默认空，向后兼容：旧客户端不读取此字段，序列化时也跳过空值。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inner_fragments: Vec<crate::diff::DiffFragment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

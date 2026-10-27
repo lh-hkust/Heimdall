@@ -10,6 +10,8 @@ use crate::process::GitExecutor;
 use crate::credential::CredentialStoreManager;
 use crate::vfs::VirtualFileSystem;
 use crate::indexing::IndexingService;
+use crate::diff::DiffManager;
+use crate::vcslog::VcsLogProvider;
 
 /// Shared application state.
 pub struct AppState {
@@ -29,6 +31,13 @@ pub struct AppState {
     pub credential_store: Arc<CredentialStoreManager>,
     /// 文件索引服务（3.2.3）—— trigram 索引 + 全量扫描 + 增量更新。
     pub indexing_service: Arc<IndexingService>,
+    /// Diff 框架管理器（3.3.3）—— Diff 数据模型 / 算法 / 缓存协调。
+    pub diff_manager: Arc<DiffManager>,
+    /// GitRepository 多仓库管理器（3.3.1 git-repo-model）—— 维护 ProjectId → GitRepository 映射。
+    pub git_repo_manager: Arc<git_repo::GitRepositoryManager>,
+    /// VcsLog 框架 Provider（3.3.4-a）—— 3.4.2 前 MockVcsLogProvider，3.4.2 后 GitLogProvider。
+    /// AppState 构造点单点修改（对齐 D25 决策）。
+    pub vcslog_provider: Arc<dyn VcsLogProvider>,
 }
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
@@ -51,8 +60,38 @@ impl AppState {
         let git_executor = Arc::new(GitExecutor::new());
         let credential_store = Arc::new(CredentialStoreManager::new());
         let indexing_service = IndexingService::new(config.indexing);
+        // 3.3.3 Diff 框架：DiffManager 接受 git_executor 共享
+        let diff_manager = Arc::new(DiffManager::new(git_executor.clone()));
         // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
         indexing_service.register_vfs_sink(&vfs);
+        // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
+        let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
+        // 3.3.4-a VcsLog 框架：注入 MockVcsLogProvider（3.4.2 前用，对齐 D25 决策）。
+        // 3.4.2 交付时替换为 GitLogProvider 实例，AppState 构造点单点修改。
+        let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::from(crate::vcslog::mock_provider());
+
+        // P0-1 修复（D8 + A4.5）：启动定期主动刷新任务（每 60s 兜底 VFS notify 事件丢失）
+        //
+        // 兜底场景：VFS notify 可能因 OS 资源限制 / notify crate 内部错误 / 时序竞态导致
+        // `.git/` 变化事件丢失。定期刷新所有 GitRepository 状态作为兜底，确保前端
+        // GET /api/repositories/:id/* 不停留在旧 state。
+        //
+        // tokio::spawn 在 current_thread flavor 下要求 Future: Send——GitRepositoryManager +
+        // GitExecutor 都是 Send + Sync（Arc<dyn GitCommandRunner> 满足 Send + Sync）。
+        let manager_for_task = git_repo_manager.clone();
+        let executor_for_task = git_executor.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.tick().await; // 跳过首次立即触发（启动时刻已 refresh_state）
+            loop {
+                interval.tick().await;
+                manager_for_task
+                    .refresh_all_repos(executor_for_task.as_ref())
+                    .await;
+            }
+        });
+
+
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -63,6 +102,9 @@ impl AppState {
             git_executor,
             credential_store,
             indexing_service,
+            diff_manager,
+            git_repo_manager,
+            vcslog_provider,
         })
     }
 
@@ -127,4 +169,75 @@ fn generate_token() -> String {
         })
         .collect();
     token
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::model::ProjectInfo;
+
+    /// 构造一个指向临时 projects.json 的 AppState（隔离测试不污染用户配置）。
+    fn isolated_state(_store_in_root: bool) -> Arc<AppState> {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "heimdall-state-test-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("创建临时目录");
+        let projects_path = tmp_dir.join("projects.json");
+        let config = AppConfig::default();
+        let token = generate_token();
+        let vfs = crate::vfs::VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
+        let indexing_service = crate::indexing::IndexingService::new(config.indexing);
+        indexing_service.register_vfs_sink(&vfs);
+        let git_executor = Arc::new(crate::process::GitExecutor::new());
+        Arc::new(AppState {
+            locks: crate::locks::LockRegistry::new(),
+            csrf_token: token,
+            max_recent_projects: config.max_recent_projects,
+            projects_path,
+            phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
+            vfs,
+            git_executor: git_executor.clone(),
+            credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
+            indexing_service,
+            diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor)),
+            git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
+            vcslog_provider: Arc::from(crate::vcslog::mock_provider()),
+        })
+    }
+
+    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn make_project(id: &str, dot_idea: Option<PathBuf>) -> ProjectInfo {
+        ProjectInfo {
+            id: id.to_string(),
+            path: format!("/tmp/project-{}", id),
+            name: format!("project-{}", id),
+            branch: None,
+            clean: true,
+            is_git_repo: false,
+            last_opened: 0,
+            dot_idea,
+            git_repository_root: None,
+            default_module: None,
+        }
+    }
+
+    /// remove_project 移除已存在项目不报错。
+    #[tokio::test]
+    async fn remove_project_existing_succeeds() {
+        let state = isolated_state(true);
+        let p = make_project("p1", Some(PathBuf::from("/tmp/project-p1/.idea")));
+        state.upsert_recent_project(p).await.expect("插入项目");
+        state.remove_project("p1").await.expect("移除项目");
+    }
+
+    /// remove_project 移除不存在的项目不报错。
+    #[tokio::test]
+    async fn remove_nonexistent_project_succeeds() {
+        let state = isolated_state(false);
+        state.remove_project("nonexistent").await.expect("移除不存在的项目应不报错");
+    }
 }

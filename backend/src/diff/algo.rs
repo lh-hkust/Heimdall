@@ -1,0 +1,584 @@
+//! Diff 算法实现（3.3.3 Diff Framework）
+//!
+//! 基于 `similar` crate 实现 Rebased `ComparisonManager` 的算法接口：
+//! - `compare_lines` 行级 diff（对应 Rebased `ByLine.compare`）
+//! - `compare_words` word 级 diff（对应 Rebased `ByWord.compare`）
+//! - `compare_chars` 字符级 diff（对应 Rebased `ByChar.compare`）
+//! - `compare_lines_three_way` 三方合并（保留现有 LCS 锚点逻辑）
+//!
+//! `similar::TextDiff` 提供基于 Myers 算法的高效实现，对齐 Rebased `FairDiffIterable` 思想。
+
+use similar::{ChangeTag, TextDiff, DiffableStr};
+
+use super::model::{ComparisonPolicy, DiffFragment, LineFragment};
+
+/// Diff 文件过大阈值（行数）。超过则返回 `DiffTooBigException`。
+///
+/// 对应 Rebased `DiffTooBigException` 触发条件。
+pub const DIFF_TOO_BIG_LINE_THRESHOLD: usize = 50000;
+
+/// Diff 文件过大异常（对应 Rebased `DiffTooBigException`）。
+#[derive(Debug, Clone)]
+pub struct DiffTooBigException {
+    pub threshold: usize,
+    pub actual: usize,
+}
+
+impl std::fmt::Display for DiffTooBigException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "文件过大，已超过 {} 行阈值（实际 {} 行）",
+            self.threshold, self.actual
+        )
+    }
+}
+
+impl std::error::Error for DiffTooBigException {}
+
+/// Diff 算法错误。
+#[derive(Debug)]
+pub enum DiffAlgoError {
+    TooBig(DiffTooBigException),
+}
+
+impl std::fmt::Display for DiffAlgoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DiffAlgoError::TooBig(e) => write!(f, "{}", e),
+        }
+    }
+}
+
+impl std::error::Error for DiffAlgoError {}
+
+/// 行级 Diff（对应 Rebased `compareLines(text1, text2, policy, indicator)`）。
+///
+/// 输入两个文本（含换行），返回 `Vec<LineFragment>` 描述行级差异。
+/// `start1/end1`/`start2/end2` 是 0-based 行号（半开区间）。
+/// `inner_fragments` 为空（行级 diff 不含 word/char 级片段）。
+pub fn compare_lines(
+    text1: &str,
+    text2: &str,
+    policy: ComparisonPolicy,
+) -> Result<Vec<LineFragment>, DiffAlgoError> {
+    check_too_big(text1, text2)?;
+    let lines1 = normalize_lines(text1, policy);
+    let lines2 = normalize_lines(text2, policy);
+    // similar::TextDiff::from_lines accepts &str, so join with newline.
+    let s1 = lines1.join("\n");
+    let s2 = lines2.join("\n");
+    let diff = TextDiff::from_lines(s1.as_str(), s2.as_str());
+    Ok(build_line_fragments(&diff))
+}
+
+/// Word 级 Diff（对应 Rebased `compareWords(text1, text2, policy, indicator)`）。
+///
+/// 输入两个文本，返回字符级 fragments（word boundary 切分）。
+/// 用于 `HighlightPolicy::ByWord` 模式下行内高亮。
+pub fn compare_words(
+    text1: &str,
+    text2: &str,
+    policy: ComparisonPolicy,
+) -> Result<Vec<DiffFragment>, DiffAlgoError> {
+    check_too_big(text1, text2)?;
+    let s1 = normalize(text1, policy);
+    let s2 = normalize(text2, policy);
+    let diff = TextDiff::from_words(s1.as_str(), s2.as_str());
+    Ok(build_diff_fragments(&diff))
+}
+
+/// 字符级 Diff（对应 Rebased `compareChars(text1, text2, policy, indicator)`）。
+///
+/// 输入两个文本，返回字符级 fragments。
+pub fn compare_chars(
+    text1: &str,
+    text2: &str,
+    policy: ComparisonPolicy,
+) -> Result<Vec<DiffFragment>, DiffAlgoError> {
+    check_too_big(text1, text2)?;
+    let s1 = normalize(text1, policy);
+    let s2 = normalize(text2, policy);
+    let diff = TextDiff::from_chars(s1.as_str(), s2.as_str());
+    Ok(build_diff_fragments(&diff))
+}
+
+/// 三方合并算法（对应 Rebased `compareLines(text1, text2, text3, policy, indicator)`）。
+///
+/// 复用现有 `git::diff3_blocks` LCS 锚点逻辑（迁移到 diff 模块），
+/// 返回 `Vec<ThreeWayBlock>` 描述对齐块（context / conflict）。
+pub fn compare_lines_three_way(
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    policy: ComparisonPolicy,
+) -> Result<Vec<ThreeWayBlock>, DiffAlgoError> {
+    check_too_big(base, ours)?;
+    check_too_big(base, theirs)?;
+    let b = normalize_lines(base, policy);
+    let o = normalize_lines(ours, policy);
+    let t = normalize_lines(theirs, policy);
+    Ok(diff3_blocks(&b, &o, &t))
+}
+
+/// 三方合并块（context 或 conflict）。
+///
+/// 对应现有 `model::ConflictBlock`，但本模块作为算法输出独立定义，
+/// `DiffManager` 调用方负责转换为 `model::ConflictBlock` 序列化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreeWayBlock {
+    pub block_type: ThreeWayBlockType,
+    pub base: Vec<String>,
+    pub ours: Vec<String>,
+    pub theirs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreeWayBlockType {
+    Context,
+    Conflict,
+}
+
+/// 检查文件过大，超过阈值返回 `DiffTooBigException`。
+fn check_too_big(text1: &str, text2: &str) -> Result<(), DiffAlgoError> {
+    let lines1 = text1.lines().count();
+    let lines2 = text2.lines().count();
+    let max_lines = lines1.max(lines2);
+    if max_lines > DIFF_TOO_BIG_LINE_THRESHOLD {
+        Err(DiffAlgoError::TooBig(DiffTooBigException {
+            threshold: DIFF_TOO_BIG_LINE_THRESHOLD,
+            actual: max_lines,
+        }))
+    } else {
+        Ok(())
+    }
+}
+
+/// 按 ComparisonPolicy 归一化文本（行级 / word / char 共用）。
+fn normalize(text: &str, policy: ComparisonPolicy) -> String {
+    match policy {
+        ComparisonPolicy::Default => text.to_string(),
+        ComparisonPolicy::TrimWhitespaces => {
+            text.lines()
+                .map(|l| l.trim())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        ComparisonPolicy::IgnoreWhitespaces => {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+    }
+}
+
+/// 按行切分并归一化（行级 diff 使用）。
+fn normalize_lines(text: &str, policy: ComparisonPolicy) -> Vec<String> {
+    match policy {
+        ComparisonPolicy::Default => text.lines().map(String::from).collect(),
+        ComparisonPolicy::TrimWhitespaces => text.lines().map(|l| l.trim().to_string()).collect(),
+        ComparisonPolicy::IgnoreWhitespaces => text
+            .lines()
+            .map(|l| l.chars().filter(|c| !c.is_whitespace()).collect())
+            .collect(),
+    }
+}
+
+/// 从 `similar::TextDiff`（行级）构建 `Vec<LineFragment>`。
+///
+/// similar 的 `ops()` 返回 `Vec<DiffOp>`，每个 op 标识 Equal / Delete / Insert / Replace 区间。
+/// 我们遍历 ops，按 Equal/Insert/Delete 推算 text1/text2 的行偏移。
+fn build_line_fragments<'a, T: DiffableStr + ?Sized>(
+    diff: &TextDiff<'a, 'a, 'a, T>,
+) -> Vec<LineFragment> {
+    let mut fragments = Vec::new();
+    let mut l1 = 0usize;
+    let mut l2 = 0usize;
+    let mut cur_frag: Option<LineFragment> = None;
+    for op in diff.ops() {
+        for change in diff.iter_changes(op) {
+            match change.tag() {
+                ChangeTag::Equal => {
+                    if let Some(f) = cur_frag.take() {
+                        fragments.push(f);
+                    }
+                    l1 += 1;
+                    l2 += 1;
+                }
+                ChangeTag::Delete => {
+                    if cur_frag.is_none() {
+                        cur_frag = Some(LineFragment {
+                            start1: l1,
+                            end1: l1,
+                            start2: l2,
+                            end2: l2,
+                            inner_fragments: Vec::new(),
+                        });
+                    }
+                    if let Some(f) = cur_frag.as_mut() {
+                        f.end1 = l1 + 1;
+                    }
+                    l1 += 1;
+                }
+                ChangeTag::Insert => {
+                    if cur_frag.is_none() {
+                        cur_frag = Some(LineFragment {
+                            start1: l1,
+                            end1: l1,
+                            start2: l2,
+                            end2: l2,
+                            inner_fragments: Vec::new(),
+                        });
+                    }
+                    if let Some(f) = cur_frag.as_mut() {
+                        f.end2 = l2 + 1;
+                    }
+                    l2 += 1;
+                }
+            }
+        }
+    }
+    if let Some(f) = cur_frag {
+        fragments.push(f);
+    }
+    fragments
+}
+
+/// 从 `similar::TextDiff`（word / char 级）构建 `Vec<DiffFragment>`。
+fn build_diff_fragments<'a, T: DiffableStr + ?Sized>(
+    diff: &TextDiff<'a, 'a, 'a, T>,
+) -> Vec<DiffFragment> {
+    let mut fragments = Vec::new();
+    let mut o1 = 0usize;
+    let mut o2 = 0usize;
+    let mut cur: Option<DiffFragment> = None;
+    for op in diff.ops() {
+        for change in diff.iter_changes(op) {
+            match change.tag() {
+                ChangeTag::Equal => {
+                    if let Some(f) = cur.take() {
+                        fragments.push(f);
+                    }
+                    let len = change.value().as_bytes().len();
+                    o1 += len;
+                    o2 += len;
+                }
+                ChangeTag::Delete => {
+                    if cur.is_none() {
+                        cur = Some(DiffFragment {
+                            start_offset1: o1,
+                            end_offset1: o1,
+                            start_offset2: o2,
+                            end_offset2: o2,
+                        });
+                    }
+                    let len = change.value().as_bytes().len();
+                    if let Some(f) = cur.as_mut() {
+                        f.end_offset1 = o1 + len;
+                        f.end_offset2 = o2;
+                    }
+                    o1 += len;
+                }
+                ChangeTag::Insert => {
+                    if cur.is_none() {
+                        cur = Some(DiffFragment {
+                            start_offset1: o1,
+                            end_offset1: o1,
+                            start_offset2: o2,
+                            end_offset2: o2,
+                        });
+                    }
+                    let len = change.value().as_bytes().len();
+                    if let Some(f) = cur.as_mut() {
+                        f.end_offset1 = o1;
+                        f.end_offset2 = o2 + len;
+                    }
+                    o2 += len;
+                }
+            }
+        }
+    }
+    if let Some(f) = cur {
+        fragments.push(f);
+    }
+    fragments
+}
+
+/// 三方合并 LCS 锚点算法（迁移自 `git::diff3_blocks`，对齐 Rebased `ByLine.compare` 三方版本）。
+///
+/// 输入 base / ours / theirs 三侧行列表，返回 `Vec<ThreeWayBlock>`。
+/// `context` 块三侧内容相同；`conflict` 块任一侧不同。
+pub fn diff3_blocks(base: &[String], ours: &[String], theirs: &[String]) -> Vec<ThreeWayBlock> {
+    let m_ours = lcs_matches(base, ours);
+    let m_theirs = lcs_matches(base, theirs);
+
+    use std::collections::HashSet;
+    let base_ours: HashSet<usize> = m_ours.iter().map(|(b, _)| *b).collect();
+    let base_theirs: HashSet<usize> = m_theirs.iter().map(|(b, _)| *b).collect();
+    let mut anchors: Vec<usize> = base_ours.intersection(&base_theirs).copied().collect();
+    anchors.sort();
+
+    let mut blocks = Vec::new();
+    let mut b_idx = 0usize;
+    let mut o_idx = 0usize;
+    let mut t_idx = 0usize;
+
+    for &anchor in &anchors {
+        let o_anchor = m_ours.iter().find(|(b, _)| *b == anchor).map(|(_, o)| *o);
+        let t_anchor = m_theirs.iter().find(|(b, _)| *b == anchor).map(|(_, t)| *t);
+        let (Some(o_anchor), Some(t_anchor)) = (o_anchor, t_anchor) else { continue };
+
+        // Flush region before this anchor.
+        flush_region(
+            b_idx, anchor,
+            o_idx, o_anchor,
+            t_idx, t_anchor,
+            base, ours, theirs,
+            &mut blocks,
+        );
+
+        // Anchor line itself: emit as single-line context block.
+        blocks.push(ThreeWayBlock {
+            block_type: ThreeWayBlockType::Context,
+            base: vec![base[anchor].clone()],
+            ours: vec![ours[o_anchor].clone()],
+            theirs: vec![theirs[t_anchor].clone()],
+        });
+
+        b_idx = anchor + 1;
+        o_idx = o_anchor + 1;
+        t_idx = t_anchor + 1;
+    }
+
+    flush_region(
+        b_idx, base.len(),
+        o_idx, ours.len(),
+        t_idx, theirs.len(),
+        base, ours, theirs,
+        &mut blocks,
+    );
+
+    blocks
+}
+
+fn flush_region(
+    b_start: usize, b_end: usize,
+    o_start: usize, o_end: usize,
+    t_start: usize, t_end: usize,
+    base: &[String], ours: &[String], theirs: &[String],
+    blocks: &mut Vec<ThreeWayBlock>,
+) {
+    let b_slice: Vec<String> = base[b_start..b_end].to_vec();
+    let o_slice: Vec<String> = ours[o_start..o_end].to_vec();
+    let t_slice: Vec<String> = theirs[t_start..t_end].to_vec();
+    if b_slice.is_empty() && o_slice.is_empty() && t_slice.is_empty() {
+        return;
+    }
+    // Rebased diff3 语义：无冲突 = 三者完全相同 OR 只有一侧修改（ours 或 theirs 之一与 base 一致）OR ours == theirs。
+    // 冲突 = ours 与 theirs 都与 base 不同且 ours != theirs。
+    let base_unchanged_o = b_slice == o_slice;
+    let base_unchanged_t = b_slice == t_slice;
+    let both_sides_same = o_slice == t_slice;
+    let only_one_side_changed = base_unchanged_o ^ base_unchanged_t;
+    let is_context = b_slice == o_slice && o_slice == t_slice || only_one_side_changed || both_sides_same;
+    let block_type = if is_context {
+        ThreeWayBlockType::Context
+    } else {
+        ThreeWayBlockType::Conflict
+    };
+    blocks.push(ThreeWayBlock {
+        block_type,
+        base: b_slice,
+        ours: o_slice,
+        theirs: t_slice,
+    });
+}
+
+/// LCS 匹配算法（迁移自 `git::lcs_matches`）。
+///
+/// 返回 `Vec<(base_idx, side_idx)>` 表示 base[idx] == side[side_idx] 的匹配对。
+fn lcs_matches(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let n = a.len();
+    let m = b.len();
+    if n == 0 || m == 0 {
+        return Vec::new();
+    }
+    // DP table: dp[i][j] = LCS length of a[0..i] and b[0..j]
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in 1..=n {
+        for j in 1..=m {
+            if a[i - 1] == b[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1] + 1;
+            } else {
+                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
+            }
+        }
+    }
+    // Backtrack to find matches
+    let mut matches = Vec::new();
+    let mut i = n;
+    let mut j = m;
+    while i > 0 && j > 0 {
+        if a[i - 1] == b[j - 1] {
+            matches.push((i - 1, j - 1));
+            i -= 1;
+            j -= 1;
+        } else if dp[i - 1][j] >= dp[i][j - 1] {
+            i -= 1;
+        } else {
+            j -= 1;
+        }
+    }
+    matches.reverse();
+    matches
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_lines_no_change() {
+        let fragments = compare_lines("a\nb", "a\nb", ComparisonPolicy::Default).unwrap();
+        assert!(fragments.is_empty(), "no change should produce no fragments: {:?}", fragments);
+    }
+
+    #[test]
+    fn compare_lines_single_line_change() {
+        let fragments = compare_lines("a\nb\nc", "a\nB\nc", ComparisonPolicy::Default).unwrap();
+        assert_eq!(fragments.len(), 1);
+        let f = &fragments[0];
+        assert_eq!(f.start1, 1);
+        assert_eq!(f.end1, 2);
+        assert_eq!(f.start2, 1);
+        assert_eq!(f.end2, 2);
+    }
+
+    #[test]
+    fn compare_lines_deletion() {
+        let fragments = compare_lines("a\nb\nc\nd", "a\nc", ComparisonPolicy::Default).unwrap();
+        // similar may emit a single Replace op covering lines [b, c, d] in text1 and [c] in text2,
+        // OR multiple Delete/Insert fragments. Either way, the diff should be non-empty and reflect
+        // that text1 has more lines than text2 in the changed region.
+        assert!(!fragments.is_empty(), "Expected at least one fragment: {:?}", fragments);
+        // Sum of (text1 lines - text2 lines) across all fragments should equal 2 (text1 has 2 extra lines).
+        let total_diff: i64 = fragments
+            .iter()
+            .map(|f| (f.end1 - f.start1) as i64 - (f.end2 - f.start2) as i64)
+            .sum();
+        assert_eq!(total_diff, 2, "Expected text1 to have 2 more lines than text2: {:?}", fragments);
+    }
+
+    #[test]
+    fn compare_lines_insertion() {
+        let fragments = compare_lines("a\nc", "a\nb\nc", ComparisonPolicy::Default).unwrap();
+        assert_eq!(fragments.len(), 1);
+        let f = &fragments[0];
+        assert_eq!(f.end1 - f.start1, 0); // 0 lines in text1
+        assert_eq!(f.end2 - f.start2, 1); // 1 line inserted in text2
+    }
+
+    #[test]
+    fn compare_words_word_added() {
+        let fragments = compare_words("hello world", "hello world foo", ComparisonPolicy::Default).unwrap();
+        assert!(!fragments.is_empty());
+        let last = fragments.last().unwrap();
+        // "foo" should be in text2 only, ending offset2 should be greater than start_offset2
+        assert!(last.end_offset2 > last.start_offset2);
+    }
+
+    #[test]
+    fn compare_words_word_changed() {
+        let fragments = compare_words("foo bar baz", "foo baz baz", ComparisonPolicy::Default).unwrap();
+        assert!(!fragments.is_empty());
+    }
+
+    #[test]
+    fn compare_chars_single_char_change() {
+        let fragments = compare_chars("abc", "axc", ComparisonPolicy::Default).unwrap();
+        assert!(!fragments.is_empty());
+        let f = &fragments[0];
+        assert!(f.end_offset1 > f.start_offset1); // 'b' deleted from text1
+        assert!(f.end_offset2 > f.start_offset2); // 'x' inserted in text2
+    }
+
+    #[test]
+    fn compare_chars_no_change() {
+        let fragments = compare_chars("abc", "abc", ComparisonPolicy::Default).unwrap();
+        assert!(fragments.is_empty());
+    }
+
+    #[test]
+    fn compare_lines_too_big_threshold() {
+        let big = "a\n".repeat(DIFF_TOO_BIG_LINE_THRESHOLD + 1);
+        let result = compare_lines(&big, "b", ComparisonPolicy::Default);
+        assert!(matches!(result, Err(DiffAlgoError::TooBig(_))));
+        if let Err(DiffAlgoError::TooBig(e)) = result {
+            assert_eq!(e.threshold, DIFF_TOO_BIG_LINE_THRESHOLD);
+            assert_eq!(e.actual, DIFF_TOO_BIG_LINE_THRESHOLD + 1);
+        }
+    }
+
+    #[test]
+    fn compare_lines_just_under_threshold() {
+        let big = "a\n".repeat(DIFF_TOO_BIG_LINE_THRESHOLD);
+        // Both texts below threshold (line count)
+        let result = compare_lines(&big, &big, ComparisonPolicy::Default);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn comparison_policy_trim_whitespaces() {
+        let fragments = compare_lines("a\n b \nc", "a\nb\nc", ComparisonPolicy::TrimWhitespaces).unwrap();
+        assert!(fragments.is_empty(), "TrimWhitespaces should treat ' b ' as 'b'");
+    }
+
+    #[test]
+    fn comparison_policy_ignore_whitespaces() {
+        let fragments = compare_lines("a\nb c\nd", "a\nbc\nd", ComparisonPolicy::IgnoreWhitespaces).unwrap();
+        assert!(fragments.is_empty(), "IgnoreWhitespaces should treat 'b c' as 'bc'");
+    }
+
+    #[test]
+    fn three_way_conflict_both_modified_differently() {
+        let base = vec!["line".to_string()];
+        let ours = vec!["ours".to_string()];
+        let theirs = vec!["theirs".to_string()];
+        let blocks = diff3_blocks(&base, &ours, &theirs);
+        assert!(blocks.iter().any(|b| b.block_type == ThreeWayBlockType::Conflict));
+    }
+
+    #[test]
+    fn three_way_no_conflict_ours_only_modified() {
+        let base = vec!["line".to_string()];
+        let ours = vec!["modified".to_string()];
+        let theirs = vec!["line".to_string()];
+        let blocks = diff3_blocks(&base, &ours, &theirs);
+        // No conflict because theirs == base for that line
+        assert!(blocks.iter().all(|b| b.block_type == ThreeWayBlockType::Context) || blocks.is_empty(),
+            "Expected no conflict when only ours modified: {:?}", blocks);
+    }
+
+    #[test]
+    fn three_way_no_conflict_both_same_modification() {
+        let base = vec!["line".to_string()];
+        let ours = vec!["same".to_string()];
+        let theirs = vec!["same".to_string()];
+        let blocks = diff3_blocks(&base, &ours, &theirs);
+        assert!(blocks.iter().all(|b| b.block_type == ThreeWayBlockType::Context) || blocks.is_empty(),
+            "Expected no conflict when both made same change: {:?}", blocks);
+    }
+
+    #[test]
+    fn lcs_matches_basic() {
+        let a = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let b = vec!["a".to_string(), "x".to_string(), "c".to_string()];
+        let matches = lcs_matches(&a, &b);
+        assert!(matches.contains(&(0, 0))); // 'a' matches
+        assert!(matches.contains(&(2, 2))); // 'c' matches
+    }
+
+    #[test]
+    fn diff3_blocks_empty_inputs() {
+        let blocks = diff3_blocks(&[], &[], &[]);
+        assert!(blocks.is_empty());
+    }
+}

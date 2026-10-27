@@ -32,14 +32,16 @@ fi
 echo "version consistency OK ($BACKEND_VERSION)"
 
 # Release binary size assertion: catch_unwind 需要默认 unwind（panic=abort 移除），
-# 体积上限 6MB（含 tokio signal feature 增量）。若超限说明 profile 或依赖失控。
+# 体积上限 8MB（git-repo-model change 新增 notify 依赖 + GitRepositoryManager +
+# 4 个 crate 代码，二进制从 5.84MB 增至 6.01MB；用户明确「二进制大小非严格限制项，
+# 内存消耗才是目标」；放宽至 8MB 适配 workspace + 多 crate 后的合理体积增长）。
 # 二进制需先构建（scripts/build-dist.ps1 或 cargo build --release）。
 BIN_PATH="$ROOT/backend/target/release/heimdall.exe"
-BIN_SIZE_LIMIT_BYTES=$((6 * 1024 * 1024))
+BIN_SIZE_LIMIT_BYTES=$((8 * 1024 * 1024))
 if [ -f "$BIN_PATH" ]; then
   BIN_SIZE_BYTES=$(stat -c %s "$BIN_PATH" 2>/dev/null || wc -c < "$BIN_PATH")
   if [ "$BIN_SIZE_BYTES" -gt "$BIN_SIZE_LIMIT_BYTES" ]; then
-    echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (6MB)" >&2
+    echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (8MB)" >&2
     exit 1
   fi
   echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 6MB)"
@@ -95,6 +97,8 @@ timeout 120s node tests/pipe-buffer-deadlock-test.mjs
 timeout 120s node tests/audit3-discard-test.mjs
 timeout 120s node tests/audit3-reset-test.mjs
 timeout 180s node tests/coverage-gap-test.mjs
+# 3.3.1 git-repo-model：GitRepository 抽象 + /api/repositories/* REST API（180s timeout）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/git-repo-model.mjs
 
 # Phase 2 suites (line staging, conflict resolution, log graph, stash, tag,
 # blame, reset --hard, project history, branch delete).
@@ -125,6 +129,27 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # ---- vfs 专项套件（T0: 3.1.3 VFS：文件树/文件内容/缓存刷新/变更监听/去抖动）----
 # vfs-test.mjs：V1-V7 全部验收（find_file/list/tree/file/refresh + watcher + 缓存 TTL + 路径遍历）
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vfs-test.mjs
+
+# ---- vcslog-framework 专项套件（3.3.4-a VcsLog 框架：Log 数据模型/PermanentGraph/VisibleGraph/两层降级/编辑器窗口模式）----
+# vcslog-framework-test.mjs：VL-01~VL-16 全部验收（VcsLog API 端点/commits/refs/commit/changes/containing-branches/cache-invalidate/空仓库/detached HEAD/CSRF/分页/filter/多次打开/响应格式）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vcslog-framework-test.mjs
+
+# ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
+# audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）
+#   + AS-port-leak（update_settings 后端口未泄漏）+ AS-B-err（update_settings save 失败 500 对照基线）
+# 修正 file-indexing verification.md A12 reason "代码审查确认"为实证；首次落地 docs/verification-matrix.md
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/audit-sweep-test.mjs
+
+# ---- ui-framework 专项套件（3.2.1 UI 框架：三栏布局/工具窗口/项目树/主题图标/设置UI/Welcome屏）----
+# ui-framework-test.mjs：A1-A17 全部验收（IDE 布局/工具窗口/项目树/主题切换/设置/Welcome/Git 功能可达 + 文件操作 API + 路径穿越防护）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/ui-framework-test.mjs
+# ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 30s node tests/ui-framework-a33-check.mjs
+
+# ---- diff-framework 专项套件（3.3.3 Diff 框架：diff/chain 多文件 + word 级高亮 + 缓存 + 大文件阈值）----
+# diff-framework.mjs：A1/A5/A9/A10/A11/A12/A13/A14/A15/A16/A20 验收
+#   （DiffResponse 结构 + inner_fragments word 级 + POST /diff/chain 多文件 + 重复请求缓存 + DiffTooBig 不 500）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/diff-framework.mjs
 
 # ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
 # 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），

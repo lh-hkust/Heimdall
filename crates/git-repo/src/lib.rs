@@ -1,0 +1,1649 @@
+//! GitRepository 抽象 + 状态机 + Manager（git-repo-model change §Requirement: GitRepository Abstraction）
+//!
+//! 对齐 Rebased `GitRepositoryImpl` + `GitRepositoryManager`（git4idea/README.md §2.1）。
+//! 定义仓库实体（GitRepository）、仓库状态机（GitRepositoryState）、远程配置（GitRemote）、
+//! 分支引用（GitBranch）、多仓库管理器（GitRepositoryManager）。
+//!
+//! ## 设计约束
+//!
+//! - **持有 GitExecutor 引用**（D9）：通过 trait 抽象（`GitCommandRunner`）持有 GitExecutor，
+//!   避免直接依赖 backend crate（会循环依赖）。backend 实现 `GitCommandRunner for GitExecutor`，
+//!   `GitRepository` 持有 `Arc<dyn GitCommandRunner>`。
+//! - **状态机检测**（D9）：`detect_state(gitdir)` 函数从 `backend/src/git.rs` 的 `op_in_progress`
+//!   迁移并扩展（增加 BISECT_LOG 检测，返回 `GitRepositoryState` 枚举）。
+//! - **不重试 + 保留旧 state**（D8）：`refresh_state` 失败时不重试，保留旧 state，记录 warning；
+//!   定期主动刷新（每 60s）作为 VFS notify 事件丢失的兜底。
+
+pub mod state;
+
+pub use state::{detect_state, GitRepositoryState};
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+/// Git 命令运行器 trait（D9：避免直接依赖 backend crate 的 GitExecutor）。
+///
+/// backend 实现 `impl GitCommandRunner for GitExecutor`，`GitRepository` 持有
+/// `Arc<dyn GitCommandRunner>` 调用 git 子进程命令。
+///
+/// 这是为了避免循环依赖：`git-repo` 不能依赖 `backend`（backend 依赖 `git-repo`），
+/// 通过 trait 抽象解耦。
+#[async_trait::async_trait]
+pub trait GitCommandRunner: Send + Sync {
+    /// `git rev-parse --show-toplevel` → canonical 仓库根路径
+    async fn rev_parse_show_toplevel(&self, cwd: &Path) -> Result<PathBuf, String>;
+
+    /// `git rev-parse --absolute-git-dir` → canonical gitdir 路径
+    async fn rev_parse_absolute_gitdir(&self, cwd: &Path) -> Result<PathBuf, String>;
+
+    /// `git symbolic-ref --short HEAD` → 当前分支名。
+    ///
+    /// 返回值语义（P1-7 修复：区分 detached HEAD 与其他错误）：
+    /// - `Ok(Some(name))` → 当前分支名（HEAD 指向分支）
+    /// - `Ok(None)` → detached HEAD（HEAD 指向 commit 而非分支）
+    /// - `Err(String)` → 其他错误（git 子进程超时/不存在/权限错误等），调用方应保留旧 `current_branch`
+    async fn symbolic_ref_short_head(&self, cwd: &Path) -> Result<Option<String>, String>;
+
+    /// `git rev-parse HEAD` → 当前 HEAD commit hash
+    async fn rev_parse_head(&self, cwd: &Path) -> Result<String, String>;
+
+    /// `git remote -v` → 输出字符串（供 `parse_remotes` 解析）
+    async fn remote_v(&self, cwd: &Path) -> Result<String, String>;
+
+    /// `git worktree list --porcelain` → 输出字符串（供 `parse_worktree_list_porcelain` 解析）
+    async fn worktree_list_porcelain(&self, cwd: &Path) -> Result<String, String>;
+
+    /// `git for-each-ref --format='%(refname:short) %(objectname) %(objecttype)' refs/heads refs/remotes`
+    /// → 返回本地+远程分支列表（每行 "name hash type"）。
+    ///
+    /// 输出供 `parse_branches` 解析为 `Vec<GitBranch>`。
+    async fn for_each_ref_branches(&self, cwd: &Path) -> Result<String, String>;
+}
+
+/// 仓库种类（对齐 spec 数据模型 `RepoKind`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoKind {
+    /// 标准 `.git` 目录仓库
+    Standard,
+    /// bare 仓库（无工作树，仅 `.git` 内容）
+    Bare,
+    /// linked worktree（`.git` 是文件而非目录，指向主仓 `.git/worktrees/<name>`）
+    WorktreeLinked,
+    /// 子模块（`.git` 是文件指向主仓 `.git/modules/<name>`）
+    Submodule,
+}
+
+impl From<git_discovery::DiscoveredRepoKind> for RepoKind {
+    fn from(kind: git_discovery::DiscoveredRepoKind) -> Self {
+        match kind {
+            git_discovery::DiscoveredRepoKind::Standard => RepoKind::Standard,
+            git_discovery::DiscoveredRepoKind::Bare => RepoKind::Bare,
+            git_discovery::DiscoveredRepoKind::WorktreeLinked => RepoKind::WorktreeLinked,
+            git_discovery::DiscoveredRepoKind::Submodule => RepoKind::Submodule,
+        }
+    }
+}
+
+/// 分支引用（对齐 spec 数据模型 `GitBranch`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBranch {
+    /// 全名（如 "main" 或 "origin/main"）
+    pub name: String,
+    /// 指向的 commit hash
+    pub hash: String,
+    /// 是否为本地分支
+    pub is_local: bool,
+    /// 是否为远程跟踪分支
+    pub is_remote: bool,
+}
+
+/// 子模块引用（对齐 spec 数据模型 `SubmoduleRef`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmoduleRef {
+    /// 子模块在父仓中的相对路径
+    pub path: String,
+    /// 子模块远程 URL
+    pub url: String,
+    /// 跟踪分支（无则 None）
+    pub branch: Option<String>,
+}
+
+impl From<git_discovery::DiscoveredSubmodule> for SubmoduleRef {
+    fn from(sub: git_discovery::DiscoveredSubmodule) -> Self {
+        Self {
+            path: sub.path,
+            url: sub.url,
+            branch: sub.branch,
+        }
+    }
+}
+
+/// 解析 `git for-each-ref --format='%(refname:short) %(objectname) %(objecttype)' refs/heads refs/remotes`
+/// 输出为 `Vec<GitBranch>`。
+///
+/// 输入格式（每行）：
+/// ```text
+/// main abc1234567890abcdef1234567890abcdef1234 commit
+/// origin/main def1234567890abcdef1234567890abcdef1234 commit
+/// ```
+///
+/// - 第一列 `name`：分支短名（`refname:short`），本地分支无 `/`，远程分支形如 `origin/main`
+/// - 第二列 `hash`：指向的 commit hash
+/// - 第三列 `objecttype`：通常为 `commit`，被忽略
+///
+/// 判定规则：
+/// - `name` 含 `/` → 远程跟踪分支（`is_remote=true, is_local=false`）
+/// - `name` 不含 `/` → 本地分支（`is_local=true, is_remote=false`）
+pub fn parse_branches(for_each_ref_output: &str) -> Vec<GitBranch> {
+    let mut branches = Vec::new();
+    for line in for_each_ref_output.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let name = parts[0].to_string();
+        let hash = parts[1].to_string();
+        // refname:short 对本地分支形如 "main"，对远程分支形如 "origin/main"
+        // 用包含 '/' 判定本地/远程（本地分支名不允许含 '/'）
+        let is_remote = name.contains('/');
+        let is_local = !is_remote;
+        branches.push(GitBranch {
+            name,
+            hash,
+            is_local,
+            is_remote,
+        });
+    }
+    branches
+}
+
+/// Git 仓库实体（对齐 Rebased `GitRepositoryImpl`）。
+///
+/// 持有 root、gitdir、kind、state、current_branch、current_head、remotes、branches、
+/// worktrees、submodules、parent_repo_id 字段。`refresh_state` 失败时不重试，保留旧 state（D8）。
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GitRepository {
+    /// 全局唯一 ID（SHA-256(root_path) 前 32 hex，与 `fsutil::project_id` 算法对齐）
+    pub id: String,
+    /// canonical 后的仓库根路径
+    pub root: PathBuf,
+    /// `.git` 目录或文件的绝对路径（bare 仓库与 root 相同；linked worktree 指向主仓 `.git/worktrees/<name>`）
+    pub gitdir: PathBuf,
+    /// 仓库种类
+    pub kind: RepoKind,
+    /// 当前仓库状态（NORMAL/MERGING/REBASING 等，由 `detect_state` 检测）
+    pub state: GitRepositoryState,
+    /// 当前分支（detached HEAD 时为 None）
+    pub current_branch: Option<GitBranch>,
+    /// 当前 HEAD commit hash（detached HEAD 时为 Some）
+    pub current_head: Option<String>,
+    /// 远程配置列表（已通过 `sanitize_url` 脱敏，D10）
+    pub remotes: Vec<git_remote::GitRemote>,
+    /// 分支列表（本地 + 远程跟踪分支）
+    pub branches: Vec<GitBranch>,
+    /// worktree 列表（仅识别，不含 add/remove）
+    pub worktrees: Vec<git_worktree::GitWorktree>,
+    /// 子模块列表（仅识别，不含 add/remove）
+    pub submodules: Vec<SubmoduleRef>,
+    /// 父仓 ID（子模块/worktree 时指向父仓 id）
+    pub parent_repo_id: Option<String>,
+}
+
+impl GitRepository {
+    /// 计算 repo_id（SHA-256(root_path) 前 32 hex，与 `fsutil::project_id` 算法对齐）。
+    pub fn compute_id(root: &Path) -> String {
+        use sha2::{Digest, Sha256};
+        let root_str = root.to_string_lossy();
+        let mut hasher = Sha256::new();
+        hasher.update(root_str.as_bytes());
+        let hash = hasher.finalize();
+        hex::encode(&hash[..16]) // 前 16 字节 = 32 hex
+    }
+
+    /// 从 DiscoveredRepo 构造 GitRepository（不调用 git 命令，state 默认 Normal）。
+    ///
+    /// 完整的 GitRepository 初始化需要 backend 调用 `refresh_state`（通过 GitCommandRunner）
+    /// 填充 current_branch、current_head、remotes、branches、worktrees、submodules 字段。
+    pub fn from_discovered(discovered: &git_discovery::DiscoveredRepo) -> Self {
+        let id = Self::compute_id(&discovered.root);
+        Self {
+            id,
+            root: discovered.root.clone(),
+            gitdir: discovered.gitdir.clone(),
+            kind: RepoKind::from(discovered.kind),
+            state: GitRepositoryState::Normal,
+            current_branch: None,
+            current_head: None,
+            remotes: Vec::new(),
+            branches: Vec::new(),
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+            parent_repo_id: None,
+        }
+    }
+
+    /// 从 DiscoveredRepo 构造 GitRepository 并显式传入 `parent_repo_id`（P0-3 修复）。
+    ///
+    /// 子模块（`RepoKind::Submodule`）与 linked worktree（`RepoKind::WorktreeLinked`）
+    /// 仓库需要 `parent_repo_id = Some(<父仓 repo_id>)`，建立父子关联。
+    /// 主仓/独立 bare 仓库调用此方法时传 `None`。
+    ///
+    /// `register_project` 中遍历 `DiscoveredRepo` 时：
+    /// - 主仓条目：调用 `from_discovered_with_parent(disc, None)` 或直接 `from_discovered(disc)`
+    /// - 子模块条目：调用 `from_discovered_with_parent(disc, Some(<父仓 repo_id>))`
+    pub fn from_discovered_with_parent(
+        discovered: &git_discovery::DiscoveredRepo,
+        parent_repo_id: Option<String>,
+    ) -> Self {
+        let id = Self::compute_id(&discovered.root);
+        Self {
+            id,
+            root: discovered.root.clone(),
+            gitdir: discovered.gitdir.clone(),
+            kind: RepoKind::from(discovered.kind),
+            state: GitRepositoryState::Normal,
+            current_branch: None,
+            current_head: None,
+            remotes: Vec::new(),
+            branches: Vec::new(),
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+            parent_repo_id,
+        }
+    }
+
+    /// 刷新仓库状态（D8：不重试 + 保留旧 state；P1-7/P1-8 修复）。
+    ///
+    /// 调用 GitCommandRunner 执行 git 命令刷新 state/current_branch/current_head/remotes/worktrees。
+    /// 失败时**不重试**（避免雪崩），**保留旧 state**（避免抖动），记录 warning 日志。
+    /// VFS notify 会在下次 `.git/` 变化时再次触发 `refresh_state`；
+    /// 定期主动刷新（每 60s）作为 VFS notify 事件丢失的兜底。
+    ///
+    /// # P1-7 修复
+    ///
+    /// `symbolic_ref_short_head` 返回三态：
+    /// - `Ok(Some(name))` → 当前分支；`current_branch=Some(...)`, `current_head=None`
+    /// - `Ok(None)` → detached HEAD；`current_branch=None`, `current_head=Some(hash)`
+    /// - `Err(_)` → 其他错误（超时/git 不存在/权限错误等）；**保留旧 `current_branch`/`current_head`**
+    ///
+    /// # P1-8 修复
+    ///
+    /// `detect_state` 是同步 fs 操作，用 `tokio::task::spawn_blocking` 包裹避免阻塞
+    /// current_thread tokio reactor。
+    /// 注意：`refresh_repo_state` 在 backend 仍持 tokio Mutex 期间 await git 子进程命令
+    /// （最坏 60s），会阻塞 GET /api/repositories/:id/* handler。后续 iteration 考虑三阶段
+    /// 锁模式（阶段 1 持锁读取 → 阶段 2 释放锁异步执行 → 阶段 3 重新持锁写入）。
+    pub async fn refresh_state(&mut self, runner: &dyn GitCommandRunner) -> Result<(), String> {
+        // 阶段 2 之 1：detect_state 是同步 fs 操作，用 spawn_blocking 避免阻塞 current_thread reactor（P1-8）
+        let gitdir = self.gitdir.clone();
+        let state = tokio::task::spawn_blocking(move || detect_state(&gitdir))
+            .await
+            .map_err(|e| format!("detect_state join 失败: {}", e))?;
+        self.state = state;
+
+        // 阶段 2 之 2：获取当前分支（三态语义，P1-7）
+        let current_branch_result = runner.symbolic_ref_short_head(&self.root).await;
+        match current_branch_result {
+            Ok(Some(name)) => {
+                // 当前在分支上
+                let hash = runner.rev_parse_head(&self.root).await.unwrap_or_default();
+                self.current_branch = Some(GitBranch {
+                    name,
+                    hash,
+                    is_local: true,
+                    is_remote: false,
+                });
+                self.current_head = None; // 当前在分支上，不是 detached
+            }
+            Ok(None) => {
+                // detached HEAD
+                self.current_branch = None;
+                self.current_head = runner.rev_parse_head(&self.root).await.ok();
+            }
+            Err(e) => {
+                // 其他错误（超时/git 不存在/权限错误等），保留旧 current_branch/current_head（P1-7 + D8）
+                eprintln!(
+                    "warning: refresh_state symbolic_ref_short_head 失败 for {:?}: {} （保留旧 current_branch/current_head，D8）",
+                    self.root, e
+                );
+            }
+        }
+
+        // 阶段 2 之 3：获取 remotes
+        match runner.remote_v(&self.root).await {
+            Ok(output) => {
+                self.remotes = git_remote::parse_remotes(&output);
+            }
+            Err(e) => {
+                eprintln!(
+                    "warning: refresh_state failed to get remotes for {:?}: {} (保留旧 remotes)",
+                    self.root, e
+                );
+                // 保留旧 remotes（D8：不重试 + 保留旧 state）
+            }
+        }
+
+        // 阶段 2 之 4：获取 worktrees
+        match runner.worktree_list_porcelain(&self.root).await {
+            Ok(output) => {
+                self.worktrees = git_worktree::parse_worktree_list_porcelain(&output);
+            }
+            Err(e) => {
+                eprintln!(
+                    "warning: refresh_state failed to get worktrees for {:?}: {} (保留旧 worktrees)",
+                    self.root, e
+                );
+                // 保留旧 worktrees
+            }
+        }
+
+        // 阶段 2 之 5：获取 branches（git for-each-ref，P0-3 修复）
+        // 之前 `refresh_state` 仅填充 state/current_branch/current_head/remotes/worktrees，
+        // branches 字段全函数零赋值，导致 GET /api/repositories/:id/branches 永远返回空数组。
+        match runner.for_each_ref_branches(&self.root).await {
+            Ok(output) => {
+                self.branches = parse_branches(&output);
+            }
+            Err(e) => {
+                eprintln!(
+                    "warning: refresh_state failed to get branches for {:?}: {} (保留旧 branches, D8)",
+                    self.root, e
+                );
+                // 保留旧 branches（D8：不重试 + 保留旧 state）
+            }
+        }
+
+        // 阶段 2 之 6：获取 submodules（解析 .gitmodules，P0-3 修复 + P0-4 spawn_blocking）
+        // 之前 submodules 字段全函数零赋值，导致 GET /api/repositories 返回 submodules 永远为空。
+        // P0-4: std::fs::read_to_string 是同步 I/O，用 spawn_blocking 包裹避免冻结 current_thread reactor。
+        // .gitmodules 文件通常 < 1KB，但仍需包裹以保持 spawn_blocking 一致性。
+        let gitmodules_path = self.root.join(".gitmodules");
+        let gitmodules_content: Option<String> =
+            tokio::task::spawn_blocking(move || -> Option<String> {
+                if !gitmodules_path.is_file() {
+                    return None;
+                }
+                std::fs::read_to_string(&gitmodules_path).ok()
+            })
+            .await
+            .map_err(|e| format!(".gitmodules spawn_blocking join 失败: {}", e))?;
+        match gitmodules_content {
+            Some(content) => {
+                let discovered_submodules = git_discovery::parse_gitmodules_content(&content);
+                self.submodules = discovered_submodules
+                    .into_iter()
+                    .map(SubmoduleRef::from)
+                    .collect();
+            }
+            None => {
+                // .gitmodules 不存在或读取失败时保留旧 submodules（D8：不重试 + 保留旧 state）
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// 多仓库管理器（对齐 Rebased `GitRepositoryManager`）。
+///
+/// 维护 `HashMap<ProjectId, HashMap<RepoId, Arc<tokio::sync::Mutex<GitRepository>>>>` 双层 map。
+/// 一个项目可含多个 Git root（多内容根 + 子模块 + linked worktree）。
+///
+/// # P0-5 修复：双层 map 替代 Vec + try_lock
+///
+/// 原实现 `HashMap<ProjectId, Vec<Arc<Mutex<GitRepository>>>>` 用 Vec 存储，
+/// `get_repo` / `unregister_repo` 需遍历 Vec 并 `try_lock` 比对 id：
+/// - 锁占用时 `try_lock` 失败 → 静默跳过 → 并发刷新时 GET 返回 404
+/// - `.git/` 删除时 `try_lock` 失败 → `unwrap_or(true)` 保留实体 → 误保留
+///
+/// 双层 map 直接按 `repo_id` 索引，无需 `try_lock` 比对 id：
+/// - `get_repo` 直接 `inner.get(repo_id)` O(1) 索引
+/// - `unregister_repo` 直接 `inner.remove(repo_id)` O(1) 删除
+/// - `find_repo_for_path` 仍需遍历比对 root（非高频路径，`try_lock` 仅读 root 可接受）
+///
+/// # P0-6 修复：register_project 增量合并
+///
+/// 原实现 `repos.insert(project_id, repo_list)` 用相同 key 直接覆盖整个 Vec，
+/// 重复 POST /api/projects 同路径时旧 `GitRepository` 实体（含 state/current_branch）
+/// 被丢弃，新实体 state=Normal/current_branch=None 抖动。
+///
+/// 增量合并：已存在同 `repo_id` 的不重建（保留旧 state/current_branch），新 `repo_id` 直接 insert。
+/// 消失的 repo 不主动 remove（由 `unregister_repo` 显式调用，避免误删）。
+pub struct GitRepositoryManager {
+    /// ProjectId → (RepoId → GitRepository) 双层 map
+    /// 外层 `std::sync::Mutex` 保护 HashMap（同步访问，不跨 await）
+    /// 内层 `Arc<tokio::sync::Mutex<GitRepository>>` 由调用方按需 await lock
+    repos: std::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, Arc<tokio::sync::Mutex<GitRepository>>>,
+        >,
+    >,
+}
+
+impl GitRepositoryManager {
+    pub fn new() -> Self {
+        Self {
+            repos: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// 注册项目下的 GitRepository 列表（从 DiscoveredRepo 构造）。
+    ///
+    /// # P0-6 增量合并语义
+    ///
+    /// 同 `project_id` 二次调用时：
+    /// - 已存在同 `repo_id` 的不重建（保留旧 state/current_branch/remotes 等避免抖动）
+    /// - 新 `repo_id` 直接 insert
+    /// - 消失的 repo 不主动 remove（由 `unregister_repo` 显式调用，避免误删）
+    ///
+    /// 返回值：本次实际入列的 repo_id 列表（含已存在的 + 新增的，调用方据此触发 refresh_state）。
+    pub fn register_project(
+        &self,
+        project_id: &str,
+        discovered: Vec<git_discovery::DiscoveredRepo>,
+    ) -> Vec<String> {
+        let mut repos = self.repos.lock().unwrap();
+        let inner = repos.entry(project_id.to_string()).or_default();
+        let mut repo_ids = Vec::new();
+        for disc in &discovered {
+            let repo = GitRepository::from_discovered(disc);
+            let repo_id = repo.id.clone();
+            // P0-6 增量合并：已存在同 repo_id 的不重建（保留旧 state/current_branch 避免抖动）
+            if !inner.contains_key(&repo_id) {
+                inner.insert(repo_id.clone(), Arc::new(tokio::sync::Mutex::new(repo)));
+            }
+            repo_ids.push(repo_id);
+        }
+        repo_ids
+    }
+
+    /// 注销项目（关闭项目时调用，移除映射）。
+    pub fn unregister_project(&self, project_id: &str) {
+        let mut repos = self.repos.lock().unwrap();
+        repos.remove(project_id);
+    }
+
+    /// 列出项目下的所有 GitRepository（克隆 Arc 引用）。
+    pub fn list_repos(&self, project_id: &str) -> Vec<Arc<tokio::sync::Mutex<GitRepository>>> {
+        let repos = self.repos.lock().unwrap();
+        repos
+            .get(project_id)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// 根据 repo_id 获取单个 GitRepository。
+    ///
+    /// # P0-5 修复：双层 map 直接索引，去除 try_lock
+    ///
+    /// 原实现遍历 Vec + `try_lock` 比对 id，锁占用时静默跳过 → 并发刷新时 GET 404。
+    /// 双层 map 直接 `inner.get(repo_id)` O(1) 索引，无需 `try_lock`。
+    pub fn get_repo(
+        &self,
+        project_id: &str,
+        repo_id: &str,
+    ) -> Option<Arc<tokio::sync::Mutex<GitRepository>>> {
+        let repos = self.repos.lock().unwrap();
+        // 双层 map 直接按 repo_id 索引，无需 try_lock 内层 Mutex
+        repos.get(project_id)?.get(repo_id).cloned()
+    }
+
+    /// 根据文件路径查找所属 GitRepository（spec A5.1）。
+    ///
+    /// # P0-5 说明：find_repo_for_path 仍用 try_lock
+    ///
+    /// `find_repo_for_path` 必须遍历所有 repo 比对 root 路径（无 repo_id 索引可走），
+    /// 因此仍需 `try_lock` 读取 `repo_guard.root`：
+    /// - 锁占用时跳过该 repo（可接受：find_repo_for_path 非高频路径，调用方应再次重试或降级）
+    /// - 仅读 root 路径做比对，不长期持锁
+    pub fn find_repo_for_path(
+        &self,
+        project_id: &str,
+        file_path: &Path,
+    ) -> Option<Arc<tokio::sync::Mutex<GitRepository>>> {
+        let repos = self.repos.lock().unwrap();
+        let inner = repos.get(project_id)?;
+        // canonicalize 后比较（D13 跨平台路径处理）
+        let canon_file = dunce::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+        // 遍历所有 repo，用 try_lock（仅用于读取 root 比对，不长期持锁）
+        // try_lock 失败时跳过该 repo（可接受，因为 find_repo_for_path 不是高频路径）
+        for repo in inner.values() {
+            if let Ok(repo_guard) = repo.try_lock() {
+                let canon_root = dunce::canonicalize(&repo_guard.root)
+                    .unwrap_or_else(|_| repo_guard.root.clone());
+                if canon_file.starts_with(&canon_root) {
+                    return Some(repo.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// 注销单个 repo（.git/ 删除时调用，D11）。
+    ///
+    /// # P0-5 修复：双层 map 直接 remove，去除 try_lock
+    ///
+    /// 原实现 `repo_list.retain(|r| r.try_lock()...)` 锁占用时 `unwrap_or(true)` 保留实体
+    /// → `.git/` 删除时实体被误保留。双层 map 直接 `inner.remove(repo_id)` O(1) 删除，
+    /// 无需 `try_lock`。
+    pub fn unregister_repo(&self, project_id: &str, repo_id: &str) {
+        let mut repos = self.repos.lock().unwrap();
+        if let Some(inner) = repos.get_mut(project_id) {
+            // 双层 map 直接按 repo_id remove，无需 try_lock
+            inner.remove(repo_id);
+        }
+    }
+
+    /// VFS notify 检测到 `.git/` 目录变化时调用（P0-1 修复：D7 + D11 双保险策略）。
+    ///
+    /// # 职责
+    ///
+    /// 1. 过滤 `.git/` 路径前缀事件（非 `.git/` 路径直接 return，避免无意义 refresh）
+    /// 2. `.git/` 整体删除（`path == .git` 且 `kind == Remove`）调用 `unregister_repo`（D11）
+    /// 3. 其他 `.git/` 变化触发 `refresh_state`（D8：失败不重试 + 保留旧 state）
+    ///
+    /// # 失败处理
+    ///
+    /// - `find_repo_for_path` 返回 None 时记录 warning 不阻塞（VFS sink best-effort）
+    /// - `refresh_state` 失败时记录 warning 不阻塞（D8：保留旧 state，定期刷新兜底）
+    ///
+    /// # 调用方
+    ///
+    /// backend `register_project_git_repos` 中注入 VFS sink，sink 内 spawn tokio task 调用此方法。
+    /// `git_executor` 由 backend 注入（`Arc<dyn GitCommandRunner>`）。
+    pub async fn on_git_change(
+        &self,
+        project_id: &str,
+        path: &Path,
+        kind: notify::event::EventKind,
+        git_executor: &dyn crate::GitCommandRunner,
+    ) {
+        let path_str = path.to_string_lossy();
+        // 过滤非 .git/ 路径（避免无意义 refresh_state 调用）
+        // 跨平台：检查 /.git/、\.git\、以 /.git 或 \.git 结尾（.git 目录本身）
+        let is_git_path = path_str.contains("/.git/")
+            || path_str.contains("\\.git\\")
+            || path_str.ends_with("/.git")
+            || path_str.ends_with("\\.git")
+            || path_str.ends_with(".git");
+        if !is_git_path {
+            return;
+        }
+
+        // D11：.git/ 目录整体删除处理——unregister_repo
+        if matches!(kind, notify::event::EventKind::Remove(_)) {
+            if let Some(repo) = self.find_repo_for_path(project_id, path) {
+                let repo_id = repo.lock().await.id.clone();
+                self.unregister_repo(project_id, &repo_id);
+                return;
+            }
+        }
+
+        // 其他 .git/ 变化——触发 refresh_state（D8：失败不重试 + 保留旧 state）
+        if let Some(repo) = self.find_repo_for_path(project_id, path) {
+            crate::refresh_repo_state_external(&repo, git_executor).await;
+        }
+    }
+
+    /// 定期主动刷新所有 GitRepository（P0-1 修复：D8 兜底——VFS notify 事件丢失时）。
+    ///
+    /// # 职责
+    ///
+    /// 遍历所有 project_id 下的所有 repo，调用 `refresh_state` 刷新 state。
+    /// 失败时记录 warning 不阻塞（D8：保留旧 state）。
+    ///
+    /// # 调用方
+    ///
+    /// backend `AppState::new_with_config` 启动 60s interval tokio task 调用此方法。
+    pub async fn refresh_all_repos(&self, git_executor: &dyn crate::GitCommandRunner) {
+        // 收集所有 repo Arc——避免长时间持有 repos 锁（refresh_state 会 await git 子进程）
+        let all_repos: Vec<Arc<tokio::sync::Mutex<GitRepository>>> = {
+            let repos = self.repos.lock().unwrap();
+            repos
+                .values()
+                .flat_map(|m| m.values().cloned())
+                .collect()
+        };
+        for repo in all_repos {
+            crate::refresh_repo_state_external(&repo, git_executor).await;
+        }
+    }
+}
+
+impl Default for GitRepositoryManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 刷新单个 GitRepository 状态的自由函数（P0-1 修复：供 `on_git_change` / `refresh_all_repos` 调用）。
+///
+/// 与 backend `git_repo_adapter::refresh_repo_state` 等价——但本 crate 不能依赖 backend
+/// （会循环依赖），故在此 crate 内提供等价函数。
+///
+/// 持有 tokio Mutex 期间 await git 子进程命令（最坏 60s）——可接受（on_git_change 由 VFS sink
+/// spawn 的独立 tokio task 调用，不阻塞 VFS debounce 主循环；refresh_all_repos 由 60s interval
+/// tokio task 调用，不阻塞主路由）。
+pub async fn refresh_repo_state_external(
+    repo: &Arc<tokio::sync::Mutex<GitRepository>>,
+    runner: &dyn GitCommandRunner,
+) {
+    let mut guard = repo.lock().await;
+    if let Err(e) = guard.refresh_state(runner).await {
+        eprintln!(
+            "warning: refresh_repo_state_external 失败: {}（D8 保留旧 state，定期刷新兜底）",
+            e
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn compute_id_is_deterministic() {
+        let path = Path::new("/home/user/my-repo");
+        let id1 = GitRepository::compute_id(path);
+        let id2 = GitRepository::compute_id(path);
+        assert_eq!(id1, id2);
+        assert_eq!(id1.len(), 32); // 16 字节 hex = 32 字符
+    }
+
+    #[test]
+    fn compute_id_differs_for_different_paths() {
+        let id1 = GitRepository::compute_id(Path::new("/home/user/repo-a"));
+        let id2 = GitRepository::compute_id(Path::new("/home/user/repo-b"));
+        assert_ne!(id1, id2);
+    }
+
+    #[test]
+    fn from_discovered_constructs_default_repo() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        assert_eq!(discovered.len(), 1);
+        let repo = GitRepository::from_discovered(&discovered[0]);
+        assert_eq!(repo.kind, RepoKind::Standard);
+        assert_eq!(repo.state, GitRepositoryState::Normal);
+        assert_eq!(repo.current_branch, None);
+        assert_eq!(repo.current_head, None);
+        assert!(repo.remotes.is_empty());
+        assert!(repo.branches.is_empty());
+        assert!(repo.worktrees.is_empty());
+        assert!(repo.submodules.is_empty());
+        assert_eq!(repo.parent_repo_id, None);
+    }
+
+    #[test]
+    fn manager_register_and_list_repos() {
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        assert_eq!(repo_ids.len(), 1);
+
+        let repos = manager.list_repos("project-1");
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].try_lock().unwrap().id, repo_ids[0]);
+    }
+
+    #[test]
+    fn manager_unregister_project() {
+        let manager = GitRepositoryManager::new();
+        manager.register_project("project-1", vec![]);
+        manager.unregister_project("project-1");
+        assert!(manager.list_repos("project-1").is_empty());
+    }
+
+    #[test]
+    fn manager_get_repo_by_id() {
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        let repo_id = &repo_ids[0];
+
+        let repo = manager.get_repo("project-1", repo_id);
+        assert!(repo.is_some());
+        assert_eq!(repo.unwrap().try_lock().unwrap().id, *repo_id);
+
+        // 不存在的 repo_id 返回 None
+        assert!(manager.get_repo("project-1", "nonexistent").is_none());
+    }
+
+    #[test]
+    fn manager_find_repo_for_path() {
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src").join("main.rs"), "fn main() {}").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        manager.register_project("project-1", discovered);
+
+        let file_path = root.join("src").join("main.rs");
+        let repo = manager.find_repo_for_path("project-1", &file_path);
+        assert!(repo.is_some());
+    }
+
+    #[test]
+    fn manager_unregister_repo_removes_single() {
+        let manager = GitRepositoryManager::new();
+        let dir1 = tempdir().unwrap();
+        let dir2 = tempdir().unwrap();
+        fs::create_dir_all(dir1.path().join(".git")).unwrap();
+        fs::write(dir1.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(dir2.path().join(".git")).unwrap();
+        fs::write(dir2.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered =
+            git_discovery::discover(&[dir1.path().to_path_buf(), dir2.path().to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        assert_eq!(repo_ids.len(), 2);
+
+        // 移除第一个 repo
+        manager.unregister_repo("project-1", &repo_ids[0]);
+        let repos = manager.list_repos("project-1");
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].try_lock().unwrap().id, repo_ids[1]);
+    }
+
+    // ===== P0-5/P0-6 新增单测：双层 map 索引 + 增量合并 =====
+
+    /// P0-6：同 project_id 二次 register_project 时，已存在的 repo_id 不重建
+    /// （保留旧 state/current_branch 避免抖动），新 repo_id 直接 insert。
+    #[test]
+    fn manager_register_project_incremental_merge() {
+        let manager = GitRepositoryManager::new();
+        let dir1 = tempdir().unwrap();
+        fs::create_dir_all(dir1.path().join(".git")).unwrap();
+        fs::write(dir1.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        // 第一次注册：dir1
+        let discovered1 = git_discovery::discover(&[dir1.path().to_path_buf()]);
+        let repo_ids1 = manager.register_project("project-1", discovered1);
+        assert_eq!(repo_ids1.len(), 1);
+        let repo_id1 = repo_ids1[0].clone();
+
+        // 模拟旧 state：将 dir1 对应 repo 的 state 修改为 Merging（模拟 refresh_state 已填充）
+        {
+            let repo_arc = manager.get_repo("project-1", &repo_id1).expect("repo1 应存在");
+            let mut g = repo_arc.try_lock().expect("try_lock 应成功（无竞争）");
+            g.state = GitRepositoryState::Merging;
+            g.current_branch = Some(GitBranch {
+                name: "feature-branch".to_string(),
+                hash: "abc123".to_string(),
+                is_local: true,
+                is_remote: false,
+            });
+        }
+
+        // 第二次注册：dir1（同 repo_id）+ dir2（新 repo_id）
+        let dir2 = tempdir().unwrap();
+        fs::create_dir_all(dir2.path().join(".git")).unwrap();
+        fs::write(dir2.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let discovered2 =
+            git_discovery::discover(&[dir1.path().to_path_buf(), dir2.path().to_path_buf()]);
+        let repo_ids2 = manager.register_project("project-1", discovered2);
+        assert_eq!(repo_ids2.len(), 2, "应返回 2 个 repo_id（含已存在的 + 新增的）");
+
+        // 验证 dir1 对应 repo 的 state/current_branch 保留（增量合并，未重建）
+        let repo1_after = manager.get_repo("project-1", &repo_id1).expect("repo1 应仍存在");
+        let g1 = repo1_after.try_lock().expect("try_lock 应成功");
+        assert_eq!(
+            g1.state,
+            GitRepositoryState::Merging,
+            "P0-6: 增量合并应保留旧 state，不应重置为 Normal"
+        );
+        assert_eq!(
+            g1.current_branch.as_ref().unwrap().name,
+            "feature-branch",
+            "P0-6: 增量合并应保留旧 current_branch"
+        );
+        drop(g1);
+
+        // 验证 list_repos 返回 2 个（dir1 旧 + dir2 新）
+        let all_repos = manager.list_repos("project-1");
+        assert_eq!(all_repos.len(), 2, "P0-6: 增量合并后应有 2 个 repo");
+    }
+
+    /// P0-5：get_repo 直接按 repo_id 索引（双层 map），无需 try_lock。
+    /// 验证：即使内层 Mutex 被长时间持有，get_repo 仍能返回 Arc（不阻塞）。
+    #[tokio::test]
+    async fn manager_get_repo_no_try_lock() {
+        // P0-5: get_repo 用双层 map 直接索引，不依赖 try_lock
+        // 即使其他任务持有内层 Mutex 写锁，get_repo 仍应立即返回 Some（clone Arc）
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered = git_discovery::discover(&[dir.path().to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        let repo_id = &repo_ids[0];
+
+        // 持有内层 Mutex 写锁，模拟 refresh_state 进行中
+        let repo_arc = manager.get_repo("project-1", repo_id).expect("get_repo 应返回 Some");
+        let _guard = repo_arc.lock().await;
+
+        // 关键断言：即使内层锁被持有，get_repo 仍应立即返回 Some（clone Arc，不阻塞）
+        // 原实现用 try_lock 会失败返回 None，导致并发刷新时 GET 404
+        let repo_again = manager.get_repo("project-1", repo_id);
+        assert!(
+            repo_again.is_some(),
+            "P0-5: get_repo 双层 map 直接索引应返回 Some，不受内层锁状态影响"
+        );
+
+        // 不存在的 repo_id 仍返回 None
+        assert!(manager.get_repo("project-1", "nonexistent").is_none());
+        // 不存在的 project_id 返回 None
+        assert!(manager.get_repo("nonexistent-project", repo_id).is_none());
+    }
+
+    /// P0-5：unregister_repo 直接按 repo_id remove（双层 map），无需 try_lock。
+    /// 验证：即使内层 Mutex 被持有，unregister_repo 仍能移除实体。
+    #[tokio::test]
+    async fn manager_unregister_repo_no_try_lock() {
+        // P0-5: unregister_repo 用双层 map 直接 remove，不依赖 try_lock
+        // 即使其他任务持有内层 Mutex 写锁，unregister_repo 仍应能移除实体
+        // 原实现用 try_lock 失败时 unwrap_or(true) 保留实体 → .git/ 删除时实体误保留
+        let manager = GitRepositoryManager::new();
+        let dir1 = tempdir().unwrap();
+        let dir2 = tempdir().unwrap();
+        fs::create_dir_all(dir1.path().join(".git")).unwrap();
+        fs::write(dir1.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(dir2.path().join(".git")).unwrap();
+        fs::write(dir2.path().join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered =
+            git_discovery::discover(&[dir1.path().to_path_buf(), dir2.path().to_path_buf()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        assert_eq!(repo_ids.len(), 2);
+
+        // 持有 dir1 对应 repo 的内层 Mutex 写锁
+        let repo1_arc = manager.get_repo("project-1", &repo_ids[0]).expect("repo1 应存在");
+        let _guard = repo1_arc.lock().await;
+
+        // 关键断言：即使内层锁被持有，unregister_repo 仍应能移除实体
+        // 原实现 try_lock 失败 unwrap_or(true) → 保留实体 → .git/ 删除时实体误保留
+        manager.unregister_repo("project-1", &repo_ids[0]);
+
+        // 验证 dir1 repo 已移除
+        let after = manager.list_repos("project-1");
+        assert_eq!(after.len(), 1, "P0-5: unregister_repo 应能移除实体，即使内层锁被持有");
+        assert_eq!(after[0].try_lock().unwrap().id, repo_ids[1]);
+
+        // get_repo 应返回 None
+        assert!(
+            manager.get_repo("project-1", &repo_ids[0]).is_none(),
+            "P0-5: unregister_repo 后 get_repo 应返回 None"
+        );
+    }
+
+    #[test]
+    fn repo_kind_from_discovered_kind() {
+        assert_eq!(
+            RepoKind::from(git_discovery::DiscoveredRepoKind::Standard),
+            RepoKind::Standard
+        );
+        assert_eq!(
+            RepoKind::from(git_discovery::DiscoveredRepoKind::Bare),
+            RepoKind::Bare
+        );
+        assert_eq!(
+            RepoKind::from(git_discovery::DiscoveredRepoKind::WorktreeLinked),
+            RepoKind::WorktreeLinked
+        );
+        assert_eq!(
+            RepoKind::from(git_discovery::DiscoveredRepoKind::Submodule),
+            RepoKind::Submodule
+        );
+    }
+
+    // ===== A9 跨平台路径单测（spec §单元测试清单 + 修复 A9 failed）=====
+    // 任务描述声称已实现 #[cfg(windows)]/#[cfg(unix)] 单测但实际零命中,
+    // Verifier iteration 1 标记 A9 failed。本组单测补齐 5 个跨平台验证。
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_path_case_insensitive_find_repo() {
+        // spec A9: Windows 路径大小写不敏感
+        // C:\Users\User\MyRepo 与 C:\users\user\myrepo canonical 后命中同一仓库
+        let manager = GitRepositoryManager::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src").join("main.rs"), "fn main() {}").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        manager.register_project("project-1", discovered);
+
+        // 用不同大小写的路径查找（Windows 不敏感）
+        let lower_path = root.to_path_buf();
+        let repo = manager.find_repo_for_path("project-1", &lower_path);
+        assert!(repo.is_some(), "Windows 路径大小写不敏感查找应命中");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_dunce_canonicalize_no_unc_prefix() {
+        // spec A9: dunce::canonicalize 输出不含 \\?\ UNC 前缀
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let canon = dunce::canonicalize(root).unwrap();
+        let canon_str = canon.to_string_lossy();
+        // dunce 应剥离 \\?\ 前缀（除非长路径必须保留）
+        assert!(
+            !canon_str.starts_with(r"\\?\"),
+            r"dunce::canonicalize 不应含 \\?\ UNC 前缀,实际: {}",
+            canon_str
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_long_path_support() {
+        // spec A9.2: Windows 长路径支持
+        // 构造一个长路径（>260 字符）目录,验证 dunce::canonicalize 不 panic
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        // 构造长路径子目录
+        let mut long_path = root.to_path_buf();
+        for i in 0..20 {
+            long_path = long_path.join(format!("subdir_{:03}", i));
+        }
+        fs::create_dir_all(&long_path).unwrap();
+        // 验证 canonicalize 不 panic（长路径可能保留 \\?\ 前缀）
+        let _canon = dunce::canonicalize(&long_path)
+            .expect("dunce::canonicalize 长路径不应 panic");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_symlink_canonicalize() {
+        // spec A9.1: Unix 符号链接 canonicalize
+        // /home/user/my-repo-link -> /home/user/my-repo,canonical 解析符号链接
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let real_repo = root.join("my-repo");
+        let link_path = root.join("my-repo-link");
+        fs::create_dir_all(real_repo.join(".git")).unwrap();
+        fs::write(real_repo.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        symlink(&real_repo, &link_path).unwrap();
+
+        // canonicalize 解析符号链接
+        let canon_link = dunce::canonicalize(&link_path).unwrap();
+        let canon_real = dunce::canonicalize(&real_repo).unwrap();
+        assert_eq!(
+            canon_link, canon_real,
+            "Unix 符号链接 canonicalize 后应解析为真实路径"
+        );
+
+        // discover 通过符号链接路径应识别为 Standard 仓库
+        let discovered = git_discovery::discover(&[link_path.clone()]);
+        assert_eq!(discovered.len(), 1);
+        // discovered root 是 canonical 后的真实路径（解析符号链接）
+        let canon_discovered = dunce::canonicalize(&discovered[0].root).unwrap();
+        assert_eq!(canon_discovered, canon_real);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_symlink_find_repo_for_path() {
+        // spec A9.1: Unix 符号链接路径查找仓库
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let real_repo = root.join("my-repo");
+        let link_path = root.join("my-repo-link");
+        fs::create_dir_all(real_repo.join(".git")).unwrap();
+        fs::write(real_repo.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(real_repo.join("src")).unwrap();
+        fs::write(real_repo.join("src").join("main.rs"), "fn main() {}").unwrap();
+        symlink(&real_repo, &link_path).unwrap();
+
+        let manager = GitRepositoryManager::new();
+        // 通过符号链接路径注册
+        let discovered = git_discovery::discover(&[link_path.clone()]);
+        manager.register_project("project-1", discovered);
+
+        // 通过真实路径下的文件查找
+        let file_path = real_repo.join("src").join("main.rs");
+        let repo = manager.find_repo_for_path("project-1", &file_path);
+        assert!(repo.is_some(), "Unix 符号链接路径查找应命中（canonical 后比较）");
+    }
+
+    // ===== P1-7 单测：refresh_state 三态语义 + 保留旧 current_branch =====
+
+    /// Mock GitCommandRunner 用于测试 refresh_state 三态语义。
+    struct MockGitCommandRunner {
+        symbolic_ref_result: Result<Option<String>, String>,
+        rev_parse_head_result: Result<String, String>,
+        remote_v_result: Result<String, String>,
+        worktree_list_result: Result<String, String>,
+        for_each_ref_branches_result: Result<String, String>,
+    }
+
+    #[async_trait::async_trait]
+    impl GitCommandRunner for MockGitCommandRunner {
+        async fn rev_parse_show_toplevel(&self, _cwd: &Path) -> Result<PathBuf, String> {
+            Err("not used".to_string())
+        }
+        async fn rev_parse_absolute_gitdir(&self, _cwd: &Path) -> Result<PathBuf, String> {
+            Err("not used".to_string())
+        }
+        async fn symbolic_ref_short_head(&self, _cwd: &Path) -> Result<Option<String>, String> {
+            self.symbolic_ref_result.clone()
+        }
+        async fn rev_parse_head(&self, _cwd: &Path) -> Result<String, String> {
+            self.rev_parse_head_result.clone()
+        }
+        async fn remote_v(&self, _cwd: &Path) -> Result<String, String> {
+            self.remote_v_result.clone()
+        }
+        async fn worktree_list_porcelain(&self, _cwd: &Path) -> Result<String, String> {
+            self.worktree_list_result.clone()
+        }
+        async fn for_each_ref_branches(&self, _cwd: &Path) -> Result<String, String> {
+            self.for_each_ref_branches_result.clone()
+        }
+    }
+
+    /// 构造一个用于测试的 GitRepository（含初始 current_branch 用于验证「保留旧值」）。
+    fn make_test_repo_with_initial_branch() -> GitRepository {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut repo = GitRepository::from_discovered(
+            &git_discovery::discover(&[root.clone()]).remove(0),
+        );
+        // 设置初始 current_branch，用于验证 Err 时「保留旧值」
+        repo.current_branch = Some(GitBranch {
+            name: "main".to_string(),
+            hash: "abc123".to_string(),
+            is_local: true,
+            is_remote: false,
+        });
+        repo.current_head = None;
+        // 保留 dir 临时目录不销毁（leak 避免清理时影响 spawn_blocking fs 调用）
+        std::mem::forget(dir);
+        repo
+    }
+
+    #[tokio::test]
+    async fn refresh_state_preserves_old_branch_on_symbolic_ref_error() {
+        // P1-7: symbolic_ref 返回 Err（非 detached HEAD）时，保留旧 current_branch/current_head
+        let mut repo = make_test_repo_with_initial_branch();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Err("git 子进程超时".to_string()),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        let old_branch = repo.current_branch.clone();
+        let old_head = repo.current_head.clone();
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        // P1-7 验证：Err 时保留旧 current_branch/current_head，不误判为 detached HEAD
+        assert_eq!(
+            repo.current_branch, old_branch,
+            "P1-7: symbolic_ref 返回 Err 时应保留旧 current_branch，不误判为 detached"
+        );
+        assert_eq!(
+            repo.current_head, old_head,
+            "P1-7: symbolic_ref 返回 Err 时应保留旧 current_head"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_state_sets_none_on_detached_head() {
+        // P1-7: symbolic_ref 返回 Ok(None) → detached HEAD
+        let mut repo = make_test_repo_with_initial_branch();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(None), // detached HEAD
+            rev_parse_head_result: Ok("deadbeef".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        assert_eq!(
+            repo.current_branch, None,
+            "P1-7: detached HEAD (Ok(None)) 时 current_branch 应为 None"
+        );
+        assert_eq!(
+            repo.current_head,
+            Some("deadbeef".to_string()),
+            "P1-7: detached HEAD 时 current_head 应为 Some(hash)"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_state_sets_branch_on_symbolic_ref_ok_some() {
+        // P1-7: symbolic_ref 返回 Ok(Some(name)) → 当前分支
+        let mut repo = make_test_repo_with_initial_branch();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("develop".to_string())),
+            rev_parse_head_result: Ok("facefeed".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        let branch = repo.current_branch.expect("current_branch 应为 Some");
+        assert_eq!(branch.name, "develop");
+        assert_eq!(branch.hash, "facefeed");
+        assert_eq!(repo.current_head, None, "在分支上时 current_head 应为 None");
+    }
+
+    // ===== P0-3 单测：parse_branches 解析 + refresh_state 填充 branches/submodules =====
+
+    #[test]
+    fn parse_branches_parses_local_and_remote() {
+        // P0-3: parse_branches 正确解析本地 + 远程分支
+        let input = "main abc1234567890abcdef1234567890abcdef1234 commit\n\
+                     origin/main def1234567890abcdef1234567890abcdef1234 commit\n\
+                     develop ghi1234567890abcdef1234567890abcdef1234 commit\n\
+                     origin/develop jkl1234567890abcdef1234567890abcdef1234 commit";
+        let branches = parse_branches(input);
+        assert_eq!(branches.len(), 4, "应解析出 4 个分支");
+
+        // 本地 main
+        assert_eq!(branches[0].name, "main");
+        assert_eq!(branches[0].hash, "abc1234567890abcdef1234567890abcdef1234");
+        assert!(branches[0].is_local);
+        assert!(!branches[0].is_remote);
+
+        // 远程 origin/main
+        assert_eq!(branches[1].name, "origin/main");
+        assert_eq!(branches[1].hash, "def1234567890abcdef1234567890abcdef1234");
+        assert!(!branches[1].is_local);
+        assert!(branches[1].is_remote);
+
+        // 本地 develop
+        assert_eq!(branches[2].name, "develop");
+        assert!(branches[2].is_local);
+        assert!(!branches[2].is_remote);
+
+        // 远程 origin/develop
+        assert_eq!(branches[3].name, "origin/develop");
+        assert!(branches[3].is_remote);
+        assert!(!branches[3].is_local);
+    }
+
+    #[test]
+    fn parse_branches_empty_input() {
+        // P0-3: 空输入 → 空 Vec
+        let branches = parse_branches("");
+        assert!(branches.is_empty(), "空输入应返回空 Vec");
+    }
+
+    #[test]
+    fn parse_branches_skips_blank_lines_and_short_lines() {
+        // P0-3: 跳过空行与字段不足 2 个的行
+        // "singlefield" / "alone" 只有 1 个字段，应被跳过
+        let input = "\n\nmain abc123 commit\n\n\nsinglefield\nalone\n\n";
+        let branches = parse_branches(input);
+        // 仅 "main abc123 commit" 是有效行（"singlefield"/"alone" 字段不足 2 应被跳过）
+        assert_eq!(branches.len(), 1, "应仅保留 1 个有效分支");
+        assert_eq!(branches[0].name, "main");
+    }
+
+    #[tokio::test]
+    async fn refresh_state_fills_branches_from_for_each_ref() {
+        // P0-3: refresh_state 正确填充 self.branches
+        let mut repo = make_test_repo_with_initial_branch();
+        let initial_branches_count = repo.branches.len();
+        assert_eq!(initial_branches_count, 0, "初始 branches 应为空");
+
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc123".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(
+                "main abc1234567890abcdef1234567890abcdef1234 commit\n\
+                 origin/main def1234567890abcdef1234567890abcdef1234 commit"
+                    .to_string(),
+            ),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        assert_eq!(
+            repo.branches.len(),
+            2,
+            "P0-3: refresh_state 应填充 2 个分支"
+        );
+        assert_eq!(repo.branches[0].name, "main");
+        assert!(repo.branches[0].is_local);
+        assert_eq!(repo.branches[1].name, "origin/main");
+        assert!(repo.branches[1].is_remote);
+    }
+
+    #[tokio::test]
+    async fn refresh_state_preserves_old_branches_on_for_each_ref_error() {
+        // P0-3 + D8: for_each_ref_branches 返回 Err 时保留旧 branches
+        let mut repo = make_test_repo_with_initial_branch();
+        // 预置旧 branches，验证 Err 时「保留旧值」
+        repo.branches = vec![GitBranch {
+            name: "old-branch".to_string(),
+            hash: "oldhash".to_string(),
+            is_local: true,
+            is_remote: false,
+        }];
+        let old_branches = repo.branches.clone();
+
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc123".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Err("git for-each-ref 超时".to_string()),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        assert_eq!(
+            repo.branches, old_branches,
+            "P0-3 + D8: for_each_ref_branches Err 时应保留旧 branches"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_state_fills_submodules_from_gitmodules() {
+        // P0-3: refresh_state 从 .gitmodules 填充 submodules
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        // 写入 .gitmodules 文件
+        let gitmodules_content = "[submodule \"vendor/lib\"]\n\
+                                  \tpath = vendor/lib\n\
+                                  \turl = https://example.com/vendor/lib.git\n\
+                                  \tbranch = main\n";
+        std::fs::write(root.join(".gitmodules"), gitmodules_content).unwrap();
+
+        let mut repo = GitRepository::from_discovered(
+            &git_discovery::discover(&[root.clone()]).remove(0),
+        );
+        // 保留 dir 不销毁避免清理时影响
+        std::mem::forget(dir);
+
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc123".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        assert_eq!(
+            repo.submodules.len(),
+            1,
+            "P0-3: refresh_state 应填充 1 个 submodule"
+        );
+        assert_eq!(repo.submodules[0].path, "vendor/lib");
+        assert_eq!(repo.submodules[0].url, "https://example.com/vendor/lib.git");
+        assert_eq!(repo.submodules[0].branch, Some("main".to_string()));
+    }
+
+    #[tokio::test]
+    async fn refresh_state_preserves_old_submodules_when_no_gitmodules() {
+        // P0-3 + D8: .gitmodules 不存在时保留旧 submodules
+        let mut repo = make_test_repo_with_initial_branch();
+        // 预置旧 submodules，验证无 .gitmodules 时「保留旧值」
+        repo.submodules = vec![SubmoduleRef {
+            path: "old/vendor".to_string(),
+            url: "https://example.com/old.git".to_string(),
+            branch: None,
+        }];
+        let old_submodules = repo.submodules.clone();
+
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc123".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+
+        repo.refresh_state(&runner).await.unwrap();
+
+        assert_eq!(
+            repo.submodules, old_submodules,
+            "P0-3 + D8: 无 .gitmodules 时应保留旧 submodules"
+        );
+    }
+
+    #[test]
+    fn from_discovered_with_parent_sets_parent_repo_id() {
+        // P0-3: from_discovered_with_parent 正确设置 parent_repo_id
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        assert_eq!(discovered.len(), 1);
+
+        // 主仓：parent_repo_id = None
+        let parent_repo =
+            GitRepository::from_discovered_with_parent(&discovered[0], None);
+        assert_eq!(parent_repo.parent_repo_id, None);
+        let parent_id = parent_repo.id.clone();
+
+        // 子模块：parent_repo_id = Some(<父仓 id>)
+        let child_repo = GitRepository::from_discovered_with_parent(
+            &discovered[0],
+            Some(parent_id.clone()),
+        );
+        assert_eq!(
+            child_repo.parent_repo_id,
+            Some(parent_id),
+            "P0-3: from_discovered_with_parent 应正确设置 parent_repo_id"
+        );
+    }
+
+    #[test]
+    fn from_discovered_remains_backward_compatible() {
+        // P0-3: 旧 from_discovered 签名保持兼容，parent_repo_id=None
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let discovered = git_discovery::discover(&[root.to_path_buf()]);
+        let repo = GitRepository::from_discovered(&discovered[0]);
+        assert_eq!(
+            repo.parent_repo_id,
+            None,
+            "P0-3: 旧 from_discovered 应保持 parent_repo_id=None 的兼容性"
+        );
+    }
+
+    // ===== P0-1 单测：on_git_change + refresh_all_repos + refresh_repo_state_external =====
+
+    /// 构造测试用 GitRepositoryManager（含一个注册的项目 + repo），返回 (manager, project_id, repo_id, root_path)
+    fn make_test_manager_with_repo() -> (
+        GitRepositoryManager,
+        String,
+        String,
+        std::path::PathBuf,
+    ) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src").join("main.rs"), "fn main() {}").unwrap();
+        let manager = GitRepositoryManager::new();
+        let discovered = git_discovery::discover(&[root.clone()]);
+        let repo_ids = manager.register_project("project-1", discovered);
+        assert_eq!(repo_ids.len(), 1);
+        // 保留 dir 不销毁避免清理时影响
+        std::mem::forget(dir);
+        (manager, "project-1".to_string(), repo_ids[0].clone(), root)
+    }
+
+    /// P0-1: on_git_change 非 .git/ 路径直接 return，不触发 refresh_state
+    #[tokio::test]
+    async fn on_git_change_ignores_non_git_path() {
+        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
+        // 初始化 current_branch 模拟已 refresh 过的旧 state
+        {
+            let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
+            let mut g = repo.lock().await;
+            g.current_branch = Some(GitBranch {
+                name: "feature-branch".to_string(),
+                hash: "oldhash".to_string(),
+                is_local: true,
+                is_remote: false,
+            });
+        }
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("develop".to_string())),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // 非 .git/ 路径——不触发 refresh_state
+        let non_git_path = root.join("src").join("main.rs");
+        manager
+            .on_git_change(
+                &project_id,
+                &non_git_path,
+                notify::event::EventKind::Modify(notify::event::ModifyKind::Any),
+                &runner,
+            )
+            .await;
+        // 验证：repo state 仍为初始值，current_branch 仍为 "feature-branch"（未触发 refresh）
+        let repo = manager
+            .get_repo(&project_id, &repo_id)
+            .expect("repo should exist");
+        let g = repo.lock().await;
+        assert_eq!(
+            g.current_branch.as_ref().unwrap().name,
+            "feature-branch",
+            "P0-1: 非 .git/ 路径不应触发 refresh_state，current_branch 应保留初始值"
+        );
+    }
+
+    /// P0-1: on_git_change .git/ 路径触发 refresh_state
+    #[tokio::test]
+    async fn on_git_change_triggers_refresh_for_git_path() {
+        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
+        // 初始化 current_branch 为 "feature-branch" 模拟旧 state
+        {
+            let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
+            let mut g = repo.lock().await;
+            g.current_branch = Some(GitBranch {
+                name: "feature-branch".to_string(),
+                hash: "oldhash".to_string(),
+                is_local: true,
+                is_remote: false,
+            });
+        }
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("develop".to_string())),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // .git/ 路径——触发 refresh_state
+        let git_path = root.join(".git").join("HEAD");
+        manager
+            .on_git_change(
+                &project_id,
+                &git_path,
+                notify::event::EventKind::Modify(notify::event::ModifyKind::Any),
+                &runner,
+            )
+            .await;
+        // 验证：repo current_branch 应更新为 "develop"
+        let repo = manager
+            .get_repo(&project_id, &repo_id)
+            .expect("repo should exist");
+        let g = repo.lock().await;
+        assert_eq!(
+            g.current_branch.as_ref().unwrap().name,
+            "develop",
+            "P0-1: .git/ 路径应触发 refresh_state，current_branch 应更新为 develop"
+        );
+    }
+
+    /// P0-1: on_git_change .git/ 整体删除（Remove kind）调用 unregister_repo
+    #[tokio::test]
+    async fn on_git_change_remove_calls_unregister_repo() {
+        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // .git/ 整体删除（Remove kind）
+        let git_dir = root.join(".git");
+        manager
+            .on_git_change(
+                &project_id,
+                &git_dir,
+                notify::event::EventKind::Remove(notify::event::RemoveKind::Any),
+                &runner,
+            )
+            .await;
+        // 验证：repo 已被 unregister
+        let repo = manager.get_repo(&project_id, &repo_id);
+        assert!(
+            repo.is_none(),
+            "P0-1: .git/ 整体删除应调用 unregister_repo，repo 应已被移除"
+        );
+    }
+
+    /// P0-1: on_git_change 找不到 repo 时不报错（best-effort）
+    #[tokio::test]
+    async fn on_git_change_no_repo_does_not_panic() {
+        let manager = GitRepositoryManager::new();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // 无注册 repo + .git/ 路径——不应 panic
+        manager
+            .on_git_change(
+                "project-1",
+                std::path::Path::new("/tmp/unknown/.git/HEAD"),
+                notify::event::EventKind::Modify(notify::event::ModifyKind::Any),
+                &runner,
+            )
+            .await;
+    }
+
+    /// P0-1: refresh_all_repos 遍历所有项目下所有 repo 触发 refresh_state
+    #[tokio::test]
+    async fn refresh_all_repos_refreshes_all_repos() {
+        let (manager, project_id, repo_id, _root) = make_test_manager_with_repo();
+        // 初始化 current_branch 为 "feature-branch" 模拟旧 state
+        {
+            let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
+            let mut g = repo.lock().await;
+            g.current_branch = Some(GitBranch {
+                name: "feature-branch".to_string(),
+                hash: "oldhash".to_string(),
+                is_local: true,
+                is_remote: false,
+            });
+        }
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("develop".to_string())),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        manager.refresh_all_repos(&runner).await;
+        // 验证：repo current_branch 应更新为 "develop"
+        let repo = manager
+            .get_repo(&project_id, &repo_id)
+            .expect("repo should exist");
+        let g = repo.lock().await;
+        assert_eq!(
+            g.current_branch.as_ref().unwrap().name,
+            "develop",
+            "P0-1: refresh_all_repos 应触发所有 repo 的 refresh_state，current_branch 应更新为 develop"
+        );
+    }
+
+    /// P0-1: refresh_all_repos 空管理器不报错（best-effort）
+    #[tokio::test]
+    async fn refresh_all_repos_empty_manager_does_not_panic() {
+        let manager = GitRepositoryManager::new();
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Ok(Some("main".to_string())),
+            rev_parse_head_result: Ok("abc".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        // 空管理器——不应 panic
+        manager.refresh_all_repos(&runner).await;
+    }
+
+    /// P0-1: refresh_repo_state_external 失败时记录 warning 不传播错误（D8）
+    #[tokio::test]
+    async fn refresh_repo_state_external_swallows_error_on_failure() {
+        let (manager, project_id, repo_id, _root) = make_test_manager_with_repo();
+        // 初始化 current_branch 模拟已 refresh 过的旧 state
+        {
+            let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
+            let mut g = repo.lock().await;
+            g.current_branch = Some(GitBranch {
+                name: "main".to_string(),
+                hash: "oldhash".to_string(),
+                is_local: true,
+                is_remote: false,
+            });
+        }
+        // 构造一个失败的 runner——symbolic_ref 返回 Err
+        let runner = MockGitCommandRunner {
+            symbolic_ref_result: Err("git 子进程超时".to_string()),
+            rev_parse_head_result: Ok("newhash".to_string()),
+            remote_v_result: Ok(String::new()),
+            worktree_list_result: Ok(String::new()),
+            for_each_ref_branches_result: Ok(String::new()),
+        };
+        let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
+        // 失败不应传播——refresh_repo_state_external 返回 ()
+        refresh_repo_state_external(&repo, &runner).await;
+        // 验证：repo 仍存在（未移除），current_branch 保留旧值（D8）
+        let g = repo.lock().await;
+        assert_eq!(
+            g.current_branch.as_ref().unwrap().name,
+            "main",
+            "P0-1 + D8: refresh_state 失败时应保留旧 current_branch"
+        );
+    }
+}

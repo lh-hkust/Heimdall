@@ -1,0 +1,12 @@
+# Cargo build 配置（D6 修复 P0：workspace target-dir 漂移）
+#
+# `[workspace] target-dir` 不是 Cargo 支持的 manifest key（warning: unused manifest key）。
+# 通过 `.cargo/config.toml` 的 `[build] target-dir` 设置，保持 `backend/target/release/heimdall`
+# 路径不变（D6 修复 P0）。
+#
+# workspace 默认 target-dir 是 workspace root 的 `target/`，会导致 `backend/target/release/heimdall`
+# 路径漂移到 `<repo-root>/target/release/heimdall`，破坏 `run-verification.sh`、
+# `scripts/build-dist.ps1`、`scripts/build-dist.sh` 所有断言。
+
+[build]
+target-dir = "backend/target"

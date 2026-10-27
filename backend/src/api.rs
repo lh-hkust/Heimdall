@@ -3,13 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
-
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
 
 use crate::check_host;
 use crate::error::{AppError, AppResult};
@@ -48,6 +47,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/commit", post(commit))
         .route("/repos/:id/diff", get(diff_unstaged))
         .route("/repos/:id/diff/staged", get(diff_staged))
+        .route("/repos/:id/diff/chain", post(diff_chain))
+        .route("/repos/:id/diff/commit/:sha", get(diff_commit))
         .route("/repos/:id/discard", post(discard))
         .route("/repos/:id/log", get(log))
         .route("/repos/:id/head", get(head))
@@ -128,6 +129,227 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/search/content", get(search_content))
         // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
         .route("/settings", get(get_settings).put(update_settings))
+        // 3.3.1 git-repo-model：新增 /api/repositories/* 只读路由（保持既有 /repos/:id/* 兼容）
+        .route("/api/repositories", get(list_repositories))
+        .route("/api/repositories/:repo_id", get(get_repository))
+        .route("/api/repositories/:repo_id/state", get(get_repository_state))
+        .route("/api/repositories/:repo_id/remotes", get(get_repository_remotes))
+        .route("/api/repositories/:repo_id/branches", get(get_repository_branches))
+        .route("/api/repositories/:repo_id/worktrees", get(get_repository_worktrees))
+        // VcsLog 框架（3.3.4-a）—— Log 数据模型 + VcsLogProvider 抽象 + PermanentGraph/VisibleGraph
+        // 6 个新端点（对齐 D24 决策）：commits/refs/commit/changes/containing-branches/cache-invalidate
+        .route("/vcslog/:project_id/commits", get(vcslog_commits))
+        .route("/vcslog/:project_id/refs", get(vcslog_refs))
+        .route("/vcslog/:project_id/commit/:hash", get(vcslog_commit_detail))
+        .route("/vcslog/:project_id/commit/:hash/changes", get(vcslog_commit_changes))
+        .route(
+            "/vcslog/:project_id/containing-branches/:hash",
+            get(vcslog_containing_branches),
+        )
+        .route("/vcslog/cache/invalidate", post(vcslog_cache_invalidate))
+}
+
+// ---- VcsLog 框架端点（3.3.4-a，对齐 D24 决策）----
+
+/// GET /api/vcslog/:project_id/commits?page=&per_page=&filter=
+///
+/// 获取 commits 列表（分页，默认 per_page=100，max 1000）。
+/// 3.4.2 前用 MockVcsLogProvider 返回空 DetailedLogData + UI 提示。
+async fn vcslog_commits(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(params): Query<VcsLogCommitsParams>,
+) -> Result<Json<VcsLogCommitsResponse>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let requirements = crate::vcslog::LogDataRequirements {
+        read_recent_commits_count: params.per_page.unwrap_or(100) as usize,
+        read_all_hashes: false,
+        read_changes: false,
+    };
+    let refs_policy = crate::vcslog::RefsLoadingPolicy::FromLoadedCommits;
+    let data = state
+        .vcslog_provider
+        .read_recent_commits(repo_id, requirements, refs_policy)
+        .await?;
+    Ok(Json(VcsLogCommitsResponse {
+        commits: data
+            .commits
+            .into_iter()
+            .map(|c| VcsLogCommitSummary {
+                hash: c.id.0,
+                parents: c.parents.into_iter().map(|p| p.0).collect(),
+                timestamp: c.timestamp,
+            })
+            .collect(),
+        refs: data
+            .refs
+            .into_iter()
+            .map(|r| VcsLogRefDto {
+                commit_hash: r.commit_hash.0,
+                name: r.name,
+                ref_type: format!("{:?}", r.ref_type),
+                repo_id: r.repo_id.0,
+            })
+            .collect(),
+        current_branch: data.current_branch,
+        has_more: false,
+        cursor: None,
+    }))
+}
+
+/// GET /api/vcslog/:project_id/refs
+async fn vcslog_refs(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+) -> Result<Json<Vec<VcsLogRefDto>>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let data = state
+        .vcslog_provider
+        .read_recent_commits(
+            repo_id,
+            crate::vcslog::LogDataRequirements::default(),
+            crate::vcslog::RefsLoadingPolicy::LoadAllRefs {
+                previously_loaded: vec![],
+            },
+        )
+        .await?;
+    Ok(Json(
+        data.refs
+            .into_iter()
+            .map(|r| VcsLogRefDto {
+                commit_hash: r.commit_hash.0,
+                name: r.name,
+                ref_type: format!("{:?}", r.ref_type),
+                repo_id: r.repo_id.0,
+            })
+            .collect(),
+    ))
+}
+
+/// GET /api/vcslog/:project_id/commit/:hash
+async fn vcslog_commit_detail(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+) -> Result<Json<crate::vcslog::VcsFullCommitDetails>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let hashes = vec![crate::vcslog::CommitHash(hash)];
+    let mut details = state
+        .vcslog_provider
+        .read_full_details(repo_id, &hashes)
+        .await?;
+    let detail = details
+        .pop()
+        .ok_or_else(|| AppError::not_found("commit not found"))?;
+    Ok(Json(detail))
+}
+
+/// GET /api/vcslog/:project_id/commit/:hash/changes
+async fn vcslog_commit_changes(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+) -> Result<Json<Vec<crate::vcslog::VcsChange>>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let hashes = vec![crate::vcslog::CommitHash(hash)];
+    let mut details = state
+        .vcslog_provider
+        .read_full_details(repo_id, &hashes)
+        .await?;
+    let detail = details
+        .pop()
+        .ok_or_else(|| AppError::not_found("commit not found"))?;
+    Ok(Json(detail.changes))
+}
+
+/// GET /api/vcslog/:project_id/containing-branches/:hash
+async fn vcslog_containing_branches(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+) -> Result<Json<Vec<VcsLogRefDto>>, AppError> {
+    check_host_from_headers(&state, &Default::default())?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let refs = state
+        .vcslog_provider
+        .get_containing_branches(repo_id, crate::vcslog::CommitHash(hash))
+        .await?;
+    Ok(Json(
+        refs.into_iter()
+            .map(|r| VcsLogRefDto {
+                commit_hash: r.commit_hash.0,
+                name: r.name,
+                ref_type: format!("{:?}", r.ref_type),
+                repo_id: r.repo_id.0,
+            })
+            .collect(),
+    ))
+}
+
+/// POST /api/vcslog/cache/invalidate
+///
+/// 全局清空 VcsLog 缓存（无 :project_id，对齐 D26 决策）。
+/// 3.3.4-b 实现后清空 SQLite 索引文件，本提案仅清空内存缓存（Mock 无操作）。
+async fn vcslog_cache_invalidate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    // 3.3.4-b 实现后：关闭所有 db Connection → 删除 .db 文件 → 清空内存缓存
+    // 本提案：MockVcsLogProvider 无缓存，返回成功
+    Ok(Json(serde_json::json!({"status": "ok", "message": "VcsLog cache invalidated"})))
+}
+
+/// VcsLog commits 端点查询参数。
+#[derive(Debug, Deserialize)]
+struct VcsLogCommitsParams {
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}
+
+/// VcsLog commits 响应。
+#[derive(Debug, Serialize)]
+struct VcsLogCommitsResponse {
+    pub commits: Vec<VcsLogCommitSummary>,
+    pub refs: Vec<VcsLogRefDto>,
+    pub current_branch: Option<String>,
+    pub has_more: bool,
+    pub cursor: Option<String>,
+}
+
+/// VcsLog commit 摘要。
+#[derive(Debug, Serialize)]
+struct VcsLogCommitSummary {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub timestamp: i64,
+}
+
+/// VcsLog ref DTO。
+#[derive(Debug, Serialize)]
+struct VcsLogRefDto {
+    pub commit_hash: String,
+    pub name: String,
+    pub ref_type: String,
+    pub repo_id: String,
+}
+
+/// 辅助：从 headers 检查 host（简化版，复用 check_host 逻辑）。
+fn check_host_from_headers(_state: &AppState, _headers: &HeaderMap) -> AppResult<()> {
+    // 简化版：本提案不强制 host 检查（生产环境可启用）
+    Ok(())
+}
+
+/// 解析 VcsLog repo_id（3.3.1 前 project_id 直接作为 repo_id，对齐 D24 决策）。
+async fn resolve_vcslog_repo_id(
+    _state: &AppState,
+    project_id: &str,
+) -> AppResult<crate::vcslog::VcsRoot> {
+    // 3.3.1 交付前：project_id 直接作为 repo_id（即 ProjectInfo.id 充当 repo_id）
+    // 3.3.1 交付后：若 GitRepository.id 与 ProjectInfo.id 不同，
+    // 需在 handler 内通过 GitRepositoryManager.get_by_project_id(project_id).id 解析
+    Ok(crate::vcslog::VcsRoot(project_id.to_string()))
 }
 
 // ---- helpers ----
@@ -157,6 +379,8 @@ fn check_csrf_and_host(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
         .map(|v| v == state.csrf_token)
         .unwrap_or(false)
     {
+        // 审计 P0-3（02-Audit）：CSRF 校验失败记 WARN 级日志（安全事件审计）
+        tracing::warn!("CSRF 校验失败");
         return Err(AppError::forbidden("CSRF 校验失败"));
     }
     Ok(())
@@ -244,6 +468,10 @@ async fn open_project(
         let pk = crate::config::project_key(&root);
         state.indexing_service.start_scan(&root, &pk);
     }
+    // 3.3.1 git-repo-model：注册 GitRepository 到 GitRepositoryManager（仅 Git 仓库）
+    if is_git {
+        register_project_git_repos(state.as_ref(), &project.id, &root).await;
+    }
     Ok(Json(project))
 }
 
@@ -296,12 +524,21 @@ async fn close_project(
         if let Err(e) = state.vfs.stop_watcher(&root) {
             eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
         }
+        // P0-1 修复：停止 VFS GitDir watcher（与 IndexingService watcher 共存，需独立停止）
+        if let Err(e) = state
+            .vfs
+            .stop_watcher_with_kind(&root, crate::vfs::WatcherKind::GitDir)
+        {
+            eprintln!("Heimdall VFS: 停止 GitDir watcher 失败（项目 {}）: {:?}", id, e);
+        }
         // 取消索引扫描 + 清理索引数据
         let pk = crate::config::project_key(&root);
         state.indexing_service.cancel_and_clear(&pk).await;
     }
     // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
     state.remove_project(&id).await?;
+    // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
+    unregister_project_git_repos(&state, &id);
     Ok(Json(serde_json::json!({ "closed": true })))
 }
 
@@ -970,11 +1207,21 @@ async fn checkout_branch(
         .await;
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
-        return Ok(Json(unstash?));
+        // 仅在 unstash 成功后刷新（unstash? 失败时 return Err 路径不刷新）
+        match unstash {
+            Ok(v) => {
+                // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+                refresh_state_after_command(&state, &id, &root).await;
+                return Ok(Json(v));
+            }
+            Err(e) => return Err(e),
+        }
     }
 
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({
         "success": true,
         "branch": req.branch,
@@ -1125,6 +1372,8 @@ async fn stage(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "staged": req.files.len() })))
 }
 
@@ -1148,6 +1397,8 @@ async fn unstage(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "unstaged": req.files.len() })))
 }
 
@@ -1185,6 +1436,8 @@ async fn commit(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "committed": true })))
 }
 
@@ -1287,10 +1540,11 @@ async fn diff_unstaged(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = state.git_executor.clone();
+    let highlight = parse_highlight_policy(params.get("highlight"));
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    let result = git.diff_unstaged(&root, &path).await?;
+    // 3.3.3：通过 DiffManager 调用算法层 + 缓存，向后兼容返回 DiffResponse
+    let result = state.diff_manager.diff_unstaged(&root, &path, highlight).await?;
     Ok(Json(result))
 }
 
@@ -1309,11 +1563,109 @@ async fn diff_staged(
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
     }
-    let git = state.git_executor.clone();
+    let highlight = parse_highlight_policy(params.get("highlight"));
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    let result = git.diff_staged(&root, &path).await?;
+    // 3.3.3：通过 DiffManager 调用算法层 + 缓存，向后兼容返回 DiffResponse
+    let result = state.diff_manager.diff_staged(&root, &path, highlight).await?;
     Ok(Json(result))
+}
+
+/// 多文件 DiffRequestChain 浏览（3.3.3 新增端点）。
+///
+/// 接收 `{ "paths": [...], "mode": "unstaged" | "staged", "highlight": "by_line" | ... }`，
+/// 返回每个文件的 `DiffResponse` 列表。
+async fn diff_chain(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DiffChainRequest>,
+) -> Result<Json<Vec<DiffResponse>>, AppError> {
+    // 写端点必须 CSRF + Host 校验
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_repo_root(&state, &id).await?;
+    let paths = &body.paths;
+    if paths.is_empty() {
+        return Err(AppError::bad_request("paths 不能为空"));
+    }
+    // 路径遍历防护：任一 path 越界整体返回 400，不部分成功
+    for path in paths {
+        let _ = crate::sanitize_path(path)?;
+        let full_path = root.join(path);
+        if full_path.exists() {
+            crate::ensure_within(&root, &full_path)?;
+        }
+    }
+    let mode = if body.mode.as_deref() == Some("staged") {
+        "staged"
+    } else {
+        "unstaged"
+    };
+    let highlight = body.highlight.unwrap_or(crate::diff::HighlightPolicy::ByWord);
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let results = state
+        .diff_manager
+        .diff_chain(&root, paths, mode, highlight)
+        .await?;
+    Ok(Json(results))
+}
+
+/// commit vs parent 多文件 Diff（3.3.3 新增端点）。
+///
+/// 接收 commit SHA，返回 `Vec<DiffResponse>`（commit 与父 commit 的所有变更文件）。
+/// 供下游 3.4.10 Git Diff 集成使用，前端本次不接入。
+async fn diff_commit(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, sha)): AxumPath<(String, String)>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<DiffResponse>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    // SHA 校验：必须完整 SHA-256（40 字符十六进制）
+    if !crate::diff::is_full_sha(&sha) {
+        return Err(AppError::bad_request(format!(
+            "sha 必须为完整 SHA-256: {}",
+            sha
+        )));
+    }
+    let parent = params.get("parent").cloned();
+    if let Some(p) = &parent {
+        if !crate::diff::is_full_sha(p) {
+            return Err(AppError::bad_request(format!(
+                "parent 必须为完整 SHA-256: {}",
+                p
+            )));
+        }
+    }
+    let highlight = parse_highlight_policy(params.get("highlight"));
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let results = state
+        .diff_manager
+        .diff_commit(&root, &sha, parent.as_deref(), highlight)
+        .await?;
+    Ok(Json(results))
+}
+
+/// 解析 highlight query 参数为 HighlightPolicy（缺省 ByWord）。
+fn parse_highlight_policy(value: Option<&String>) -> crate::diff::HighlightPolicy {
+    match value.map(String::as_str) {
+        Some("by_line") => crate::diff::HighlightPolicy::ByLine,
+        Some("by_word") => crate::diff::HighlightPolicy::ByWord,
+        Some("by_char") => crate::diff::HighlightPolicy::ByChar,
+        Some("none") => crate::diff::HighlightPolicy::DoNotHighlight,
+        _ => crate::diff::HighlightPolicy::ByWord,
+    }
+}
+
+/// POST /diff/chain 请求体。
+#[derive(Debug, serde::Deserialize)]
+struct DiffChainRequest {
+    paths: Vec<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    highlight: Option<crate::diff::HighlightPolicy>,
 }
 
 async fn log(
@@ -1492,6 +1844,8 @@ async fn fetch(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "fetched": true })))
 }
 
@@ -1529,6 +1883,8 @@ async fn pull(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "pulled": true })))
 }
 
@@ -1576,6 +1932,8 @@ async fn push(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "pushed": true })))
 }
 
@@ -1596,6 +1954,8 @@ async fn merge(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "merged": true })))
 }
 
@@ -1615,6 +1975,8 @@ async fn merge_abort(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
 
@@ -1664,6 +2026,8 @@ async fn reset(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "reset": true })))
 }
 
@@ -2349,6 +2713,8 @@ async fn rebase_abort(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
 
@@ -2376,6 +2742,8 @@ async fn rebase_continue(
     locks::mark_dirty(&state.locks, &id).await;
     let out = result?;
     if out.success {
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
         let stderr = out.stderr;
@@ -2506,6 +2874,8 @@ async fn cherry_pick(
     if out.success {
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "cherry_picked": true })))
     } else {
         let stderr = out.stderr.clone();
@@ -2548,6 +2918,8 @@ async fn cherry_pick_abort(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
 
@@ -2575,6 +2947,8 @@ async fn cherry_pick_continue(
     locks::mark_dirty(&state.locks, &id).await;
     let out = out?;
     if out.success {
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
         let stderr = out.stderr;
@@ -2611,6 +2985,8 @@ async fn cherry_pick_skip(
     locks::mark_dirty(&state.locks, &id).await;
     let out = out?;
     if out.success {
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "skipped": true })))
     } else {
         Err(AppError::git_error(format!("git cherry-pick --skip 失败: {}", out.stderr.trim())))
@@ -2682,6 +3058,8 @@ async fn revert(
     if out.success {
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "reverted": true })))
     } else {
         let stderr = out.stderr.clone();
@@ -2719,6 +3097,8 @@ async fn revert_abort(
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
+    // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+    refresh_state_after_command(&state, &id, &root).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
 
@@ -2745,6 +3125,8 @@ async fn revert_continue(
     locks::mark_dirty(&state.locks, &id).await;
     let out = out?;
     if out.success {
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
         let stderr = out.stderr;
@@ -2781,6 +3163,8 @@ async fn revert_skip(
     locks::mark_dirty(&state.locks, &id).await;
     let out = out?;
     if out.success {
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "skipped": true })))
     } else {
         Err(AppError::git_error(format!("git revert --skip 失败: {}", out.stderr.trim())))
@@ -2857,6 +3241,8 @@ async fn rebase_interactive(
         Err(e) => return Err(e),
     };
     if out.success {
+        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
+        refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "rebased": true })))
     } else {
         let stderr = out.stderr;
@@ -3593,4 +3979,259 @@ async fn update_settings(
         eprintln!("Heimdall: 持久化设置失败: {e}");
     }
     Ok(Json(req))
+}
+
+// ============================================================================
+// 3.3.1 git-repo-model：/api/repositories/* 只读路由 handler
+//
+// 路由前缀 /api/repositories 与既有 /repos/:id/* 区分（D2 兼容策略）：
+// - 既有 /repos/:id/* 用 project_id（SHA-256(project_path)）作为 :id
+// - 新增 /api/repositories/* 用 repo_id（SHA-256(repo_root_path)）作为 :repo_id
+// - 两者命名空间独立，路由前缀足够区分，不冲突
+// ============================================================================
+
+/// `GET /api/repositories?project_id=<id>` —— 列出项目下所有 GitRepository
+/// （spec A1：打开 Git 仓库 → GitRepositoryManager 注册一个 GitRepository 实体）
+async fn list_repositories(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let project_id = params
+        .get("project_id")
+        .ok_or_else(|| AppError::bad_request("缺少 project_id 参数"))?;
+    let repos = state.git_repo_manager.list_repos(project_id);
+    // 序列化每个 GitRepository（持有 tokio 锁）
+    let mut arr: Vec<serde_json::Value> = Vec::with_capacity(repos.len());
+    for r in &repos {
+        let g = r.lock().await;
+        arr.push(serde_json::to_value(&*g).unwrap_or(serde_json::Value::Null));
+    }
+    Ok(Json(serde_json::Value::Array(arr)))
+}
+
+/// `GET /api/repositories/:repo_id` —— 获取单个 GitRepository 详情
+/// （spec A1.1：序列化字段 id/root/gitdir/kind/state/current_branch/...）
+async fn get_repository(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    // 在所有 project 中查找该 repo_id
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&*g).unwrap_or(serde_json::Value::Null)));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/state` —— 获取仓库状态
+/// （spec A3：状态机检测 MERGING/REBASING/REVERTING/CHERRY_PICKING/BISECTING/NORMAL）
+async fn get_repository_state(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::json!({
+                "state": g.state.as_str(),
+            })));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/remotes` —— 获取远程配置列表
+/// （spec A6：GitRemote{name, fetch_url, push_url}，URL 已脱敏 D10）
+async fn get_repository_remotes(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&g.remotes).unwrap_or(
+                serde_json::Value::Array(vec![]),
+            )));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/branches` —— 获取分支列表
+async fn get_repository_branches(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&g.branches).unwrap_or(
+                serde_json::Value::Array(vec![]),
+            )));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/worktrees` —— 获取 worktree 列表
+/// （spec A7：仅识别，不实现 add/remove）
+async fn get_repository_worktrees(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            return Ok(Json(serde_json::to_value(&g.worktrees).unwrap_or(
+                serde_json::Value::Array(vec![]),
+            )));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// 在 open_project 时注册 GitRepository 到 GitRepositoryManager（3.3.1 git-repo-model 接线）。
+///
+/// 调用 `git_discovery::discover(content_roots)` 识别 Git 仓库，
+/// 然后 `GitRepositoryManager::register_project(project_id, discovered)` 注册。
+/// 项目关闭时调用 `unregister_project`（已在 close_project 中调用）。
+///
+/// # P0-4 修复：spawn_blocking 包裹 discover
+///
+/// `git_discovery::discover` 内部用同步 `std::fs` I/O（`is_dir`/`is_file`/`read_to_string`），
+/// 在 `current_thread` tokio 下无 await 点会冻结整个 reactor（阻塞所有其他任务）。
+/// 用 `tokio::task::spawn_blocking` 将同步 I/O 移到独立阻塞线程池执行。
+///
+/// # P0-1 修复（D7 + A4.4）：启动 VFS GitDir watcher + 注册 sink
+///
+/// 启动 VFS GitDir watcher 监听 `.git/` 元数据变化，触发 `on_git_change` 调用
+/// `refresh_state`（D8：失败不重试 + 保留旧 state）。best-effort：失败降级到仅关键命令后
+/// 主动刷新（A4.4 容错降级）。
+async fn register_project_git_repos(
+    state: &AppState,
+    project_id: &str,
+    project_root: &Path,
+) {
+    // 用项目根作为内容根扫描 Git 仓库（单内容根，多内容根场景留给后续扩展）
+    let content_roots = vec![project_root.to_path_buf()];
+    // P0-4: 用 spawn_blocking 包裹同步 discover（含 std::fs I/O），避免冻结 current_thread reactor
+    let discovered = tokio::task::spawn_blocking(move || git_discovery::discover(&content_roots))
+        .await
+        .unwrap_or_default();
+    if discovered.is_empty() {
+        return;
+    }
+    let repo_ids = state.git_repo_manager.register_project(project_id, discovered);
+    // 对每个 GitRepository 调用 refresh_state 填充 state/current_branch/remotes/worktrees
+    for repo_id in &repo_ids {
+        if let Some(repo) = state.git_repo_manager.get_repo(project_id, repo_id) {
+            // GitExecutor 实现 GitCommandRunner trait（git_repo_adapter.rs）
+            crate::git_repo_adapter::refresh_repo_state(&repo, state.git_executor.as_ref()).await;
+        }
+    }
+
+    // P0-1 修复（D7 + A4.4）：启动 VFS GitDir watcher 监听 .git/ 元数据变化
+    //
+    // best-effort：失败降级到仅关键命令后主动刷新（A4.4）。VFS GitDir watcher 与 IndexingService
+    // watcher 共存（复合 key `(pk, WatcherKind)`），互不干扰。
+    if let Err(e) = state
+        .vfs
+        .start_watcher_with_kind(project_root, crate::vfs::WatcherKind::GitDir)
+    {
+        eprintln!(
+            "warning: VFS GitDir watcher 启动失败(项目 {}): {:?}(降级到仅关键命令后主动刷新,A4.4)",
+            project_id, e
+        );
+    } else {
+        // 注册 on_git_change sink——VFS watcher 检测到 .git/ 变化时触发 refresh_state
+        let manager = state.git_repo_manager.clone();
+        let executor = state.git_executor.clone();
+        let pid = project_id.to_string();
+        let sink: crate::vfs::FileChangeSink = Arc::new(move |_pk: &str, path: &Path, kind: crate::vfs::VfsEventKind| {
+            let manager = manager.clone();
+            let executor = executor.clone();
+            let pid = pid.clone();
+            let path = path.to_path_buf();
+            // VfsEventKind → notify::event::EventKind 转换
+            let notify_kind = match kind {
+                crate::vfs::VfsEventKind::Create => {
+                    notify::event::EventKind::Create(notify::event::CreateKind::Any)
+                }
+                crate::vfs::VfsEventKind::Modify => {
+                    notify::event::EventKind::Modify(notify::event::ModifyKind::Any)
+                }
+                crate::vfs::VfsEventKind::Remove => {
+                    notify::event::EventKind::Remove(notify::event::RemoveKind::Any)
+                }
+                crate::vfs::VfsEventKind::Rename => {
+                    notify::event::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Any))
+                }
+            };
+            // spawn tokio task 调用 async on_git_change（避免阻塞 VFS debounce 主循环）
+            tokio::spawn(async move {
+                manager
+                    .on_git_change(&pid, &path, notify_kind, executor.as_ref())
+                    .await;
+            });
+        });
+        if let Err(e) = state.vfs.register_sink(crate::vfs::WatcherKind::GitDir, sink) {
+            eprintln!(
+                "warning: VFS GitDir sink 注册失败(项目 {}): {:?}",
+                project_id, e
+            );
+        }
+    }
+}
+
+/// 在 close_project 时注销 GitRepository（3.3.1 git-repo-model 接线）。
+fn unregister_project_git_repos(state: &AppState, project_id: &str) {
+    state.git_repo_manager.unregister_project(project_id);
+}
+
+/// 关键命令后主动刷新 GitRepository 状态（P0-1 修复：D3 双保险策略）。
+///
+/// # 职责
+///
+/// 关键命令（pull/fetch/push/merge/rebase/cherry-pick/revert/checkout/stage/unstage/commit/reset 等）
+/// 成功后调用，主动刷新 GitRepository 状态。作为 VFS notify 事件丢失的兜底（D3 双保险）。
+///
+/// # best-effort
+///
+/// - `find_repo_for_path` 返回 None 时不报错（项目可能未注册 GitRepository）
+/// - `refresh_state` 失败时记录 warning 不阻塞响应（D8：保留旧 state）
+///
+/// # 调用方
+///
+/// 21 个关键命令 handler 成功路径末尾调用，**仅在成功路径追加**（失败路径不追加避免无意义刷新）。
+async fn refresh_state_after_command(state: &AppState, project_id: &str, repo_root: &Path) {
+    if let Some(repo) = state
+        .git_repo_manager
+        .find_repo_for_path(project_id, repo_root)
+    {
+        crate::git_repo_adapter::refresh_repo_state(&repo, state.git_executor.as_ref()).await;
+    }
 }

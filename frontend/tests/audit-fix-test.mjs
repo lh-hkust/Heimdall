@@ -166,16 +166,16 @@ console.log('\n[A3] LogGraph 虚拟滚动 spacer——scrollHeight 正确');
   await page.locator('.el-tabs__item:has-text("提交")').click();
   await page.waitForTimeout(800);
   await page.locator('.history-head .el-button', { hasText: '日志图' }).click();
-  await page.waitForSelector('.graph-body', { timeout: 15000 });
+  await page.waitForSelector('.vcslog-graph-body', { timeout: 15000 });
   await page.waitForTimeout(1500);
 
   const dims = await page.evaluate(() => {
-    const body = document.querySelector('.graph-body');
+    const body = document.querySelector('.vcslog-graph-body');
     if (!body) return { scrollHeight: 0, clientHeight: 0, rowCount: 0 };
     return {
       scrollHeight: body.scrollHeight,
       clientHeight: body.clientHeight,
-      rowCount: document.querySelectorAll('.graph-row').length,
+      rowCount: document.querySelectorAll('.vcslog-graph-row').length,
     };
   });
   console.log('  A3 scrollHeight:', dims.scrollHeight, 'clientHeight:', dims.clientHeight, 'rendered rows:', dims.rowCount);
@@ -301,11 +301,11 @@ console.log('\n[A6] LogGraph 右键菜单（Cherry-pick/Revert/查看详情）')
   await page.locator('.el-tabs__item:has-text("提交")').click();
   await page.waitForTimeout(800);
   await page.locator('.history-head .el-button', { hasText: '日志图' }).click();
-  await page.waitForSelector('.graph-body', { timeout: 15000 });
+  await page.waitForSelector('.vcslog-graph-body', { timeout: 15000 });
   await page.waitForTimeout(1200);
-  await page.locator('.graph-row').first().click({ button: 'right' });
+  await page.locator('.vcslog-graph-row').first().click({ button: 'right' });
   await page.waitForTimeout(400);
-  const ctxMenu = page.locator('.ctx-menu');
+  const ctxMenu = page.locator('.vcslog-ctx-menu');
   check('A6 右键菜单出现', await ctxMenu.count() > 0);
   if (await ctxMenu.count() > 0) {
     const ctxItems = await ctxMenu.allInnerTexts();
@@ -313,7 +313,7 @@ console.log('\n[A6] LogGraph 右键菜单（Cherry-pick/Revert/查看详情）')
     check('A6 菜单含 Revert', ctxItems.some((t) => t.includes('Revert')));
     check('A6 菜单含查看详情', ctxItems.some((t) => t.includes('查看详情')));
     // Click "查看详情" → CommitDetailDrawer opens.
-    await page.locator('.ctx-item', { hasText: '查看详情' }).click();
+    await page.locator('.vcslog-ctx-item', { hasText: '查看详情' }).click();
     await page.waitForSelector('.el-drawer:visible', { timeout: 8000 });
     check('A6 查看详情打开抽屉', await page.locator('.el-drawer:visible').count() > 0);
   }

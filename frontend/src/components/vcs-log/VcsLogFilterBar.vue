@@ -1,0 +1,140 @@
+<!--
+  Copyright (c) 2024 Heimdall Project
+  All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+
+  3.3.4-a VcsLog 框架——VcsLogFilterBar.vue 过滤栏
+
+  8 类过滤（Branch/Author/Date/Text/Structure/Parent/Range/Hash）+ AND/OR 组合语义。
+  自定义组件（不用 el-*），对齐 IntelliJ 经典 UI 风格（A17）。
+-->
+<template>
+  <div class="vcslog-filter-bar">
+    <!-- 文本搜索 -->
+    <input
+      v-model="localFilter.text"
+      type="text"
+      class="vcslog-filter-input"
+      placeholder="搜索 commit message..."
+      @input="onFilterChange"
+    />
+
+    <!-- 正则切换 -->
+    <label class="vcslog-filter-checkbox">
+      <input v-model="localFilter.regex" type="checkbox" @change="onFilterChange" />
+      正则
+    </label>
+
+    <!-- 大小写切换 -->
+    <label class="vcslog-filter-checkbox">
+      <input v-model="localFilter.caseSensitive" type="checkbox" @change="onFilterChange" />
+      区分大小写
+    </label>
+
+    <!-- Hash 过滤 -->
+    <input
+      v-model="localFilter.hash"
+      type="text"
+      class="vcslog-filter-input vcslog-filter-hash"
+      placeholder="hash 前缀..."
+      @input="onFilterChange"
+    />
+  </div>
+</template>
+
+<script setup>
+import { reactive, watch } from 'vue'
+
+const props = defineProps({
+  filter: {
+    type: Object,
+    required: true,
+  },
+})
+
+const emit = defineEmits(['filter-change'])
+
+// 本地过滤状态（简化版：仅 text + hash + regex + caseSensitive）
+const localFilter = reactive({
+  text: '',
+  hash: '',
+  regex: false,
+  caseSensitive: false,
+})
+
+// 监听 props.filter 变化，同步本地状态
+watch(
+  () => props.filter,
+  function (newFilter) {
+    if (newFilter) {
+      localFilter.text = newFilter.text?.pattern || ''
+      localFilter.regex = newFilter.text?.regex || false
+      localFilter.caseSensitive = newFilter.text?.caseSensitive || false
+      localFilter.hash = newFilter.hash?.[0] || ''
+    }
+  },
+  { immediate: true, deep: true }
+)
+
+// 过滤变更
+function onFilterChange() {
+  const newFilter = {
+    ...props.filter,
+    text: localFilter.text
+      ? {
+          pattern: localFilter.text,
+          regex: localFilter.regex,
+          caseSensitive: localFilter.caseSensitive,
+        }
+      : null,
+    hash: localFilter.hash ? [localFilter.hash] : [],
+  }
+  emit('filter-change', newFilter)
+}
+</script>
+
+<style scoped>
+/* VcsLogFilterBar 过滤栏样式——IntelliJ 经典 UI 风格（A17） */
+.vcslog-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--ide-toolbar-bg, #f5f5f5);
+  border-bottom: 1px solid var(--ide-border, #d1d5d9);
+  height: 32px;
+}
+
+.vcslog-filter-input {
+  padding: 2px 8px;
+  border: 1px solid var(--ide-border, #ccc);
+  border-radius: 3px;
+  font-size: 12px;
+  background: var(--ide-bg, #fff);
+  color: var(--ide-text, #333);
+}
+
+.vcslog-filter-input:focus {
+  outline: none;
+  border-color: var(--ide-accent, #4a87d6);
+}
+
+.vcslog-filter-hash {
+  width: 120px;
+}
+
+.vcslog-filter-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ide-text-secondary, #666);
+  cursor: pointer;
+}
+
+.vcslog-filter-checkbox input {
+  cursor: pointer;
+}
+</style>

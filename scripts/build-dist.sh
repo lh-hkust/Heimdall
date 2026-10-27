@@ -88,7 +88,11 @@ if [ "$SKIP_FRONTEND" -eq 0 ]; then
     exit 1
   fi
   echo "==> 构建后端 release（内嵌前端）"
-  (cd "$ROOT/backend" && cargo build --release)
+  # 审计 P1-4：touch src/main.rs 强制 rust-embed 重新嵌入前端 bundle
+  # 用户记忆 experience_rust-embed-incremental-cache-stale-frontend.md：
+  # cargo 增量编译可能跳过 rust-embed 嵌入（0.51s 跳过 vs 58s 全量），
+  # 导致修改前端后跑 build-dist 仍嵌入旧前端 bundle
+  (cd "$ROOT/backend" && touch src/main.rs && cargo build --release)
 else
   echo "==> 跳过前端构建，复用现有二进制"
 fi

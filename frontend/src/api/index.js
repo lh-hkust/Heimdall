@@ -5,6 +5,8 @@ export const listProjects = () => client.get('/projects')
 export const openProject = (path) => client.post('/projects', { path })
 export const getProject = (id) => client.get(`/projects/${id}`)
 export const closeProject = (id) => client.delete(`/projects/${id}`)
+export const deleteProjectConfig = (id, configDir) =>
+  client.delete(`/projects/${id}/config`, { params: { config_dir: configDir } })
 export const getProjectTree = (id, path = '.') =>
   client.get(`/projects/${id}/tree`, { params: { path } })
 
@@ -31,8 +33,13 @@ export const createBranch = (id, name, start_point = null, checkout = false) =>
 export const stageFiles = (id, files) => client.post(`/repos/${id}/stage`, { files })
 export const unstageFiles = (id, files) => client.post(`/repos/${id}/unstage`, { files })
 export const commit = (id, message, description = '') => client.post(`/repos/${id}/commit`, { message, description })
-export const diffUnstaged = (id, path) => client.get(`/repos/${id}/diff`, { params: { path } })
-export const diffStaged = (id, path) => client.get(`/repos/${id}/diff/staged`, { params: { path } })
+export const diffUnstaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff`, { params: { path, highlight } })
+export const diffStaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff/staged`, { params: { path, highlight } })
+// 3.3.3 DiffRequestChain 多文件浏览 + commit vs parent Diff
+export const diffChain = (id, paths, mode = 'unstaged', highlight = 'by_word') =>
+  client.post(`/repos/${id}/diff/chain`, { paths, mode, highlight })
+export const diffCommit = (id, sha, parent = null, highlight = 'by_word') =>
+  client.get(`/repos/${id}/diff/commit/${sha}`, { params: { ...(parent ? { parent } : {}), highlight } })
 export const discardFiles = (id, files, confirm = false) => client.post(`/repos/${id}/discard`, { files, confirm })
 export const repoLog = (id, page = 1, per_page = 50) => client.get(`/repos/${id}/log`, { params: { page, per_page } })
 export const repoHead = (id) => client.get(`/repos/${id}/head`)
@@ -129,6 +136,17 @@ export const getVfsTree = (projectId, depth = 1) =>
   client.get(`/vfs/${projectId}/tree`, { params: { depth } })
 export const getVfsFile = (projectId, path) =>
   client.get(`/vfs/${projectId}/file`, { params: { path } })
+export const vfsFile = getVfsFile  // editor.js alias
+export const vfsSaveFile = (projectId, path, content) =>
+  client.put(`/vfs/${projectId}/file`, { content }, { params: { path } })
+
+// 文件操作（editor-framework 接线：项目树右键菜单）
+export const createFile = (projectId, path, isDir = false) =>
+  client.post(`/projects/${projectId}/file`, { path, is_dir: isDir })
+export const deleteFile = (projectId, path) =>
+  client.delete(`/projects/${projectId}/file`, { params: { path } })
+export const renameFile = (projectId, oldPath, newName) =>
+  client.post(`/projects/${projectId}/file/rename`, { old_path: oldPath, new_name: newName })
 export const refreshVfs = (projectId, path = null) =>
   client.post(`/vfs/${projectId}/refresh`, {}, { params: path ? { path } : {} })
 

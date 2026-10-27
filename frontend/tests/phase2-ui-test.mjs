@@ -189,12 +189,12 @@ await scenario('U2 LogGraph SVG 拓扑', async () => {
   await page.locator('.el-tabs__item', { hasText: '提交' }).click();
   await page.waitForTimeout(400);
   await page.click('text=日志图');
-  await page.waitForSelector('.log-graph .graph-row', { timeout: 10000 });
+  await page.waitForSelector('.vcslog-graph .vcslog-graph-row', { timeout: 10000 });
 
-  check('U2 LogGraph 显示', await page.locator('.log-graph').count() > 0);
-  check('U2 SVG 元素渲染', await page.locator('.log-graph svg').count() > 0);
-  check('U2 提交行 > 0', await page.locator('.log-graph .graph-row').count() > 0);
-  const msgs = await page.locator('.log-graph .graph-row .msg').allInnerTexts();
+  check('U2 LogGraph 显示', await page.locator('.vcslog-graph').count() > 0);
+  check('U2 SVG 元素渲染', await page.locator('.vcslog-graph svg').count() > 0);
+  check('U2 提交行 > 0', await page.locator('.vcslog-graph .vcslog-graph-row').count() > 0);
+  const msgs = await page.locator('.vcslog-graph .vcslog-graph-row .vcslog-msg').allInnerTexts();
   check('U2 含 merge commit 消息', msgs.some((m) => m.includes('merge feature')));
   check('U2 含跨分支提交', msgs.some((m) => m.includes('feature commit')) && msgs.some((m) => m.includes('main commit')));
 });
