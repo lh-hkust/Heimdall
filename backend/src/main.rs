@@ -16,6 +16,8 @@ use axum::Router;
 use rust_embed::RustEmbed;
 use tower_http::cors::CorsLayer;
 use tower_http::limit::RequestBodyLimitLayer;
+// 审计 P1-3（02-Audit）：TraceLayer 提供 HTTP access log（method/uri/status/latency）
+use tower_http::trace::TraceLayer;
 
 mod api;
 mod brand;
@@ -27,6 +29,7 @@ mod git;
 mod indexing;
 mod lifecycle;
 mod locks;
+mod logging;
 mod model;
 mod project;
 mod process;
@@ -66,6 +69,9 @@ async fn main() {
     //   heimdall _heimdall-askpass <prompt>
     //     GIT_ASKPASS callback: parse prompt string, read keychain via keyring
     //     crate, output credential to stdout (exit 0) or exit 1 if not found.
+    //
+    // 内部子命令是短命子进程，输出 stdout 给 git 消费，不能被日志污染；
+    // 在解析内部子命令后才初始化日志（审计 P0-1 / 02-Audit）。
     if let Some(cmd) = parse_internal_subcommand() {
         run_internal_subcommand(cmd);
         return;
@@ -77,27 +83,35 @@ async fn main() {
         show_console_window();
     }
 
+    // 审计 P0-1（02-Audit）：初始化日志系统
+    // - 桌面模式：日志写入 ~/.heimdall/logs/heimdall.YYYY-MM-DD.log（JSON Lines，按天滚动，保留 7 天）
+    // - 控制台模式（--show-console 或 dev）：控制台 + 文件双输出
+    // - 失败时降级到 stderr-only（不阻塞启动）
+    crate::logging::init();
+    tracing::info!("Heimdall 启动中（version=0.2.1）");
+
     // 加载全局配置（环境变量 > 配置文件 > 默认值）。
     // 配置文件不存在用默认值；解析失败/IO 错误降级默认值并记录错误。
     let (config, config_loaded_from_file) = AppConfig::load();
     if config_loaded_from_file {
-        eprintln!(
-            "Heimdall: 已从配置文件 {} 加载配置（端口 {}）",
-            crate::config::AppConfig::config_file_path().display(),
-            config.port
+        tracing::info!(
+            path = %crate::config::AppConfig::config_file_path().display(),
+            port = config.port,
+            "配置加载完成"
         );
     } else {
-        eprintln!("Heimdall: 使用默认配置启动（端口 {}）", config.port);
+        tracing::info!(port = config.port, "使用默认配置启动");
     }
 
-    // P3-1: HEIMDALL_PORT 无效值不再静默当作未设置，而是 eprintln + exit(1)。
+    // P3-1: HEIMDALL_PORT 无效值不再静默当作未设置，而是 tracing::error + exit(1)。
     // AppConfig::load() 只在 HEIMDALL_PORT 有效时覆盖端口；这里严格校验无效值。
     let explicit_port = match std::env::var("HEIMDALL_PORT") {
         Ok(v) => match v.parse::<u16>() {
             Ok(p) => Some(p),
             Err(_) => {
-                eprintln!(
-                    "Heimdall: HEIMDALL_PORT 值 '{v}' 无效（需为 0-65535 整数），退出"
+                tracing::error!(
+                    port_value = %v,
+                    "HEIMDALL_PORT 无效（需为 0-65535 整数），退出"
                 );
                 std::process::exit(1);
             }
@@ -174,6 +188,8 @@ async fn main() {
         .route("/api/about", get(about_handler))
         .nest(&config.api_prefix, api::router())
         .fallback(get(static_handler))
+        // 审计 P1-3（02-Audit）：TraceLayer HTTP access log（INFO 级，记录 method/uri/status/latency）
+        .layer(TraceLayer::new_for_http())
         .layer(cors)
         .layer(DefaultBodyLimit::max(config.max_body_size))
         .layer(RequestBodyLimitLayer::new(config.max_body_size))

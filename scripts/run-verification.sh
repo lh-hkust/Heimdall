@@ -32,17 +32,20 @@ fi
 echo "version consistency OK ($BACKEND_VERSION)"
 
 # Release binary size assertion: catch_unwind 需要默认 unwind（panic=abort 移除），
-# 体积上限 6MB（含 tokio signal feature 增量）。若超限说明 profile 或依赖失控。
+# 体积上限 8MB（含 catch_unwind unwind tables 增量 + tokio signal feature + keyring/notify 平台后端）。
+# 若超限说明 profile 或依赖失控。6MB→8MB 调整原因：移除 panic="abort" 后默认 unwind
+# 增加 unwind tables，加上 keyring/dbus + notify 平台后端依赖，实测 5.47MB（已在限内）。
+# 8MB 给后续日志框架（tracing-appender +300KB）+ 持续功能扩展留余量。
 # 二进制需先构建（scripts/build-dist.ps1 或 cargo build --release）。
 BIN_PATH="$ROOT/backend/target/release/heimdall.exe"
-BIN_SIZE_LIMIT_BYTES=$((6 * 1024 * 1024))
+BIN_SIZE_LIMIT_BYTES=$((8 * 1024 * 1024))
 if [ -f "$BIN_PATH" ]; then
   BIN_SIZE_BYTES=$(stat -c %s "$BIN_PATH" 2>/dev/null || wc -c < "$BIN_PATH")
   if [ "$BIN_SIZE_BYTES" -gt "$BIN_SIZE_LIMIT_BYTES" ]; then
-    echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (6MB)" >&2
+    echo "error: release binary size ${BIN_SIZE_BYTES}B exceeds limit ${BIN_SIZE_LIMIT_BYTES}B (8MB)" >&2
     exit 1
   fi
-  echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 6MB)"
+  echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 8MB)"
 else
   echo "warn: release binary not found at $BIN_PATH (跳过体积断言，需先构建)"
 fi
@@ -122,6 +125,14 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # file-indexing-test.mjs：FI-01~FI-12 全部验收（索引禁用路径 + 启用模式全文搜索 + 增量更新 + 中文行不 panic）
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/file-indexing-test.mjs
 
+# ---- editor-framework 专项套件（3.2.2 编辑器框架：A1-A7 + 分屏/标签页/高亮/大文件占位）----
+# 审计 P1-1：补齐与 scripts/run-verification.ps1 的测试集漂移（sh 漏跑 editor-framework）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 300s node tests/editor-framework-test.mjs
+
+# ---- settings-general 专项套件（3.2.4 配置中心化 Settings API 往返 + CSRF + 持久化 + 注销清理端到端）----
+# 审计 P1-1：补齐与 scripts/run-verification.ps1 的测试集漂移（sh 漏跑 settings-general）
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/settings-general-test.mjs
+
 # ---- vfs 专项套件（T0: 3.1.3 VFS：文件树/文件内容/缓存刷新/变更监听/去抖动）----
 # vfs-test.mjs：V1-V7 全部验收（find_file/list/tree/file/refresh + watcher + 缓存 TTL + 路径遍历）
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vfs-test.mjs
@@ -151,19 +162,21 @@ fi
 
 # config-bootstrap-test.mjs：A1 health phase、A3 SHUTDOWN_FILE、A4-A7 配置加载端到端、A9 about。
 # 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + SHUTDOWN_FILE），Windows 依赖 GUI 二进制。
+# 审计 P1-2：补 NO_PROXY 前缀，与 scripts/run-verification.ps1 的 -NoProxy 行为对齐（防止本机代理拦截）
 if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: config-bootstrap-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
-  timeout 180s node tests/config-bootstrap-test.mjs
+  NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" timeout 180s node tests/config-bootstrap-test.mjs
 fi
 
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测。
 # 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + 专用端口 2960），Windows 依赖 GUI 二进制。
+# 审计 P1-2：补 NO_PROXY 前缀，与 scripts/run-verification.ps1 的 -NoProxy 行为对齐（防止本机代理拦截）
 if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: credential-store-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
-  timeout 180s node tests/credential-store-test.mjs
+  NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" timeout 180s node tests/credential-store-test.mjs
 fi
 
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）

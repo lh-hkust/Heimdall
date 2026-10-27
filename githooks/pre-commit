@@ -22,6 +22,7 @@ STAGED=$(git diff --cached --name-only \
   | grep -v '^commitlint.config.js$' \
   | grep -v '^docs/comet/archive/' \
   | grep -v '^docs/openspec/changes/archive/' \
+  | grep -v '^docs/audits/' \
   | grep -v '^CHANGELOG.md$' \
   || true)
 

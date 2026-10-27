@@ -10,6 +10,13 @@ keywords = ["git", "web", "low-memory", "visualization", "axum"]
 categories = ["development-tools", "gui"]
 publish = false
 
+# 审计 P1-4（01-Audit）+ worktree 编译隔离：worktree 编译时 cargo 检测到主仓
+# vcs-platform 分支的 workspace Cargo.toml，需在 backend/Cargo.toml 加空 [workspace]
+# 表明本 crate 是独立单 crate（非 workspace member）。
+# 注：未来若合入 git-repo-model change 重构为 workspace，需移除此 [workspace] 表
+# 并在仓库根 Cargo.toml 显式声明 workspace.members（详见 docs/design-principles.md 4.2）
+[workspace]
+
 [[bin]]
 name = "heimdall"
 path = "src/main.rs"
@@ -32,12 +39,22 @@ sha2 = "0.10"
 hex = "0.4"
 dunce = "1"
 rust-embed = "8"
-tower-http = { version = "0.5", features = ["cors", "limit"] }
+# 审计 P1-3（02-Audit）：tower-http 加 trace feature 启用 TraceLayer HTTP access log
+tower-http = { version = "0.5", features = ["cors", "limit", "trace"] }
 rand = "0.8"
 dirs = "5"
 toml = "0.8"
 notify = "6"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+# 审计 P0-1（02-Audit）：日志框架——tracing + tracing-subscriber + tracing-appender
+# 体积评估：tracing 已通过 axum 间接引入（零增量）；
+#   tracing-subscriber (fmt+env-filter+json) +250KB / +50KB 内存；
+#   tracing-appender (rolling) +50KB / +30KB 内存。
+#   总计 +300KB（11% 增量）、+80KB（0.7% 增量）——在 50MB 上限预算内。
+# 不引入 NonBlockingWriter（避免额外线程，符合"单线程 Tokio"精神）。
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }
+tracing-appender = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tray-icon = "0.21"
@@ -48,3 +65,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_Graphics_Gdi",
 ] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -128,10 +128,19 @@ pub type AppResult<T> = Result<T, AppError>;
 impl axum::response::IntoResponse for AppError {
     fn into_response(self) -> axum::response::Response {
         let status = self.status();
+        // 审计 P1-4（02-Audit）：错误响应记录 ERROR 级日志，含 code/status/message 便于追溯
+        let code = self.code();
+        let message = self.message();
+        tracing::error!(
+            code = %code,
+            status = %status.as_u16(),
+            message = %message,
+            "请求失败"
+        );
         let payload = serde_json::json!({
             "error": {
-                "code": self.code(),
-                "message": self.message(),
+                "code": code,
+                "message": message,
             }
         });
         (status, axum::Json(payload)).into_response()
