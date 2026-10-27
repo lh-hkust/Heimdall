@@ -350,10 +350,37 @@ pub struct VirtualFileSystem {
     /// 缓存 TTL（从 AppConfig 读取，构造时确定）
     cache_ttl: Duration,
     /// 文件变更回调链（多消费者——P0-1 修复：原 `Option<FileChangeSink>` 单 sink 仅支持
-    /// IndexingService，现改为 `Vec<(WatcherKind, FileChangeSink)>` 支持 IndexingService + GitRepositoryManager
+    /// IndexingService，现改为 `Vec<SinkEntry>` 支持 IndexingService + GitRepositoryManager
     /// 同时注入。事件分发时按 WatcherKind 区分过滤——GitDir watcher 不过滤 .git/ 事件，
     /// Indexing watcher 按 is_excluded_dir 过滤（P0-8 修复 A4 VFS notify 即时路径失效）。
-    sinks: Mutex<Vec<(WatcherKind, FileChangeSink)>>,
+    ///
+    /// **R2 修复（P0-1 + N-2 + D-1 + D-2）**：每项 `SinkEntry` 携带 `Option<String>` project_key
+    /// 分区键：
+    /// - `pk=None`：全局 sink（如 IndexingService 在 AppState 构造时注册一次）—— 事件分发时
+    ///   对所有 event_pk 都投递（IndexingService sink 内部已用传入的 pk 参数路由）
+    /// - `pk=Some(pk)`：项目级 sink（如 GitDir sink 在 open_project 时注册）—— 事件分发时
+    ///   只投递 event_pk 匹配的 sink，**消除跨项目串扰**（D-2）
+    ///
+    /// **时序修复（P0-1 + D-1）**：debounce 任务**不再**在 start_watcher 时一次性克隆 sinks
+    /// 快照，而是**每次事件分发时实时读 `self.sinks.lock()`**——确保 start_watcher 之后注册
+    /// 的 sink（如 open_project 流程中 GitDir sink 在 start_watcher 之后注册）也能被通知。
+    ///
+    /// **泄漏修复（N-2）**：`unregister_sink(pk)` 在 close_project 时调用，移除指定 pk 的所有
+    /// sink，避免 sink Vec 无界累积 + 事件扇出放大。
+    sinks: Mutex<Vec<SinkEntry>>,
+}
+
+/// 文件变更 sink 表项——携带 project_key 分区键（R2 修复）。
+///
+/// `pk=None` 表示全局 sink（如 IndexingService），`pk=Some(pk)` 表示项目级 sink（如 GitDir）。
+#[derive(Clone)]
+struct SinkEntry {
+    /// 项目分区键——None=全局（所有项目事件都投递），Some(pk)=仅投递该 pk 的事件
+    pk: Option<String>,
+    /// watcher 用途——Indexing/GitDir，事件分发时按此过滤
+    kind: WatcherKind,
+    /// 回调闭包
+    sink: FileChangeSink,
 }
 
 impl VirtualFileSystem {
@@ -372,25 +399,51 @@ impl VirtualFileSystem {
         })
     }
 
-    /// 注册文件变更回调（供 indexing 模块注入，用于增量更新索引）。
-    /// 在 `start_watcher` 之前调用，确保 debounce 任务捕获 sink。
+    /// 注册文件变更回调（供 IndexingService 注入，用于增量更新索引）。
+    /// 在 AppState 构造时调用一次（早于任何 start_watcher）。
     ///
-    /// **向后兼容**：等价于 `register_sink(WatcherKind::Indexing, sink)`，将 sink append 到 `sinks` Vec。
-    /// 多次调用则多 sink 共存（事件分发时按 WatcherKind 区分过滤）。
+    /// **向后兼容**：等价于 `register_sink(None, WatcherKind::Indexing, sink)`——pk=None 表示
+    /// 全局 sink（所有项目事件都投递，IndexingService sink 内部用传入的 pk 路由）。
     pub fn set_file_change_sink(self: &Arc<Self>, sink: FileChangeSink) {
-        self.register_sink(WatcherKind::Indexing, sink).ok();
+        self.register_sink(None, WatcherKind::Indexing, sink).ok();
     }
 
-    /// 注册文件变更回调到多消费者链（P0-1 修复 + P0-8 修复）。
+    /// 注册文件变更回调到多消费者链（P0-1 修复 + P0-8 修复 + R2 修复 P0-1/D-1/D-2/N-2）。
     ///
-    /// 将 sink append 到 `sinks` Vec。事件分发逻辑中遍历所有 sink 调用。
-    /// 多次调用则多 sink 共存：
-    /// - IndexingService 注入的 sink 触发增量索引（按 WatcherKind::Indexing 过滤 .git/ 等排除目录）
-    /// - GitRepositoryManager 注入的 sink 触发 `refresh_state`（按 WatcherKind::GitDir 不过滤 .git/ 事件，P0-8 修复）
-    pub fn register_sink(self: &Arc<Self>, kind: WatcherKind, sink: FileChangeSink) -> AppResult<()> {
+    /// 将 sink append 到 `sinks` Vec。事件分发逻辑（debounce 任务）**实时读 sinks** 而非
+    /// 启动时快照——确保 start_watcher 之后注册的 sink 也能被通知（P0-1 + D-1 时序修复）。
+    ///
+    /// **pk 分区（D-2 修复）**：
+    /// - `pk=None`：全局 sink（IndexingService），事件分发时对所有 event_pk 都投递
+    /// - `pk=Some(pk)`：项目级 sink（GitDir），事件分发时只投递 event_pk 匹配的 sink
+    ///
+    /// **去重（N-2 修复）**：同 `(pk, kind)` 组合只保留最新 sink——避免重复注册导致
+    /// 事件扇出放大（同 pk 同 kind 多次注册只保留最新）。
+    pub fn register_sink(
+        self: &Arc<Self>,
+        pk: Option<&str>,
+        kind: WatcherKind,
+        sink: FileChangeSink,
+    ) -> AppResult<()> {
         let mut sinks = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
-        sinks.push((kind, sink));
+        // 去重：同 (pk, kind) 组合只保留最新（N-2 修复——避免重复注册累积）
+        let pk_owned = pk.map(|s| s.to_string());
+        sinks.retain(|entry| !(entry.pk == pk_owned && entry.kind == kind));
+        sinks.push(SinkEntry {
+            pk: pk_owned,
+            kind,
+            sink,
+        });
         Ok(())
+    }
+
+    /// 注销指定 pk 的所有 sink（R2 修复 N-2——sink 累积泄漏）。
+    ///
+    /// 在 `close_project` 时调用，移除指定 pk 的所有项目级 sink（如 GitDir sink）。
+    /// **不影响全局 sink**（pk=None 的 IndexingService sink 仍保留）。
+    pub fn unregister_sink(self: &Arc<Self>, pk: &str) {
+        let mut sinks = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
+        sinks.retain(|entry| entry.pk.as_deref() != Some(pk));
     }
 
     /// 缓存 TTL——供单元测试断言。
@@ -551,12 +604,16 @@ impl VirtualFileSystem {
     /// 启动指定 kind 的 notify 递归监听器（P0-1 修复：复合 key 支持多 watcher 共存）。
     ///
     /// 同一项目根可同时被 Indexing/GitDir 两类 watcher 监听——复合 key `(pk, kind)`
-    /// 让它们共存，互不干扰。每个 watcher 独立 debounce task + 独立 sinks 克隆快照。
+    /// 让它们共存，互不干扰。每个 watcher 独立 debounce task。
     ///
-    /// 事件分发：debounce task 持有 `sinks` Vec 的克隆（启动时刻快照），事件触发后
-    /// 遍历所有 sink 调用。新 sink 在 watcher 启动后注册则不通知已启动 watcher（可接受：
-    /// IndexingService sink 在 AppState 构造时注册，GitDir sink 在 open_project 时注册，
-    /// 均在 start_watcher 之前完成）。
+    /// **R2 修复（P0-1 + D-1 时序）**：debounce task **不再**在启动时克隆 sinks 快照，
+    /// 而是**每次事件分发时实时读 `self.sinks.lock()`**——确保 start_watcher 之后注册的
+    /// sink（如 open_project 流程中 GitDir sink 在 start_watcher 之后注册）也能被通知。
+    /// 这修复了首次打开项目时 GitDir sink 在快照之后才加入、永远不被调用的致命 bug。
+    ///
+    /// **R2 修复（D-2 跨项目串扰）**：事件分发时按 pk 过滤——pk=None 的全局 sink（如
+    /// IndexingService）对所有 event_pk 都投递；pk=Some(pk) 的项目级 sink（如 GitDir）
+    /// 只投递 event_pk 匹配的 sink，消除项目 A 事件投递给项目 B sink 的串扰。
     pub fn start_watcher_with_kind(
         self: &Arc<Self>,
         project_root: &Path,
@@ -578,11 +635,9 @@ impl VirtualFileSystem {
         let project_root_owned = project_root.to_path_buf();
         let cache = self.cache.clone();
         let pk_for_debounce = pk.clone();
-        // 克隆 sinks Vec 供 debounce 任务调用（P0-1 修复：多 sink 链；P0-8 修复：携带 WatcherKind）
-        let sinks_snapshot: Vec<(WatcherKind, FileChangeSink)> = {
-            let s = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
-            s.clone()
-        };
+        // R2 修复（P0-1 + D-1）：克隆 Arc<Self> 供 debounce 任务**实时读** sinks
+        // （而非启动时一次性快照）——确保 start_watcher 之后注册的 sink 也能被通知。
+        let vfs_arc = Arc::clone(self);
 
         // tokio 任务：消费事件 + 250ms 去抖动 + 缓存失效 + 多 sink 分发
         let debounce_task = tokio::spawn(async move {
@@ -639,15 +694,30 @@ impl VirtualFileSystem {
                             // - GitDir watcher：不过滤 .git/ 事件（用于监听 .git/MERGE_HEAD 等状态文件变化触发 refresh_state）
                             let rel_str = rel.to_string_lossy().replace('\\', "/");
                             let is_excluded = crate::config::is_excluded_dir(&rel_str);
+                            // R2 修复（P0-1 + D-1 时序）：实时读 sinks 而非用启动时快照
+                            // ——确保 start_watcher 之后注册的 sink（如 GitDir sink）也能被通知。
+                            // R2 修复（D-2 串扰）：按 pk 过滤——pk=None 的全局 sink 对所有 event_pk
+                            // 都投递；pk=Some(pk) 的项目级 sink 只投递 event_pk 匹配的 sink。
+                            let sinks_snapshot: Vec<SinkEntry> = {
+                                let s = vfs_arc.sinks.lock().unwrap_or_else(|p| p.into_inner());
+                                s.clone()
+                            };
                             // P0-1 修复：投递文件变更事件给所有 sink（多消费者链）
                             // IndexingService sink 触发增量索引（仅 Indexing kind 且非排除目录）
                             // GitRepositoryManager sink 触发 refresh_state（GitDir kind 不过滤 .git/ 事件）
-                            for (sink_kind, sink) in &sinks_snapshot {
-                                if *sink_kind == WatcherKind::Indexing && is_excluded {
+                            for entry in &sinks_snapshot {
+                                // D-2 修复：项目级 sink 只投递 event_pk 匹配的事件
+                                if let Some(sink_pk) = &entry.pk {
+                                    if sink_pk != &pk_for_debounce {
+                                        continue;  // 不属于本项目的 sink，跳过
+                                    }
+                                }
+                                // pk=None 的全局 sink 对所有 event_pk 都投递
+                                if entry.kind == WatcherKind::Indexing && is_excluded {
                                     continue;  // Indexing watcher 跳过排除目录
                                 }
                                 // GitDir watcher 不过滤任何路径（包括 .git/）
-                                sink(&pk_for_debounce, &rel, kind);
+                                (entry.sink)(&pk_for_debounce, &rel, kind);
                             }
                         }
                     }

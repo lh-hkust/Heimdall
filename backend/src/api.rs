@@ -305,6 +305,10 @@ async fn close_project(
         // 取消索引扫描 + 清理索引数据
         let pk = crate::config::project_key(&root);
         state.indexing_service.cancel_and_clear(&pk).await;
+        // R2 修复（N-2 sink 累积泄漏）：注销该项目的所有项目级 sink（如 GitDir sink），
+        // 避免 close_project 后 sink 仍留在 sinks Vec 中无界累积 + 事件扇出放大。
+        // 全局 sink（pk=None 的 IndexingService sink）不受影响。
+        state.vfs.unregister_sink(&pk);
     }
     // 3.2.4 配置中心化：移除项目并返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
     let orphaned_config_dir = state.remove_project(&id).await?;
@@ -4077,6 +4081,8 @@ async fn register_project_git_repos(
         let manager = state.git_repo_manager.clone();
         let executor = state.git_executor.clone();
         let pid = project_id.to_string();
+        // R2 修复（D-2 串扰）：用 project_key 作为 sink 分区键，事件分发时只投递本项目的 sink
+        let pk = crate::config::project_key(project_root);
         // VFS sink 传入的是相对 project_root 的路径；on_git_change → find_repo_for_path
         // 需要绝对路径（canonicalize + starts_with 比较）。在此闭包中捕获 project_root
         // 拼成绝对路径，否则 .git/ 事件永远匹配不到 repo（A4 即时路径失效）。
@@ -4113,7 +4119,7 @@ async fn register_project_git_repos(
                     .await;
             });
         });
-        if let Err(e) = state.vfs.register_sink(crate::vfs::WatcherKind::GitDir, sink) {
+        if let Err(e) = state.vfs.register_sink(Some(&pk), crate::vfs::WatcherKind::GitDir, sink) {
             eprintln!(
                 "warning: VFS GitDir sink 注册失败(项目 {}): {:?}",
                 project_id, e
