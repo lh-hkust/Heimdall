@@ -152,6 +152,14 @@ console.log('\n[A26] DELETE /projects/:id/file 删除文件与目录');
   }
   check('A26 .git 目录未被删除', existsSync(join(projectRoot, '.git', 'config')));
 
+  // 嵌套路径同样必须被保护（仅比对 file_name 会漏掉这些）
+  for (const nestedPath of ['.git/objects', '.git/refs']) {
+    const res = await api('DELETE', `projects/${projectId}/file`, { path: nestedPath }, CSRF);
+    check(`A26 拒绝删除嵌套关键路径 ${nestedPath} 返回 400`, res.status === 400,
+      `status=${res.status} body=${JSON.stringify(res.body)}`);
+  }
+  check('A26 嵌套保护后 .git/objects 仍在', existsSync(join(projectRoot, '.git', 'objects')));
+
   const delRootRes = await api('DELETE', `projects/${projectId}/file`, { path: '.' }, CSRF);
   check('A26 拒绝删除项目根本身返回 400', delRootRes.status === 400,
     `status=${delRootRes.status} body=${JSON.stringify(delRootRes.body)}`);
@@ -164,6 +172,21 @@ console.log('\n[A26] DELETE /projects/:id/file 删除文件与目录');
   const delMissingRes = await api('DELETE', `projects/${projectId}/file`, { path: 'nope.txt' }, CSRF);
   check('A26 删除不存在的路径返回 404', delMissingRes.status === 404,
     `status=${delMissingRes.status}`);
+
+  // 前端调用形态回归（P0）：frontend/src/api/index.js 的 deleteFile 必须用 JSON body。
+  // 用查询参数传 path 时后端读不到 → 400，说明契约是 body 而非 query。
+  writeFileSync(join(projectRoot, 'query-form.txt'), 'x\n');
+  const queryForm = await fetch(
+    `${BASE}/api/projects/${projectId}/file?path=query-form.txt`,
+    { method: 'DELETE', headers: { 'Content-Type': 'application/json', 'X-Heimdall-CSRF': CSRF } },
+  );
+  check('A26 DELETE 用查询参数（非 body）被拒绝（契约是 JSON body）',
+    queryForm.status === 400, `status=${queryForm.status}`);
+  check('A26 查询参数形式的删除未生效', existsSync(join(projectRoot, 'query-form.txt')));
+  const bodyForm = await api('DELETE', `projects/${projectId}/file`, { path: 'query-form.txt' }, CSRF);
+  check('A26 DELETE 用 JSON body 成功（前端 deleteFile 形态）',
+    bodyForm.status === 200 && !existsSync(join(projectRoot, 'query-form.txt')),
+    `status=${bodyForm.status}`);
 }
 
 // =====================================================================

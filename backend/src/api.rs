@@ -912,6 +912,27 @@ struct RenameRequest {
     new_name: String,
 }
 
+/// 版本控制 / IDE 元数据目录名（删除文件操作的保护名单）。
+const PROTECTED_DIRS: &[&str] = &[".git", ".idea", ".hg", ".svn"];
+
+/// 检查目标路径（相对项目根）的**任一**组件是否命中保护名单。
+///
+/// 仅比对 `file_name()` 会漏掉 `.git/objects`、`.idea/modules.toml` 等嵌套路径，
+/// 导致"保护关键目录"形同虚设。返回命中的目录名用于错误提示。
+fn protected_dir_in(root: &Path, target: &Path) -> Option<&'static str> {
+    let rel = target.strip_prefix(root).unwrap_or(target);
+    for component in rel.components() {
+        if let std::path::Component::Normal(name) = component {
+            if let Some(name) = name.to_str() {
+                if let Some(hit) = PROTECTED_DIRS.iter().find(|d| **d == name) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// 词法防护：拒绝任何含 `..` 组件的路径（不解析即拦截）。
 fn reject_parent_dir_components(target: &Path) -> AppResult<()> {
     if target
@@ -1026,12 +1047,12 @@ async fn delete_file(
     // 词法防护先行（不依赖目标是否存在）
     reject_parent_dir_components(&target)?;
     // 关键目录保护——拒绝删除 .git/.idea/.hg/.svn 等版本控制/IDE 元数据目录，
-    // 避免前端 DELETE /projects/:id/file body {path: ".git"} 一键摧毁仓库
-    const PROTECTED_DIRS: &[&str] = &[".git", ".idea", ".hg", ".svn"];
-    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if PROTECTED_DIRS.contains(&file_name) {
+    // 避免前端 DELETE /projects/:id/file body {path: ".git"} 一键摧毁仓库。
+    // 必须**逐段**比对相对路径组件（而非仅 file_name）：`.git/objects`、
+    // `.git/refs`、`.idea/modules.toml` 等嵌套路径同样会摧毁仓库/IDE 配置。
+    if let Some(protected) = protected_dir_in(&root, &target) {
         return Err(AppError::bad_request(format!(
-            "不能删除关键目录: {file_name}"
+            "不能删除关键目录: {protected}"
         )));
     }
     // 目标不存在 → 404（先于语义校验，避免「不存在」被误报为 400 越界）
@@ -1062,6 +1083,13 @@ async fn rename_file(
     write_guard_no_repo(&state, &headers).await?;
     let root = resolve_project_root(&state, &id).await?;
     let old_path = root.join(&body.old_path);
+    // 关键目录保护（与 delete_file 同一名单、同一逐段比对）：重命名 `.git` 会让
+    // 仓库瞬间不可用，与删除同等破坏性。
+    if let Some(protected) = protected_dir_in(&root, &old_path) {
+        return Err(AppError::bad_request(format!(
+            "不能重命名关键目录: {protected}"
+        )));
+    }
     ensure_within_project(&root, &old_path).await?;
     if body.new_name.contains('/') || body.new_name.contains('\\') || body.new_name == ".." {
         return Err(AppError::bad_request("新名称不能包含路径分隔符"));
@@ -1070,6 +1098,12 @@ async fn rename_file(
     let new_path = parent.join(&body.new_name);
     // 新名称已拒绝路径分隔符，且父目录在 root 内（已通过 ensure_within_project 校验），
     // 因此 new_path 天然在 root 内——无需再次校验
+    // 同上：重命名到保护名单内的名称同样破坏仓库/IDE 配置
+    if let Some(protected) = protected_dir_in(&root, &new_path) {
+        return Err(AppError::bad_request(format!(
+            "不能重命名为关键目录: {protected}"
+        )));
+    }
     if new_path.exists() {
         return Err(AppError::bad_request("目标名称已存在"));
     }
@@ -4677,12 +4711,17 @@ async fn get_general_settings(
 ///
 /// 处理顺序：先更新 AppState 内存值（不重启应用），再持 `config_rw_lock()` 串行化
 /// read-modify-write 持久化到 `config.toml`。保存失败返回 500（不静默吞错）。
+///
+/// 请求体用 `Bytes` + 手动反序列化，而非 `Json<GeneralSettingsReq>`：axum 默认
+/// `Json` extractor 对类型不匹配返回 422，本端点契约要求 400（无效请求体）。
 async fn update_general_settings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<GeneralSettingsReq>,
+    body: axum::body::Bytes,
 ) -> Result<Json<GeneralSettings>, AppError> {
     check_csrf_and_host(&state, &headers)?;
+    let req: GeneralSettingsReq = serde_json::from_slice(&body)
+        .map_err(|e| AppError::bad_request(format!("无效请求体: {e}")))?;
 
     // ---- 1. 更新内存值（仅 Some 时，None 保持原值）----
     if let Some(v) = req.store_project_settings_in_project_root {

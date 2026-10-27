@@ -140,6 +140,44 @@ check('清空搜索恢复全部设置项', restoredVisiblePages === allVisiblePa
 await page.locator('.settings-page', { hasText: 'VCS Settings' }).click();
 await page.waitForTimeout(300);
 check('Rebased 徽标存在', await page.locator('.settings-rebased-badge').count() > 0 || await page.locator('.settings-rebased-hint').count() > 0);
+
+// --- A16: 配置中心化复选框（System Settings 页）---
+console.log('\n[A16] 配置中心化复选框');
+await page.locator('.settings-page', { hasText: 'Project Storage' }).click();
+await page.waitForTimeout(400);
+const storeCheckbox = page.locator('[data-test="store-project-settings-in-project-root"]');
+check('A16 配置中心化复选框存在', await storeCheckbox.count() > 0);
+check('A16 Rebased setting 徽标存在',
+  await page.locator('.settings-rebased-hint', { hasText: 'Rebased setting' }).count() > 0);
+check('A16 Requires reload 文案存在',
+  await page.locator('.settings-reload-hint', { hasText: 'Requires reload' }).count() > 0);
+
+// --- A18: 复选框初值来自后端（默认模式下为 true → 已勾选）---
+check('A18 复选框初值反映后端设置（默认 true → 勾选）', await storeCheckbox.isChecked());
+
+// --- A17: 切换后 Apply 提示重新加载 ---
+console.log('\n[A17] 切换后 Apply 提示重新加载');
+await storeCheckbox.click();
+await page.waitForTimeout(200);
+const putPromise = page.waitForResponse(
+  (r) => r.url().includes('/api/settings/general') && r.request().method() === 'PUT',
+  { timeout: 8000 },
+).catch(() => null);
+await page.locator('.settings-btn-ok', { hasText: 'Apply' }).click();
+const putResp = await putPromise;
+check('A17 Apply 触发 PUT /api/settings/general 200',
+  putResp !== null && putResp.status() === 200,
+  `status=${putResp ? putResp.status() : 'no-request'}`);
+const toastText = await page.locator('.el-message--info').first().innerText().catch(() => '');
+check('A17 出现含「重新加载」的 info 级提示', toastText.includes('重新加载'),
+  `toast="${toastText}"`);
+// 还原：切回勾选并 Apply，避免影响后续断言
+await page.waitForTimeout(600);
+await storeCheckbox.click();
+await page.waitForTimeout(200);
+await page.locator('.settings-btn-ok', { hasText: 'Apply' }).click();
+await page.waitForTimeout(800);
+
 // Close settings
 await page.locator('.settings-close').click();
 await page.waitForTimeout(300);

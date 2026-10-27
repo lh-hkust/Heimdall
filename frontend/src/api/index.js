@@ -144,8 +144,9 @@ export const vfsSaveFile = (projectId, path, content) =>
 // 文件操作（editor-framework 接线：项目树右键菜单）
 export const createFile = (projectId, path, isDir = false) =>
   client.post(`/projects/${projectId}/file`, { path, is_dir: isDir })
+// 后端 delete_file 从 JSON body 读取 { path }（非查询参数）
 export const deleteFile = (projectId, path) =>
-  client.delete(`/projects/${projectId}/file`, { params: { path } })
+  client.delete(`/projects/${projectId}/file`, { data: { path } })
 export const renameFile = (projectId, oldPath, newName) =>
   client.post(`/projects/${projectId}/file/rename`, { old_path: oldPath, new_name: newName })
 export const refreshVfs = (projectId, path = null) =>

@@ -165,6 +165,14 @@ console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + 
     check('A14 PUT /settings/general 无 CSRF 头返回 403', putNoCsrf.status === 403,
       `status=${putNoCsrf.status}`);
 
+    // A21: PUT 请求体字段类型非法 → 400（不是 422）
+    const putBadType = await httpRequest('PUT', `${base}/api/settings/general`,
+      { store_project_settings_in_project_root: 'not_a_bool' },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('A21 PUT /settings/general 字段类型非法返回 400',
+      putBadType.status === 400,
+      `status=${putBadType.status} body=${putBadType.body}`);
+
     // A13: PUT 有 CSRF 头 → 200 + 持久化到 config.toml + AppState 更新
     const putRes = await httpRequest('PUT', `${base}/api/settings/general`,
       { store_project_settings_in_project_root: false },
@@ -458,6 +466,43 @@ console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
     check('R3-P2 DELETE config 项目在列表且 path 与 dot_idea 一致返回 200（归属验证通过）',
       deleteMatch.status === 200,
       `status=${deleteMatch.status} body=${deleteMatch.body}`);
+  } finally {
+    child.kill();
+    killHeimdall();
+    await waitForPortExit(port);
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// =====================================================================
+// Scenario A10: 全局子目录创建失败降级为内存临时配置（dot_idea = null）
+// =====================================================================
+console.log('\n[Scenario A10] 全局子目录创建失败降级');
+{
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-degrade-'));
+  // 构造创建失败：config_dir = tmpDir，而 tmpDir/.idea 是普通文件（非目录），
+  // 使 create_dir_all(<config_dir>/.idea/<project_key>) 必然失败 → 降级 dot_idea=null。
+  const realCfg = path.join(tmpDir, 'config.toml');
+  writeFileSync(realCfg, 'port = 4655\nstore_project_settings_in_project_root = false\n');
+  writeFileSync(path.join(tmpDir, '.idea'), 'blocked\n');
+
+  const projectRoot = path.join(tmpDir, 'my-project');
+  mkdirSync(projectRoot, { recursive: true });
+
+  const { child, base, port } = await startBackend(realCfg, 4655);
+  try {
+    const csrf = await fetchCsrfToken(base);
+    const openRes = await httpRequest('POST', `${base}/api/projects`,
+      { path: projectRoot },
+      { 'X-Heimdall-CSRF': csrf, Host: `localhost:${port}` });
+    check('A10 全局子目录创建失败时 POST /projects 仍返回 200',
+      openRes.status === 200, `status=${openRes.status} body=${openRes.body}`);
+    let openBody = null;
+    try { openBody = JSON.parse(openRes.body); } catch (_) {}
+    check('A10 降级时 dot_idea 为 null', openBody && openBody.dot_idea === null,
+      `body=${openRes.body}`);
+    check('A10 降级时项目根不产生 .idea',
+      !existsSync(path.join(projectRoot, '.idea')));
   } finally {
     child.kill();
     killHeimdall();
