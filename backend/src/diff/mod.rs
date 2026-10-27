@@ -36,8 +36,8 @@ pub use cache::{
 };
 pub use manager::DiffManager;
 pub use model::{
-    ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef, DiffContentType,
-    DiffFragment, DiffLine, DiffProducerError, DiffRequest, DiffRequestChain,
-    DiffRequestKind, DiffRequestProducer, DiffRequestProducerSpec, DiffResponse,
-    HighlightPolicy, LineFragment, MergeResult, SimpleDiffRequestProducer,
+    AsyncDiffRequestChain, ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef,
+    DiffContentType, DiffFragment, DiffLine, DiffProducerError, DiffRequest, DiffRequestChain,
+    DiffRequestKind, DiffRequestProducer, DiffRequestProducerSpec, DiffResponse, HighlightPolicy,
+    LineFragment, MergeResult, RuntimeDiffRequestChain, SimpleDiffRequestProducer,
 };

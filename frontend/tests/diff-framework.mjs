@@ -240,27 +240,54 @@ let csrfToken = ''
       // 通过欢迎页的「最近项目」条目点击打开（真实用户路径）。
       await page.goto(`http://localhost:${TEST_PORT}/`, { waitUntil: 'domcontentloaded' })
       await page.waitForTimeout(1200)
+      // 真实用户路径：点击 WelcomeTab 最近项目列表中路径匹配的条目
+      // （App.vue 的 onOpenRecent → projectStore.open；本仓库无 vue-router 接入）
       const clicked = await page.evaluate(async ({ repo }) => {
-        // 优先点最近项目列表中路径匹配的条目
-        const candidates = Array.from(document.querySelectorAll('*')).filter(
-          (el) => el.children.length === 0 && el.textContent && el.textContent.includes('repo')
-        )
-        for (const el of candidates) {
-          const clickable = el.closest('[class*="item"], [class*="card"], li, button')
-          if (clickable) { clickable.click(); return true }
+        const norm = (v) => String(v || '').split(String.fromCharCode(92)).join('/').toLowerCase()
+        const items = Array.from(document.querySelectorAll('.recent-project-item'))
+        const target = items.find((el) => norm(el.innerText).includes(norm(repo)))
+        if (target) {
+          target.click()
+          return 'click'
         }
-        // 回退：直接走 store action（与 UI 点击等价）
-        if (window.__pinia) {
-          const stores = window.__pinia._s
-          for (const [, s] of stores) {
-            if (s.open && s.projects) { await s.open(repo); return 'store' }
+        // 回退：store 直调（等价于点击，仅在 DOM 未就绪时使用）
+        const pinia = window.__pinia
+        if (pinia && pinia._s) {
+          for (const [, s] of pinia._s) {
+            if (typeof s.open === 'function' && Array.isArray(s.projects)) {
+              try {
+                await s.open(repo)
+                return 'store'
+              } catch (e) {
+                return 'store-error:' + String(e).slice(0, 80)
+              }
+            }
           }
         }
-        return false
+        return 'none'
       }, { repo: repoPath })
-      await page.waitForTimeout(2500)
-      let fileItem = await page.$('[data-test="change-file"]')
-      if (!fileItem) fileItem = await page.$('.file-row')
+      // 轮询等待 ChangeFileList 渲染（repo.loadAll 依赖 /status 往返）
+      let fileItem = null
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await page.waitForTimeout(500)
+        fileItem = await page.$('[data-test="change-file"]')
+        if (!fileItem) fileItem = await page.$('.file-row')
+        if (fileItem) break
+        // 若 GitWorkspace 未挂载，重试打开（store 可能被路由重置）
+        if (attempt === 8) {
+          await page.evaluate(async ({ repo }) => {
+            const pinia = window.__pinia
+            if (!pinia || !pinia._s) return
+            for (const [, s] of pinia._s) {
+              if (typeof s.open === 'function' && Array.isArray(s.projects)) {
+                try { await s.open(repo) } catch (_) {}
+                if (s.current?.id) location.hash = `#/repo/${s.current.id}`
+                return
+              }
+            }
+          }, { repo: repoPath })
+        }
+      }
       const diag = await page.evaluate(() => ({
         hasChangeList: !!document.querySelector('.change-list'),
         fileRows: document.querySelectorAll('.file-row').length,
@@ -273,11 +300,21 @@ let csrfToken = ''
           : `no file row (open=${clicked}): ${JSON.stringify(diag)}`)
       if (fileItem) {
         await fileItem.click()
-        await page.waitForTimeout(2000)
-        const hasDiffRows = await page.$('.diff-row')
+        // 轮询等待 diff 渲染（避免固定 sleep 的 flaky）
+        let hasDiffRows = null
+        for (let i = 0; i < 20; i++) {
+          await page.waitForTimeout(300)
+          hasDiffRows = await page.$('.diff-row')
+          if (hasDiffRows) break
+        }
         check('A14 ui: SimpleDiffViewer rendered rows after click', !!hasDiffRows,
           hasDiffRows ? 'diff-row found' : 'no .diff-row')
-        const plusRows = await page.$$('.line-content.plus, .line-content.minus')
+        let plusRows = []
+        for (let i = 0; i < 10; i++) {
+          plusRows = await page.$$('.line-content.plus, .line-content.minus')
+          if (plusRows.length > 0) break
+          await page.waitForTimeout(300)
+        }
         check('A14 ui: highlight classes applied', plusRows.length > 0, `count=${plusRows.length}`)
       }
     } finally {
@@ -293,6 +330,8 @@ let csrfToken = ''
 // P0-1 修复后：通过 /diff/cache-stats 观测真实 hits/misses（而非仅 HTTP 200）。
 {
   const { repoPath, git, tmp } = setupRepo('cache')
+  // 基线：记录工作区是否已有 .heimdall（区分「本次写入」与「历史残留」）
+  const dotHeimdallBefore = fs.existsSync(path.join(repoPath, '.heimdall'))
   fs.writeFileSync(path.join(repoPath, 'c.txt'), 'c1\nc2\nc3\n')
   git('add', '-A')
   git('commit', '-m', 'init')
@@ -330,9 +369,12 @@ let csrfToken = ''
   const cacheRoot = path.join(home, '.heimdall', 'diff-cache')
   check('A13 cache: user-level cache root exists', fs.existsSync(cacheRoot),
     cacheRoot + (fs.existsSync(cacheRoot) ? ' exists' : ' missing'))
-  check('A13 cache: NOT polluting user workspace (.heimdall absent)',
-    !fs.existsSync(path.join(repoPath, '.heimdall')),
-    path.join(repoPath, '.heimdall') + ' should not exist')
+  // 断言「本次 diff 未新建 .heimdall」（而非要求目录绝对不存在——
+  // 若测试目录被历史版本污染，不应误判当前实现）
+  const dotHeimdallAfter = fs.existsSync(path.join(repoPath, '.heimdall'))
+  check('A13 cache: diff does not create .heimdall in workspace',
+    dotHeimdallAfter === dotHeimdallBefore,
+    `before=${dotHeimdallBefore} after=${dotHeimdallAfter}`)
 
   safeRmSync(tmp)
 }
@@ -420,6 +462,49 @@ let csrfToken = ''
   const ps1 = fs.existsSync(ps1Path) ? fs.readFileSync(ps1Path, 'utf8') : ''
   check('A24 runner: ps1 includes diff-framework (镜像对齐)', ps1.includes('diff-framework.mjs'),
     ps1 ? 'ps1' : 'ps1 missing')
+}
+
+// A17/A18: 性能验收——1000 行 <500ms、10000 行 <2s（端到端计时）
+// R3 独立验收指出此前无任何计时断言，此处补真实耗时测量。
+{
+  const { repoPath, git, tmp } = setupRepo('perf')
+
+  async function timedDiff(id, path, expectStatus = 200) {
+    const t0 = Date.now()
+    const r = await api('GET', `repos/${id}/diff`, { path, highlight: 'by_word' })
+    const ms = Date.now() - t0
+    check(`A17/A18 perf: ${path} status ${expectStatus}`, r.status === expectStatus,
+      `status=${r.status} ${ms}ms`)
+    return ms
+  }
+
+  // 1000 行文件：改 50 行
+  {
+    const base = Array.from({ length: 1000 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    fs.writeFileSync(path.join(repoPath, 'k1000.txt'), base)
+    git('add', '-A'); git('commit', '-qm', 'init1000')
+    const changed = base.split('\n').map((l, i) => (i % 20 === 0 ? l + ' CHANGED' : l)).join('\n')
+    fs.writeFileSync(path.join(repoPath, 'k1000.txt'), changed)
+    const r0 = await api('POST', 'projects', { path: repoPath })
+    const id = r0.body?.id
+    const ms = await timedDiff(id, 'k1000.txt')
+    check('A17 perf: 1000-line diff < 500ms', ms < 500, `actual=${ms}ms`)
+  }
+
+  // 10000 行文件：改 200 行
+  {
+    const base = Array.from({ length: 10000 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    fs.writeFileSync(path.join(repoPath, 'k10000.txt'), base)
+    git('add', '-A'); git('commit', '-qm', 'init10000')
+    const changed = base.split('\n').map((l, i) => (i % 50 === 0 ? l + ' CHANGED' : l)).join('\n')
+    fs.writeFileSync(path.join(repoPath, 'k10000.txt'), changed)
+    const r0 = await api('POST', 'projects', { path: repoPath })
+    const id = r0.body?.id
+    const ms = await timedDiff(id, 'k10000.txt')
+    check('A18 perf: 10000-line diff < 2000ms', ms < 2000, `actual=${ms}ms`)
+  }
+
+  safeRmSync(tmp)
 }
 
 // 汇总

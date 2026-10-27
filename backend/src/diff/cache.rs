@@ -26,6 +26,39 @@ pub const DIFF_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
 const SOFT_CAPACITY: usize = 5;
 const HARD_CAPACITY: usize = 5;
 
+/// 磁盘缓存容量淘汰（P1-D）：超出 `max_bytes` 时按 mtime 最旧优先删除。
+///
+/// 独立函数以便同步 `insert` 与异步 `insert_async`（生产唯一入口）共用。
+fn enforce_disk_limit_at(dir: &std::path::Path, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        total += size;
+        files.push((mtime, size, entry.path()));
+    }
+    if total <= max_bytes {
+        return;
+    }
+    files.sort_by_key(|(t, _, _)| *t);
+    for (_, size, path) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
 /// SoftHardCacheMap（对应 Rebased `SoftHardCacheMap`）。
 ///
 /// - `soft`：5 个 LRU slot，访问后提升到 hard
@@ -233,35 +266,7 @@ impl ContentRevisionCache {
 
     /// 磁盘缓存容量淘汰（P1-D）：超出 `DIFF_CACHE_MAX_BYTES` 时按 mtime 最旧优先删除。
     fn enforce_disk_limit(&self) {
-        let dir = self.cache_root();
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
-        let mut total: u64 = 0;
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let size = meta.len();
-            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            total += size;
-            files.push((mtime, size, entry.path()));
-        }
-        if total <= DIFF_CACHE_MAX_BYTES {
-            return;
-        }
-        // 最旧优先删除
-        files.sort_by_key(|(t, _, _)| *t);
-        for (_, size, path) in files {
-            if total <= DIFF_CACHE_MAX_BYTES {
-                break;
-            }
-            if std::fs::remove_file(&path).is_ok() {
-                total = total.saturating_sub(size);
-            }
-        }
+        enforce_disk_limit_at(&self.cache_root(), DIFF_CACHE_MAX_BYTES);
     }
 
     /// 缓存根目录：`~/.heimdall/diff-cache/<repo-id>/`（P1-C：不写入用户工作区）。
@@ -302,7 +307,17 @@ impl ContentRevisionCache {
         }
         tokio::fs::write(&path, &bytes)
             .await
-            .map_err(|e| ContentCacheError::Io(e.to_string()))
+            .map_err(|e| ContentCacheError::Io(e.to_string()))?;
+        // P1-D 修复（R3 独立验收发现）：insert_async 才是生产唯一入口，
+        // 必须在此执行容量淘汰，否则 DIFF_CACHE_MAX_BYTES 形同虚设。
+        // 目录扫描是阻塞 IO，放到 spawn_blocking 避免冻结 current_thread reactor。
+        let cache_root = self.cache_root();
+        let max = DIFF_CACHE_MAX_BYTES;
+        let _ = tokio::task::spawn_blocking(move || {
+            enforce_disk_limit_at(&cache_root, max);
+        })
+        .await;
+        Ok(())
     }
 
     /// 异步从磁盘加载到内存（P1：避免 async 路径同步 IO 冻结 reactor）。

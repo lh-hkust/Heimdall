@@ -95,6 +95,7 @@
               :untracked="repo.status?.untracked || []"
               :conflicted="repo.status?.conflicted || []"
               @open-file="openFile"
+              @open-editor="openInEditor"
               @selection="onSelection"
               @stage-all="stageAll"
               @unstage-all="unstageAll"
@@ -929,10 +930,17 @@ async function loadSingleDiff({ path, mode }) {
     diffStore.setUntracked(path)
     return
   }
-  if (mode === 'staged') {
-    await diffStore.loadStaged(repo.id, path, diffHighlight.value)
-  } else {
-    await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
+  try {
+    if (mode === 'staged') {
+      await diffStore.loadStaged(repo.id, path, diffHighlight.value)
+    } else {
+      await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
+    }
+  } catch (e) {
+    // A25（R3 独立验收）：413 DIFF_TOO_BIG 等错误在此捕获并展示，
+    // 避免 unhandled rejection；文案沿用后端 payload.message（含 50000 阈值）。
+    ElMessage.error(handleError(e, '加载 Diff 失败'))
+    diffStore.setUntracked(path) // 清空视图，避免残留上一个文件内容
   }
 }
 
@@ -1066,6 +1074,14 @@ async function handleRebaseContinue() {
 }
 
 // ---- Phase 2: log graph ----
+
+// R3 独立验收 A24：ChangeFileList 的 @dblclick 发出 `open-editor`，
+// 此前 RepoView 无监听（孤儿事件）。此处接到编辑器 store，双击打开编辑器 Tab。
+function openInEditor(path) {
+  if (!path) return
+  mainView.value = 'editor'
+  editorStore.openFile(repo.id, path)
+}
 
 function showGraph() {
   mainView.value = 'graph'
