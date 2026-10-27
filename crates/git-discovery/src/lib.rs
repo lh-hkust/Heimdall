@@ -291,16 +291,24 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
     Some((key, value))
 }
 
-/// 解析子模块的 gitdir 路径（主仓 `.git/modules/<name>`）。
+/// 解析子模块的 gitdir 路径（主仓 `.git/modules/<submodule_path>`）。
 fn resolve_submodule_gitdir(root: &Path, submodule_path: &str) -> Option<PathBuf> {
-    // 子模块名通常等于 submodule_path（最后一段）
+    // git 把子模块 gitdir 放在 `.git/modules/<submodule_path>`——注意是**完整相对路径**
+    // 而非最后一段：`submodule add <url> libs/sub` → `.git/modules/libs/sub`
+    // （实测 git 2.x：`.git/modules/` 下是 `libs/` 目录，不是 `sub/`）。
+    let modules_root = root.join(".git").join("modules");
+    let by_full_path = modules_root.join(submodule_path);
+    if by_full_path.is_dir() {
+        return Some(by_full_path);
+    }
+    // 回退：按最后一段查找（兼容部分 git 版本/手工配置）
     let name = Path::new(submodule_path)
         .file_name()?
         .to_string_lossy()
         .to_string();
-    let gitdir = root.join(".git").join("modules").join(&name);
-    if gitdir.is_dir() {
-        Some(gitdir)
+    let by_name = modules_root.join(&name);
+    if by_name.is_dir() {
+        Some(by_name)
     } else {
         None
     }

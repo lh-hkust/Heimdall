@@ -97,6 +97,31 @@ async function waitForPort(port, timeoutMs = 20000) {
   return false;
 }
 
+// ---- 辅助：清理项目临时目录（先关项目释放 watcher 句柄，再删目录）----
+// Windows 上 PollWatcher 持有的目录句柄在 close_project 后仍需时间释放；
+// 直接 rmSync 会 EPERM。此 helper 统一处理：DELETE 项目 → 等待句柄释放 → rmSync。
+async function cleanupProjectDir(projectId, tmp) {
+  if (projectId) {
+    try {
+      await new Promise((resolve) => {
+        const req = http.request(`${BASE}/api/projects/${projectId}`, {
+          method: 'DELETE',
+          headers: { 'X-Heimdall-CSRF': CSRF },
+        }, (res) => {
+          res.on('data', () => {});
+          res.on('end', () => resolve());
+        });
+        req.setTimeout(5000, () => { req.destroy(new Error('timeout')); });
+        req.on('error', () => resolve());
+        req.end();
+      });
+    } catch (_) { /* best-effort */ }
+  }
+  // shutdown 上限 5s（WATCHER_SHUTDOWN_TIMEOUT_SECS），留余量
+  await new Promise((r) => setTimeout(r, 6000));
+  rmSync(tmp, { recursive: true, force: true });
+}
+
 // ---- 辅助：获取 CSRF token（从首页 <meta> 解析）----
 async function fetchCsrfToken() {
   const res = await httpGet(`${BASE}/`, 3000);
@@ -177,7 +202,7 @@ console.log('\n[V7a+V1+V2] /api/vfs/tree 返回项目文件树');
   const readmeIdx = (entries || []).findIndex((e) => e.name === 'README.md');
   check('V2 目录在前排序', srcIdx >= 0 && readmeIdx >= 0 && srcIdx < readmeIdx);
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // =====================================================================
@@ -203,7 +228,7 @@ console.log('\n[V7b] /api/vfs/file 返回文件元数据 + 内容');
     .catch(() => ({ status: 0, body: '' }));
   check('V7b 目录路径返回 400', dir.status === 400, `status=${dir.status}`);
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // =====================================================================
@@ -222,7 +247,7 @@ console.log('\n[V7c] 路径遍历 400 + 未打开 404');
     .catch(() => ({ status: 0, body: '' }));
   check('V7c 未打开 project_id 返回 404', notFound.status === 404, `status=${notFound.status}`);
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // =====================================================================
@@ -243,7 +268,7 @@ console.log('\n[V7d] /api/vfs/refresh 强制刷新缓存');
   check('V7d refresh 返回 200', ref.status === 200, `status=${ref.status} body=${ref.body.slice(0, 100)}`);
   check('V7d refreshed=true', rj?.refreshed === true);
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // =====================================================================
@@ -278,7 +303,7 @@ console.log('\n[V3] 文件变更监听——新文件 250ms~2s 内可见');
   }
   check('V3 新文件 8s 内被监听器反映到 tree', seen, 'PollWatcher 500ms + 去抖动 250ms 窗口');
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // =====================================================================
@@ -313,7 +338,7 @@ console.log('\n[V5] 去抖动 coalesce——连续写合并失效');
   check('V5 连续写后最终读到新内容（modify 4）', (f?.content || '').includes('modify 4'),
     `content=${(f?.content || '').slice(0, 60)}`);
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // =====================================================================
@@ -347,7 +372,7 @@ console.log('\n[V6] 缓存 TTL——5s 内二次访问命中缓存');
   check('V6 refresh 后 tree 反映新内容（size=17）', readme3?.size === 17,
     `size=${readme3?.size}（refresh 强制刷新后应读到磁盘新值）`);
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // =====================================================================
@@ -378,8 +403,9 @@ console.log('\n[V4] 监听器随项目关闭取消（关闭后可删除项目根
   });
   check('V4 关闭项目返回 200', delRes.status === 200, `status=${delRes.status} body=${delRes.body.slice(0, 100)}`);
 
-  // 等待监听器线程释放文件句柄（shutdown ≤5s）
-  await new Promise((r) => setTimeout(r, 1500));
+  // 等待监听器线程释放文件句柄（shutdown ≤5s；git-repo-model 新增 GitDir watcher 后
+  // 同项目有两个 PollWatcher 需各自 shutdown，Windows 上句柄释放更慢，故等 6s）
+  await new Promise((r) => setTimeout(r, 6000));
   // 删除项目根目录——成功即证明监听器已释放句柄
   let removed = false;
   try {
@@ -391,7 +417,7 @@ console.log('\n[V4] 监听器随项目关闭取消（关闭后可删除项目根
   check('V4 关闭项目后可删除项目根目录（监听器句柄已释放）', removed,
     'Windows 上监听器未释放句柄会导致删除失败');
 
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanupProjectDir(projectId, tmp);
 }
 
 // ---- 收尾 ----

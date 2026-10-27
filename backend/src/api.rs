@@ -126,13 +126,14 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/search/content", get(search_content))
         // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
         .route("/settings", get(get_settings).put(update_settings))
-        // 3.3.1 git-repo-model：新增 /api/repositories/* 只读路由（保持既有 /repos/:id/* 兼容）
-        .route("/api/repositories", get(list_repositories))
-        .route("/api/repositories/:repo_id", get(get_repository))
-        .route("/api/repositories/:repo_id/state", get(get_repository_state))
-        .route("/api/repositories/:repo_id/remotes", get(get_repository_remotes))
-        .route("/api/repositories/:repo_id/branches", get(get_repository_branches))
-        .route("/api/repositories/:repo_id/worktrees", get(get_repository_worktrees))
+        // 3.3.1 git-repo-model：新增 /repositories/* 只读路由（main.rs 已 nest 在 /api 下，
+        // 实际对外路径为 /api/repositories/*；保持既有 /repos/:id/* 兼容）
+        .route("/repositories", get(list_repositories))
+        .route("/repositories/:repo_id", get(get_repository))
+        .route("/repositories/:repo_id/state", get(get_repository_state))
+        .route("/repositories/:repo_id/remotes", get(get_repository_remotes))
+        .route("/repositories/:repo_id/branches", get(get_repository_branches))
+        .route("/repositories/:repo_id/worktrees", get(get_repository_worktrees))
 }
 
 // ---- helpers ----
@@ -206,11 +207,14 @@ async fn open_project(
     let default_module = crate::project::model::ModuleInfo::default_for(&name, &base_path_str);
 
     // D2: 允许任意目录打开，is_git_repo 标注是否 Git 仓库
-    let (branch, clean) = if is_git {
+    // A2.1 修复：bare 仓库无工作树，`git status` 会失败（fatal: this operation must be
+    // run in a work tree），因此 bare 仓库不查询 status（branch=None, clean=true）。
+    let is_bare = is_git && !root.join(".git").exists();
+    let (branch, clean) = if is_git && !is_bare {
         let status = git.status_with_branch(&root).await?;
         (status.branch, status.clean)
     } else {
-        // 非 Git 目录：branch=None, clean=true（表示无 Git 工作区状态，非"工作区干净"）
+        // 非 Git 目录或 bare 仓库：branch=None, clean=true
         (None, true)
     };
 
@@ -296,13 +300,8 @@ async fn close_project(
         if let Err(e) = state.vfs.stop_watcher(&root) {
             eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
         }
-        // P0-1 修复：停止 VFS GitDir watcher（与 IndexingService watcher 共存，需独立停止）
-        if let Err(e) = state
-            .vfs
-            .stop_watcher_with_kind(&root, crate::vfs::WatcherKind::GitDir)
-        {
-            eprintln!("Heimdall VFS: 停止 GitDir watcher 失败（项目 {}）: {:?}", id, e);
-        }
+        // 注：GitDir 复用 Indexing watcher（P0-1 修复），无需单独停止；
+        // stop_watcher 已停止该项目的唯一 PollWatcher。
         // 取消索引扫描 + 清理索引数据
         let pk = crate::config::project_key(&root);
         state.indexing_service.cancel_and_clear(&pk).await;
@@ -4055,28 +4054,43 @@ async fn register_project_git_repos(
         }
     }
 
-    // P0-1 修复（D7 + A4.4）：启动 VFS GitDir watcher 监听 .git/ 元数据变化
+    // P0-1 修复（D7 + A4.4）：注册 GitDir sink 监听 .git/ 元数据变化
     //
-    // best-effort：失败降级到仅关键命令后主动刷新（A4.4）。VFS GitDir watcher 与 IndexingService
-    // watcher 共存（复合 key `(pk, WatcherKind)`），互不干扰。
-    if let Err(e) = state
-        .vfs
-        .start_watcher_with_kind(project_root, crate::vfs::WatcherKind::GitDir)
-    {
+    // 设计要点：**不启动独立 watcher**。open_project 已通过 `start_watcher`
+    // （WatcherKind::Indexing）启动 PollWatcher 递归监听整个项目根（含 `.git/`）；
+    // GitDir 只注册 sink，在事件分发时按 WatcherKind 区分过滤（P0-8）——
+    // GitDir sink 不过滤 `.git/` 事件，Indexing sink 按 is_excluded_dir 过滤。
+    //
+    // 为何不启动第二个 watcher：同一项目根起两个 PollWatcher 会让 Windows 文件句柄
+    // 翻倍，close_project 时句柄释放变慢（vfs-test V4「关闭后可删除项目根」失败）。
+    // 复用单 watcher + 多 sink 是 D7 的原设计意图（"事件 sink 链中根据 path 是否以
+    // .git/ 开头分发"）。
+    if !state.vfs.has_watcher(project_root, crate::vfs::WatcherKind::Indexing) {
+        // 没有 Indexing watcher（如 indexing 被禁用或 open_project 的 watcher 启动失败）
+        // → 降级：仅依赖关键命令后主动刷新 + 60s 定期刷新（A4.4）
         eprintln!(
-            "warning: VFS GitDir watcher 启动失败(项目 {}): {:?}(降级到仅关键命令后主动刷新,A4.4)",
-            project_id, e
+            "warning: 项目 {} 无 VFS watcher，GitDir 事件监听降级到关键命令后刷新 + 定期刷新(A4.4)",
+            project_id
         );
     } else {
         // 注册 on_git_change sink——VFS watcher 检测到 .git/ 变化时触发 refresh_state
         let manager = state.git_repo_manager.clone();
         let executor = state.git_executor.clone();
         let pid = project_id.to_string();
+        // VFS sink 传入的是相对 project_root 的路径；on_git_change → find_repo_for_path
+        // 需要绝对路径（canonicalize + starts_with 比较）。在此闭包中捕获 project_root
+        // 拼成绝对路径，否则 .git/ 事件永远匹配不到 repo（A4 即时路径失效）。
+        let project_root_owned = project_root.to_path_buf();
         let sink: crate::vfs::FileChangeSink = Arc::new(move |_pk: &str, path: &Path, kind: crate::vfs::VfsEventKind| {
             let manager = manager.clone();
             let executor = executor.clone();
             let pid = pid.clone();
-            let path = path.to_path_buf();
+            // 相对路径 → 绝对路径（VFS 传递的是相对 project_root 的 rel）
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                project_root_owned.join(path)
+            };
             // VfsEventKind → notify::event::EventKind 转换
             let notify_kind = match kind {
                 crate::vfs::VfsEventKind::Create => {
