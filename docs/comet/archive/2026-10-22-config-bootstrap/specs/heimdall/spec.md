@@ -1250,7 +1250,7 @@ Then 路径参数正确解析且已合并则删除成功
 
 ## Requirement: build-install-wizard 构建与发行
 
-Heimdall 的 Windows 发行对标 rebased（`D:\OpenSource\DetachHead\rebased`）的「构建、安装向导」规格（**精简版**：借鉴 NSIS MUI2 向导框架，不复制 IntelliJ 专属的文件关联/PATH/右键菜单/旧版本枚举等机制）：**便携版（zip 目录结构包）+ NSIS 安装向导（.exe）**双形态。构建脚本一键产出两种分发产物。发行目标平台为 **Windows**；Linux/macOS 保持直接运行二进制（不做安装器）。
+Heimdall 的 Windows 发行对标 rebased（`https://github.com/DetachHead/rebased`）的「构建、安装向导」规格（**精简版**：借鉴 NSIS MUI2 向导框架，不复制 IntelliJ 专属的文件关联/PATH/右键菜单/旧版本枚举等机制）：**便携版（zip 目录结构包）+ NSIS 安装向导（.exe）**双形态。构建脚本一键产出两种分发产物。发行目标平台为 **Windows**；Linux/macOS 保持直接运行二进制（不做安装器）。
 
 ### 构建脚本
 

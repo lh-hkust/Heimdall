@@ -2,6 +2,8 @@
   "name": "heimdall-frontend",
   "version": "0.2.1",
   "private": true,
+  "description": "Heimdall - low-memory Web Git management tool frontend (Vue 3 + Element Plus)",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

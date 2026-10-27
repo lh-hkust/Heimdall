@@ -373,5 +373,5 @@ Then 构建成功，无错误
 
 ### Scenario: 现有 E2E 套件全量通过
 
-When 执行 `bash run-verification.sh`
+When 执行 `bash scripts/run-verification.sh`
 Then 全量验证通过，无回归

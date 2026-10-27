@@ -4,10 +4,10 @@
 
 ## 项目速览
 
-- **中文优先项目**：文档与提交信息以中文为主，用户面文档（README）提供英文摘要。
+- **中文优先项目**：文档与提交信息以中文为主；项目当前不做多语言 i18n（README 全中文，不强制提供英文摘要）。
 - **技术栈**：Rust 后端（Axum + tokio `current_thread`）+ Vue 3 前端（Vite 构建），前端内嵌为单个可执行文件。
 - **工作流**：Comet Native。`.comet/config.yaml` 为刻意入库跟踪的配置，勿删除、勿修改 `schema` 值。
-- **当前版本**：`0.2.0`（SemVer；发布流程见 `RELEASING.md`）。
+- **当前版本**：`0.2.1`（SemVer；发布流程见 `RELEASING.md`）。
 
 ## 构建命令
 
@@ -22,7 +22,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -SkipFrontend -S
 ```bash
 # Bash 版（Git Bash / Linux）
 bash scripts/build-dist.sh          # 等价于 build-dist.ps1
-bash run-verification.sh            # 全量验证（Bash 版）
+bash scripts/run-verification.sh    # 全量验证（Bash 版；审计 P1 #1：与 run-verification.ps1 对称位于 scripts/）
 ```
 
 ```powershell
@@ -38,7 +38,7 @@ cd frontend && npm ci && npm run build
 
 ## 端口与二进制约定
 
-- 测试端口固定 **`HEIMDALL_PORT=2652`**（`run-verification.sh` 与全部 E2E 套件统一使用）。
+- 测试端口固定 **`HEIMDALL_PORT=2652`**（`scripts/run-verification.sh` 与全部 E2E 套件统一使用）。
 - 后端可执行文件：`backend/target/release/heimdall`。
 - 测试套件为 `frontend/tests/*.mjs`，单跑方式：
 
@@ -56,13 +56,7 @@ cd frontend && npm ci && npm run build
 
 ### 激活本地钩子（一次性，新克隆/首次配置必做）
 
-仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）。`.git/hooks/` 默认仅有 sample，必须显式激活 `core.hooksPath` 才生效：
-
-```bash
-git config core.hooksPath githooks
-```
-
-不执行此命令则本地钩子不运行（仅 CI commitlint job 兜底远程校验）。
+详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)「激活本地钩子」段落。仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单 + 内部路径泄漏黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）；不执行 `git config core.hooksPath githooks` 则本地钩子不运行（仅 CI commitlint job 兜底远程校验）。
 
 ## do-not-commit 清单
 
@@ -80,6 +74,7 @@ git config core.hooksPath githooks
 
 - 测试用例（`frontend/tests/*.mjs`、`backend/tests/*`）**入库**，作为验收与回归证据。
 - 测试执行报告/临时输出**不入库**（如生成，追加到 `.gitignore` 或放置于 `/tmp`）。
+- **例外**：Comet 工作流归档目录 `docs/comet/archive/` 内的 `verification.md` 与 `docs/superpowers/reports/` 内的验证报告属工作流归档证据，可作为审计/合规证据入库。
 - 新增测试文件提交前执行 `node --check <file>` 验证语法。
 
 ## 验证原则（重要）
@@ -98,7 +93,7 @@ git config core.hooksPath githooks
 1. **单次有超时**：每个套件用 `timeout 120s`（行级暂存 60s、冲突图 180s、stash-tag 120s）包裹，超时即判失败。
 2. **逐次输出结果**：`timeout N bash -c '... | tail -1'` 直接打印末行汇总，不在后台静默重定向。
 3. **失败即停**：单次失败立即报告，不继续重跑其余轮次。
-4. **run-verification.sh 为唯一全量入口**：回归验证直接 `bash run-verification.sh`，不自造循环。
+4. **run-verification.sh 为唯一全量入口**：回归验证直接 `bash scripts/run-verification.sh`，不自造循环。
 5. **单实例后端**：测试前 `taskkill //F //IM heimdall.exe` 确保单实例（多实例竞争 2652 端口导致 flaky）。
 6. **subagent 30 分钟无输出判卡死**：长时间无输出的 subagent 应终止并接手，不应无限等待。
 

@@ -6,7 +6,7 @@
 
 ## Source coverage
 
-来源文档：`<local-workspace>\知识管理\ai-coding\heimdall-project\proposals\phase-1-platform-core\02-editor.md`
+来源文档：`本地知识库（heimdall-project/proposals/）phase-1-platform-core\02-editor.md`
 
 | 来源单元 | 定位 | 读取状态 | 保留语义 | Spec 位置 | 验收 ID | 覆盖状态 | 理由 |
 |---------|------|---------|---------|-----------|---------|---------|------|

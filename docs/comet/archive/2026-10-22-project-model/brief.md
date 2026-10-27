@@ -6,7 +6,7 @@
 
 ## Source coverage
 
-来源文档目录：`<local-workspace>\知识管理\ai-coding\rebased-web\analysis\`
+来源文档目录：`本地知识库（rebased-web/analysis/）`
 
 ### 来源单元 1：`implementation-plan.md` §3.1.2 项目模型
 - 定位：`implementation-plan.md` 第 155-163 行，§3.1.2

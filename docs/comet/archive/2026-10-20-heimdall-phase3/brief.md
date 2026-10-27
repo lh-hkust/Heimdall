@@ -10,7 +10,7 @@
 
 | 来源 | 读取状态 | 说明 |
 |------|---------|------|
-| `<local-workspace>\知识管理\ai-coding\ai-coding-proj\rebased-web\analysis\rebased-project-analysis.md` 第八节「建议的功能优先级」 | complete | 用户指定的本次需求来源：Phase 3 为 6 项（远程操作 fetch/push/pull、Cherry-pick、交互式 Rebase、Worktree 支持、子模块支持、Clone 操作） |
+| `本地知识库（rebased-project-analysis.md）` 第八节「建议的功能优先级」 | complete | 用户指定的本次需求来源：Phase 3 为 6 项（远程操作 fetch/push/pull、Cherry-pick、交互式 Rebase、Worktree 支持、子模块支持、Clone 操作） |
 | `docs/comet/specs/heimdall/spec.md`（当前正式 Spec） | complete | 项目正式交付计划：Phase 3 为 8 项（Cherry-pick、交互式 Rebase、Worktree、子模块、远程仓库管理、Revert、.gitignore 管理、Commit 搜索） |
 | `docs/comet/archive/2026-10-15-heimdall-phase2/brief.md` | complete | Phase 2 归档 brief：明确「远程 Tag 删除归 Phase 3 远程管理」「fixup/squash 前缀补全（Phase 3）」 |
 | 现状盘点（backend/src + frontend/src 全量调查） | complete | fetch/pull/push、Clone、remote 列表在 Phase 1 已实现并验收通过；cherry-pick、交互式 rebase、worktree、submodule、remote CRUD、revert、gitignore、commit search 无任何残留实现 |

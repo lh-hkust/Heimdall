@@ -4,6 +4,11 @@ version = "0.2.1"
 edition = "2021"
 description = "Heimdall - low-memory Web Git management tool backend"
 license = "MIT"
+repository = "https://github.com/heimdall-project/heimdall"
+homepage = "https://github.com/heimdall-project/heimdall"
+keywords = ["git", "web", "low-memory", "visualization", "axum"]
+categories = ["development-tools", "gui"]
+publish = false
 
 [[bin]]
 name = "heimdall"

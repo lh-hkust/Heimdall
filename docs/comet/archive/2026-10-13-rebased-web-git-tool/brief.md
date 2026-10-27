@@ -1,15 +1,15 @@
 # Outcome
 
-参考 `D:\OpenSource\DetachHead\rebased`（从 JetBrains IDE 内置 Git 管理独立出的项目），实现 **Heimdall（海姆达尔）**——一个后端进程极低内存占用（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。分阶段交付（Phase 1：11 项；Phase 2：8 项；Phase 3：8 项），目标为覆盖《功能特性清单》全部 27 项功能。"全部功能"以该封闭清单为准；经 `rebased-project-analysis.md` 盘点后未列入清单的 rebased 特性一律视为 Non-goal，如需纳入须发起新的 Shape 评审。交付前须产出《功能覆盖矩阵》：rebased 分析报告中每个功能 → {Phase1/2/3 清单项 | Non-goal | 不适用（含理由）}，作为"全部功能"目标的验收依据。
+参考 `https://github.com/DetachHead/rebased`（从 JetBrains IDE 内置 Git 管理独立出的项目），实现 **Heimdall（海姆达尔）**——一个后端进程极低内存占用（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。分阶段交付（Phase 1：11 项；Phase 2：8 项；Phase 3：8 项），目标为覆盖《功能特性清单》全部 27 项功能。"全部功能"以该封闭清单为准；经 `rebased-project-analysis.md` 盘点后未列入清单的 rebased 特性一律视为 Non-goal，如需纳入须发起新的 Shape 评审。交付前须产出《功能覆盖矩阵》：rebased 分析报告中每个功能 → {Phase1/2/3 清单项 | Non-goal | 不适用（含理由）}，作为"全部功能"目标的验收依据。
 
 ## Source coverage
 
 ### 来源文档
 
-- **原始构想文档**：`<local-workspace>\知识管理\ai-coding\ai-coding-proj\rebased-web\rebased-web-原始构想.md` — complete
-- **参考项目**：`D:\OpenSource\DetachHead\rebased` — complete（通过 subagent 全量分析）
-- **路径选择交互参考**：`D:\GitRepo\developer\RepoHarbor\frontend\src\components\FolderPickerModal.tsx` — complete
-- **路径选择 Mockup 参考**：`D:\GitRepo\developer\RepoHarbor\docs\mockups\folder-picker-modal-mockup.html` — complete
+- **原始构想文档**：`本地知识库（rebased-web/）rebased-web-原始构想.md` — complete
+- **参考项目**：`https://github.com/DetachHead/rebased` — complete（通过 subagent 全量分析）
+- **路径选择交互参考**：`内部参考项目 RepoHarbor FolderPickerModal.tsx` — complete
+- **路径选择 Mockup 参考**：`内部参考项目 RepoHarbor folder-picker-modal-mockup.html` — complete
 
 ### 来源单元覆盖状态
 
@@ -28,7 +28,7 @@
 
 ### 分析报告
 
-已保存至 `<local-workspace>\知识管理\ai-coding\ai-coding-proj\rebased-web\analysis\rebased-project-analysis.md`
+已保存至 `本地知识库（rebased-project-analysis.md）`
 
 # Scope
 
