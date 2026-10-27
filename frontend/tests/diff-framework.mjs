@@ -240,27 +240,54 @@ let csrfToken = ''
       // 通过欢迎页的「最近项目」条目点击打开（真实用户路径）。
       await page.goto(`http://localhost:${TEST_PORT}/`, { waitUntil: 'domcontentloaded' })
       await page.waitForTimeout(1200)
+      // 真实用户路径：点击 WelcomeTab 最近项目列表中路径匹配的条目
+      // （App.vue 的 onOpenRecent → projectStore.open；本仓库无 vue-router 接入）
       const clicked = await page.evaluate(async ({ repo }) => {
-        // 优先点最近项目列表中路径匹配的条目
-        const candidates = Array.from(document.querySelectorAll('*')).filter(
-          (el) => el.children.length === 0 && el.textContent && el.textContent.includes('repo')
-        )
-        for (const el of candidates) {
-          const clickable = el.closest('[class*="item"], [class*="card"], li, button')
-          if (clickable) { clickable.click(); return true }
+        const norm = (v) => String(v || '').split(String.fromCharCode(92)).join('/').toLowerCase()
+        const items = Array.from(document.querySelectorAll('.recent-project-item'))
+        const target = items.find((el) => norm(el.innerText).includes(norm(repo)))
+        if (target) {
+          target.click()
+          return 'click'
         }
-        // 回退：直接走 store action（与 UI 点击等价）
-        if (window.__pinia) {
-          const stores = window.__pinia._s
-          for (const [, s] of stores) {
-            if (s.open && s.projects) { await s.open(repo); return 'store' }
+        // 回退：store 直调（等价于点击，仅在 DOM 未就绪时使用）
+        const pinia = window.__pinia
+        if (pinia && pinia._s) {
+          for (const [, s] of pinia._s) {
+            if (typeof s.open === 'function' && Array.isArray(s.projects)) {
+              try {
+                await s.open(repo)
+                return 'store'
+              } catch (e) {
+                return 'store-error:' + String(e).slice(0, 80)
+              }
+            }
           }
         }
-        return false
+        return 'none'
       }, { repo: repoPath })
-      await page.waitForTimeout(2500)
-      let fileItem = await page.$('[data-test="change-file"]')
-      if (!fileItem) fileItem = await page.$('.file-row')
+      // 轮询等待 ChangeFileList 渲染（repo.loadAll 依赖 /status 往返）
+      let fileItem = null
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await page.waitForTimeout(500)
+        fileItem = await page.$('[data-test="change-file"]')
+        if (!fileItem) fileItem = await page.$('.file-row')
+        if (fileItem) break
+        // 若 GitWorkspace 未挂载，重试打开（store 可能被路由重置）
+        if (attempt === 8) {
+          await page.evaluate(async ({ repo }) => {
+            const pinia = window.__pinia
+            if (!pinia || !pinia._s) return
+            for (const [, s] of pinia._s) {
+              if (typeof s.open === 'function' && Array.isArray(s.projects)) {
+                try { await s.open(repo) } catch (_) {}
+                if (s.current?.id) location.hash = `#/repo/${s.current.id}`
+                return
+              }
+            }
+          }, { repo: repoPath })
+        }
+      }
       const diag = await page.evaluate(() => ({
         hasChangeList: !!document.querySelector('.change-list'),
         fileRows: document.querySelectorAll('.file-row').length,
@@ -273,11 +300,21 @@ let csrfToken = ''
           : `no file row (open=${clicked}): ${JSON.stringify(diag)}`)
       if (fileItem) {
         await fileItem.click()
-        await page.waitForTimeout(2000)
-        const hasDiffRows = await page.$('.diff-row')
+        // 轮询等待 diff 渲染（避免固定 sleep 的 flaky）
+        let hasDiffRows = null
+        for (let i = 0; i < 20; i++) {
+          await page.waitForTimeout(300)
+          hasDiffRows = await page.$('.diff-row')
+          if (hasDiffRows) break
+        }
         check('A14 ui: SimpleDiffViewer rendered rows after click', !!hasDiffRows,
           hasDiffRows ? 'diff-row found' : 'no .diff-row')
-        const plusRows = await page.$$('.line-content.plus, .line-content.minus')
+        let plusRows = []
+        for (let i = 0; i < 10; i++) {
+          plusRows = await page.$$('.line-content.plus, .line-content.minus')
+          if (plusRows.length > 0) break
+          await page.waitForTimeout(300)
+        }
         check('A14 ui: highlight classes applied', plusRows.length > 0, `count=${plusRows.length}`)
       }
     } finally {

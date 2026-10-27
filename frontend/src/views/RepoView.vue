@@ -930,10 +930,17 @@ async function loadSingleDiff({ path, mode }) {
     diffStore.setUntracked(path)
     return
   }
-  if (mode === 'staged') {
-    await diffStore.loadStaged(repo.id, path, diffHighlight.value)
-  } else {
-    await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
+  try {
+    if (mode === 'staged') {
+      await diffStore.loadStaged(repo.id, path, diffHighlight.value)
+    } else {
+      await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
+    }
+  } catch (e) {
+    // A25（R3 独立验收）：413 DIFF_TOO_BIG 等错误在此捕获并展示，
+    // 避免 unhandled rejection；文案沿用后端 payload.message（含 50000 阈值）。
+    ElMessage.error(handleError(e, '加载 Diff 失败'))
+    diffStore.setUntracked(path) // 清空视图，避免残留上一个文件内容
   }
 }
 

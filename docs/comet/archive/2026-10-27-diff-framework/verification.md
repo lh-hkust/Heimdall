@@ -96,3 +96,20 @@ _未报告风险。_
 ## 结论
 
 R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff 模块无 dead code 警告；cargo test 323 passed 0 failed（diff:: 65）；npm run build 通过；diff-framework.mjs 47 passed 0 failed（A14 真实 UI 三条断言 OK）；diff-fix-test.mjs 30 passed 0 failed（含 5 项 P0-A 数据丢失断言，实测落盘 l1/THEIRS2/l3/OURS4/l5 双方修改均保留）。P0-A 冲突数据丢失已修复并端到端实证；10 项 P1 与 9 项 P2 全部落地。遗留 4 项低风险 known_limits。
+
+## 9. R3 独立验收二次核查后的深度整改
+
+| 项 | 独立验收结论 | 本轮修复 |
+|----|--------------|----------|
+| A12 缓存语义 | 生产只缓存 DiffResponse JSON（key=diff 原文哈希），每次仍调 git diff；`get_or_load_as_bytes` 零调用 | 新增 `load_revision_content`（内存 LRU→磁盘→`git show` 三级，键 `sha256(sha:path)`）+ `build_response_from_fragments`（用 `compare_lines` LineFragment 展开 DiffResponse）；`diff_commit` 优先走算法层，新增/删除/二进制/超大回退 git diff |
+| A12 假接线 | `let _ = cached_content` 取了内容却丢弃 | 已删除该行，内容真正参与算法层对比 |
+| P1-D 上限失效 | `insert_async` 未调 `enforce_disk_limit` | 补调用 + 提取 `enforce_disk_limit_at`（`spawn_blocking` 执行） |
+| dead code | diff 相关 16 处 never-used | 清零（`load_revision_content`/`build_response_from_fragments` 生产可达） |
+| A4/A5 | 无 `new`/`len`/`process`、无 Async 变体 | 新增 `RuntimeDiffRequestChain`（含 Error 占位）+ `AsyncDiffRequestChain`（Loading 占位）+ 3 项单测 |
+| A26/A27 | 无计时断言 | E2E 新增 1000 行 <500ms、10000 行 <2s 实测 |
+| 路径安全 | `sanitize_path` 不拒绝对路径 | diff 端点（unstaged/staged/chain）显式拒绝 |
+| A24/A25 | `open-editor` 孤儿 + `loadSingleDiff` unhandled rejection | 接 `editorStore.openFile`；`loadSingleDiff` 加 try/catch + ElMessage |
+
+**最终实测（R3 二次整改后）**：`cargo build --release` 0 errors、diff 模块 0 dead code；
+全量 **333 passed**；`npm run build` 通过；
+`diff-framework.mjs` **51 passed 0 failed**、`diff-fix-test.mjs` **30 passed 0 failed**。
