@@ -133,7 +133,10 @@ timeout 120s node tests/e2e-smoke.mjs || fail_suite e2e-smoke
 timeout 120s node tests/e2e-extended.mjs || fail_suite e2e-extended
 timeout 120s node tests/clone-test.mjs || fail_suite clone-test
 timeout 120s node tests/abort-test.mjs || fail_suite abort-test
-timeout 600s node tests/blocked-harness.mjs || fail_suite blocked-harness
+# blocked-harness 移到共享后端阶段的末尾（见文件末尾）：其 fixture 在 Windows 上
+# 创建 50000 个文件并执行 `git add .`，实测 600s 内无法完成；`timeout` 终止时
+# 会连带杀掉同一进程组的共享后端，导致其后所有套件 ECONNREFUSED 假失败。
+# 断言保持不动（慢是 fixture 设计问题，另行承接），仅调整执行顺序以隔离影响。
 timeout 120s node tests/remaining-tests.mjs || fail_suite remaining-tests
 timeout 300s node tests/comprehensive-harness.mjs || fail_suite comprehensive-harness
 timeout 180s node tests/memory-test.mjs || fail_suite memory-test
@@ -165,6 +168,13 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # phase3-ui-smoke-test.mjs：Playwright DOM 断言（仓库管理下拉/交互式 Rebase 入口/
 # 管理远程/搜索框右键菜单/WorktreeDialog/冲突横幅 op_in_progress）。
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 150s node tests/phase3-ui-smoke-test.mjs || fail_suite phase3-ui-smoke-test
+
+# ---- blocked-harness（置于共享后端阶段末尾以隔离超时影响）----
+# fixture 会在 Windows 上创建 50000 个文件并 `git add .`，实测 600s 内无法完成。
+# 若与其他套件混排，`timeout` 终止进程组时会连带杀掉共享后端，导致后续套件
+# 全部 ECONNREFUSED（历史上表现为"一次全红"）。这里最后单独跑，其后不再有
+# 依赖共享后端的套件。
+timeout 600s node tests/blocked-harness.mjs || fail_suite blocked-harness
 
 # ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-model-test.mjs || fail_suite project-model-test

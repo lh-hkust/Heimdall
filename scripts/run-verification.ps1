@@ -247,7 +247,9 @@ Invoke-Suite 'e2e-smoke.mjs' 120
 Invoke-Suite 'e2e-extended.mjs' 120
 Invoke-Suite 'clone-test.mjs' 120
 Invoke-Suite 'abort-test.mjs' 120
-Invoke-Suite 'blocked-harness.mjs' 600
+# blocked-harness 移到共享后端阶段末尾（见 phase3 之后）：Windows 上 fixture 需创建
+# 50000 个文件并 git add，600s 内无法完成；放在序列中间时超时会连带杀掉共享后端，
+# 导致其后套件全部 ECONNREFUSED 假失败。
 Invoke-Suite 'remaining-tests.mjs' 120
 Invoke-Suite 'comprehensive-harness.mjs' 300
 Invoke-Suite 'memory-test.mjs' 180
@@ -273,6 +275,10 @@ Invoke-Suite 'phase3-e2e-test.mjs' 300 -NoProxy
 # phase3-ui-smoke-test.mjs：Playwright DOM 断言（仓库管理下拉/交互式 Rebase 入口/
 # 管理远程/搜索框右键菜单/WorktreeDialog/冲突横幅 op_in_progress）
 Invoke-Suite 'phase3-ui-smoke-test.mjs' 150 -NoProxy
+
+# ---- blocked-harness（置于共享后端阶段末尾以隔离超时影响）----
+# 断言保持不动（慢是 fixture 设计问题，另行承接），仅调整执行顺序。
+Invoke-Suite 'blocked-harness.mjs' 600
 
 # ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
 Invoke-Suite 'project-model-test.mjs' 120 -NoProxy
