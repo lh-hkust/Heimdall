@@ -58,7 +58,10 @@ console.log('\n[A1] 首页最近项目列表 UI 渲染（ProjectList storeToRefs
   const id = opened.body.id;
 
   // Navigate back to project list (home page) and verify it renders without errors.
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('.project-list', { timeout: 10000 });
   await page.waitForTimeout(1500);
   const recentCard = page.locator('.project-list .recent');
@@ -91,7 +94,10 @@ console.log('\n[A2] Diff 虚拟滚动 spacer——scrollHeight 正确、可滚�
   const lines2 = Array.from({ length: 3000 }, (_, i) => `line ${i} CHANGED`).join('\n');
   fs.writeFileSync(path.join(repoPath, 'big.txt'), lines2 + '\n');
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
@@ -153,7 +159,10 @@ console.log('\n[A3] LogGraph 虚拟滚动 spacer——scrollHeight 正确');
     git('commit', '-am', `commit ${i}`);
   }
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
@@ -201,7 +210,10 @@ console.log('\n[A4] BlameView 虚拟滚动 spacer——scrollHeight 正确');
   // 未提交修改 → unstaged diff 可打开 Blame。
   fs.writeFileSync(path.join(repoPath, 'big.txt'), lines + '\nCHANGED\n');
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
@@ -247,7 +259,10 @@ console.log('\n[A5] CommitDetailDrawer 打开（替代 ElMessageBox 降级）');
   git('add', '.');
   git('commit', '-m', 'init commit');
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
@@ -288,7 +303,10 @@ console.log('\n[A6] LogGraph 右键菜单（Cherry-pick/Revert/查看详情）')
   fs.writeFileSync(path.join(repoPath, 'a.txt'), 'world\n');
   git('commit', '-am', 'second');
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
@@ -333,7 +351,10 @@ console.log('\n[A7] head 端点返回 op_in_progress 字段');
   git('add', '.');
   git('commit', '-m', 'init');
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
@@ -369,7 +390,10 @@ console.log('\n[A8] RebaseDialog fixup 交互细节（首项禁用 fixup）');
   fs.writeFileSync(path.join(repoPath, 'a.txt'), 'feature work 2\n');
   git('commit', '-am', 'feature commit 2');
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });
@@ -433,7 +457,10 @@ console.log('\n[A9] Worktree lock/unlock UI 细节');
   const wtPath = path.join(tmp, 'wt');
   git('worktree', 'add', '-b', 'wt-branch', wtPath, 'main');
 
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.waitForSelector('meta[name="heimdall-csrf"]', { state: 'attached', timeout: 10000 });
   await injectCsrf(page);
   const opened = await pageApi(page, 'POST', 'projects', { path: repoPath });

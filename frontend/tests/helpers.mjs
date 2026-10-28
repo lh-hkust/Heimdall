@@ -128,6 +128,10 @@ export async function openRepo(page, base, p) {
   await page.click('.el-dialog .toolbar .el-button--primary');
   // 等仓库视图真实渲染（不再靠 URL 判断）
   await page.waitForSelector('.el-tabs__item', { timeout: 15000 }).catch(() => {});
+  // 上面整页重载会清空 window.__heimdallCsrf（该变量只存在于 JS 内存），
+  // 而多数套件在调用 openRepo **之前**注入过一次。这里重新注入，避免后续
+  // pageApi 写请求因缺 CSRF 全部 403（曾导致 reset/merge 等用例集体失败）。
+  await injectCsrf(page);
   const projects = await page.evaluate(async () => {
     const r = await fetch('/api/projects');
     return r.ok ? r.json() : [];

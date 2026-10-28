@@ -30,6 +30,9 @@ const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute(
 await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForTimeout(1500);
 const repoId = await openRepo(page, BASE, repoPath);
+// openRepo 会整页重载并打开项目；后续用例直接改工作区文件，
+// 需确保后端 VFS/git 缓存看到最新状态（否则 stage 找不到该文件）。
+await page.waitForTimeout(1000);
 
 const { check, summary } = makeReporter();
 
@@ -42,7 +45,7 @@ console.log('\n[A23] reset --mixed');
 fs.appendFileSync(path.join(repoPath, 'a.txt'), 'change\n');
 await api('POST', `repos/${repoId}/stage`, { files: ['a.txt'] });
 const rmix = await api('POST', `repos/${repoId}/reset`, { mode: 'mixed', ref: 'HEAD' });
-check('reset --mixed 200', rmix.status === 200);
+check('reset --mixed 200', rmix.status === 200, JSON.stringify(rmix.body));
 const stMix = await api('GET', `repos/${repoId}/status`);
 check('reset --mixed 后文件回到未暂存', stMix.body.unstaged.some((e) => e.path === 'a.txt'));
 check('reset --mixed 后暂存区空', stMix.body.staged.length === 0);

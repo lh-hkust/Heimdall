@@ -86,7 +86,10 @@ console.log('\n[A40 UI] 已暂存文件选中后回滚禁用 + tooltip');
   fs.writeFileSync(path.join(repo, 's.txt'), 'staged change\n');
   await page.keyboard.press('Escape').catch(() => {});
   await page.waitForTimeout(200);
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.locator('.welcome-btn').first().click();
   await page.waitForSelector('.el-dialog', { state: 'visible' });
   await page.waitForTimeout(800);
@@ -94,7 +97,7 @@ console.log('\n[A40 UI] 已暂存文件选中后回滚禁用 + tooltip');
   await page.waitForTimeout(300);
   await page.click('.el-dialog .toolbar .el-button--primary');
   await page.waitForTimeout(2500);
-  const id = await projectIdByPath(page, repoPath);
+  const id = await projectIdByPath(page, repo);
   await api('POST', `repos/${id}/stage`, { files: ['s.txt'] }, csrf);
   await page.locator('.topbar button', { hasText: '刷新' }).click();
   await page.waitForTimeout(1500);
@@ -128,7 +131,10 @@ console.log('\n[A41 UI] 未跟踪文件强确认对话框');
   fs.writeFileSync(path.join(repo, 'untracked.txt'), 'will be removed\n');
   await page.keyboard.press('Escape').catch(() => {});
   await page.waitForTimeout(200);
-  await page.goto(`${BASE}/#/`);
+  // hash 导航不会切回欢迎页（视图由 store 驱动、未注册 vue-router，审计 D-3），
+  // 必须整页重载才能回到 WelcomeTab。
+  await page.goto(BASE);
+  await page.reload();
   await page.locator('.welcome-btn').first().click();
   await page.waitForSelector('.el-dialog', { state: 'visible' });
   await page.waitForTimeout(800);

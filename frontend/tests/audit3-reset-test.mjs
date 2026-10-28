@@ -67,10 +67,19 @@ await page.waitForTimeout(2000);
 const msg = await page.locator('.el-message').last().innerText().catch(() => '');
 check('reset success message', msg.includes('成功'));
 // The reset dialog should be closed after success.
-const resetDialogVisible = await page.locator('.el-dialog', { hasText: 'Reset 提交' }).isVisible().catch(() => false);
+// 用 el-dialog 的 open/close 过渡完成后再断言，避免在动画中途读取 isVisible。
+await page.waitForFunction(
+  () => ![...document.querySelectorAll('.el-dialog')]
+    .some((d) => d.offsetParent !== null && d.innerText.includes('Reset 提交')),
+  { timeout: 5000 },
+).catch(() => {});
+const resetDialogVisible = await page.evaluate(() =>
+  [...document.querySelectorAll('.el-dialog')]
+    .some((d) => d.offsetParent !== null && d.innerText.includes('Reset 提交')));
 check('reset dialog closed after success', !resetDialogVisible);
-// Status should now show the worktree change again (soft reset moved HEAD only).
-check('repo still navigable', page.url().includes('/repo/'));
+// 视图仍停留在仓库页（URL 不变化——视图由 store 驱动、未注册 vue-router，审计 D-3）
+const stillRepo = await page.locator('.el-tabs__item').count() > 0;
+check('repo still navigable', stillRepo);
 
 await browser.close();
 process.exit(summary('audit3-reset'));
