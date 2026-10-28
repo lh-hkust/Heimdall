@@ -199,7 +199,7 @@ pub struct CredentialStoreManager {
     backend: Box<dyn CredentialStore>,
     /// 持久化索引：记录已存凭证的 service + account + username（不含密码）。
     /// keyring 后端不支持枚举，用持久化索引文件补充 list 功能。
-    /// 索引文件路径：~/.heimdall/credentials.json
+    /// 索引文件路径：随 `config_dir()` 走（尊重 `HEIMDALL_CONFIG_PATH`，R6 V-4 修复）。
     index: Mutex<Vec<CredentialEntry>>,
     index_path: std::path::PathBuf,
     is_memory_fallback: bool,
@@ -210,9 +210,13 @@ impl CredentialStoreManager {
     ///
     /// 启动时同步索引与 keychain：清理 keychain 中已不存在但索引中仍有的幽灵条目
     /// （R1 审查问题 2.1.2：索引与 keychain 不一致风险）。
+    ///
+    /// R6 V-4 修复（R5 审计 §2.1.4）：`index_path` 随 `config_dir()` 走（尊重
+    /// `HEIMDALL_CONFIG_PATH`），与 `state.rs` 的 `projects_path` 同模式——
+    /// 原实现硬编码 `~/.heimdall/credentials.json`，多实例共享同一文件，
+    /// `save_index` 用固定 tmp 名 + rename 存在与 V-1 相同的跨进程竞态风险。
     pub fn new() -> Self {
-        let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-        let heimdall_dir = home.join(".heimdall");
+        let heimdall_dir = crate::config::AppConfig::config_dir();
         let _ = std::fs::create_dir_all(&heimdall_dir);
         let index_path = heimdall_dir.join("credentials.json");
 
@@ -261,9 +265,13 @@ impl CredentialStoreManager {
     }
 
     /// 保存持久化索引文件。
+    ///
+    /// R6 V-4 修复（R5 审计 §2.1.4）：tmp 名带 PID 后缀（`credentials.json.tmp.<pid>`），
+    /// 与 `state.rs::save_projects` 同模式——即使两个 heimdall 实例共享同一 config_dir，
+    /// 不同 PID 的 tmp 名不互抢，`rename` 各自的 tmp → credentials.json 串行落地。
     fn save_index(path: &std::path::Path, index: &[CredentialEntry]) {
         if let Ok(data) = serde_json::to_string_pretty(index) {
-            let tmp = path.with_extension("json.tmp");
+            let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
             if std::fs::write(&tmp, &data).is_ok() {
                 let _ = std::fs::rename(&tmp, path);
             }
