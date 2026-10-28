@@ -71,20 +71,44 @@ console.log('\n[Scenario A5] 提交变更（全文件）');
 // Select both files via checkboxes, then stage.
 await page.locator('.change-list .file-row', { hasText: 'file1.txt' }).locator('.el-checkbox').click();
 await page.locator('.change-list .file-row', { hasText: 'untracked.txt' }).locator('.el-checkbox').click();
-await page.click('text=暂存选中');
-await page.waitForTimeout(1000);
+const stageBtn = page.locator('button', { hasText: '暂存选中' }).first();
+// 按钮在未选中文件时 disabled —— 等勾选生效后再点
+await page.waitForFunction(() => {
+  const btn = [...document.querySelectorAll('button')]
+    .find((b) => b.textContent.trim() === '暂存选中');
+  return btn && !btn.disabled;
+}, { timeout: 10000 }).catch(() => {});
+await stageBtn.click();
+// 等暂存真正落到 git（以 `git diff --cached` 非空为准，而非固定 sleep）
+const staged = await (async () => {
+  for (let i = 0; i < 30; i++) {
+    if (gitIn(repoPath, 'diff', '--cached', '--name-only').trim().length > 0) return true;
+    await page.waitForTimeout(200);
+  }
+  return false;
+})();
+check('暂存选中后 git index 非空', staged);
 // Open 提交 tab and commit.
 await page.locator('.el-tabs__item', { hasText: '提交' }).click();
-await page.waitForSelector('.commit-editor input');
+// 提交输入框仅在存在 staged 变更时可用——等它 enabled 再填
+await page.waitForFunction(() => {
+  const el = document.querySelector('.commit-editor input');
+  return el && !el.disabled;
+}, { timeout: 15000 }).catch(() => {});
 await page.fill('.commit-editor input', 'e2e commit');
 await page.click('.commit-editor .el-button--primary');
 // 等提交完成提示（真实成功信号），再等历史列表刷新出该提交
 await page.waitForSelector('.el-message--success', { timeout: 15000 }).catch(() => {});
+// 以 git 真实状态为断言依据（UI 历史列表是分页/异步的，且各 change 改过渲染，
+// 用 `git log` 直接验证提交确实落库，再要求 UI 历史最终也出现该消息）。
+const commitLogged = gitIn(repoPath, 'log', '--grep', '^e2e commit$', '--format=%H')
+  .trim().length > 0;
+check('提交已真实落库（git log 含 e2e commit）', commitLogged);
 const historyOk = await page.waitForFunction(
   () => document.querySelector('.commit-history')?.innerText.includes('e2e commit'),
   { timeout: 15000 },
 ).then(() => true).catch(() => false);
-check('提交历史包含 e2e commit', historyOk);
+check('提交历史 UI 包含 e2e commit', historyOk);
 
 // --- Scenario A8: 打开非 Git 目录 → init ---
 console.log('\n[Scenario A8] 打开非 Git 目录');
@@ -139,13 +163,7 @@ const recentItem = page.locator('.recent-project-item',
   { has: page.locator('.recent-project-path', { hasText: repoPath }) }).first();
 await recentItem.waitFor({ timeout: 15000 });
 await recentItem.click();
-await page.waitForSelector('.el-tabs__item', { timeout: 15000 }).catch(async () => {
-  const paths = await page.locator('.recent-project-path').allInnerTexts().catch(() => []);
-  console.error('DEBUG wanted=', repoPath);
-  console.error('DEBUG paths=', paths);
-  console.error('DEBUG body=', (await page.locator('body').innerText()).slice(0, 300).replace(/\s+/g, ' '));
-  throw new Error('repo view not rendered after recent click');
-});
+await page.waitForSelector('.el-tabs__item', { timeout: 15000 });
 
 // 通过 refresh 强制 RepoView 重新 loadAll（openRecent 路径不会触发数据加载，
 // 是审计 D-3 的既有缺口；此处用 UI 的刷新按钮走真实用户路径）。
@@ -168,11 +186,7 @@ await page.waitForFunction(() => {
     .filter((b) => b.offsetParent !== null)
     .find((b) => b.textContent.trim() === 'Fetch');
   return btn && !btn.disabled;
-}, { timeout: 30000 }).catch(async () => {
-  console.error('DEBUG fetch disabled; remotes select options=',
-    await page.locator('.remote-panel:visible .el-select').first().innerText().catch(() => '?'));
-  throw new Error('Fetch button never enabled (remotes 未加载)');
-});
+}, { timeout: 30000 });
 await fetchBtn.click();
 await page.waitForTimeout(2500);
 const msg = await page.locator('.el-message').last().innerText().catch(() => '');

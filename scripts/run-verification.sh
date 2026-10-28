@@ -101,18 +101,15 @@ done
 # R3：每个套件失败只记录（fail_suite），不中止后续套件——保证 vcslog 等
 # 靠后套件始终可达；末尾按 FAILED 汇总退出码。
 #
-# ---- 已知 UI 文案漂移预检（R2 审计 §8.2 P1）----
-# WelcomeTab 的入口按钮文案已从中文改为 `Open Project`
-# （frontend/src/welcome/WelcomeTab.vue:43，ui-framework 迁移时改的）。
-# 仍断言旧文案的套件（e2e-smoke.mjs / helpers.mjs 的 openRepo）会超时失败——
-# 其修复归属对应套件所有者，本次 runner 修复不改这些文件。这里做显式预检：
-# 把失败归因打印出来，避免把「文案漂移」误判为功能回归；runner 侧通过
-# `|| fail_suite` 保证该失败不屏蔽后续套件（含 vcslog-framework）。
+# ---- UI 文案漂移回归守卫 ----
+# 入口按钮文案已从「打开项目」改为 `Open Project`（ui-framework 迁移）。全部套件
+# 已改用 `.welcome-btn` class 选择器（不依赖文案）。此处残留检查作为回归守卫：
+# 一旦有人重新引入按文案断言，立即失败而非默默超时。
 STALE_UI_TEXT_FILES=$(grep -rl "text=打开项目" "$ROOT/frontend/tests" 2>/dev/null || true)
 if [ -n "$STALE_UI_TEXT_FILES" ]; then
-  echo "WARN: 以下套件仍在断言旧入口文案「打开项目」，实际 UI 为「Open Project」：" >&2
+  echo "FAIL: 以下文件重新引入了按文案断言入口按钮（应使用 .welcome-btn 选择器）：" >&2
   echo "$STALE_UI_TEXT_FILES" | sed 's/^/  - /' >&2
-  echo "WARN: 这些套件预期失败，归因=UI 文案漂移（非功能回归）；修复需更新为 text=Open Project" >&2
+  FAILED=1
 fi
 
 cd "$ROOT/frontend"

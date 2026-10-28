@@ -114,8 +114,8 @@ export async function nodeApi(base, method, ep, body, csrf, signal) {
  */
 export async function openRepo(page, base, p) {
   await page.goto(`${base}/#/`);
-  await page.waitForSelector('text=打开项目', { timeout: 10000 });
-  await page.click('text=打开项目');
+  await page.waitForSelector('.welcome-btn', { timeout: 10000 });
+  await page.locator('.welcome-btn').first().click();
   await page.waitForSelector('.el-dialog', { state: 'visible' });
   await page.waitForTimeout(800);
   await page.locator('input[placeholder="当前路径"]').fill(p);

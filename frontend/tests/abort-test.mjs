@@ -37,7 +37,7 @@ await page.goto(BASE);
 const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute('content') || 'test-token';
 await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 await page.waitForTimeout(1500);
-await page.click('text=打开项目');
+await page.locator('.welcome-btn').first().click();
 await page.waitForSelector('.el-dialog', { state: 'visible' });
 await page.waitForTimeout(800);
 await page.locator('input[placeholder="当前路径"]').fill(repoPath);

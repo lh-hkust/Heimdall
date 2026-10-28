@@ -53,7 +53,7 @@ async function waitDiscardDisabled(expected, timeout = 5000) {
 }
 
 // ---- open repo through the picker ----
-await page.click('text=打开项目');
+await page.locator('.welcome-btn').first().click();
 await page.waitForSelector('.el-dialog', { state: 'visible' });
 await page.waitForTimeout(800);
 await page.locator('input[placeholder="当前路径"]').fill(repoPath);
