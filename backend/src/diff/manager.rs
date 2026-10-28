@@ -26,6 +26,10 @@ pub const MAX_CHAIN_PATHS: usize = 100;
 pub struct CacheStats {
     pub hits: u64,
     pub misses: u64,
+    /// diff_commit 走算法层（compare_lines）的文件数（E2E 鉴别力锚点）
+    pub algo_path: u64,
+    /// diff_commit 回退 git diff 文本解析的文件数（E2E 鉴别力锚点）
+    pub git_fallback: u64,
 }
 
 impl CacheStats {
@@ -63,6 +67,12 @@ impl DiffManager {
     /// 读取累计缓存统计。
     pub fn cache_stats(&self) -> CacheStats {
         *self.stats.lock().unwrap()
+    }
+
+    /// 记录 diff_commit 的生成路径（算法层 / git 回退）。
+    fn record_path(&self, algo: bool) {
+        let mut s = self.stats.lock().unwrap();
+        if algo { s.algo_path += 1; } else { s.git_fallback += 1; }
     }
 
     /// 记录一次命中/未命中。
@@ -368,9 +378,11 @@ async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> 
                 _ => None,
             };
             if let Some(resp) = algorithm_response {
+                self.record_path(true);
                 results.push(resp);
                 continue;
             }
+            self.record_path(false);
 
             // Get unified diff for this file
             let out = self

@@ -17,6 +17,13 @@ const BASE = `http://localhost:${TEST_PORT}`
 const { check, summary } = makeReporter()
 
 // Windows 上临时目录可能被进程短暂占用导致 EPERM，清理失败不应让测试失败。
+// E2E 稳定性：删除临时仓库前先 close_project 注销 GitRepository，
+// 否则目录消失后刷新循环持续报错，可能压垮后端（3 连跑 ECONNRESET 根因）。
+async function closeAndRemove(id, dir) {
+  if (id) { try { await api('DELETE', `projects/${id}`) } catch (_) {} }
+  safeRmSync(dir)
+}
+
 function safeRmSync(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
@@ -127,7 +134,7 @@ let csrfToken = ''
     check('B2 no conflict markers left', !content.includes('<<<<<<<') && !content.includes('======='))
   }
 
-  safeRmSync(tmp)
+  await closeAndRemove(id, tmp)
 }
 
 // P0-A：context 块「仅一侧修改」的数据不得丢失。
@@ -200,7 +207,7 @@ let csrfToken = ''
     JSON.stringify(lines) === JSON.stringify(['l1', 'THEIRS2', 'l3', 'OURS4', 'l5']))
   check('P0A no conflict markers left', !content.includes('<<<<<<<') && !content.includes('======='))
 
-  safeRmSync(tmp)
+  await closeAndRemove(id, tmp)
 }
 
 // ---- R3 审计 D-2/D-3/D-4：冲突解决健壮性 ----
@@ -269,7 +276,7 @@ let csrfToken = ''
   check('D-4 file removed (not 0-byte)', !exists,
     `exists=${exists} size=${size}`)
 
-  safeRmSync(tmp)
+  await closeAndRemove(id, tmp)
 }
 
 const exitCode = summary('DIFF-FIX')

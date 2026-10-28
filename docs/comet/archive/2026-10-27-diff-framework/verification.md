@@ -162,3 +162,55 @@ R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff �
 | `node tests/diff-framework.mjs` | ✅ **65 passed, 0 failed** |
 | `node tests/diff-fix-test.mjs` | ✅ **39 passed, 0 failed**（含 D-2/D-3/D-4） |
 | `node tests/collapse-unit.mjs` | ✅ **9 passed, 0 failed**（A21） |
+
+## 11. E2E 通过判据实证（docs/verification-principles.md 三条）
+
+> 背景：本项目连续多轮出现「机制层真修 + 断言层鉴别力不足」。本轮按判据逐项取证。
+
+### 判据 1：全绿且非零执行
+
+| 套件 | 断言数 | 结果 | 退出码 |
+|------|--------|------|--------|
+| `diff-framework.mjs` | 67 | 67 passed / 0 failed | 0 |
+| `diff-fix-test.mjs` | 39 | 39 passed / 0 failed | 0 |
+| `collapse-unit.mjs` | 9 | 9 passed / 0 failed | 0 |
+
+（`passed > 0 && failed === 0`；实测退出码由 `process.exit(summary(...))` 传播，受控实验中确认为 1。）
+
+### 判据 2：3 连跑稳定
+
+单实例后端、串行执行，逐次记录末行汇总：
+
+| 套件 | run1 | run2 | run3 |
+|------|------|------|------|
+| `diff-framework.mjs` | 67/0 (exit 0) | 67/0 (exit 0) | 67/0 (exit 0) |
+| `diff-fix-test.mjs` | 39/0 (exit 0) | 39/0 (exit 0) | 39/0 (exit 0) |
+| `collapse-unit.mjs` | 9/0 (exit 0) | 9/0 (exit 0) | 9/0 (exit 0) |
+
+后端存活确认：`GET /api/health` → 200。
+
+**途中发现并修复的真实 flaky 根因**（非放宽断言）：
+1. 测试删除临时仓库目录时**未先 close_project** → `GitRepository` 变成僵尸，刷新循环持续对不存在目录执行 git 子进程，错误风暴导致后端 `ECONNRESET`。
+   修复：新增 `closeAndRemove(id, dir)`，先 `DELETE /projects/:id` 再删目录；perf 块两个子项目各自关闭。
+2. 性能断言无预热 → 首次 git 冷启动抖动量计入阈值。修复：先预热一次再计时。
+
+修复后 3 连跑由「run2/run3 崩溃」转为「3 次完全一致」。
+
+### 判据 3：断言有鉴别力（受控实验，真实回退代码）
+
+| # | 回退的修复 | 观察到的结果 | 结论 |
+|---|-----------|-------------|------|
+| 1 | D-1：`apply_rebase_orientation` 中移除 block ours/theirs 交换 | `api::tests::rebase_orientation_swaps_blocks_and_resolution_side` **FAILED**（`left: ["O"] right: ["T"]`），`test result: FAILED. 0 passed; 1 failed` | ✅ 有鉴别力 |
+| 2 | D-3 第二层：移除 `ensure_unmerged_stage` 调用 | D-3 仍绿（第一层 `blocks.is_empty()` 守卫生效）→ 补做实验 2b | 见下 |
+| 2b | D-3 第一层：移除 `blocks.is_empty()` → 409 守卫 | `D-3 repeat resolve rejected` **FAIL**、`D-3 file not cleared by repeat resolve` **FAIL**（37/2） | ✅ 有鉴别力（双层防护，任一层独立可变红） |
+| 3 | D-2：把 `ip_lock.acquire()` 移回参数校验之前 | `D-2 repo still writable after malformed request` **FAIL**，连带 8 条（30/9） | ✅ 有鉴别力 |
+| 4 | D-4：移除 `conflict_resolve_delete` 分支 | `D-4 accept-delete resolved 200` **FAIL**、`D-4 file removed (not 0-byte)` **FAIL**（36/3） | ✅ 有鉴别力 |
+| 5 | A12：`diff_commit` 不再走算法层（`algorithm_response` 丢弃） | 初版 5 条断言**全绿**（零鉴别力）→ 本轮新增 `algo_path` / `git_fallback` 计数锚点后重做：`A12 commit-diff: algorithm path actually used (algo_path++)` **FAIL**（63/2），真实退出码 **1** | ✅ 修复后具备鉴别力 |
+
+**受控实验后均已还原代码**，`grep -c "CONTROLLED-EXPERIMENT"` 在 api.rs / git.rs / manager.rs 均为 0，`git status` 干净，还原后复跑全绿。
+
+### 本轮修复的「零鉴别力断言」
+
+A12 的 5 条断言（有变更/c.txt 存在/L2-CHANGED 在右侧/左右非空）在**算法层被完全剥离后仍全绿**——与审计所述 VL-17 恒真同类。根因：git 回退路径产生结构相同的 `DiffResponse`，原断言只检查内容不检查**生成路径**。
+
+修复：`DiffManager` 新增 `algo_path` / `git_fallback` 计数（真实用于 E2E，非装饰），经 `GET /diff/cache-stats` 暴露；E2E 断言「`algo_path` 增长且 `git_fallback` 不增长」。受控实验确认该断言在剥离算法层后变红。

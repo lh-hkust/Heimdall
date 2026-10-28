@@ -2143,6 +2143,9 @@ async fn diff_cache_stats(
         "hits": stats.hits,
         "misses": stats.misses,
         "hit_rate": stats.hit_rate(),
+        // E2E 鉴别力锚点：diff_commit 生成路径计数（算法层 vs git 回退）
+        "algo_path": stats.algo_path,
+        "git_fallback": stats.git_fallback,
     })))
 }
 
