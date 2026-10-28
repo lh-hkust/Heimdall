@@ -23,6 +23,8 @@ git-repo = { path = "../crates/git-repo" }
 git-discovery = { path = "../crates/git-discovery" }
 git-remote = { path = "../crates/git-remote" }
 git-worktree = { path = "../crates/git-worktree" }
+# 3.3.2 git-change-track：Git 变更跟踪（porcelain 解析 + GitFileStatus + ChangeType + ChangeListManager + StageTracker + LineStatusTracker）
+git-changes = { path = "../crates/git-changes" }
 # 既有依赖保持不变
 axum = "0.7"
 tokio = { version = "1", features = ["rt", "macros", "process", "sync", "time", "io-util", "fs", "signal"] }

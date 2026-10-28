@@ -698,6 +698,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "git-changes"
+version = "0.2.1"
+dependencies = [
+ "async-trait",
+ "git-repo",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "git-discovery"
 version = "0.2.1"
 dependencies = [
@@ -886,6 +901,7 @@ dependencies = [
  "axum",
  "dirs 5.0.1",
  "dunce",
+ "git-changes",
  "git-discovery",
  "git-remote",
  "git-repo",

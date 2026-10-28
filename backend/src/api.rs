@@ -116,6 +116,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/gitignore", get(get_gitignore).put(put_gitignore))
         .route("/repos/:id/gitignore/add", post(add_gitignore))
         .route("/repos/:id/search", get(search_commits))
+        // 3.3.2 git-change-track：Editor Gutter 行级状态跟踪
+        .route("/repos/:id/line-status", get(get_line_status))
         .route("/repos/clone", post(clone_repo))
         .route("/git/init", post(init_standalone))
         .route("/git/credentials", get(credentials))
@@ -4893,6 +4895,85 @@ async fn search_commits(
         .max(1);
     let git = state.git_executor.clone();
     Ok(Json(git.search(&root, &q, &search_type, page, per_page).await?))
+}
+
+/// GET /repos/:id/line-status?path=<path> —— 获取 Editor Gutter 行级状态（3.3.2 git-change-track）。
+///
+/// 返回 `GitStageLineStatusTracker` 三方投影（HEAD↔Staged↔Local）的 `Vec<StagedRange>`。
+/// 用于前端 CodeMirror 6 Gutter 扩展渲染行级变更标注：
+/// - unstaged 新增：绿色实心矩形
+/// - staged 新增：绿色边框矩形
+/// - 同行 staged + unstaged：半圆角矩形
+///
+/// 响应体：
+/// ```json
+/// {
+///   "path": "src/main.rs",
+///   "staged_ranges": [
+///     { "start_line": 3, "end_line": 3, "has_staged": true, "has_unstaged": false },
+///     { "start_line": 5, "end_line": 5, "has_staged": false, "has_unstaged": true }
+///   ]
+/// }
+/// ```
+#[derive(serde::Serialize)]
+struct LineStatusResponse {
+    path: String,
+    #[serde(rename = "staged_ranges")]
+    staged_ranges: Vec<git_changes::StagedRange>,
+}
+
+async fn get_line_status(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<LineStatusResponse>, AppError> {
+    use crate::error::AppError;
+    use git_repo::GitCommandRunner;
+    let path = params
+        .get("path")
+        .cloned()
+        .ok_or_else(|| AppError::bad_request("path 参数必填"))?;
+    if path.is_empty() {
+        return Err(AppError::bad_request("path 不能为空"));
+    }
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = state.git_executor.clone();
+
+    // 读取 HEAD 版本内容（git show HEAD:<path>）
+    let head_ref = format!("HEAD:{}", path);
+    let head_bytes = git.show_blob(&root, &head_ref).await.unwrap_or_default();
+    let head_text = String::from_utf8_lossy(&head_bytes);
+    let head_lines: Vec<String> = head_text.lines().map(|s| s.to_string()).collect();
+
+    // 读取 Staged 版本内容（git show :<path>，index 版本）
+    let staged_ref = format!(":{}", path);
+    let staged_result: Result<Vec<u8>, String> = git.show_blob(&root, &staged_ref).await;
+    let (staged_lines, has_staged_version) = match staged_result {
+        Ok(b) => {
+            let t = String::from_utf8_lossy(&b);
+            (t.lines().map(|s| s.to_string()).collect::<Vec<String>>(), true)
+        }
+        Err(_) => (head_lines.clone(), false), // 无 staged 版本，回退到 HEAD
+    };
+
+    // 读取 Local 版本内容（工作区文件）
+    let local_path = root.join(&path);
+    let local_bytes = tokio::fs::read(&local_path).await.unwrap_or_default();
+    let local_text = String::from_utf8_lossy(&local_bytes);
+    let local_lines: Vec<String> = local_text.lines().map(|s| s.to_string()).collect();
+
+    // 构造 GitStageLineStatusTracker（三方投影 HEAD↔Staged↔Local）
+    let tracker = if has_staged_version {
+        git_changes::GitStageLineStatusTracker::new(&path, &head_lines, &staged_lines, &local_lines)
+    } else {
+        // 无 staged 版本（新文件/未跟踪），用空 staged 构造（Staged=Local，仅显示 unstaged 差异）
+        git_changes::GitStageLineStatusTracker::new(&path, &head_lines, &local_lines, &local_lines)
+    };
+
+    Ok(Json(LineStatusResponse {
+        path,
+        staged_ranges: tracker.line_ranges().to_vec(),
+    }))
 }
 
 // ---- 文件索引 / 搜索 / 设置（3.2.3）----

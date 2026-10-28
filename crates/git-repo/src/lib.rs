@@ -67,6 +67,27 @@ pub trait GitCommandRunner: Send + Sync {
     /// 短名 `feature/foo` 含 `/` 会被误判为远程分支。改用 `%(refname)` 输出完整 refname
     /// （`refs/heads/main` / `refs/remotes/origin/main`），`parse_branches` 用前缀精确分类。
     async fn for_each_ref_branches(&self, cwd: &Path) -> Result<String, String>;
+
+    /// `git status --porcelain=v1 -z -M --untracked-files=all` → 返回原始字节流（NUL 分隔）。
+    ///
+    /// 输出供 `git_changes::parse_status` 解析为 `Vec<GitFileStatus>`。
+    /// `-z` NUL 分隔避免路径转义问题；`-M` 启用 rename 检测；
+    /// `--untracked-files=all` 显示所有未跟踪文件（含子目录内）。
+    ///
+    /// 默认实现返回 `Err`，生产实现由 backend `GitExecutor` 提供。
+    async fn status_porcelain_z(&self, _cwd: &Path) -> Result<Vec<u8>, String> {
+        Err("status_porcelain_z 未实现（仅 backend GitExecutor 实现）".to_string())
+    }
+
+    /// `git show <ref>:<path>` → 返回指定版本文件内容的原始字节流。
+    ///
+    /// `<ref>` 为 `HEAD` 时返回 HEAD 版本；为 `:<path>`（无 ref 前缀）时返回 Staged 版本（index）。
+    /// 用于 `GitStageLineStatusTracker` 读取 HEAD/Staged/Local 三方内容。
+    ///
+    /// 默认实现返回 `Err`，生产实现由 backend `GitExecutor` 提供。
+    async fn show_blob(&self, _cwd: &Path, _ref_spec: &str) -> Result<Vec<u8>, String> {
+        Err("show_blob 未实现（仅 backend GitExecutor 实现）".to_string())
+    }
 }
 
 /// 仓库种类（对齐 spec 数据模型 `RepoKind`）。

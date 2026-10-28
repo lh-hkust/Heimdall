@@ -47,6 +47,10 @@ pub struct AppState {
     pub diff_manager: Arc<DiffManager>,
     /// GitRepository 多仓库管理器（3.3.1 git-repo-model）—— 维护 ProjectId → GitRepository 映射。
     pub git_repo_manager: Arc<git_repo::GitRepositoryManager>,
+    /// ChangeListManager（3.3.2 git-change-track）—— 维护 ProjectId → LocalChangeList 映射。
+    pub change_list_manager: Arc<git_changes::ChangeListManager>,
+    /// GitStageTracker（3.3.2 git-change-track）—— 项目级 Staging Area 状态跟踪（三方投影）。
+    pub git_stage_tracker: Arc<git_changes::GitStageTracker>,
     /// VcsLog 框架 Provider（3.3.4-a）—— 3.4.2 前 MockVcsLogProvider，3.4.2 后 GitLogProvider。
     /// AppState 构造点单点修改（对齐 D25 决策）。
     pub vcslog_provider: Arc<dyn VcsLogProvider>,
@@ -113,6 +117,9 @@ impl AppState {
         indexing_service.register_vfs_sink(&vfs);
         // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
         let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
+        // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
+        let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
+        let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
         // 3.3.4-a VcsLog 框架：注入 MockVcsLogProvider（3.4.2 前用，对齐 D25 决策）。
         // 3.4.2 交付时替换为 GitLogProvider 实例，AppState 构造点单点修改。
         let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::from(crate::vcslog::mock_provider());
@@ -186,6 +193,8 @@ impl AppState {
             indexing_service,
             diff_manager,
             git_repo_manager,
+            change_list_manager,
+            git_stage_tracker,
             vcslog_provider,
             vcslog_data,
             vcslog_top_commits_cache,
@@ -361,6 +370,8 @@ mod tests {
             indexing_service,
             diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor)),
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
+            change_list_manager: Arc::new(git_changes::ChangeListManager::new()),
+            git_stage_tracker: Arc::new(git_changes::GitStageTracker::new()),
             vcslog_provider: Arc::from(crate::vcslog::mock_provider()),
             vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogDataStore::new())),
             vcslog_top_commits_cache,
