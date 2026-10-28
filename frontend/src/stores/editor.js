@@ -15,6 +15,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { vfsFile, vfsSaveFile } from '../api'
 import { detectFileType, getFileName } from '../editor/fileTypes'
 import { useVcsLogStore } from './vcsLog'
+import { useSettingsStore } from './settings'
 
 export const useEditorStore = defineStore('editor', () => {
   /** 已打开文件 Tab 列表 */
@@ -190,6 +191,18 @@ export const useEditorStore = defineStore('editor', () => {
     // VcsLogPanel 的全部 computed 读 logTabs.get(logId)，state 不存在时
     // setVisibleGraph/setLoading/setFilter 全部静默 no-op → 图表永久空态。
     useVcsLogStore().createLogTab(projectId, filter, logId)
+
+    // R4 P2-6 修复（A33/A39）：`Show the log in the editor window`
+    // （后端 vcslog_show_in_editor）此前只落盘、生产端零消费方 → 切换开关不改变
+    // Log 的显示位置。现在按设置分流：
+    // - true（默认，Rebased 行为）→ 作为编辑器 Tab（openTabs + EditorArea）
+    // - false → 只在工具窗口显示（不 push 编辑器 Tab，仅激活 logId）
+    const showInEditor = useSettingsStore().showLogInEditor !== false
+    if (!showInEditor) {
+      useVcsLogStore().setActiveLogTab(logId)
+      return logId
+    }
+
     const tab = {
       path: `vcs-log://${logId}`, // 对齐 D5 决策：path=vcs-log://<logId>
       name: 'VCS Log',

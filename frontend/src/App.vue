@@ -51,6 +51,9 @@ import WelcomeTab from './welcome/WelcomeTab.vue'
 import SettingsDialog from './settings/SettingsDialog.vue'
 import GitWorkspace from './toolwindow/GitWorkspace.vue'
 import ProjectTreeView from './projecttree/ProjectTreeView.vue'
+// R4 P2-6（A33/A39）：showLogInEditor=false 时 Log 显示在工具窗口
+import VcsLogToolWindow from './components/vcs-log/VcsLogToolWindow.vue'
+import { useSettingsStore } from './stores/settings'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
@@ -62,6 +65,7 @@ const projectStore = useProjectStore()
 const tw = useToolWindowStore()
 const repo = useRepoStore()
 const editorStore = useEditorStore()
+const settingsStore = useSettingsStore()
 
 const currentProject = ref(null)
 const settingsVisible = ref(false)
@@ -222,12 +226,45 @@ function registerToolWindows() {
     side: 'left',
     order: 2,
   })
+  // R4 P2-6（A33/A39）：`Show the log in the editor window` 关闭时，
+  // Log 作为工具窗口注册（与编辑器 Tab 互斥，切换设置后不重启应用即可生效）。
+  registerVcsLogToolWindow()
 }
+
+/**
+ * 按 settings.showLogInEditor 决定是否把 Log 注册为底部工具窗口。
+ *
+ * - true（默认）→ 不注册工具窗口，Log 走编辑器 Tab（openVcsLogTab）
+ * - false → 注册 `vcs-log` 底部工具窗口，Log Tab 不再 push 到编辑器区
+ *
+ * R4 P2-6 修复：此前该设置只落盘、生产端零消费方（A33/A39 语义未实现）。
+ */
+function registerVcsLogToolWindow() {
+  if (settingsStore.showLogInEditor) {
+    tw.unregister('vcs-log')
+    return
+  }
+  tw.register({
+    id: 'vcs-log',
+    title: 'VCS Log',
+    icon: ChangesIcon,
+    side: 'bottom',
+    order: 3,
+    component: VcsLogToolWindow,
+  })
+}
+
+// 设置切换后立即生效（不重启应用，对齐 A62/A68「切换不重启应用」）
+watch(
+  () => settingsStore.showLogInEditor,
+  () => registerVcsLogToolWindow(),
+)
 
 watch(currentProject, (val) => {
   if (!val) {
     tw.unregister('project-view')
     tw.unregister('changes')
+    tw.unregister('vcs-log')
   }
 })
 

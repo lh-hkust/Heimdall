@@ -97,6 +97,65 @@
   /* 阴影 */
   --ide-shadow-menu: 0 2px 8px rgba(0, 0, 0, 0.15);
   --ide-shadow-dialog: 0 4px 16px rgba(0, 0, 0, 0.2);
+
+  /* ===== VcsLog 组件变量（3.3.4-a；D30 归一化） =====
+   *
+   * R3 审计 P2-13：VcsLog 组件此前直接使用一批 `--ide-*` 变量（--ide-text /
+   * --ide-text-secondary / --ide-toolbar-bg / --ide-accent-bg / --ide-error /
+   * --ide-hover-bg / --ide-bg-secondary / --ide-tooltip-* / --ide-vcs-* /
+   * --ide-vcslog-*），但 variables.css 中**零定义** → 全部走组件内 fallback
+   * 硬编码值，主题切换时 VcsLog 不跟随（暗色下仍是亮色）。
+   *
+   * 这里统一在此声明：语义别名用 var() 指向既有变量（跟随主题自动响应），
+   * 只在语义不同处给独立值。暗色/github 主题仅覆盖确有差异的项。
+   */
+
+  /* 语义别名（自动跟随 --ide-fg / --ide-bg-* 的主题切换） */
+  --ide-text: var(--ide-fg);
+  --ide-text-secondary: var(--ide-fg-secondary);
+  --ide-text-disabled: var(--ide-fg-secondary);
+  --ide-toolbar-bg: var(--ide-bg-toolbar);
+  --ide-hover-bg: var(--ide-bg-stripe-hover);
+  --ide-bg-secondary: var(--ide-bg-stripe);
+  --ide-accent-bg: var(--ide-highlight-light);
+  --ide-accent-hover: #3a78c6;
+  --ide-error: var(--ide-git-deleted);
+
+  /* Tooltip（浮层，亮色主题下用深底浅字保证可读性） */
+  --ide-tooltip-bg: #333333;
+  --ide-tooltip-text: #ffffff;
+  --ide-tooltip-hash: #7fb3f0;
+
+  /* Ref 标签（Branch / Tag / RemoteBranch 三色） */
+  --ide-vcs-branch-bg: #e6f3ff;
+  --ide-vcs-branch-text: #4a87d6;
+  --ide-vcs-branch-border: #4a87d6;
+  --ide-vcs-tag-bg: #fff3e0;
+  --ide-vcs-tag-text: #d6a04a;
+  --ide-vcs-tag-border: #d6a04a;
+  --ide-vcs-remote-bg: #f3e5f5;
+  --ide-vcs-remote-text: #8e24aa;
+  --ide-vcs-remote-border: #8e24aa;
+
+  /* VcsLog 图表：尺寸（A89 专用变量） */
+  --ide-vcslog-row-height: 28px;
+  --ide-vcslog-node-radius: 4px;
+  --ide-vcslog-edge-width: 1.5px;
+
+  /* VcsLog 图表：分支线/节点颜色（--vcslog-branch-color 的兜底） */
+  --ide-vcslog-node: #4a87d6;
+  --ide-vcslog-edge: #999999;
+  --ide-vcslog-merge-edge: #666666;
+
+  /* VcsLog 图表：8 色循环色板（branch head 按出现顺序分配，A89/A96） */
+  --ide-vcslog-branch-color-0: #4a87d6;
+  --ide-vcslog-branch-color-1: #2ca05a;
+  --ide-vcslog-branch-color-2: #d6a04a;
+  --ide-vcslog-branch-color-3: #8e24aa;
+  --ide-vcslog-branch-color-4: #d63b3b;
+  --ide-vcslog-branch-color-5: #00a3a3;
+  --ide-vcslog-branch-color-6: #7a5af8;
+  --ide-vcslog-branch-color-7: #c2185b;
 }
 
 [data-theme='dark'] {
@@ -140,6 +199,36 @@
   --ide-git-deleted: #c75b5b;
   --ide-git-conflict: #c75b5b;
   --ide-git-untracked: #909090;
+
+  /* VcsLog（暗色，D30）：仅覆盖与亮色不同的项，其余继承 :root 的 var() 别名 */
+  --ide-accent-hover: #4a8ce0;
+
+  --ide-tooltip-bg: #1e1e1e;
+  --ide-tooltip-text: #d4d4d4;
+  --ide-tooltip-hash: #589df6;
+
+  --ide-vcs-branch-bg: #2d4f8a;
+  --ide-vcs-branch-text: #9dc4f5;
+  --ide-vcs-branch-border: #589df6;
+  --ide-vcs-tag-bg: #4a3a20;
+  --ide-vcs-tag-text: #e0c07a;
+  --ide-vcs-tag-border: #d6a04a;
+  --ide-vcs-remote-bg: #3d2a4a;
+  --ide-vcs-remote-text: #c99ae0;
+  --ide-vcs-remote-border: #a468c9;
+
+  --ide-vcslog-node: #589df6;
+  --ide-vcslog-edge: #7a7a7a;
+  --ide-vcslog-merge-edge: #a0a0a0;
+
+  --ide-vcslog-branch-color-0: #589df6;
+  --ide-vcslog-branch-color-1: #629755;
+  --ide-vcslog-branch-color-2: #d6a04a;
+  --ide-vcslog-branch-color-3: #b878d8;
+  --ide-vcslog-branch-color-4: #c75b5b;
+  --ide-vcslog-branch-color-5: #4ab8b8;
+  --ide-vcslog-branch-color-6: #9a86f8;
+  --ide-vcslog-branch-color-7: #e06a9a;
 }
 
 [data-theme='github'] {
@@ -196,4 +285,34 @@
   --ide-diff-border: #d0d7de;
   --ide-diff-text: #1f2328;
   --ide-diff-text-secondary: #57606a;
+
+  /* VcsLog（github 主题）：与亮色差异项 */
+  --ide-accent-hover: #024e9f;
+
+  --ide-tooltip-bg: #24292e;
+  --ide-tooltip-text: #ffffff;
+  --ide-tooltip-hash: #79b8ff;
+
+  --ide-vcs-branch-bg: #dbe9f9;
+  --ide-vcs-branch-text: #0366d6;
+  --ide-vcs-branch-border: #0366d6;
+  --ide-vcs-tag-bg: #fff8c5;
+  --ide-vcs-tag-text: #9a6700;
+  --ide-vcs-tag-border: #9a6700;
+  --ide-vcs-remote-bg: #f3e5f5;
+  --ide-vcs-remote-text: #8e24aa;
+  --ide-vcs-remote-border: #8e24aa;
+
+  --ide-vcslog-node: #0366d6;
+  --ide-vcslog-edge: #959da5;
+  --ide-vcslog-merge-edge: #6a737d;
+
+  --ide-vcslog-branch-color-0: #0366d6;
+  --ide-vcslog-branch-color-1: #28a745;
+  --ide-vcslog-branch-color-2: #dbab09;
+  --ide-vcslog-branch-color-3: #8e24aa;
+  --ide-vcslog-branch-color-4: #d73a49;
+  --ide-vcslog-branch-color-5: #00a3a3;
+  --ide-vcslog-branch-color-6: #7a5af8;
+  --ide-vcslog-branch-color-7: #c2185b;
 }

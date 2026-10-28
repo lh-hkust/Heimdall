@@ -80,6 +80,9 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
       isLoading: false,
       loadError: null,
       visibleGraph: null,
+      // 首次数据加载是否已完成（R4 N-3：E2E 需区分「加载完成但仓库为空」
+      // 与「数据链从未接通」——后者 state 根本不存在，前者 loaded=true）。
+      loaded: false,
     }
     logTabs.value.set(id, state)
     triggerRef(logTabs) // 强制触发响应式（Vue 3.3+ API）
@@ -191,6 +194,8 @@ export const useVcsLogStore = defineStore('vcsLog', () => {
     const state = logTabs.value.get(logId)
     if (state) {
       state.visibleGraph = visibleGraph
+      // R4 N-3：标记数据加载已完成（null 也代表"已加载且为空"，与"从未加载"区分）
+      state.loaded = true
       triggerRef(logTabs)
     }
   }

@@ -345,10 +345,17 @@ pub struct VcsLogFilter {
 }
 
 /// 文本搜索过滤器（正则 + 大小写切换）。
+///
+/// `case_sensitive` 是规范字段名（snake_case）。前端历史上发送 camelCase
+/// `caseSensitive`，与后端字段名不匹配 → serde 反序列化失败 → 任何文本过滤
+/// 请求必然 400（R3 审计 N-1，过滤功能实际不可用）。这里用 `alias` 同时接受
+/// 两种写法：API 边界容忍前端历史命名，避免单次拼写差异直接废掉功能。
+/// 前端已改为发送规范 snake_case（VcsLogFilterBar.vue），alias 仅作兼容兜底。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TextFilter {
     pub pattern: String,
     pub regex: bool,
+    #[serde(alias = "caseSensitive")]
     pub case_sensitive: bool,
 }
 
@@ -505,6 +512,33 @@ mod tests {
         );
         assert!(!normal.is_merge());
         assert!(merge.is_merge());
+    }
+
+    #[test]
+    fn text_filter_accepts_snake_case_case_sensitive() {
+        // N-1 回归：前端规范字段名（snake_case）必须可反序列化。
+        // 原实现若字段名漂移，任何文本过滤请求都会被 serde 拒为 400。
+        let json = r#"{"pattern":"fix","regex":false,"case_sensitive":true}"#;
+        let f: TextFilter = serde_json::from_str(json).expect("snake_case 必须可解析");
+        assert!(f.case_sensitive);
+    }
+
+    #[test]
+    fn text_filter_accepts_camel_case_alias() {
+        // N-1 兼容兜底：历史前端发送的 camelCase 也要接受（serde alias），
+        // 避免单次命名差异直接废掉整个过滤功能。
+        let json = r#"{"pattern":"fix","regex":false,"caseSensitive":true}"#;
+        let f: TextFilter = serde_json::from_str(json).expect("camelCase alias 必须可解析");
+        assert!(f.case_sensitive);
+    }
+
+    #[test]
+    fn vcs_log_filter_partial_fields_accepted() {
+        // 边界：只传部分字段（Branch + Author）的合法 filter 不得 400
+        let json = r#"{"branch":["main"],"author":[{"name":"A","email":"a@b.c"}]}"#;
+        let f: VcsLogFilter = serde_json::from_str(json).expect("部分字段 filter 必须可解析");
+        assert_eq!(f.branch, vec!["main".to_string()]);
+        assert!(f.text.is_none());
     }
 
     #[test]

@@ -22,6 +22,15 @@ pub struct AppState {
     pub max_recent_projects: usize,
     /// Recent projects file: ~/.heimdall/projects.json
     pub projects_path: PathBuf,
+    /// 项目列表读改写互斥锁（P2-7 修复）。
+    ///
+    /// `upsert_recent_project` / `remove_project` 都是「读文件 → 改内存 → 写文件」
+    /// 的非原子序列；并发调用时两个任务会同时 `write` 同一个 `.json.tmp` 再
+    /// `rename`，后者 rename 时 tmp 已被前者移走 → ENOENT（`os error 2`），
+    /// 实测 12 并发 POST /projects 有 4 次 500。用此锁把读改写整体串行化。
+    ///
+    /// 注：`tokio::sync::Mutex`（非 std）——锁内需跨 `await` 持有。
+    pub projects_lock: tokio::sync::Mutex<()>,
     /// 应用生命周期阶段（AtomicU8 编码，供 /api/health 暴露运行时阶段）。
     pub phase: Arc<AtomicU8>,
     /// 虚拟文件系统（T0: 3.1.3）—— 文件元数据缓存 + 变更监听。
@@ -152,6 +161,7 @@ impl AppState {
             csrf_token: token,
             max_recent_projects: config.max_recent_projects,
             projects_path: heimdall_dir.join("projects.json"),
+            projects_lock: tokio::sync::Mutex::new(()),
             phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
             vfs,
             git_executor,
@@ -226,7 +236,12 @@ impl AppState {
     }
 
     /// Upsert a project into the recent list (most-recent first, capped).
+    ///
+    /// P2-7 修复：读改写整体持 `projects_lock`——并发调用时若不加锁，两个任务
+    /// 会同时写同一个 `.json.tmp` 再 rename，后者 rename 时 tmp 已被前一个任务
+    /// 移走 → ENOENT（实测 12 并发 POST /projects 有 4 次 500）。
     pub async fn upsert_recent_project(&self, project: ProjectInfo) -> crate::error::AppResult<()> {
+        let _guard = self.projects_lock.lock().await;
         let mut list = self.read_projects().await;
         list.retain(|p| p.id != project.id);
         list.insert(0, project);
@@ -234,8 +249,9 @@ impl AppState {
         self.save_projects(list).await
     }
 
-    /// 从最近列表中移除指定项目。
+    /// 从最近列表中移除指定项目（P2-7：与 upsert 共用 `projects_lock` 串行化）。
     pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<()> {
+        let _guard = self.projects_lock.lock().await;
         let mut list = self.read_projects().await;
         list.retain(|p| p.id != id);
         self.save_projects(list).await
@@ -289,6 +305,7 @@ mod tests {
             csrf_token: token,
             max_recent_projects: config.max_recent_projects,
             projects_path,
+            projects_lock: tokio::sync::Mutex::new(()),
             phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
             vfs,
             git_executor: git_executor.clone(),
