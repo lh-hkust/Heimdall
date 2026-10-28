@@ -129,6 +129,8 @@ if [ -n "$STALE_UI_TEXT_FILES" ]; then
 fi
 
 cd "$ROOT/frontend"
+# R4-8: 4 个新 crate 单测接入 runner（此前仅靠人工跑，CI/runner 均不执行）
+timeout 120s cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo || fail_suite crate-unit-tests
 timeout 120s node tests/e2e-smoke.mjs || fail_suite e2e-smoke
 timeout 120s node tests/e2e-extended.mjs || fail_suite e2e-extended
 timeout 120s node tests/clone-test.mjs || fail_suite clone-test

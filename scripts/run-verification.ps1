@@ -243,6 +243,10 @@ if ($staleFiles) {
 }
 
 # Phase 1 + Phase 2 套件（共享后端实例，HEIMDALL_PORT=2652）
+# R4-8: 4 个新 crate 单测接入 runner（此前仅靠人工跑，CI/runner 均不执行）
+Write-Step '4 crate unit tests'
+& cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo 2>&1 | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { Write-Fail 'crate unit tests failed' }
 Invoke-Suite 'e2e-smoke.mjs' 120
 Invoke-Suite 'e2e-extended.mjs' 120
 Invoke-Suite 'clone-test.mjs' 120
