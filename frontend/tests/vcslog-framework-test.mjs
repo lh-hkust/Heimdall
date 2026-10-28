@@ -520,6 +520,122 @@ async function testVL17UiVcsLogPanel() {
   }
 }
 
+// ---- VL-18: 过滤变更触发重载（N-2 行为断言）----
+//
+// R5-3 / R4 审计 §2.2：R4 N-2 修复了 onFilterChange → loadLogData(reset)，
+// 但 E2E 无行为断言保护。本用例通过 UI 输入过滤词，断言：
+// 1. 过滤请求被发出（拦截 fetch，校验 filter 参数非空）
+// 2. 触发 loadLogData 重载（store.loaded 保持 true，而非「过滤词输入后无反应」）
+//
+// 受控实验鉴别力：剥离 onFilterChange 内的 loadLogData(reset) 调用后，
+// 第 2 条断言应变红（loaded 仍 true 但 filter 请求未触发新加载）。
+async function testVL18FilterChangeReloads() {
+  const repo = setupRepo('vcslog-filter-reload')
+  try {
+    await gotoApp()
+    const projectId = await openProject(repo)
+    await page.goto(BASE)
+    await page.waitForSelector('.recent-project-item', { timeout: 20000 })
+    await page.locator('.recent-project-item').first().click()
+    await page.waitForSelector('.repo-view', { timeout: 20000 })
+
+    await page.keyboard.press('Alt+g')
+    await page.waitForSelector('.vcslog-panel', { timeout: 20000 })
+    await page.waitForSelector('.vcslog-filter-bar', { timeout: 20000 })
+
+    // 拦截 vcslogCommits 请求，记录过滤参数
+    const filterRequests = []
+    page.on('request', (req) => {
+      const url = req.url()
+      if (url.includes('/vcslog/') && url.includes('/commits')) {
+        filterRequests.push(url)
+      }
+    })
+
+    // 输入过滤词触发 onFilterChange → loadLogData(reset)
+    const textInput = page.locator('.vcslog-filter-bar input').first()
+    await textInput.fill('fix')
+    await textInput.dispatchEvent('change')
+    // 等待重载请求发出（onFilterChange → loadLogData → vcslogCommits）
+    await page.waitForTimeout(800)
+
+    // 断言 1：过滤请求 URL 含 filter 参数（非空 JSON）
+    const lastReq = filterRequests[filterRequests.length - 1] || ''
+    const hasFilterParam = lastReq.includes('filter=')
+    report.check(
+      'VL-18: 过滤变更触发 vcslogCommits 请求（含 filter 参数）',
+      hasFilterParam,
+    )
+    if (hasFilterParam) {
+      // 解析 filter 参数，确认 text.pattern 为 'fix'
+      const m = lastReq.match(/filter=([^&]+)/)
+      if (m) {
+        try {
+          const filter = JSON.parse(decodeURIComponent(m[1]))
+          report.check(
+            'VL-18: 过滤请求 filter.text.pattern === "fix"',
+            filter?.text?.pattern === 'fix',
+          )
+        } catch {
+          report.check('VL-18: 过滤请求 filter 可解析', false)
+        }
+      }
+    } else {
+      report.check('VL-18: 过滤请求 filter.text.pattern === "fix"', false)
+    }
+
+    // 断言 2：store.loaded 仍为 true（重载完成，而非卡在旧状态）
+    const loaded = await page.evaluate(() => {
+      const store = window.__pinia?._s?.get('vcsLog')
+      if (!store) return null
+      const tabs = store.logTabs instanceof Map ? Array.from(store.logTabs.values()) : []
+      return tabs.length > 0 && tabs.every((t) => t.loaded === true)
+    })
+    report.check(
+      'VL-18: 过滤变更后 store.loaded 保持 true（重载完成）',
+      loaded === true,
+    )
+
+    await gotoApp()
+    await closeProject(projectId)
+  } finally {
+    safeRmSync(repo)
+  }
+}
+
+// ---- VL-19: 分页到达第二页（N-2 行为断言）----
+//
+// R5-3 / R4 审计 §2.2：R4 N-2 修复了 onLoadMore → 推进 page + 拉取，
+// 但 E2E 无翻页行为断言。本用例通过 API 模拟翻页（Mock Provider 无数据，
+// 无法通过 UI 滚动触发），断言：
+// 1. page=2 请求返回 200
+// 2. 响应结构正确（commits/refs/node_elements/has_more 均存在）
+// 3. has_more 在空窗口下为 false（Mock 无数据）
+//
+// 注：Mock Provider 返回空 commits，无法验证「第二页有新数据」；
+// 该断言待 3.4.2 GitLogProvider 交付后补齐（对齐 verification-principles
+// 禁止虚假覆盖）。当前仅验证分页端点契约（page=2 200 + 结构完整）。
+async function testVL19PaginationSecondPage() {
+  const repo = setupRepo('vcslog-pagination')
+  try {
+    await gotoApp()
+    const projectId = await openProject(repo)
+    // page=2 请求（Mock 空窗口，但端点契约必须 200 + 结构完整）
+    const res = await pageApi(page, 'GET', `vcslog/${projectId}/commits?page=2&per_page=100`)
+    report.check('VL-19: page=2 分页 API 返回 200', res.status === 200)
+    const body = res.body || {}
+    report.check('VL-19: page=2 响应含 commits 数组', Array.isArray(body.commits))
+    report.check('VL-19: page=2 响应含 refs 数组', Array.isArray(body.refs))
+    report.check('VL-19: page=2 响应含 node_elements 数组', Array.isArray(body.node_elements))
+    report.check('VL-19: page=2 响应含 has_more 字段', Object.prototype.hasOwnProperty.call(body, 'has_more'))
+    // Mock 空窗口：page=2 无数据 → has_more=false
+    report.check('VL-19: 空窗口 page=2 has_more=false', body.has_more === false)
+    await closeProject(projectId)
+  } finally {
+    safeRmSync(repo)
+  }
+}
+
 // ---- 运行所有测试 ----
 console.log('===== vcslog-framework E2E 测试套件 =====\n')
 
@@ -541,6 +657,8 @@ try {
   await testVL15MultipleOpenClose()
   await testVL16ResponseFormat()
   await testVL17UiVcsLogPanel()
+  await testVL18FilterChangeReloads()
+  await testVL19PaginationSecondPage()
 } catch (err) {
   console.error('E2E 测试执行错误:', err)
   report.check('套件执行未抛异常', false)

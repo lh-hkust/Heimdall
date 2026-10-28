@@ -104,6 +104,8 @@ cd frontend && npm ci && npm run build
 6. **subagent 30 分钟无输出判卡死**：长时间无输出的 subagent 应终止并接手，不应无限等待。
 7. **稳定性验证是有上限的串行重跑**：常规回归单跑即可；**E2E 通过判据**要求 3 连跑（见[验证原则](#验证原则重要)），这是该判据的唯一例外。执行时逐次打印末行汇总（`timeout N node tests/x.mjs | tail -1`），不稳定即停并定位根因，不靠多跑碰运气。
 8. **构建顺序**：前端 `npm run build` 必须在 `cargo build --release` **之前**（后端通过 rust-embed 内嵌 `frontend/dist`）。顺序颠倒会导致二进制内嵌**旧前端产物**，测试跑的是过期 asset，表现为「改了前端但 E2E 无变化」。
+9. **测试构建必须用 `VITE_E2E=1`**：`frontend/src/main.js:16` 仅在 `DEV || VITE_E2E==='1'` 下暴露 `window.__pinia`，VL-17 等 store 鉴别力断言依赖 `__pinia`。测试构建命令：`cd frontend && VITE_E2E=1 npm run build && cd .. && touch backend/src/main.rs && cargo build --release`。**发行构建（`scripts/build-dist.*`）不设 VITE_E2E**——生产 dist 不应暴露内部引用。`run-verification.sh/ps1` 已加 dist `__pinia` 预检，缺则直接 exit 1。
+10. **测试隔离 `HEIMDALL_CONFIG_PATH`**：测试后端必须设 `HEIMDALL_CONFIG_PATH` 指向临时目录（与 `~/.heimdall/` 隔离），避免多实例共享 `projects.json` 引发跨进程写竞态（V-1 修复后 `projects_path` 已随 `config_dir()` 走，但环境变量隔离仍是最佳实践）。
 
 ## 工作流说明
 

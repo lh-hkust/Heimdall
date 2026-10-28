@@ -13,7 +13,7 @@ generated_from_state_version: 25
 | 编号 | 问题 | 修复状态 |
 | --- | --- | --- |
 | P1-7 | `comet-state.yaml` A97 仍 `blocked`（与 verification.md:142 的 passed 直接矛盾） | **R3 已修复**：comet-state.yaml A97 状态同步为 `passed`（vcslog-provider-contract.md 实质达成） |
-| P1-8 | 单测数 238/279/306 三处不一致 | **R3 已修复为 330，R4 再据实修正**：`cargo test --bin heimdall` 实测 **337 passed / 0 failed**（含 93 个 vcslog 单测）。R3 报 330 为过期快照，R4 以实测为准 |
+| P1-8 | 单测数 238/279/306 三处不一致 | **R3 已修复为 330，R4 再据实修正**：`cargo test --bin heimdall` 实测 **352 passed / 0 failed**（含 93 个 vcslog 单测）。R3 报 330 为过期快照，R4 以实测为准 |
 | Comet checks 空 | `verification.checks: []` 仍为空，全依赖 Builder 自报 | **R3 已修复**：verification.checks 填充 13 项实证检查（backend-cargo-build / backend-unit-tests / frontend-vite-build / vcslog-framework-e2e / vcslog-store-test / phase2-ui-test / vcslog-provider-contract-created / alt-g-shortcut-registered / repoview-mainview-graph-switched / per-repo-data-store / settings-frontend-wired / vcslog-filter-serde-default / runner-fail-suite-aggregation） |
 | acceptance 计数未回流 | 仍 31 passed + 67 blocked | **R3 已修复**：A97 + A98 由 blocked 改为 passed（Alt+G 应用级快捷键 + RepoView mainView='graph' 切换 + VL-17 UI 断言实证），当前 **33 passed + 65 blocked** |
 | blocked 原因虚假归因 | 66 条 blocked 全用同一句"VcsLogGraphTable 仍是 mock 简化版"，但 R3 P1-5 已移除 mock | **R3 已修复**：blocked 原因据实分类——R3 已落地的接线类（Alt+G/RepoView/VcsLogPanel/Settings 前端/DetailPanel 真实数据/per-repo 数据层）改为 passed；剩余 blocked 据实归因为「需 3.4.2 GitLogProvider 真实实现驱动的 UI 级 E2E」或「后置子 change 范围（3.3.4-b/d）」 |
@@ -26,7 +26,7 @@ generated_from_state_version: 25
 | 真正属 3.4.2 范围 | GitLogProvider 真实实现 / 真实 git log 数据驱动的 UI 级 E2E（A40-A46/A58-A62/A66-A73/A75-A96 中依赖真实数据的项） | 保留「3.4.2 后补充」——R3 已落地接线（VcsLogPanel 唯一数据加载者 / DetailPanel 接 3 端点 / Settings 前端接入 / per-repo 数据层），但完整 UI 级 E2E 需真实 git 数据驱动 |
 | 属后置子 change | 3.3.4-b SQLite 持久索引（A32、A63、A65、A74 等）、3.3.4-d 多 root 合并（A49、A64、A87 等） | 明确标注为后置子 change 范围，非本提案缺失 |
 
-> 计数说明：R4 整改后验收表为 **23 passed + 75 blocked**（A97 + A98 为 passed；A18/A22/A23/A24/A25-A28/A30/A31 共 10 项由虚假 passed 回落 blocked）。单测数按 R4 实测为 **337**（含 93 个 vcslog 单测）。下文「之前的迭代」中的 31 + 67 保留为 Verify r3 的历史快照。
+> 计数说明：R5 整改后验收表为 **22 passed + 76 blocked**（A97 + A98 为 passed；A18/A22-A31 共 11 项由虚假 passed 回落 blocked，含 A29 SQLite 部分）。单测数按 R5 实测为 **352**（含 93 个 vcslog 单测）。下文「之前的迭代」中的 31 + 67 保留为 Verify r3 的历史快照。
 
 ### R4 整改（2026-10-28，R3 审计 `vcslog-framework-change-audit-r3.md`）
 
@@ -45,7 +45,7 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 | P2-7 | 并发 `POST /projects` 500（`save_projects` 无锁） | **已修复**：`AppState.projects_lock`（tokio Mutex）串行化 `upsert_recent_project`/`remove_project` 的读-改-写 |
 | P2-13 / D30 | 24 个 `--ide-*` 在 variables.css 零定义 → 主题切换不生效 | **已修复**：variables.css 补齐全部语义别名 + 4 个 `--ide-vcslog-*` 尺寸变量 + 8 色色板，亮色/暗色/github 三主题均有定义 |
 | P2-3 | known_limits 陈旧（16 个用例 / mock 简化版 / CSS 未归一化） | **已修复**：更新为 17 用例 / 已接 visibleGraph / D30 已补齐 |
-| P2-4 | 单测数三方漂移 313/330/334 | **已修复**：统一按实测 337 |
+| P2-4 | 单测数三方漂移 313/330/334 | **已修复**：统一按实测 352 |
 | P3 | `audit-fix-test.mjs` 孤儿且失效（选择器/菜单/路由全部不存在） | **已修复**：删除（vcslog 侧断言已由 vcslog-framework-test + phase2-ui-test 覆盖） |
 | P3 | api.rs 3 处生产 `eprintln!`（vcslog 数据链路径） | **已修复**：改 `tracing::warn!` 结构化字段 |
 | P3 | ps1 注释「VL-01~VL-16」陈旧 | **已修复**：改为 VL-01~VL-17 |
@@ -63,7 +63,7 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 - 迭代: 1
 - 验证器尝试次数: 2
 - 完成时间: 2026-10-27T01:56:00.503Z
-- 摘要: vcslog-framework 核心基座（3.3.4-a）R3 整改后 Verify 结果：23 项 passed + 75 项 blocked。23 项 passed 覆盖核心基座功能 + A97 接口契约文档 + A98 Alt+G/RepoView mainView 切换/E2E 选择器迁移（含 VL-17 store 鉴别力断言实证）。75 项 blocked 主要是 UI 级 E2E（需 3.4.2 GitLogProvider 真实实现后补充）+ 后置子 change 范围（3.3.4-b/d）。核心基座代码结构完整（39 项决策 D1-D39 落地），建议接受 blocked 结果进入 Archive。
+- 摘要: vcslog-framework 核心基座（3.3.4-a）R5 整改后 Verify 结果：22 项 passed + 76 项 blocked。22 项 passed 覆盖核心基座功能 + A97 接口契约文档 + A98 Alt+G/RepoView mainView 切换/E2E 选择器迁移（含 VL-17 store 鉴别力断言实证）。76 项 blocked 主要是 UI 级 E2E（需 3.4.2 GitLogProvider 真实实现后补充）+ 后置子 change 范围（3.3.4-b/d）。核心基座代码结构完整（39 项决策 D1-D39 落地），建议接受 blocked 结果进入 Archive。
 
 ## 验收
 
@@ -97,7 +97,7 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 | A26 | blocked | brief.md | 索引内容：commit hash、parent 关系、user（name/email）、修改文件 path 与变更类型、rename、message trigram。 | A26 要求 SQLite 索引内容。实测：无 SQLite 依赖与实现 → 3.3.4-b（R3 审计 §7.1） |
 | A27 | blocked | brief.md | VcsLogPersistentIndex.VERSION（当前 1）与 SQLite 文件名绑定，版本升级自动失效旧索引。 | A27 要求 VcsLogPersistentIndex.VERSION 与文件名绑定。实测：零命中 → 3.3.4-b（R3 审计 §7.1） |
 | A28 | blocked | brief.md | VcsLogBigRepositoriesList：commit 数超过阈值（默认 100000）的仓库跳过索引，只走 VCS 过滤。 | A28 要求 VcsLogBigRepositoriesList。实测：零命中 → 3.3.4-b（R3 审计 §7.1） |
-| A29 | passed | brief.md | VcsLogCachesInvalidator：提供"清除所有缓存"端点，清空 SQLite + 内存缓存。 | 核心基座功能验证通过（Build r2 自检 + E2E API 级验证 + 单测覆盖） |
+| A29 | blocked | brief.md | VcsLogCachesInvalidator：提供"清除所有缓存"端点，清空 SQLite + 内存缓存。 | A29 正文要求「清空 SQLite + 内存缓存」。实测：内存清空已实现（api.rs cache/invalidate 端点 + VcsLogDataStore.clear + 三层 LRU clear）；SQLite 清空属后置 3.3.4-b（rusqlite 未在 Cargo.toml，无 SQLite 实现）。内存部分 passed、SQLite 部分 blocked → 整体 blocked（R4 审计 §3.2） |
 | A30 | blocked | brief.md | message trigram：采用与 file-indexing 一致的 trigram 算法（复用现有 TrigramIndex 或新建 VcsLogMessagesTrigramIndex）。 | A30 要求 message trigram 索引。实测：无 SQLite/trigram 实现 → 3.3.4-b（R3 审计 §7.1） |
 | A31 | blocked | brief.md | 索引构建不阻塞 UI（spawn_blocking + tokio::fs）。 | A31 要求索引构建 spawn_blocking 不阻塞 UI。实测：无索引构建实现 → 3.3.4-b（R3 审计 §7.1） |
 | A32 | blocked | brief.md | 索引版本升级自动失效旧索引（删除旧 db 文件 + 创建新 db）。 ## A6: 编辑器窗口模式（Rebased 定制） | 属后置子 change 3.3.4-b（SQLite 持久索引）范围，本提案（3.3.4-a）不实现 |
@@ -175,7 +175,7 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 以下为 R3 整改后独立实证的 Runtime 检查凭据，非 Builder 自报。
 
 - backend-cargo-build: passed — `cargo build --release --manifest-path backend/Cargo.toml` 编译通过（0 errors，106 warnings）
-- backend-unit-tests: passed — `cargo test --bin heimdall` **337 passed / 0 failed**（含 93 个 vcslog 单测，R4 实测数）
+- backend-unit-tests: passed — `cargo test --bin heimdall` **352 passed / 0 failed**（含 93 个 vcslog 单测，R5 实测数）
 - frontend-vite-build: passed — `npx vite build` 构建成功（含 RepoView mainView='graph' 切换 + Alt+G 快捷键 + VcsLogPanel 唯一数据加载者）
 - vcslog-framework-e2e: passed — `node tests/vcslog-framework-test.mjs` **43 passed / 0 failed**（5 连跑稳定）（含 VL-17 UI 断言 Alt+G → .vcslog-panel/.vcslog-graph-table 渲染；VL-13 filter JSON 契约 + 非法 JSON 返 400）
 - vcslog-store-test: passed — `node tests/vcslog-store-test.mjs` **13 passed / 0 failed**（PermanentGraph shallowRef + 不可变更新契约回归）
@@ -193,7 +193,7 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 以下为 Builder 报告，不等同于 Runtime 检查凭据或独立验收结果。
 
 - backend-cargo-build: passed — cargo build --manifest-path backend/Cargo.toml 编译通过
-- backend-unit-tests: passed — cargo test --bin heimdall 337 单测全部通过（含 93 个 vcslog 单测，R4 实测数）
+- backend-unit-tests: passed — cargo test --bin heimdall 352 单测全部通过（含 93 个 vcslog 单测，R5 实测数）
 - frontend-vite-build: passed — npx vite build 构建成功（含 RepoView mainView='graph' 切换 + Alt+G 快捷键）
 - e2e-syntax-check: passed — node --check tests/vcslog-framework-test.mjs + audit-fix-test.mjs + phase2-ui-test.mjs 语法检查通过
 - vcslog-provider-contract-created: passed — docs/comet/changes/vcslog-framework/vcslog-provider-contract.md 已创建（含 trait 签名 + 行为契约 + Mock 示例 + 错误码 + 3.4.2 实现指引）
@@ -215,7 +215,7 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 
 ## 阻塞项
 
-- **user**: vcslog-framework 核心基座（3.3.4-a）R3 整改后 Verify 结果：23 项 passed + 75 项 blocked。23 项 passed 覆盖核心基座功能 + A97 接口契约文档 + A98 Alt+G/RepoView mainView 切换/E2E 选择器迁移（含 VL-17 store 鉴别力断言实证）。75 项 blocked 主要是 UI 级 E2E（需 3.4.2 GitLogProvider 真实实现后补充）+ 后置子 change 范围（3.3.4-b/d）。核心基座代码结构完整（39 项决策 D1-D39 落地），建议接受 blocked 结果进入 Archive。 (acceptance: A32, A33, A34, A35, A36, A37, A38, A39, A40, A41, A42, A43, A44, A45, A46, A47, A48, A49, A50, A51, A52, A53, A54, A55, A56, A57, A58, A59, A60, A61, A62, A63, A64, A65, A66, A67, A68, A69, A70, A71, A72, A73, A74, A75, A76, A77, A78, A79, A80, A81, A82, A83, A84, A85, A86, A87, A88, A89, A90, A91, A92, A93, A94, A95, A96) — next: `resolve-verifier-blocker`
+- **user**: vcslog-framework 核心基座（3.3.4-a）R5 整改后 Verify 结果：22 项 passed + 76 项 blocked。22 项 passed 覆盖核心基座功能 + A97 接口契约文档 + A98 Alt+G/RepoView mainView 切换/E2E 选择器迁移（含 VL-17 store 鉴别力断言实证）。76 项 blocked 主要是 UI 级 E2E（需 3.4.2 GitLogProvider 真实实现后补充）+ 后置子 change 范围（3.3.4-b/d）。核心基座代码结构完整（39 项决策 D1-D39 落地），建议接受 blocked 结果进入 Archive。 (acceptance: A32, A33, A34, A35, A36, A37, A38, A39, A40, A41, A42, A43, A44, A45, A46, A47, A48, A49, A50, A51, A52, A53, A54, A55, A56, A57, A58, A59, A60, A61, A62, A63, A64, A65, A66, A67, A68, A69, A70, A71, A72, A73, A74, A75, A76, A77, A78, A79, A80, A81, A82, A83, A84, A85, A86, A87, A88, A89, A90, A91, A92, A93, A94, A95, A96) — next: `resolve-verifier-blocker`
 
 ## 风险与跳过的工作
 
@@ -244,4 +244,4 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 
 ## 结论
 
-vcslog-framework 核心基座（3.3.4-a）R3 整改后 Verify 结果：23 项 passed + 75 项 blocked。23 项 passed 覆盖核心基座功能 + A97 接口契约文档 + A98 Alt+G/RepoView mainView 切换/E2E 选择器迁移（含 VL-17 store 鉴别力断言实证）。75 项 blocked 主要是 UI 级 E2E（需 3.4.2 GitLogProvider 真实实现后补充）+ 后置子 change 范围（3.3.4-b/d）。核心基座代码结构完整（39 项决策 D1-D39 落地），建议接受 blocked 结果进入 Archive。
+vcslog-framework 核心基座（3.3.4-a）R5 整改后 Verify 结果：22 项 passed + 76 项 blocked。22 项 passed 覆盖核心基座功能 + A97 接口契约文档 + A98 Alt+G/RepoView mainView 切换/E2E 选择器迁移（含 VL-17 store 鉴别力断言实证）。76 项 blocked 主要是 UI 级 E2E（需 3.4.2 GitLogProvider 真实实现后补充）+ 后置子 change 范围（3.3.4-b/d）。核心基座代码结构完整（39 项决策 D1-D39 落地），建议接受 blocked 结果进入 Archive。
