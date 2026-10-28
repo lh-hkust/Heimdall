@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeReporter, gitIn, pageApi, TEST_PORT } from './helpers.mjs';
+import { makeReporter, gitIn, pageApi, TEST_PORT, projectIdByPath } from './helpers.mjs';
 
 const PORT = TEST_PORT;
 const BASE = `http://localhost:${PORT}`;

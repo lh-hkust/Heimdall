@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeReporter, gitIn, openRepo, TEST_PORT } from './helpers.mjs';
+import { makeReporter, gitIn, openRepo, TEST_PORT, projectIdByPath } from './helpers.mjs';
 
 const PORT = TEST_PORT;
 const BASE = `http://localhost:${PORT}`;
