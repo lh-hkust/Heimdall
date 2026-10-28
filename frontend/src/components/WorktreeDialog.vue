@@ -84,6 +84,7 @@
         </div>
         <div class="wt-sub-row">
           <el-tag v-if="wt.branch" size="small">{{ wt.branch }}</el-tag>
+          <el-tag v-else-if="wt.bare" size="small" type="info">bare</el-tag>
           <el-tag v-else size="small" type="warning">detached</el-tag>
           <span class="wt-head">{{ wt.head ? wt.head.slice(0, 7) : '' }}</span>
           <span v-if="wt.locked" class="wt-locked">🔒 已锁定</span>

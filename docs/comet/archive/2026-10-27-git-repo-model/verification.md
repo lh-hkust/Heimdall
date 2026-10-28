@@ -145,7 +145,7 @@ R2 整改后验收:51 passed + 0 blocked(A18/A42 已改为非目标)。R1+R2 全
 
 | 编号 | 级别 | 问题 | 处置 |
 | --- | --- | --- | --- |
-| D-R3-6 | P2 | sink 每事件 spawn 无合并 | **回退**。`GitRefreshSlots`/`GitRefreshGuard`（std::sync::Mutex）在 VFS notify 的 `std::thread` 与 tokio 线程交汇处产生死锁：同一项目连续 `POST /api/projects` 第 2 次即进程级挂死；改用 `try_lock` 后仍第 8 次挂死。彻底回退为直接 `spawn` 后 12 次 open/close 全部正常。事件扇出由 repo tokio Mutex 串行化 + 60s 定期刷新（N-7 Skip）覆盖，最坏时延已由 N-1 移出项目写锁。字段与结构体保留定义供后续 change 参考。 |
+| D-R3-6 | P2 | sink 每事件 spawn 无合并 | **回退**。`GitRefreshSlots`/`GitRefreshGuard`（std::sync::Mutex）在 VFS notify 的 `std::thread` 与 tokio 线程交汇处产生死锁：同一项目连续 `POST /api/projects` 第 2 次即进程级挂死；改用 `try_lock` 后仍第 8 次挂死。彻底回退为直接 `spawn` 后 12 次 open/close 全部正常。事件扇出由 repo tokio Mutex 串行化 + 60s 定期刷新（N-7 Skip）覆盖，最坏时延已由 N-1 移出项目写锁。**R4-1 追加修复**：回退后引入事件扇出无界风险，用 `Arc<AtomicBool>` 轻量门闩（swap(true, AcqRel) 非阻塞，不跨 std::thread 用 std Mutex）替代，同一项目同时只 1 个 refresh 任务。dead code（`GitRefreshSlots`/`GitRefreshGuard`/`refresh_project`/`HashSet` 导入/孤儿注释）已在 `6342d14` + R4-2/3/4 中全部删除。 |
 
 ### 不适用（属公共分支 / 其他 change）
 
@@ -159,7 +159,42 @@ R2 整改后验收:51 passed + 0 blocked(A18/A42 已改为非目标)。R1+R2 全
 
 - `cargo build --release`：成功，二进制 6.02MB（worktree）/ 7.38MB（vcs-platform 合并后），均在 12MB 内
 - 4 crate 单测：108 passed / 0 failed（git-repo 59、git-discovery 20、git-remote 18、git-worktree 11）
-- backend 单测：167 passed / 0 failed
+- backend 单测：164 passed / 0 failed（R3 删除 3 个 D-R3-6 单测后从 167 降至 164；R4 无增减）
 - E2E `git-repo-model.mjs`：**98 passed / 0 failed / EXIT=0**（worktree 与合并后 vcs-platform 均验证）
 - `project-model-test.mjs`：53 passed / 0 failed
 - 12 次连续 open/close 稳定性：通过（D-R3-6 回退后）
+
+---
+
+## R4 审查整改记录（2026-10-27，归档后追加）
+
+> R4 审查报告：`git-repo-model-change-audit-r4.md`。整改在归档后执行。
+
+### 已修复
+
+| 编号 | 级别 | 问题 | 处置 |
+| --- | --- | --- | --- |
+| R4-1 | P1 | 回退 D-R3-6 后 sink 事件扇出无界 | `Arc<AtomicBool>` 轻量门闩：`swap(true, AcqRel)` 非阻塞，已在跑则 return；spawn 结束 `store(false, Release)`。不跨 std::thread 用 std Mutex（D-R3-6 死锁根因）。close_project 时重置。 |
+| R4-2 | P1 | `refresh_project` 假接线（零生产消费者） | 已在 `6342d14` + R4-1 commit 中删除（含单测）。注释已清除。 |
+| R4-3 | P2 | `use std::collections::HashSet` 死导入 | 已在 R4-1 commit 中删除。 |
+| R4-4 | P2 | state.rs 残留 3 段孤儿文档注释 | 已在 R4-1 commit 中清除。 |
+| R4-5 | P1 | WorktreeDialog.vue bare 仓库仍渲染 detached | `v-else-if="wt.bare"` 显示「bare」，`v-else` 显示「detached」 |
+| R4-8 | P1 | 4 crate 单测未接入 runner/CI + `#[cfg(windows)]` 跨平台 | runner sh/ps1 补 `cargo test -p` 4 crate；`lib.rs` `C:\repo\.git` 断言加 `#[cfg(windows)]` |
+| R4-9 | P1 | 归档 3 处失真 | verification.md 回写：167→164、删除「保留定义」措辞、追加 R4 记录 |
+
+### 不适用本 change
+
+| 编号 | 说明 |
+| --- | --- |
+| R4-6 | `bare`/`prunable` 无前端消费者 → R4-5 修复后 `bare` 有消费者；`prunable` 仍无，记为 known limit |
+| R4-7 | vcslog `trigger_refresh` 触发点归属 vcslog-r3-fix，非本 change |
+| D-R3-4 | 已由 centralize-config-restore 修复 |
+| D-R3-5 | VcsLog 用 project_id 当 repo_id，spec 已后置 3.4.2 |
+
+### R4 后实测
+
+- `cargo build --release`：成功
+- 4 crate 单测：108 passed / 0 failed
+- backend 单测：164 passed / 0 failed
+- E2E `git-repo-model.mjs`：98 passed / 0 failed / EXIT=0
+- 12 次连续 open/close 无挂死（AtomicBool 门闩不阻塞）

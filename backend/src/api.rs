@@ -912,6 +912,11 @@ async fn close_project(
         // 避免 close_project 后 sink 仍留在 sinks Vec 中无界累积 + 事件扇出放大。
         // 全局 sink（pk=None 的 IndexingService sink）不受影响。
         state.vfs.unregister_sink(&pk);
+        // R4-1：重置 AtomicBool 门闩——close 时 inflight 可能为 true（上次 refresh 仍在跑），
+        // 不重置会导致下次 open 后首个事件被误判为已在跑而跳过。store(false) 释放门闩。
+        state
+            .git_refresh_inflight
+            .store(false, std::sync::atomic::Ordering::Release);
         // P1-D：清理该项目的 diff 磁盘缓存 + 回收 DiffManager 项目级缓存实例
         state.diff_manager.release_project(&root).await;
     }
@@ -5455,6 +5460,10 @@ async fn register_project_git_repos(
         // 拼成绝对路径，否则 .git/ 事件永远匹配不到 repo（A4 即时路径失效）。
         let project_root_owned = project_root.to_path_buf();
         let vcslog_refresher_for_sink = vcslog_refresher.clone();
+        // R4-1：AtomicBool 轻量门闩（替代 D-R3-6 的 std Mutex，避免跨线程死锁）。
+        // sink 闭包 clone 后 move 进 VFS notify 的 std::thread；swap(true) 非阻塞，
+        // 已在跑时跳过本次事件（合并），由 60s 定期刷新兜底覆盖合并窗口内的事件（D8）。
+        let inflight = state.git_refresh_inflight.clone();
         let sink: crate::vfs::FileChangeSink = Arc::new(move |_pk: &str, path: &Path, kind: crate::vfs::VfsEventKind| {
             let manager = manager.clone();
             let executor = executor.clone();
@@ -5491,13 +5500,20 @@ async fn register_project_git_repos(
                     notify::event::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Any))
                 }
             };
-            // R3 回退：D-R3-6 事件合并节流在 notify 的 std::thread 与 tokio 线程
-            // 交汇处产生进程级挂死（实测第 2~8 次 open 即 hang）。回退为直接 spawn，
-            // 事件扇出由 repo tokio Mutex 串行化 + 60s 定期刷新兜底（N-7 Skip 已避免堆积）。
+            // R4-1：AtomicBool 轻量门闩——同一项目同时只允许 1 个 refresh 任务在跑；
+            // swap(true, AcqRel) 返回旧值：旧值为 true 说明已在跑 → return 跳过；
+            // 旧值为 false 说明抢占成功 → 继续 spawn。任务结束 store(false, Release) 释放。
+            // 不使用 std::sync::Mutex（D-R3-6 跨 std::thread 与 tokio 死锁根因）。
+            if inflight.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return; // 已有刷新在跑，跳过本次事件（合并）
+            }
+            // sink 闭包是 Fn（可能调用多次），不能 move 出 inflight；每次调用 clone 一份进 spawn。
+            let inflight_for_task = inflight.clone();
             tokio::spawn(async move {
                 manager
                     .on_git_change(&pid, &path, notify_kind, executor.as_ref())
                     .await;
+                inflight_for_task.store(false, std::sync::atomic::Ordering::Release);
             });
         });
         if let Err(e) = state.vfs.register_sink(Some(&pk), crate::vfs::WatcherKind::GitDir, sink) {
