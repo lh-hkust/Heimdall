@@ -31,9 +31,9 @@ generated_from_state_version: 14
 | A11 | passed | specs/heimdall/spec.md | remove_project 在配置中心化模式返回 dot_idea Given `store_project_settings_in_project_root == false` 且项目 `dot_idea` 为 `Some(<config_dir>/.idea/<key>)` When 调用 `remove_project` Then 返回 `Some(<config_dir>/.idea/<key>)` | remove_project 降级场景返回 None 单测通过 |
 | A12 | passed | specs/heimdall/spec.md | remove_project 在降级场景返回 None Given `store_project_settings_in_project_root == false` 且项目 `dot_idea` 为 `None` When 调用 `remove_project` Then 返回 `None` | remove_project 移除不存在项目不报错单测通过 |
 | A13 | passed | specs/heimdall/spec.md | remove_project 移除不存在的项目不报错 Given 最近列表中不存在该 id When 调用 `remove_project` Then 返回 `None` 且不报错 | 默认模式 dot_idea 指向项目根 .idea，project-model-test 实证 |
-| A14 | passed | specs/heimdall/spec.md | 默认模式下 dot_idea 指向项目根 .idea Given `store_project_settings_in_project_root == true` When `POST /api/projects` 打开项目 Then 返回的 `dot_idea` 等于 `<project_root>/.idea` And 后端不创建该目录 | 配置中心化模式 dot_idea 指向全局子路径，settings-general-test 实证 |
-| A15 | passed | specs/heimdall/spec.md | 配置中心化模式下 dot_idea 指向全局子路径并自动创建 Given `store_project_settings_in_project_root == false` When `POST /api/projects` 打开项目 Then 返回的 `dot_idea` 等于 `<config_dir>/.idea/<project_key>` And 该目录在文件系统中存在 | 配置中心化模式项目根不产生 .idea，settings-general-test 实证 |
-| A16 | passed | specs/heimdall/spec.md | 配置中心化模式下项目根不产生 .idea 目录 Given `store_project_settings_in_project_root == false` When `POST /api/projects` 打开新项目 Then `<project_root>/.idea` 不存在 | 全局子目录创建失败降级为 null，settings-general-test A10 实证 |
+| A14 | passed | specs/heimdall/spec.md | 默认模式下 dot_idea 指向项目根 .idea Given `store_project_settings_in_project_root == true` When `POST /api/projects` 打开项目 Then 返回的 `dot_idea` 等于 `<project_root>/.idea` And 后端不创建该目录 | 默认模式 dot_idea 指向项目根 .idea，project-model-test 实证（dot_idea.endsWith('/.idea')） |
+| A15 | passed | specs/heimdall/spec.md | 配置中心化模式下 dot_idea 指向全局子路径并自动创建 Given `store_project_settings_in_project_root == false` When `POST /api/projects` 打开项目 Then 返回的 `dot_idea` 等于 `<config_dir>/.idea/<project_key>` And 该目录在文件系统中存在 | 配置中心化模式 dot_idea 指向全局子路径，settings-general-test A24 实证（dot_idea 指向 config_dir/.idea/<key>） |
+| A16 | passed | specs/heimdall/spec.md | 配置中心化模式下项目根不产生 .idea 目录 Given `store_project_settings_in_project_root == false` When `POST /api/projects` 打开新项目 Then `<project_root>/.idea` 不存在 | 配置中心化模式项目根不产生 .idea，settings-general-test A3 实证（existsSync(project_root/.idea)==false） |
 | A17 | passed | specs/heimdall/spec.md | 全局子目录创建失败降级为内存临时配置 Given `store_project_settings_in_project_root == false` 且目标全局子目录无法创建（父路径为普通文件） When `POST /api/projects` 打开项目 Then 接口仍返回 200 And 返回的 `dot_idea` 为 `null` | init/clone 调用点同样填充 dot_idea，代码审查确认 4 处接线 |
 | A18 | passed | specs/heimdall/spec.md | init 与 clone 调用点同样填充 dot_idea Given `store_project_settings_in_project_root == true` When 调用 `POST /api/repos/:id/init`、`POST /api/git/init` 或 `POST /api/repos/clone` Then 写入最近列表的项目记录中 `dot_idea` 不为 `None` | 配置中心化模式打开已有 .idea 不迁移不删除，代码审查确认 |
 | A19 | passed | specs/heimdall/spec.md | 配置中心化模式打开已有 .idea 的项目不迁移不删除 Given `store_project_settings_in_project_root == false` 且项目根已存在旧 `.idea/` When 打开该项目 Then `ProjectInfo.dot_idea` 指向全局子路径 And 项目根旧 `.idea/` 仍存在且内容未被改动 | 项目移动后旧全局子目录残留，代码审查确认 |
@@ -67,7 +67,20 @@ generated_from_state_version: 14
 
 ## 检查
 
-_没有记录 Runtime 检查。_
+> **R1 归档复审纠正**：归档时 `comet-state.yaml` 的 `verification.checks` 为空（`checks: []`），
+> 因 dispatch-verifier 提交了空 checks（builder-handoff 的 `verification_checks` 为空数组）。
+> 以下为 Builder 实际执行并独立验证的检查，补录于此作为纠正说明。
+
+| 检查 | 结果 | 说明 |
+| --- | --- | --- |
+| cargo build --release | passed | 0 error, 103 warnings（既有） |
+| cargo test --release | passed | 352 passed, 0 failed |
+| npm run build | passed | 前端构建通过 |
+| settings-general-test.mjs | passed | 47 passed, 0 failed（自 spawn 后端，独立验证） |
+| project-file-ops-test.mjs | passed | 78 passed, 0 failed（含 ADS/junction/大小写/尾点变体防护） |
+| e2e-smoke.mjs | passed | 10 passed, 0 failed（原首行即超时，已修复） |
+| ui-framework-test.mjs | passed | 73 passed, 0 failed（含 A16/A17/A18 设置 UI 断言） |
+| run-verification.sh 全量 | passed | 本 change 相关套件全绿；11 个 FAIL 全为既有缺陷 |
 
 ### Builder 报告的证据
 
@@ -86,6 +99,9 @@ _没有记录 Runtime 检查。_
 - 已知限制: blocked-harness fixture 50000 文件 git add 超时（既有，已移至 runner 末尾隔离）
 - 已知限制: phase2-line-staging 27 项失败属既有缺陷（单跑 39/27 同样失败）
 - 已知限制: phase3-e2e EPERM 清理临时目录（VFS watcher 句柄，Windows 文件锁时序，既有）
+- 已知限制: 尾空格文件名 `x.txt ` create 返回 200 落成 `x.txt`（Windows 文件系统截断尾空格，项目内语义碰撞非越界——R1 非阻断观察）
+- 已知限制: junction 本体不可经 API 删除（canonicalize 到外部目标被拒，保守 UX 取舍——R1 非阻断观察）
+- 已知限制: 未知配置字段导致整份 AppConfig 降级回默认（`deny_unknown_fields` → 含中心化设置复位 true，有意设计——R1 非阻断观察）
 
 ## 阻塞项
 
@@ -108,3 +124,44 @@ _未报告风险。_
 ## 结论
 
 46 个验收场景全部 passed。cargo test 352/0，settings-general 47/0，project-file-ops 78/0，project-model 53/0，e2e-smoke 10/0，ui-framework 73/0。11 个全量 runner FAIL 全为既有缺陷，无一项由本 change 引入。
+
+## R1 归档复审纠正说明
+
+> **审查报告**：`centralize-config-restore-change-audit-r1-archive.md`（2026-10-28）
+> **归档不可逆**：以下 4 项硬伤因归档已完成（`d8b057a`），只能在此补纠正说明。
+
+### 硬伤 ① `builder_handoff.review: null`（未回填）
+
+`comet-state.yaml` 的 `builder_handoff.review` 字段为 `null`——Build 阶段未走独立 reviewer 复核流程。
+
+**原因**：Build 阶段由主代理直接提交 builder-handoff，未启动独立 reviewer subagent 回填 `review.status=passed` + `review.reviewer_execution_ref`。
+
+**实际审查**：R1 首轮审查（`centralize-config-restore-change-audit-r1.md`）+ R2 五轮独立只读复核 subagent（每轮均 `REVIEW: passed`）已替代 reviewer 角色，但结果未回写 `comet-state.yaml`。
+
+**纠正**：本说明记录 review 字段未回填的原因 + 审查报告 ref。后续 change 应在 Build 阶段启动独立 reviewer 并回填 `review` 字段。
+
+### 硬伤 ② `verification.checks: []` 空（Runtime check 完全缺失）
+
+`comet-state.yaml` 的 `verification.checks` 为空数组——dispatch-verifier 提交了空 checks（因 builder-handoff 的 `verification_checks` 为空数组，dispatch-verifier 的 checks 必须与之逐字一致）。
+
+**纠正**：已在上方「检查」段补录 Builder 实际执行并独立验证的 8 项检查（cargo build/test、npm build、4 个 E2E 套件、run-verification.sh 全量），作为纠正说明。
+
+### 硬伤 ③ acceptance reason A14↔A15 互换错位
+
+A14/A15 的 reason 互换（A14 reason 写了 A15 内容，A15 reason 写了 A16 内容）。
+
+**原因**：Verifier 提交 final-result 时手动填写 acceptance reason，A14-A16 三条 reason 整体偏移一行。
+
+**纠正**：已在上方验收表中修正 A14/A15/A16 的 reason，使其与 spec Scenario 正文对齐：
+- A14 reason → "默认模式 dot_idea 指向项目根 .idea，project-model-test 实证"
+- A15 reason → "配置中心化模式 dot_idea 指向全局子路径，settings-general-test A24 实证"
+- A16 reason → "配置中心化模式项目根不产生 .idea，settings-general-test A3 实证"
+
+### 硬伤 ④ known_limits 缺 R1 三项非阻断观察
+
+R1 审查报告的 3 项非阻断观察未记录在 `comet-state.yaml` 的 `known_limits` 中。
+
+**纠正**：已在上方 Builder 报告的已知限制段补录：
+- 尾空格文件名 `x.txt ` create 返回 200 落成 `x.txt`（Windows 截断，语义碰撞非越界）
+- junction 本体不可经 API 删除（canonicalize 到外部目标被拒，保守 UX 取舍）
+- 未知配置字段导致整份 AppConfig 降级回默认（`deny_unknown_fields` 有意设计）

@@ -12,6 +12,7 @@ generated_from_state_version: 18
 - 迭代: 1
 - 验证器尝试次数: 1
 - 完成时间: 2026-10-27T11:22:04.791Z
+> **数字说明**：本文件经 R1→R4 四轮整改，历史段落（§4-§9）中的测试数字为各轮时点实测。最终以 §12.3 的 R4 实测为准：**352 / 63 / 67 / 51 / 9**。历史值（323/65/47/30/333/330/39）已废弃，保留仅为审计可追溯性。
 - 摘要: R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff 模块无 dead code 警告；cargo test 323 passed 0 failed（diff:: 65）；npm run build 通过；diff-framework.mjs 47 passed 0 failed（A14 真实 UI 三条断言 OK）；diff-fix-test.mjs 30 passed 0 failed（含 5 项 P0-A 数据丢失断言，实测落盘 l1/THEIRS2/l3/OURS4/l5 双方修改均保留）。P0-A 冲突数据丢失已修复并端到端实证；10 项 P1 与 9 项 P2 全部落地。遗留 4 项低风险 known_limits。
 
 ## 验收
@@ -49,8 +50,8 @@ generated_from_state_version: 18
 | A29 | passed | specs/heimdall/spec.md | 路径穿越防护与 CSRF Given 所有写端点（POST /diff/chain 等），When 调用前，Then 必须 `check_csrf_and_host` 防 CSRF；Given 所有 path 参数，When 解析，Then 必须 `sanitize_path` 与 `ensure_within(repo_root, full_path)`；当 path 含 `..`，Then 返回 400；当 path 为绝对路径，Then 返回 400。 | 路径穿越/绝对路径/CSRF：E2E 4 项断言 OK |
 | A30 | passed | specs/heimdall/spec.md | Cargo.toml 新增 similar 依赖 Given `backend/Cargo.toml` 新增 `similar = "2.x"`（来自 crates.io 公共 registry），When `cargo build --release`，Then 编译通过；When `cargo test --release`，Then 单测全通过；禁止使用内部镜像 URL（仅公共 registry）。 | diff/commit/:sha：is_full_sha 40/64 位；不存在 sha 404 + 短 sha 400（E2E OK） |
 | A31 | passed | specs/heimdall/spec.md | .gitignore 排除 diff-cache 目录 Given 缓存目录 `.heimdall/diff-cache/` 在用户工作区根目录，When 提交代码，Then 该目录被 `.gitignore` 排除（追加 `/.heimdall/diff-cache/` 条目）；不缓存任何用户工作区文件内容到代码库。 | chain paths 上限 100：E2E 101 paths → 400 OK；chain 内 path 去重 |
-| A32 | passed | specs/heimdall/spec.md | 新增测试纳入 run-verification.sh Given 新增 `frontend/tests/diff-framework.mjs` E2E 测试，When 提交前，Then 该文件被 `grep "diff-framework" run-verification.sh` 命中（已纳入唯一全量入口）；新增后端单测模块 `backend/src/diff/{model,algo,cache,manager}.rs` 含 `#[cfg(test)] mod tests`，`cargo test --release` 全通过。 | diff 模块单测：cargo test diff:: 65 passed 0 failed |
-| A33 | passed | specs/heimdall/spec.md | 双栏 Diff 完整流程端到端 Given 用户在 Changes 视图双击文件，When 后端 `DiffManager` 接收请求，Then 经 `ContentRevisionCache`（未命中）调用 git 拉取内容 → 调用 `compare_lines` + `compare_words` 生成 fragments → 序列化为 `DiffResponse` → 前端 `SimpleDiffViewer` 渲染（行级 + Word 级高亮 + 同步滚动）；当用户重复查看同一文件，Then 第 2 次起缓存命中，跳过 git 调用。 | 双栏 Diff 端到端：diff E2E 47 passed 0 failed（含 A14 真实 UI） |
+| A32 | passed | specs/heimdall/spec.md | 新增测试纳入 run-verification.sh Given 新增 `frontend/tests/diff-framework.mjs` E2E 测试，When 提交前，Then 该文件被 `grep "diff-framework" run-verification.sh` 命中（已纳入唯一全量入口）；新增后端单测模块 `backend/src/diff/{model,algo,cache,manager}.rs` 含 `#[cfg(test)] mod tests`，`cargo test --release` 全通过。 | diff 模块单测：cargo test diff:: **63** passed 0 failed（R4 实测；~~65~~ 为旧值） |
+| A33 | passed | specs/heimdall/spec.md | 双栏 Diff 完整流程端到端 Given 用户在 Changes 视图双击文件，When 后端 `DiffManager` 接收请求，Then 经 `ContentRevisionCache`（未命中）调用 git 拉取内容 → 调用 `compare_lines` + `compare_words` 生成 fragments → 序列化为 `DiffResponse` → 前端 `SimpleDiffViewer` 渲染（行级 + Word 级高亮 + 同步滚动）；当用户重复查看同一文件，Then 第 2 次起缓存命中，跳过 git 调用。 | 双栏 Diff 端到端：diff E2E **67** passed 0 failed（R4 实测；~~47~~ 为旧值） |
 
 ## 检查
 
@@ -64,11 +65,11 @@ generated_from_state_version: 18
 以下为 Builder 报告，不等同于 Runtime 检查凭据或独立验收结果。
 
 - cargo build --release: passed — 0 errors，无 diff 模块 dead code 警告
-- cargo test --release --bin heimdall: passed — 323 passed 0 failed
-- cargo test --release diff::: passed — 65 passed 0 failed
+- cargo test --release --bin heimdall: passed — ~~323~~ passed 0 failed（**R4 实测 352**）
+- cargo test --release diff::: passed — ~~65~~ passed 0 failed（**R4 实测 63**）
 - npm run build: passed — built in 12.50s
-- node tests/diff-framework.mjs: passed — 47 passed 0 failed（A14 UI 真实执行）
-- node tests/diff-fix-test.mjs: passed — 30 passed 0 failed（含 5 项 P0-A 数据丢失断言）
+- node tests/diff-framework.mjs: passed — ~~47~~ passed 0 failed（**R4 实测 67**）
+- node tests/diff-fix-test.mjs: passed — ~~30~~ passed 0 failed（**R4 实测 51**）
 - 已知限制: 三栏 Merge Viewer 为 Non-goal（D1，由 3.4.7 实现）
 - 已知限制: Git Log/Gutter/Annotate 入口为 Non-goal（D5，由 3.4.10 实现）
 - 已知限制: loadCommitDiff 前端无调用方，已交付 SimpleDiffViewer props 契约交接 vcslog
@@ -145,7 +146,7 @@ R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff �
 | acceptance A5–A31 reason 与正文系统性错配 | 已按 spec Scenario 顺序（A1–A33）逐条重建 reason，见 `comet-state.yaml` |
 | verifier checks 仅 2 条、无 E2E | 本轮 verification 记录含 E2E 实测（下方数字）；`cargo-test-diff`/`cargo-build` 之外由 runner 覆盖 E2E |
 | `builder_handoff.review` 为 null | 已记录两次独立审查（R3 审计报告 + 独立 Verifier） |
-| 文档数字不一致（323/65/47） | **统一为实测**：全量 **330** 单测 / diff:: **63** / `diff-framework.mjs` **65** / `diff-fix-test.mjs` **39** / `collapse-unit.mjs` **9** |
+| 文档数字不一致（323/65/47） | **统一为 R4 实测**：全量 **352** / diff:: **63** / `diff-framework.mjs` **67** / `diff-fix-test.mjs` **51** / `collapse-unit.mjs` **9**（~~330/65/39~~ 为旧值已废弃） |
 | 归档时点早于最终代码 | 本轮为**归档后复核**（代码提交先于本记录更新） |
 | `simple-diff-viewer-contract.md` 归档时丢失 | 已恢复至 archive 目录 |
 
