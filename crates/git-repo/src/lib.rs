@@ -834,26 +834,6 @@ impl GitRepositoryManager {
             crate::refresh_repo_state_external(&repo, git_executor).await;
         }
     }
-
-    /// 刷新单个项目下所有 GitRepository（D-R3-6 合并补跑用）。
-    ///
-    /// VFS sink 在刷新进行中收到同项目的后续事件时，只登记 pending；等当前任务
-    /// 结束前调用本方法补跑一次，覆盖合并窗口内到达的事件（.git/ 事件本身不带
-    /// "需要刷新哪个 repo" 的增量语义，补跑整个项目最安全且与 `on_git_change`
-    /// 最终效果一致）。
-    pub async fn refresh_project(&self, project_id: &str, git_executor: &dyn crate::GitCommandRunner) {
-        // 收集 Arc 后释放锁——refresh_state 会 await git 子进程
-        let repos: Vec<Arc<tokio::sync::Mutex<GitRepository>>> = {
-            let guard = self.repos.lock().unwrap();
-            guard
-                .get(project_id)
-                .map(|m| m.values().cloned().collect())
-                .unwrap_or_default()
-        };
-        for repo in repos {
-            crate::refresh_repo_state_external(&repo, git_executor).await;
-        }
-    }
 }
 
 impl Default for GitRepositoryManager {
@@ -1311,13 +1291,19 @@ mod tests {
     /// R3 D-R3-1：两种原生分隔符形式均应判定为 git 路径。
     #[test]
     fn r3_is_git_path_handles_native_and_forward_slash() {
+        // 跨平台通用断言（Unix 路径在所有平台均正确）
         assert!(is_git_path(Path::new("/home/user/repo/.git/HEAD")));
-        assert!(is_git_path(Path::new("C:\\repo\\.git\\HEAD")));
         assert!(is_git_path(Path::new("/home/user/repo/.git")));
-        assert!(is_git_path(Path::new("C:\\repo\\.git")));
-        // R2 N-5 反向回归：foo.git 不是 git 路径
-        assert!(!is_git_path(Path::new("C:\\repo\\foo.git")));
         assert!(!is_git_path(Path::new("/home/user/repo/foo.git/bar")));
+        // Windows 反斜杠路径：replace('\\','/') 后 contains("/.git/") 跨平台正确
+        assert!(is_git_path(Path::new("C:\\repo\\.git\\HEAD")));
+        assert!(!is_git_path(Path::new("C:\\repo\\foo.git")));
+        // R4-8: C:\repo\.git（无尾随路径）在 Linux 上 file_name() 返回整串
+        // 而非 ".git"（\ 非分隔符），仅 Windows 断言
+        #[cfg(windows)]
+        {
+            assert!(is_git_path(Path::new("C:\\repo\\.git")));
+        }
     }
 
     /// R2 N-5：is_git_path 精确判定——删除 `foo.git` 文件不应触发 unregister_repo。
@@ -2213,55 +2199,4 @@ mod tests {
         );
     }
 
-    /// D-R3-6: refresh_project 只刷新指定项目下的 repo（合并补跑用）。
-    #[tokio::test]
-    async fn refresh_project_only_touches_target_project() {
-        let (manager, project_id, repo_id, root) = make_test_manager_with_repo();
-        // 第二个项目：另一个 repo，current_branch 初始化为 "main"
-        let dir2 = tempdir().unwrap();
-        let root2 = dir2.path().to_path_buf();
-        std::fs::create_dir_all(root2.join(".git")).unwrap();
-        std::fs::write(root2.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        let discovered2 = git_discovery::discover(&[root2.clone()]);
-        let ids2 = manager.register_project("project-2", discovered2);
-        assert_eq!(ids2.len(), 1);
-        let repo2_id = ids2[0].clone();
-        let repo2 = manager.get_repo("project-2", &repo2_id).expect("repo2");
-        {
-            let mut g = repo2.lock().await;
-            g.current_branch = Some(GitBranch {
-                name: "untouched".to_string(),
-                hash: "h2".to_string(),
-                is_local: true,
-                is_remote: false,
-            });
-        }
-        let runner = MockGitCommandRunner {
-            symbolic_ref_result: Ok(Some("develop".to_string())),
-            rev_parse_head_result: Ok("newhash".to_string()),
-            remote_v_result: Ok(String::new()),
-            worktree_list_result: Ok(String::new()),
-            for_each_ref_branches_result: Ok(String::new()),
-        };
-        manager.refresh_project(&project_id, &runner).await;
-        // 目标项目 repo 被刷新
-        let repo = manager.get_repo(&project_id, &repo_id).expect("repo");
-        let g = repo.lock().await;
-        assert_eq!(
-            g.current_branch.as_ref().map(|b| b.name.as_str()),
-            Some("develop"),
-            "refresh_project 应刷新目标项目下的 repo"
-        );
-        drop(g);
-        // 其他项目 repo 不受影响（per-project 隔离）
-        let g2 = repo2.lock().await;
-        assert_eq!(
-            g2.current_branch.as_ref().map(|b| b.name.as_str()),
-            Some("untouched"),
-            "refresh_project 不应触碰其他项目"
-        );
-        drop(g2);
-        drop(root);
-        std::mem::forget(dir2);
-    }
 }

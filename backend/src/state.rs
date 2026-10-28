@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -71,6 +70,11 @@ pub struct AppState {
     pub vcslog_show_in_editor: Arc<std::sync::atomic::AtomicBool>,
     /// 60s 定期刷新任务的 JoinHandle（N-7 修复：shutdown 时可取消，避免后台任务悬挂）。
     pub refresh_task: RefreshTaskHandle,
+    /// GitDir sink 刷新任务的在跑标志（R4-1：AtomicBool 轻量门闩，替代 D-R3-6 的 std Mutex）。
+    ///
+    /// VFS notify 的 std::thread 中 swap(true) 非阻塞；tokio 任务结束 store(false)。
+    /// 同一项目同时只有 1 个 refresh 任务在跑，其余事件被合并（由 60s 定期刷新兜底）。
+    pub git_refresh_inflight: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// 60s 定期刷新任务的句柄槽位（N-7：shutdown 钩子 abort）。
@@ -189,6 +193,8 @@ impl AppState {
                 config.vcslog_show_in_editor,
             )),
             refresh_task,
+            // R4-1：AtomicBool 轻量门闩（替代 D-R3-6 的 std Mutex，避免跨线程死锁）
+            git_refresh_inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -354,6 +360,8 @@ mod tests {
             )),
             // 测试 fixture 不启动 60s 刷新任务（无 tokio runtime 依赖），句柄为空
             refresh_task: Arc::new(std::sync::Mutex::new(None)),
+            // R4-1：与 new_with_config 同步构造 AtomicBool 门闩
+            git_refresh_inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -525,14 +533,6 @@ mod tests {
         );
     }
 
-    /// D-R3-6：同一项目同时只允许一个 sink 刷新任务（后续事件被合并跳过）；
-    /// guard 释放后下一个事件可再次获得名额。
-    
-    /// D-R3-6：guard 在 panic 展开时也释放名额（Drop 语义），不会永久阻塞该项目。
-    
-    /// D-R3-6：刷新进行中到达的事件登记为 pending，任务完成前可取出补跑一次，
-    /// 不会因为合并窗口而永久丢失状态更新。
-    
     /// N-7：cancel_refresh_task 幂等——句柄为空时重复调用不 panic。
     #[tokio::test]
     async fn cancel_refresh_task_is_idempotent() {
