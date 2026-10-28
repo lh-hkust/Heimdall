@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeReporter, gitIn, TEST_PORT } from './helpers.mjs';
+import { makeReporter, gitIn, TEST_PORT, projectIdByPath } from './helpers.mjs';
 
 const BACKEND_PORT = TEST_PORT;
 const BASE = `http://localhost:${BACKEND_PORT}`;
@@ -55,8 +55,8 @@ async function openTab(name) {
 
 // --- Scenario A44: 创建分支并切换 ---
 console.log('\n[Scenario A44] 创建分支并切换');
-// The repo id comes from the current URL.
-const repoId = locationHashId(page);
+// 项目 id 从 /projects 按路径解析（URL 不变化，见审计 D-3）
+const repoId = await projectIdByPath(page, repoPath);
 // Use the API to verify branch creation + checkout works end to end.
 const created = await page.evaluate(async (id) => {
   const res = await fetch(`/api/repos/${id}/branches`, {
@@ -73,11 +73,6 @@ const branchesAfter = await page.evaluate(async (id) => {
 }, repoId);
 check('分支列表包含 feature', branchesAfter.some((b) => b.name === 'feature'));
 check('当前分支为 feature', branchesAfter.find((b) => b.name === 'feature')?.current === true);
-
-function locationHashId(page) {
-  const hash = page.url().split('#/repo/')[1];
-  return hash ? hash.split('/')[0] : '';
-}
 
 // --- Scenario A22: reset --soft ---
 console.log('\n[Scenario A22] reset --soft');

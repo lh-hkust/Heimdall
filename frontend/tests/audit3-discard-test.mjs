@@ -60,7 +60,7 @@ await page.locator('input[placeholder="当前路径"]').fill(repoPath);
 await page.waitForTimeout(300);
 await page.click('.el-dialog .toolbar .el-button--primary');
 await page.waitForTimeout(2500);
-const id = page.url().split('#/repo/')[1]?.split('/')[0];
+const id = await projectIdByPath(page, repoPath);
 check('repo opened', !!id);
 
 const discardBtn = page.locator('.ops .el-button--danger', { hasText: '回滚选中' });

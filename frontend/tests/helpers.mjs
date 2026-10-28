@@ -109,11 +109,16 @@ export async function nodeApi(base, method, ep, body, csrf, signal) {
 
 // ---- repo opening through the UI picker ------------------------------
 /**
- * Open `p` through the project picker and return the repo id from the URL.
- * Navigates back to the project list first, so it works from any state.
+ * Open `p` through the project picker and return the project id.
+ *
+ * 视图由 store 驱动、未注册 vue-router（审计 D-3），URL 不会变成
+ * `#/repo/<id>` —— 不能从 URL 取 id。这里仍走真实 UI 入口（验证入口可用），
+ * 再用 `GET /projects` 按路径取 id 返回。
  */
 export async function openRepo(page, base, p) {
-  await page.goto(`${base}/#/`);
+  // 整页加载回到欢迎页（hash 导航不会切回 WelcomeTab，见审计 D-3）
+  await page.goto(base);
+  await page.reload();
   await page.waitForSelector('.welcome-btn', { timeout: 10000 });
   await page.locator('.welcome-btn').first().click();
   await page.waitForSelector('.el-dialog', { state: 'visible' });
@@ -121,8 +126,14 @@ export async function openRepo(page, base, p) {
   await page.locator('input[placeholder="当前路径"]').fill(p);
   await page.waitForTimeout(300);
   await page.click('.el-dialog .toolbar .el-button--primary');
-  await page.waitForTimeout(2500);
-  return page.url().split('#/repo/')[1]?.split('/')[0];
+  // 等仓库视图真实渲染（不再靠 URL 判断）
+  await page.waitForSelector('.el-tabs__item', { timeout: 15000 }).catch(() => {});
+  const projects = await page.evaluate(async () => {
+    const r = await fetch('/api/projects');
+    return r.ok ? r.json() : [];
+  });
+  const hit = projects.find((x) => x.path === p);
+  return hit ? hit.id : '';
 }
 
 /** Extract the repo id from the current page URL. */
@@ -253,4 +264,20 @@ export function killHeimdallByPort(port) {
     }
   }
   return pids.size > 0;
+}
+
+/**
+ * Resolve a project id by its filesystem path via `GET /projects`.
+ *
+ * 替代 `page.url().split('#/repo/')[1]`：视图由 store 驱动、未注册 vue-router
+ * （审计 D-3），URL 不会变化，从 URL 取 id 恒为 undefined。
+ */
+export async function projectIdByPath(page, p) {
+  const projects = await page.evaluate(async () => {
+    const r = await fetch('/api/projects');
+    return r.ok ? r.json() : [];
+  });
+  const hit = projects.find((x) => x.path === p);
+  if (!hit) throw new Error(`项目未出现在最近列表: ${p}`);
+  return hit.id;
 }

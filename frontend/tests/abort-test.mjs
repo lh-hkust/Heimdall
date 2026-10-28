@@ -44,7 +44,7 @@ await page.locator('input[placeholder="当前路径"]').fill(repoPath);
 await page.waitForTimeout(300);
 await page.click('.el-dialog .toolbar .el-button--primary');
 await page.waitForTimeout(3000);
-const repoId = page.url().split('#/repo/')[1].split('/')[0];
+const repoId = await projectIdByPath(page, repoPath);
 
 const { check, summary } = makeReporter();
 

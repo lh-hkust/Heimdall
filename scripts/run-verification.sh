@@ -87,12 +87,28 @@ BACKEND_PID=$!
 trap 'kill $BACKEND_PID 2>/dev/null || true' EXIT
 
 # Wait for the backend to accept connections (max 15s).
+BACKEND_READY=0
 for i in $(seq 1 30); do
   if curl -s -o /dev/null "http://localhost:2652/api/fs/drives" 2>/dev/null; then
+    BACKEND_READY=1
     break
   fi
   sleep 0.5
 done
+# 硬性校验：所有套件都打 2652。若端口被残留进程占用，后端会静默回退到 2653，
+# 导致后续每个套件都 ECONNREFUSED（历史上表现为"全部套件失败"的假象）。
+# 这里必须显式失败，把根因直接暴露出来。
+if [ "$BACKEND_READY" -ne 1 ]; then
+  echo "error: 后端未在 2652 就绪（端口可能被残留进程占用，或后端启动失败）" >&2
+  echo "       查看 $ROOT/backend/target/verify.log；若日志含 已回退到端口，" >&2
+  echo "       说明 2652 被占用——请先退出 Heimdall 桌面实例后重试。" >&2
+  exit 1
+fi
+if grep -q "已回退到端口" "$ROOT/backend/target/verify.log" 2>/dev/null; then
+  echo "error: 后端回退到非 2652 端口（2652 被占用），套件将全部失败" >&2
+  grep "已回退到端口" "$ROOT/backend/target/verify.log" >&2
+  exit 1
+fi
 
 # Run the E2E suites (each exits non-zero on failure).
 # Every suite is wrapped in `timeout` per AGENTS.md「验证执行规范」: a suite that

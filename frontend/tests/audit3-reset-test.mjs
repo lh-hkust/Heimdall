@@ -43,7 +43,7 @@ const inputVal = await page.locator('input[placeholder="当前路径"]').inputVa
 check('picker input holds typed path after fill', inputVal === repoPath);
 await page.click('.el-dialog .toolbar .el-button--primary');
 await page.waitForTimeout(2500);
-const id = page.url().split('#/repo/')[1]?.split('/')[0];
+const id = await projectIdByPath(page, repoPath);
 check('repo opened', !!id);
 
 // ---- Reset flow via UI ----

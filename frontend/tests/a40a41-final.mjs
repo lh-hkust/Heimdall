@@ -94,7 +94,7 @@ console.log('\n[A40 UI] 已暂存文件选中后回滚禁用 + tooltip');
   await page.waitForTimeout(300);
   await page.click('.el-dialog .toolbar .el-button--primary');
   await page.waitForTimeout(2500);
-  const id = page.url().split('#/repo/')[1]?.split('/')[0];
+  const id = await projectIdByPath(page, repoPath);
   await api('POST', `repos/${id}/stage`, { files: ['s.txt'] }, csrf);
   await page.locator('.topbar button', { hasText: '刷新' }).click();
   await page.waitForTimeout(1500);
