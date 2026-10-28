@@ -93,6 +93,11 @@ Write-Host "version consistency OK ($backendVersion)"
 # 当前实测约 6.99MB，8MB 阈值余量仅 12.6% 偏紧，12MB 保留合理增长空间。
 # 若超限说明 profile 或依赖失控。
 Write-Step '二进制体积断言（limit 12MB）'
+# V-2 修复（R5 / R4 审计 §4）：测试构建必须用 `VITE_E2E=1 npm run build`——
+# `frontend/src/main.js:16` 仅在 `DEV || VITE_E2E==='1'` 下暴露 `window.__pinia`，
+# VL-17 的 3 条 store 鉴别力断言依赖 `__pinia`（`waitForFunction(pinia._s.has('vcsLog'))`）。
+# 不带 VITE_E2E 的 dist 会让 VL-17 永远超时（R3/R4 多轮 39/1 或 40/0 的真因之一）。
+# 发行构建（build-dist.*）**不**设 VITE_E2E——生产 dist 不应暴露内部引用。
 $BIN_PATH = Join-Path $ROOT 'backend\target\release\heimdall.exe'
 $BIN_SIZE_LIMIT = 12 * 1024 * 1024
 if (Test-Path $BIN_PATH) {
@@ -101,6 +106,17 @@ if (Test-Path $BIN_PATH) {
         Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (12MB)"
     }
     Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 12MB)"
+    # V-2 预检：dist 必须含 __pinia hook（VITE_E2E=1 构建标志）
+    $distJs = Get-ChildItem -Path (Join-Path $ROOT 'frontend\dist\assets') -Filter '*.js' -ErrorAction SilentlyContinue
+    $hasPiniaHook = $false
+    foreach ($f in $distJs) {
+        if (Select-String -Path $f.FullName -Pattern '__pinia' -Quiet) { $hasPiniaHook = $true; break }
+    }
+    if (-not $hasPiniaHook) {
+        Write-Fail "dist 缺 __pinia hook——测试构建必须用 VITE_E2E=1 npm run build（见 AGENTS.md 验证执行规范）"
+    } else {
+        Write-Host "dist contains __pinia hook (VITE_E2E=1 build) OK"
+    }
 } else {
     Write-Host "WARN: release binary not found (跳过体积断言，需先构建)" -ForegroundColor Yellow
 }

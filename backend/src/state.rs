@@ -90,8 +90,15 @@ impl AppState {
     /// 构造 AppState（从 AppConfig 读取 max_recent_projects）。
     pub fn new_with_config(config: &crate::config::AppConfig) -> Arc<Self> {
         let token = generate_token();
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let heimdall_dir = home.join(".heimdall");
+        // V-1 修复（R5 / R4 审计 §2.4）：projects.json 路径**随 config_dir() 走**，
+        // 尊重 `HEIMDALL_CONFIG_PATH` 环境变量——既有的 `config_dir()` 已正确处理
+        // （`config/mod.rs:159`），但 R4 之前 state.rs 硬编码 `~/.heimdall/projects.json`，
+        // 导致多个 heimdall 实例（不同端口 / 不同 worktree / 桌面 + 测试）共享同一文件，
+        // `save_projects` 的 `tmp + rename` 在跨进程并发时互抢 → ENOENT 500。
+        //
+        // 改为随 config_dir() 后，测试实例用 `HEIMDALL_CONFIG_PATH` 隔离时
+        // projects.json 也隔离；生产桌面仍用 `~/.heimdall/projects.json`。
+        let heimdall_dir = crate::config::AppConfig::config_dir();
         if let Err(e) = std::fs::create_dir_all(&heimdall_dir) {
             eprintln!("Heimdall: 创建配置目录 {:?} 失败: {e}", heimdall_dir);
         }
@@ -247,7 +254,15 @@ impl AppState {
         let data = serde_json::to_string_pretty(&file)
             .map_err(|e| crate::error::AppError::internal(format!("序列化项目列表失败: {e}")))?;
         // Atomic write: temp file + rename.
-        let tmp = self.projects_path.with_extension("json.tmp");
+        //
+        // V-1 修复（R5 / R4 审计 §2.4）：tmp 名带 PID 后缀（`projects.json.tmp.<pid>`），
+        // 与 `projects_path` 随 `config_dir()` 走（尊重 `HEIMDALL_CONFIG_PATH`）形成双保险——
+        // 即便两个 heimdall 实例共享同一目录（如生产桌面 + 测试未设 HEIMDALL_CONFIG_PATH），
+        // 不同 PID 的 tmp 名不互抢，`rename` 各自的 tmp → projects.json 串行落地。
+        // （`projects_lock` 仅进程内有效，跨进程无锁；PID 后缀是真正的跨进程隔离手段。）
+        let tmp = self
+            .projects_path
+            .with_extension(format!("json.tmp.{}", std::process::id()));
         tokio::fs::write(&tmp, data)
             .await
             .map_err(|e| crate::error::AppError::internal(format!("写入项目列表失败: {e}")))?;

@@ -53,6 +53,12 @@ echo "version consistency OK ($BACKEND_VERSION)"
 # 用户明确「二进制上限可放宽 12MB 甚至 40MB 内均可，内存消耗极低才是核心目标」；
 # 当前实测约 6.99MB，8MB 阈值余量仅 12.6% 偏紧，12MB 保留合理增长空间。
 # 二进制需先构建（scripts/build-dist.ps1 或 cargo build --release）。
+#
+# V-2 修复（R5 / R4 审计 §4）：测试构建必须用 `VITE_E2E=1 npm run build`——
+# `frontend/src/main.js:16` 仅在 `DEV || VITE_E2E==='1'` 下暴露 `window.__pinia`，
+# VL-17 的 3 条 store 鉴别力断言依赖 `__pinia`（`waitForFunction(pinia._s.has('vcsLog'))`）。
+# 不带 VITE_E2E 的 dist 会让 VL-17 永远超时（R3/R4 多轮 39/1 或 40/0 的真因之一）。
+# 发行构建（build-dist.*）**不**设 VITE_E2E——生产 dist 不应暴露内部引用。
 BIN_PATH="$ROOT/backend/target/release/heimdall.exe"
 BIN_SIZE_LIMIT_BYTES=$((12 * 1024 * 1024))
 if [ -f "$BIN_PATH" ]; then
@@ -62,6 +68,14 @@ if [ -f "$BIN_PATH" ]; then
     exit 1
   fi
   echo "release binary size OK ($((BIN_SIZE_BYTES / 1024))KB, limit 12MB)"
+  # V-2 预检：dist 必须含 `__pinia`（VITE_E2E=1 构建标志），否则 VL-17 鉴别力断言不可执行
+  if grep -q "__pinia" "$ROOT/frontend/dist/assets/"*.js 2>/dev/null; then
+    echo "dist contains __pinia hook (VITE_E2E=1 build) OK"
+  else
+    echo "error: dist 缺 __pinia hook——测试构建必须用 VITE_E2E=1 npm run build（见 AGENTS.md 验证执行规范）" >&2
+    echo "  fix: cd frontend && VITE_E2E=1 npm run build && cd .. && touch backend/src/main.rs && cargo build --release" >&2
+    exit 1
+  fi
 else
   echo "warn: release binary not found at $BIN_PATH (跳过体积断言，需先构建)"
 fi
