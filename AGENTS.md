@@ -85,6 +85,12 @@ cd frontend && npm ci && npm run build
 - GUI 交互项（语言切换、路径选择、进程检测弹窗）明确标注「需人工验收」，不假装通过。
 - **同类模式扩散排查**：修复时必须抽象底层模式并全仓 grep 扩散排查，禁止只修被点名的行；规范见 [`docs/same-pattern-sweep.md`](docs/same-pattern-sweep.md)，**修复前必读**。
 - **分支覆盖矩阵**：验收项须标注实际覆盖的分支（启用/禁用、成功/失败/边界），杜绝"名字覆盖、分支未覆盖"的虚假通过；模板见 [`docs/verification-matrix.md`](docs/verification-matrix.md)。
+- **E2E 通过判据（三条缺一不可）**：见 [`docs/verification-principles.md`](docs/verification-principles.md)「E2E 通过判据」。
+  1. **全绿且非零执行**：`passed > 0 && failed === 0`；`0 passed / 0 failed`（浏览器启动失败/导航崩溃）**判失败**。
+  2. **3 连跑稳定**：同一命令连续 3 次结果完全一致；任一次波动即不通过，须定位 flaky 根因（时序竞态/后端中途退出/端口冲突），禁止以加超时或放宽断言掩盖。
+  3. **断言有鉴别力**：至少一条断言在**植入缺陷后变红**。须真实回退代码（如剥离核心接线）跑同一套件，观察到 FAIL + 非零退出码后还原，并在验证报告记录「受控实验：<缺陷> → N 条断言变红 / exit=1」。
+  - 背景：本项目连续多轮出现「机制层真修 + 断言层鉴别力不足」——VL-17 断言恒真（剥离接线后仍全绿）、acceptance reason 错配（10 项未实现标 passed）、归档早于代码（文档称已删但文件仍在）。三者的共性是**验证过程本身没有失败能力**。
+  - 归档前另须核对：E2E 证据注明连跑次数与结果序列、acceptance 计数与 verification.md 表格逐行一致、「已删除」类声明须 `git ls-files` 实证。
 
 ## 验证执行规范（重要）
 
@@ -96,6 +102,8 @@ cd frontend && npm ci && npm run build
 4. **run-verification.sh 为唯一全量入口**：回归验证直接 `bash scripts/run-verification.sh`，不自造循环。
 5. **单实例后端**：测试前 `taskkill //F //IM heimdall.exe` 确保单实例（多实例竞争 2652 端口导致 flaky）。
 6. **subagent 30 分钟无输出判卡死**：长时间无输出的 subagent 应终止并接手，不应无限等待。
+7. **稳定性验证是有上限的串行重跑**：常规回归单跑即可；**E2E 通过判据**要求 3 连跑（见[验证原则](#验证原则重要)），这是该判据的唯一例外。执行时逐次打印末行汇总（`timeout N node tests/x.mjs | tail -1`），不稳定即停并定位根因，不靠多跑碰运气。
+8. **构建顺序**：前端 `npm run build` 必须在 `cargo build --release` **之前**（后端通过 rust-embed 内嵌 `frontend/dist`）。顺序颠倒会导致二进制内嵌**旧前端产物**，测试跑的是过期 asset，表现为「改了前端但 E2E 无变化」。
 
 ## 工作流说明
 
