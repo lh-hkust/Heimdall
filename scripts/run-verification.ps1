@@ -247,9 +247,6 @@ Invoke-Suite 'e2e-smoke.mjs' 120
 Invoke-Suite 'e2e-extended.mjs' 120
 Invoke-Suite 'clone-test.mjs' 120
 Invoke-Suite 'abort-test.mjs' 120
-# blocked-harness 移到共享后端阶段末尾（见 phase3 之后）：Windows 上 fixture 需创建
-# 50000 个文件并 git add，600s 内无法完成；放在序列中间时超时会连带杀掉共享后端，
-# 导致其后套件全部 ECONNREFUSED 假失败。
 Invoke-Suite 'remaining-tests.mjs' 120
 Invoke-Suite 'comprehensive-harness.mjs' 300
 Invoke-Suite 'memory-test.mjs' 180
@@ -275,10 +272,6 @@ Invoke-Suite 'phase3-e2e-test.mjs' 300 -NoProxy
 # phase3-ui-smoke-test.mjs：Playwright DOM 断言（仓库管理下拉/交互式 Rebase 入口/
 # 管理远程/搜索框右键菜单/WorktreeDialog/冲突横幅 op_in_progress）
 Invoke-Suite 'phase3-ui-smoke-test.mjs' 150 -NoProxy
-
-# ---- blocked-harness（置于共享后端阶段末尾以隔离超时影响）----
-# 断言保持不动（慢是 fixture 设计问题，另行承接），仅调整执行顺序。
-Invoke-Suite 'blocked-harness.mjs' 600
 
 # ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
 Invoke-Suite 'project-model-test.mjs' 120 -NoProxy
@@ -334,6 +327,14 @@ Invoke-Suite 'diff-framework.mjs' 180 -NoProxy
 # diff-fix-test.mjs：冲突解决回归（B1 blocks 三路对齐 / B2 逐块 choices / B3 context 一致性）
 # R2 审计 P1：此前为孤儿套件；P0-A 数据丢失正需此套件覆盖。
 Invoke-Suite 'diff-fix-test.mjs' 150 -NoProxy
+
+# ---- blocked-harness（置于所有依赖共享后端的套件之后）----
+# fixture 在 Windows 上创建 50000 个文件并 git add，600s 内无法完成；timeout
+# 终止进程组时会连带杀掉共享后端。若与其他需要后端的套件混排，其后所有套件
+# 会 ECONNREFUSED 假失败。此处放在最后一个依赖共享后端的套件之后；其后的
+# collapse-unit / port-fallback / tray-smoke / config-bootstrap /
+# credential-store / settings-general 均不依赖共享后端，不受影响。
+Invoke-Suite 'blocked-harness.mjs' 600
 # collapse-unit.mjs：A21 折叠纯函数单测（无需后端/浏览器）
 Invoke-Suite 'collapse-unit.mjs' 60 -NoProxy
 
