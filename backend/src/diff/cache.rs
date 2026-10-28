@@ -7,11 +7,11 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
-use super::model::DiffRequest;
+
 
 /// 缓存子目录名（相对用户配置目录 `~/.heimdall/`，**不再写入用户工作区**）。
 ///
@@ -189,6 +189,18 @@ impl ContentRevisionCache {
             return Some(bytes);
         }
         self.load_from_disk_to_memory(sha)
+    }
+
+    /// 异步版两级查询（P2 修复：读路径不再用 `std::fs::read` 阻塞
+    /// `current_thread` reactor——实测重 diff 期间并发 `/system` 出现 128/204ms 尖峰）。
+    pub async fn get_cached_or_disk_async(&self, sha: &str) -> Option<Vec<u8>> {
+        if !is_full_sha(sha) {
+            return None;
+        }
+        if let Some(bytes) = self.get_from_cache(sha) {
+            return Some(bytes);
+        }
+        self.load_from_disk_to_memory_async(sha).await
     }
 
     /// 仅加载（不查询缓存，对应 Rebased `ContentRevisionCache.loadAsBytes`）。
@@ -401,47 +413,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(result)
 }
 
-/// 全局 DiffRequest LRU 缓存（按 chain title 索引）。
-///
-/// 对应 Rebased `DiffRequest` 缓存层，避免重复构造同一 chain。
-/// 实际使用由 `DiffManager` 持有。
-pub struct DiffRequestCache {
-    inner: Mutex<SoftHardCacheMap<String, DiffRequest>>,
-}
-
-impl DiffRequestCache {
-    pub fn new() -> Self {
-        Self {
-            inner: Mutex::new(SoftHardCacheMap::new()),
-        }
-    }
-
-    pub fn get(&self, key: &str) -> Option<DiffRequest> {
-        self.inner.lock().unwrap().get(&key.to_string())
-    }
-
-    pub fn insert(&self, key: String, request: DiffRequest) {
-        self.inner.lock().unwrap().insert(key, request);
-    }
-
-    pub fn clear(&self) {
-        self.inner.lock().unwrap().clear();
-    }
-}
-
-impl Default for DiffRequestCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// 全局 DiffRequest 缓存单例（进程级共享）。
-static DIFF_REQUEST_CACHE: OnceLock<DiffRequestCache> = OnceLock::new();
-
-pub fn global_diff_request_cache() -> &'static DiffRequestCache {
-    DIFF_REQUEST_CACHE.get_or_init(DiffRequestCache::default)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,15 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn diff_request_cache_get_and_insert() {
-        let cache = DiffRequestCache::new();
-        let req = DiffRequest::NoDiff { title: "test".to_string() };
-        cache.insert("key1".to_string(), req);
-        let got = cache.get("key1");
-        assert!(got.is_some());
-    }
-
-    #[test]
     fn content_revision_cache_clear_disk() {
         let dir = temp_dir();
         let cache = ContentRevisionCache::new(&dir);
@@ -611,11 +573,4 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn global_diff_request_cache_singleton() {
-        let c1 = global_diff_request_cache();
-        let c2 = global_diff_request_cache();
-        // Same singleton
-        assert!(std::ptr::eq(c1, c2));
-    }
 }

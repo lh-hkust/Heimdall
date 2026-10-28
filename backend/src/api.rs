@@ -3124,10 +3124,33 @@ async fn get_conflict(
     // Rebase scenario: swap ours/theirs display so "ours" = rebased branch
     // and "theirs" = upstream. The stage 2/3 meaning reverses under rebase.
     if crate::git::is_rebase_in_progress(&root) {
-        std::mem::swap(&mut content.ours, &mut content.theirs);
-        content.kind = format!("{}-rebase", content.kind);
+        apply_rebase_orientation(&mut content);
     }
     Ok(Json(content))
+}
+
+/// D-1 修复：rebase 场景下把 `ConflictContent` 整体换向。
+///
+/// 修复前只 swap 顶层 `ours`/`theirs`，`blocks` 仍按 stage2=ours 生成
+/// → 用户按 UI「采纳 ours（被变基分支）」实际取到上游内容。
+///
+/// 这里同时：
+/// 1. swap 顶层 ours/theirs
+/// 2. swap 每个 block 的 ours/theirs 内容
+/// 3. `resolution_side` 的 ours ↔ theirs 互换（Both/None 不变）
+fn apply_rebase_orientation(content: &mut crate::model::ConflictContent) {
+    std::mem::swap(&mut content.ours, &mut content.theirs);
+    content.kind = format!("{}-rebase", content.kind);
+    if let Some(blocks) = content.blocks.as_mut() {
+        for b in blocks.iter_mut() {
+            std::mem::swap(&mut b.ours, &mut b.theirs);
+            b.resolution_side = match b.resolution_side.as_deref() {
+                Some("ours") => Some("theirs".to_string()),
+                Some("theirs") => Some("ours".to_string()),
+                other => other.map(str::to_string),
+            };
+        }
+    }
 }
 
 async fn resolve_conflict(
@@ -3146,10 +3169,6 @@ async fn resolve_conflict(
     let _ = crate::sanitize_path(&path)?;
     let full_path = root.join(&path);
     crate::ensure_within(&root, &full_path)?;
-    let guard = state.locks.guard(&id).await;
-    let _write_guard = guard.rw_lock.write().await;
-    let ip_lock = locks::InterProcessLock::new(&root, &id);
-    ip_lock.acquire().await?;
     let git = state.git_executor.clone();
     // Under a rebase the stage semantics are reversed: git stage 2 is the
     // upstream and stage 3 is the branch being rebased. get_conflict already
@@ -3157,14 +3176,20 @@ async fn resolve_conflict(
     // matching stage: "ours" -> stage 3, "theirs" -> stage 2.
     let rebase_reversed = crate::git::is_rebase_in_progress(&root);
 
+    // ---- D-2 修复：所有参数校验与内容读取都在获取进程间锁之前完成 ----
+    // 修复前 5 处早退（缺选择/读 ours 失败/读 theirs 失败/未知选择/缺内容）
+    // 均直接 return 而未 release，导致锁残留 240s、仓库不可写。
+    // 现在：先算好待写入内容（含全部可能失败的 IO），成功后才持锁落盘。
+    //
+    // 同时 D-4：区分「接受删除」（内容为 None + remove_file=true）与正常写入。
+
     // Resolution paths (in priority order):
     // 1. `content` — full manual merge text, written as-is.
     // 2. `choices` with per-block entries `[{block, choice, manual?}]` —
     //    reconstruct the file from the conflict blocks + per-block choices.
-    //    Block indices refer to the `blocks` array of the conflict_versions
-    //    response (post rebase-swap).
     // 3. `choices` with a single `[{choice}]` (no `block` field) — legacy
     //    whole-file ours/theirs resolution.
+    let mut remove_file = false;
     let content: String = if let Some(c) = req.content {
         c
     } else if let Some(choices) = req.choices {
@@ -3180,11 +3205,16 @@ async fn resolve_conflict(
             let mut cv = git.conflict_versions(&root, &path).await
                 .map_err(|e| AppError::git_error(format!("读取冲突版本失败: {:?}", e)))?;
             if rebase_reversed {
-                std::mem::swap(&mut cv.ours, &mut cv.theirs);
-                cv.kind = format!("{}-rebase", cv.kind);
+                apply_rebase_orientation(&mut cv);
             }
             let blocks = cv.blocks.as_ref()
                 .ok_or_else(|| AppError::conflict("冲突文件无行级块结构（可能为二进制）"))?;
+            // D-3 修复：无块结构（已解决/非冲突文件）时拒绝，绝不写入空内容。
+            if blocks.is_empty() {
+                return Err(AppError::conflict(
+                    "该文件当前无未解决冲突块（可能已解决或非冲突文件），拒绝重建以避免清空文件",
+                ));
+            }
             // Collect (block_index, choice, manual_text) tuples.
             let mut parsed: Vec<(usize, String, Option<String>)> = Vec::new();
             for entry in &choices {
@@ -3201,7 +3231,19 @@ async fn resolve_conflict(
                     .map(|s| s.to_string());
                 parsed.push((block_idx, choice, manual));
             }
-            crate::git::reconstruct_from_choices(blocks, &parsed)
+            let choice_names: Vec<String> = parsed.iter().map(|(_, c, _)| c.clone()).collect();
+            let reconstructed = crate::git::reconstruct_from_choices(blocks, &parsed);
+            // D-4：整文件被「接受删除」——所有块都选了删除侧且重建结果为空。
+            // UD（theirs 删除文件）时 block.theirs 全为空 → 重建为 ""，应删除文件
+            // 而不是写 0 字节。版本侧全量内容为空（theirs=null 或 ""）即为删除方向。
+            let all_delete = !parsed.is_empty()
+                && choice_names.iter().all(|c| c == "theirs")
+                && reconstructed.is_empty();
+            let theirs_absent = cv.theirs.as_deref().map(str::is_empty).unwrap_or(true);
+            if all_delete && theirs_absent {
+                remove_file = true;
+            }
+            reconstructed
         } else {
             // Legacy whole-file choice: first entry's `choice` field.
             let first = &choices[0];
@@ -3223,9 +3265,17 @@ async fn resolve_conflict(
                         .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
                         .await?;
                     if !v.success {
-                        return Err(AppError::conflict("无法读取 theirs 版本"));
+                        // D-4 修复：该侧无 stage 内容 = 该侧删除了文件（UD/DU 的删除方向）。
+                        // 修复前直接 409，用户无法「接受删除」。
+                        remove_file = true;
+                        String::new()
+                    } else if v.stdout.is_empty() {
+                        // stage 存在但内容为空同样按「删除」处理
+                        remove_file = true;
+                        String::new()
+                    } else {
+                        v.stdout
                     }
-                    v.stdout
                 }
                 _ => return Err(AppError::bad_request("未知的解决选择")),
             }
@@ -3233,7 +3283,17 @@ async fn resolve_conflict(
     } else {
         return Err(AppError::bad_request("缺少解决内容"));
     };
-    let result = git.conflict_resolve(&root, &path, &content).await;
+
+    // ---- 到这里所有可能失败的校验/IO 已完成，才获取锁 ----
+    let guard = state.locks.guard(&id).await;
+    let _write_guard = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let result = if remove_file {
+        git.conflict_resolve_delete(&root, &path).await
+    } else {
+        git.conflict_resolve(&root, &path, &content).await
+    };
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
@@ -4939,6 +4999,66 @@ async fn refresh_state_after_command(state: &AppState, project_id: &str, repo_ro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-1：rebase 换向必须同时作用于顶层与每个 block（含 resolution_side 取反）。
+    #[test]
+    fn rebase_orientation_swaps_blocks_and_resolution_side() {
+        let mut c = crate::model::ConflictContent {
+            path: "f.txt".to_string(),
+            kind: "UU".to_string(),
+            base: Some("base".to_string()),
+            ours: Some("upstream".to_string()),
+            theirs: Some("feature".to_string()),
+            binary: false,
+            blocks: Some(vec![
+                crate::model::ConflictBlock {
+                    block_type: "context".to_string(),
+                    ours_start: 1, ours_end: 1,
+                    theirs_start: 1, theirs_end: 1,
+                    base_start: 1, base_end: 1,
+                    ours: vec!["O".to_string()],
+                    theirs: vec!["T".to_string()],
+                    base: vec!["B".to_string()],
+                    resolution_side: Some("ours".to_string()),
+                },
+                crate::model::ConflictBlock {
+                    block_type: "context".to_string(),
+                    ours_start: 2, ours_end: 2,
+                    theirs_start: 2, theirs_end: 2,
+                    base_start: 2, base_end: 2,
+                    ours: vec!["O2".to_string()],
+                    theirs: vec!["T2".to_string()],
+                    base: vec!["B2".to_string()],
+                    resolution_side: Some("theirs".to_string()),
+                },
+                crate::model::ConflictBlock {
+                    block_type: "conflict".to_string(),
+                    ours_start: 3, ours_end: 3,
+                    theirs_start: 3, theirs_end: 3,
+                    base_start: 3, base_end: 3,
+                    ours: vec!["CO".to_string()],
+                    theirs: vec!["CT".to_string()],
+                    base: vec!["CB".to_string()],
+                    resolution_side: None,
+                },
+            ]),
+        };
+        apply_rebase_orientation(&mut c);
+        // 顶层换向
+        assert_eq!(c.ours.as_deref(), Some("feature"));
+        assert_eq!(c.theirs.as_deref(), Some("upstream"));
+        assert_eq!(c.kind, "UU-rebase");
+        // block 内容换向
+        let blocks = c.blocks.as_ref().unwrap();
+        assert_eq!(blocks[0].ours, vec!["T".to_string()]);
+        assert_eq!(blocks[0].theirs, vec!["O".to_string()]);
+        // resolution_side 取反
+        assert_eq!(blocks[0].resolution_side.as_deref(), Some("theirs"));
+        assert_eq!(blocks[1].resolution_side.as_deref(), Some("ours"));
+        // conflict 块 None 保持不变
+        assert_eq!(blocks[2].resolution_side, None);
+        assert_eq!(blocks[2].ours, vec!["CT".to_string()]);
+    }
 
     /// P1-E：空 filter 判定（全部默认值 → 不触发过滤）。
     #[test]

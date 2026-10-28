@@ -5,7 +5,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::error::{AppError, AppResult};
 use crate::model::{
-    BranchInfo, ChangeEntry, CommitEntry, DiffLine, DiffResponse, RemoteInfo, StashEntry,
+    BranchInfo, ChangeEntry, CommitEntry, RemoteInfo, StashEntry,
     StatusResponse,
 };
 // Re-export from process module for backward compatibility.
@@ -1034,6 +1034,10 @@ impl GitExecutor {
         path: &str,
         content: &str,
     ) -> AppResult<()> {
+        // D-3 修复（第二层防护）：写入前复核该 path 仍有 unmerged stage。
+        // 重复 resolve / 对非冲突文件 resolve 时 `git ls-files -u` 为空，
+        // 修复前会写入空内容把用户的文件清空（实测 0 字节）。
+        self.ensure_unmerged_stage(repo_root, path).await?;
         // Write the resolved content to the worktree file, then git add.
         let full = repo_root.join(path);
         if let Some(parent) = full.parent() {
@@ -1052,6 +1056,45 @@ impl GitExecutor {
                 "git add 标记解决失败: {}",
                 stderr_detail(&out)
             )));
+        }
+        Ok(())
+    }
+
+    /// D-4 修复：以「接受删除」方式解决冲突。
+    ///
+    /// 修复前 UD 场景选 theirs（对方删除了文件）会写入 0 字节文件并 `git add`，
+    /// 留下错误的空文件。正确语义是删除工作区文件并清除索引项。
+    pub async fn conflict_resolve_delete(
+        &self,
+        repo_root: &Path,
+        path: &str,
+    ) -> AppResult<()> {
+        self.ensure_unmerged_stage(repo_root, path).await?;
+        let full = repo_root.join(path);
+        if full.exists() {
+            let _ = tokio::fs::remove_file(&full).await;
+        }
+        let out = self
+            .run_utf8(repo_root, &["rm", "--cached", "--force", "--", path], false)
+            .await?;
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git rm 标记删除失败: {}",
+                stderr_detail(&out)
+            )));
+        }
+        Ok(())
+    }
+
+    /// 复核 path 仍有 unmerged stage（D-3 防护）。
+    async fn ensure_unmerged_stage(&self, repo_root: &Path, path: &str) -> AppResult<()> {
+        let out = self
+            .run_utf8(repo_root, &["ls-files", "-u", "--", path], false)
+            .await?;
+        if out.stdout.trim().is_empty() {
+            return Err(AppError::conflict(
+                "该文件当前没有未解决的冲突（可能已解决），拒绝重复解决以避免破坏文件",
+            ));
         }
         Ok(())
     }
@@ -2827,7 +2870,16 @@ pub(crate) fn reconstruct_from_choices(
             }
         }
     }
-    out.join("\n")
+    // P2-1 修复：补尾随换行。修复前 `join("\n")` 输出无结尾 \n，
+    // 导致 `git diff --cached` 出现 `\ No newline at end of file`，
+    // 与 git 原生合并结果不一致。空内容（全部删除）保持为空串。
+    if out.is_empty() {
+        String::new()
+    } else {
+        let mut s = out.join("\n");
+        s.push('\n');
+        s
+    }
 }
 
 #[cfg(test)]
@@ -2863,7 +2915,7 @@ mod conflict_reconstruct_tests {
     fn reconstruct_context_block_uses_theirs_when_only_theirs_changed() {
         let blocks = vec![context_block(&["l1"], &["l1"], &["Y"], Some("theirs"))];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "Y", "仅 theirs 修改的 context 块必须保留 theirs，实际: {out:?}");
+        assert_eq!(out, "Y\n", "仅 theirs 修改的 context 块必须保留 theirs，实际: {out:?}");
     }
 
     /// 仅 ours 修改的 context 块取 ours。
@@ -2871,7 +2923,7 @@ mod conflict_reconstruct_tests {
     fn reconstruct_context_block_uses_ours_when_only_ours_changed() {
         let blocks = vec![context_block(&["l1"], &["X"], &["l1"], Some("ours"))];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "X", "仅 ours 修改的 context 块应保留 ours，实际: {out:?}");
+        assert_eq!(out, "X\n", "仅 ours 修改的 context 块应保留 ours，实际: {out:?}");
     }
 
     /// 三侧相同的真 context 块取 ours（与 theirs 等价）。
@@ -2879,7 +2931,8 @@ mod conflict_reconstruct_tests {
     fn reconstruct_true_context_uses_ours() {
         let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], Some("both"))];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "l1");
+        assert_eq!(out, "l1
+");
     }
 
     /// 兼容旧数据：context 块无 resolution_side 且 ours == theirs 时回退 ours。
@@ -2887,7 +2940,8 @@ mod conflict_reconstruct_tests {
     fn reconstruct_context_without_side_falls_back_to_ours() {
         let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], None)];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "l1");
+        assert_eq!(out, "l1
+");
     }
 
     /// 端到端语义：context(theirs 改) + conflict(选 ours) 组合后两侧改动都保留。
@@ -2912,7 +2966,8 @@ mod conflict_reconstruct_tests {
             context_block(&["l5"], &["l5"], &["l5"], Some("both")),
         ];
         let out = reconstruct_from_choices(&blocks, &[(1, "ours".to_string(), None)]);
-        let lines: Vec<&str> = out.split('\n').collect();
+        // P2-1：输出含尾随换行，用 lines() 更准确
+        let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines, vec!["l1", "THEIRS2", "l3", "OURS4", "l5"],
             "theirs 单侧修改不得丢失，实际: {out:?}");
     }
@@ -2969,6 +3024,6 @@ mod conflict_reconstruct_tests {
         assert!(sides.contains(&Some("ours")), "应存在仅 ours 修改的 context 块: {sides:?}");
         assert!(sides.contains(&Some("theirs")), "应存在仅 theirs 修改的 context 块: {sides:?}");
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "A\nmid\nB", "两侧单改都必须保留，实际: {out:?}");
+        assert_eq!(out, "A\nmid\nB\n", "两侧单改都必须保留，实际: {out:?}");
     }
 }

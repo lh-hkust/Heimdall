@@ -304,6 +304,9 @@ Invoke-Suite 'diff-framework.mjs' 180 -NoProxy
 # diff-fix-test.mjs：冲突解决回归（B1 blocks 三路对齐 / B2 逐块 choices / B3 context 一致性）
 # R2 审计 P1：此前为孤儿套件；P0-A 数据丢失正需此套件覆盖。
 Invoke-Suite 'diff-fix-test.mjs' 150 -NoProxy
+# collapse-unit.mjs：A21 折叠纯函数单测（无需后端/浏览器）
+Invoke-Suite 'collapse-unit.mjs' 60 -NoProxy
+
 
 # 注：build-dist-test.mjs（A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载）由
 # CI windows runner 单独执行（.github/workflows/ci.yml build-dist job），

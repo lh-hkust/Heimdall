@@ -9,10 +9,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::diff::algo::{self, compare_chars, compare_lines, compare_words, DiffAlgoError};
-use crate::diff::cache::{sha256_hex, ContentCacheError, ContentRevisionCache};
+use crate::diff::cache::{sha256_hex, ContentRevisionCache};
 use crate::diff::model::{
-    ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef, DiffContentType, DiffFragment,
-    DiffLine, DiffRequest, DiffResponse, HighlightPolicy, LineFragment,
+    ComparisonPolicy, ContentRevision, DiffContent, DiffFragment, HighlightPolicy, LineFragment,
 };
 use crate::error::{AppError, AppResult};
 use crate::model::{DiffLine as ModelDiffLine, DiffResponse as ModelDiffResponse};
@@ -134,10 +133,12 @@ impl DiffManager {
         highlight: HighlightPolicy,
         staged: bool,
     ) -> AppResult<ModelDiffResponse> {
+        // `-U20`：加大 hunk 上下文（默认 3 行）以便前端「折叠未变更区域」
+    // 有足够的连续上下文行可折叠（A21 语义需要 >6 行连续未变更）。
         let args: Vec<&str> = if staged {
-            vec!["diff", "--cached", "--no-color", "--", path]
+            vec!["diff", "--cached", "--no-color", "-U20", "--", path]
         } else {
-            vec!["diff", "--no-color", "--", path]
+            vec!["diff", "--no-color", "-U20", "--", path]
         };
         // P0-3：先按**文件实际总行数**判断阈值（git diff 只输出变更 hunk，
         // 用 hunk 行数判断会漏掉「文件很大但只改几行」的场景）。
@@ -154,40 +155,39 @@ impl DiffManager {
             )));
         }
 
-        let out = self.git.run_utf8(repo_root, &args, true).await?;
-        let raw = out.stdout;
-
-        // P0-1/P1-B：缓存 key 包含 mode + path + highlight + 原始 diff 内容 SHA。
-        // highlight 参与 key 避免跨高亮模式交叉污染（P1-B）。
-        let highlight_tag = match highlight {
-            HighlightPolicy::ByLine => "line",
-            HighlightPolicy::ByWord => "word",
-            HighlightPolicy::ByChar => "char",
-            HighlightPolicy::DoNotHighlight => "none",
-        };
-        let key = sha256_hex(
-            format!(
-                "{}:{}:{}:{}",
-                if staged { "s" } else { "u" },
-                highlight_tag,
-                path,
-                raw
-            )
-            .as_bytes(),
-        );
-        let cache = self.cache_for(repo_root);
-        // 进程级 DiffRequest 元信息缓存（R3 独立验收：接线此前零调用的
-        // global_diff_request_cache，避免抽象层悬空）。
-        let request_cache = crate::diff::cache::global_diff_request_cache();
-
-        // P1-A：内存 → 磁盘两级查询（磁盘读路径真正接线）。
-        if let Some(cached) = cache.get_cached_or_disk(&key) {
-            if let Ok(resp) = serde_json::from_slice::<ModelDiffResponse>(&cached) {
-                self.record_cache(true);
-                return Ok(resp);
-            }
+        // P2-2 修复：缓存 key 改为「工作区文件元信息指纹 + mode + highlight + path」，
+    // 不含 git diff 全文，从而**可先查缓存、命中即不执行 git**。
+    // 修复前 key 含 raw，必须先跑 git diff 才能算出 key，缓存完全不省 git 调用
+    // （实测 20k 行文件 4 次 GET 耗时 215/185/177/163ms 近恒定）。
+    let highlight_tag = match highlight {
+        HighlightPolicy::ByLine => "line",
+        HighlightPolicy::ByWord => "word",
+        HighlightPolicy::ByChar => "char",
+        HighlightPolicy::DoNotHighlight => "none",
+    };
+    let fingerprint = self.file_fingerprint(repo_root, path, staged).await;
+    let key = sha256_hex(
+        format!(
+            "{}:{}:{}:{}",
+            if staged { "s" } else { "u" },
+            highlight_tag,
+            path,
+            fingerprint
+        )
+        .as_bytes(),
+    );
+    let cache = self.cache_for(repo_root);
+    // P1-A：内存 → 磁盘两级查询（命中即返回，**不执行 git**）。
+    if let Some(cached) = cache.get_cached_or_disk_async(&key).await {
+        if let Ok(resp) = serde_json::from_slice::<ModelDiffResponse>(&cached) {
+            self.record_cache(true);
+            return Ok(resp);
         }
-        self.record_cache(false);
+    }
+    self.record_cache(false);
+
+    let out = self.git.run_utf8(repo_root, &args, true).await?;
+        let raw = out.stdout;
 
         let mut response = parse_diff(path, &raw);
         if !response.binary {
@@ -197,20 +197,59 @@ impl DiffManager {
         if let Ok(bytes) = serde_json::to_vec(&response) {
             let _ = cache.insert_async(&key, bytes).await;
         }
-        // 同步维护 DiffRequest 元信息缓存（键与内容缓存一致，供 chain 浏览复用元数据）
-        request_cache.insert(
-            key,
-            DiffRequest::Simple {
-                title: path.to_string(),
-                contents: Vec::new(),
-                fragments: Vec::new(),
-                highlight_policy: highlight,
-            },
-        );
         Ok(response)
     }
 
-    /// 统计文件总行数 + 字节数（P0-3 阈值判定 + P2-B 单行超大防护）。
+    /// 生成工作区文件指纹（P2-2：供「先查缓存不跑 git」的 key）。
+///
+/// unstaged：工作区文件 mtime + size（文件不存在用 "absent"）。
+/// staged：额外拼接索引中该 path 的 blob sha（`git ls-files -s`），
+/// 保证暂存内容变化时 key 随之变化。
+async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> String {
+    let full = repo_root.join(path);
+    let mut parts: Vec<String> = Vec::new();
+    match tokio::fs::metadata(&full).await {
+        Ok(m) => {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            parts.push(format!("w:{}:{}", mtime, m.len()));
+        }
+        Err(_) => parts.push("w:absent".to_string()),
+    }
+    if staged {
+        // 索引 blob sha（形如 `100644 <sha> 0\t<path>`）
+        if let Ok(out) = self
+            .git
+            .run_utf8(repo_root, &["ls-files", "-s", "--", path], false)
+            .await
+        {
+            let sha = out
+                .stdout
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("no-index-entry")
+                .to_string();
+            parts.push(format!("i:{}", sha));
+        }
+        // HEAD blob（用于 unstaged 与 HEAD 比较时不重复）
+        if let Ok(out) = self
+            .git
+            .run_utf8(repo_root, &["rev-parse", "HEAD"], false)
+            .await
+        {
+            if out.success {
+                parts.push(format!("h:{}", out.stdout.trim()));
+            }
+        }
+    }
+    parts.join("|")
+}
+
+/// 统计文件总行数 + 字节数（P0-3 阈值判定 + P2-B 单行超大防护）。
     ///
     /// P2-A：先 `metadata()` 拿大小，超过字节阈值直接短路返回（不读全文），
     /// 避免大文件被整体读入内存。文件不存在（删除）时返回 (0, 0)。
@@ -524,7 +563,7 @@ impl DiffManager {
         let cache = self.cache_for(repo_root);
         let key = sha256_hex(format!("{}:{}", sha, path).as_bytes());
         // 三级查找（内存 → 磁盘）
-        if let Some(bytes) = cache.get_cached_or_disk(&key) {
+        if let Some(bytes) = cache.get_cached_or_disk_async(&key).await {
             self.record_cache(true);
             return Some(bytes);
         }
