@@ -76,8 +76,14 @@ impl LockRegistry {
 // omitted to avoid lifetime complications with guard borrowing.
 
 /// Heimdall's own inter-process lock file (git never touches it).
+///
+/// D-2b 修复：实现 `Drop`（RAII）——任何 `?` 早退或 panic 都会自动释放锁，
+/// 从根本上消除全仓所有 `acquire` 与 `release` 之间的泄漏（R3 审计发现 4 处同源）。
+/// `release()` 仍保留供显式提前释放（如 try/finally 模式），但 Drop 是兜底。
 pub struct InterProcessLock {
     path: PathBuf,
+    /// 是否已 acquire（Drop 时仅释放已 acquire 的锁）
+    acquired: std::sync::atomic::AtomicBool,
 }
 
 impl InterProcessLock {
@@ -89,6 +95,7 @@ impl InterProcessLock {
         let _ = std::fs::create_dir_all(&dir);
         Self {
             path: dir.join(format!("{}.lock", repo_id)),
+            acquired: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -107,6 +114,7 @@ impl InterProcessLock {
                         &mut std::io::BufWriter::new(file),
                         format!("pid={}\n", std::process::id()).as_bytes(),
                     );
+                    self.acquired.store(true, std::sync::atomic::Ordering::SeqCst);
                     return Ok(());
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -147,6 +155,20 @@ impl InterProcessLock {
 
     pub async fn release(&self) {
         let _ = tokio::fs::remove_file(&self.path).await;
+        self.acquired.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// D-2b 修复：RAII 兜底——任何 `?` 早退或 panic 都会自动释放锁。
+/// 从根本上消除全仓所有 `acquire` 与 `release` 之间的泄漏
+/// （R3 审计发现 rollback/pull/push/remote_set_url 4 处同源未防护）。
+impl Drop for InterProcessLock {
+    fn drop(&mut self) {
+        if self.acquired.load(std::sync::atomic::Ordering::SeqCst) {
+            // Drop 中不能 await，用同步 std::fs 兜底释放。
+            // 正常路径已通过 `release()` 异步释放；此处仅兜底异常路径。
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

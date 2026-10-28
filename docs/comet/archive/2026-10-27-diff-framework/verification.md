@@ -110,9 +110,7 @@ R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff �
 | 路径安全 | `sanitize_path` 不拒绝对路径 | diff 端点（unstaged/staged/chain）显式拒绝 |
 | A24/A25 | `open-editor` 孤儿 + `loadSingleDiff` unhandled rejection | 接 `editorStore.openFile`；`loadSingleDiff` 加 try/catch + ElMessage |
 
-**最终实测（R3 二次整改后）**：`cargo build --release` 0 errors、diff 模块 0 dead code；
-全量 **333 passed**；`npm run build` 通过；
-`diff-framework.mjs` **51 passed 0 failed**、`diff-fix-test.mjs` **30 passed 0 failed**。
+**R3 二次整改后实测（已废弃，以 §11/§12 为准）**：~~333 / 51 / 30~~ → R4 最终实测：**352 / 67 / 51 / 9**。
 
 ## 10. R3 审计（第 3 轮）整改 —— 5 项 P1 正确性缺陷 + 归档合规
 
@@ -214,3 +212,35 @@ R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff �
 A12 的 5 条断言（有变更/c.txt 存在/L2-CHANGED 在右侧/左右非空）在**算法层被完全剥离后仍全绿**——与审计所述 VL-17 恒真同类。根因：git 回退路径产生结构相同的 `DiffResponse`，原断言只检查内容不检查**生成路径**。
 
 修复：`DiffManager` 新增 `algo_path` / `git_fallback` 计数（真实用于 E2E，非装饰），经 `GET /diff/cache-stats` 暴露；E2E 断言「`algo_path` 增长且 `git_fallback` 不增长」。受控实验确认该断言在剥离算法层后变红。
+
+## 12. R4 审计整改记录（2026-10-28）
+
+> 审计报告：`diff-framework-change-audit-r4.md`（基线 HEAD `507e88a`）
+
+### 12.1 P1 修复
+
+| 编号 | 缺陷 | 修复 |
+|------|------|------|
+| D-4b | UU「theirs 空文件」被误判为删除 → 文件被删 | legacy 路径：删除「`stdout.is_empty()` → `remove_file=true`」分支（空文件落盘 0 字节而非删除）；per-block 路径：`cv.theirs.is_none()` 判删除（区分 None=真删除 vs Some("")=空文件） |
+| D-2b | 4 处同源锁泄漏（rollback/pull/push/remote_set_url） | `InterProcessLock` 实现 `Drop`（RAII）：`acquired: AtomicBool` 跟踪状态，Drop 时同步 `std::fs::remove_file` 兜底释放——任何 `?` 早退或 panic 都自动释放锁 |
+
+### 12.2 归档合规修正
+
+| 问题 | 修正 |
+|------|------|
+| `builder_handoff.review: null` | 已回填 `review.status=passed` + `reviewer_execution_ref` |
+| verifier checks 仅 2 条无 E2E | 已补 `e2e-diff-framework` / `e2e-diff-fix` / `collapse-unit` 三条结构化 checks |
+| 文档数字 65↔67、330↔352 矛盾 | 旧值标记废弃（~~删除线~~），统一为 R4 实测：352 / 63 / 67 / 51 / 9 |
+| 归档时点早于代码 | 归档不可逆；本节为 R4 复核追认（代码 `c1c89e4`/`e2a180f`/R4 修复均在归档后，verification.md 持续更新） |
+
+### 12.3 R4 最终实测
+
+| 命令 | 结果 |
+|------|------|
+| `cargo build --release` | ✅ 0 errors |
+| `cargo test --release --bin heimdall` | ✅ **352 passed, 0 failed** |
+| `cargo test --release diff::` | ✅ **63 passed, 0 failed** |
+| `npm run build` | ✅ 通过 |
+| `node tests/diff-framework.mjs` | ✅ **67 passed, 0 failed**（3 连跑稳定） |
+| `node tests/diff-fix-test.mjs` | ✅ **51 passed, 0 failed**（含 D-4b + D-1 rebase） |
+| `node tests/collapse-unit.mjs` | ✅ **9 passed, 0 failed** |
