@@ -247,6 +247,9 @@ const visibleNodes = computed(() => {
       isBranchHead: el.is_branch_head === true,
       isMerge: el.is_merge === true || mergeNodeIds.value.has(nodeId),
       column: Number(el.column) || 0,
+      // P2-5 修复：真实父提交列表（后端 NodePrintElement.parents），
+      // 原实现不做传递 → commitPayload 里只能硬编码 []，合并徽标恒 false
+      parents: Array.isArray(el.parents) ? el.parents : [],
     }
   })
 })
@@ -351,7 +354,9 @@ function commitPayload(node) {
     author: node.author,
     relativeDate: node.relativeDate,
     relative_date: node.relativeDate,
-    parents: [],
+    // P2-5 修复：真实父 commit 列表（原为硬编码 []，导致详情面板父提交行恒空、
+    // merge 徽标恒 false）
+    parents: node.parents || [],
     isCurrent: node.isCurrent,
   }
 }

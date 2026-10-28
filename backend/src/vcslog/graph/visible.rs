@@ -62,6 +62,10 @@ pub struct NodePrintElement {
     /// 是否为 merge commit（多 parent）
     #[serde(default)]
     pub is_merge: bool,
+    /// 父 commit hash 列表（P2-5 修复：供前端详情面板/合并徽标消费，
+    /// 前端原实现 `parents: []` 硬编码导致父提交信息恒空）
+    #[serde(default)]
+    pub parents: Vec<String>,
 }
 
 /// 节点展示元数据（可选注入，供 build 填充 NodePrintElement 的展示字段）。
@@ -71,6 +75,9 @@ pub struct NodeDisplayMeta {
     pub subject: String,
     pub author: String,
     pub relative_date: String,
+    /// 父 commit hash 列表（P2-5 修复：前端曾把 `parents` 硬编码为 `[]`，
+    /// 导致 CommitDetailDrawer 的父提交行恒空、merge 徽标恒 false）。
+    pub parents: Vec<String>,
 }
 
 use serde::{Deserialize, Serialize};
@@ -135,6 +142,7 @@ impl VisibleGraph {
                     author: m.map(|x| x.author.clone()).unwrap_or_default(),
                     relative_date: m.map(|x| x.relative_date.clone()).unwrap_or_default(),
                     is_merge,
+                    parents: m.map(|x| x.parents.clone()).unwrap_or_default(),
                 }
             })
             .collect();

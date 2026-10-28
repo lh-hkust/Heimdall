@@ -182,9 +182,12 @@ function defaultFilter() {
 }
 
 // 过滤变更处理
+// R4 N-2 修复：原实现只 setFilter + emit，不触发任何加载 → 用户输入过滤词界面无反应
+// （过滤功能实际不可用）。现在过滤变更后从第 1 页重新加载。
 function onFilterChange(newFilter) {
   vcsLogStore.setFilter(props.logId, newFilter)
   emit('filter-change', props.logId, newFilter)
+  loadLogData({ reset: true })
 }
 
 // 选中 commit 处理
@@ -292,21 +295,43 @@ function onDocumentKeyDown(event) {
   if (event.key === 'Escape' && ctxMenu.visible) closeContextMenu()
 }
 
+// 分页状态（R4 N-2 修复）：
+// - page：当前已加载到第几页（1 起）
+// - hasMore：后端 has_more（还有下一页）
+// - perPage：每页条数（后端 per_page 上限 1000）
+// 原实现固定 page=1 + perPage=200 且忽略 has_more → 超过 200 条 commit 无法翻页。
+const PAGE_SIZE = 200
+const page = ref(1)
+const hasMore = ref(false)
+// 请求序号：快速切换过滤/翻页时丢弃过期响应，避免旧响应覆盖新 state（R3 审计 §5 潜在竞态）
+let requestSeq = 0
+
 // R2 接线：Log Tab 挂载时主动拉取 commits（含 VisibleGraph 打印元素）+ refs，
 // 写入 vcsLog store 供 VcsLogGraphTable / VcsLogDetailPanel 消费。
 // 职责内聚在 Panel（Log 容器），避免 EditorPane/RepoView 层层透传。
-async function loadLogData() {
+//
+// R4 N-2 修复：支持翻页累积（`reset=false` 时请求下一页）与过滤重载（`reset=true`
+// 时回到第 1 页）。后端 node_elements 始终覆盖「第 1 页到当前页」的累积窗口，
+// 因此翻页只更新请求页号即可，无需前端拼接图数据。
+async function loadLogData({ reset = false } = {}) {
+  if (reset) {
+    page.value = 1
+    hasMore.value = false
+  }
+  const seq = ++requestSeq
   vcsLogStore.setLoading(props.logId, true)
   vcsLogStore.setLoadError(props.logId, null)
   try {
     const [commitsRes, refsRes] = await Promise.all([
       vcslogCommits(props.logProjectId, {
-        page: 1,
-        perPage: 200,
+        page: page.value,
+        perPage: PAGE_SIZE,
         filter: currentFilter.value,
       }),
       vcslogRefs(props.logProjectId).catch(() => null),
     ])
+    // 过期响应（期间又发起了新请求）直接丢弃，不写入 store
+    if (seq !== requestSeq) return
     const payload = commitsRes?.data || commitsRes || {}
     // 后端返回 node_elements / edge_elements（VisibleGraph 打印元素）
     const visibleGraph =
@@ -317,14 +342,16 @@ async function loadLogData() {
           }
         : null
     vcsLogStore.setVisibleGraph(props.logId, visibleGraph)
+    hasMore.value = payload.has_more === true
     const refs = refsRes?.data || refsRes
     if (Array.isArray(refs)) {
       logRefs.value = refs
     }
   } catch (e) {
+    if (seq !== requestSeq) return
     vcsLogStore.setLoadError(props.logId, e?.message || '加载 VCS Log 失败')
   } finally {
-    vcsLogStore.setLoading(props.logId, false)
+    if (seq === requestSeq) vcsLogStore.setLoading(props.logId, false)
   }
 }
 
@@ -347,9 +374,15 @@ onBeforeUnmount(function () {
   document.removeEventListener('keydown', onDocumentKeyDown)
 })
 
-// 加载更多
+// 加载更多（R4 N-2 修复）
+// 原实现仅 emit('refresh')，而 EditorPane/RepoView 均无该事件监听 → 死链，
+// 超过 PAGE_SIZE 的 commit 永远无法加载。现在 Panel 自行推进页号并拉取，
+// 同时保留 emit 供父层感知（不再依赖父层实现加载逻辑）。
 function onLoadMore() {
+  if (!hasMore.value || isLoading.value) return
+  page.value += 1
   emit('refresh', props.logId)
+  loadLogData()
 }
 
 // 监听 logFilter 变化，初始化 store 中的 filter

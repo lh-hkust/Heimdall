@@ -228,7 +228,7 @@
           <!-- 3.3.4-a VcsLog 框架：统一走 vcsLog store（避免双路径，对齐 D13）。
                graph 视图直接挂载 VcsLogPanel——它是唯一的数据加载者（onMounted 拉取
                commits/refs 并写入 store）。此前只渲染 VcsLogGraphTable 且无加载者，
-               导致图表恒空（R3 P0-3a）。旧 LogGraph.vue 保留 1 release 周期后删除。 -->
+               导致图表恒空（R3 P0-3a）。旧 LogGraph.vue 已于 R4 删除（P1-N/P2-1）。 -->
           <VcsLogPanel
             v-if="graphLogId"
             :log-id="graphLogId"
@@ -405,8 +405,8 @@ import MergeDialog from '../components/MergeDialog.vue'
 import ResetDialog from '../components/ResetDialog.vue'
 import MainAreaHeader from '../components/MainAreaHeader.vue'
 import ConflictViewer from '../components/ConflictViewer.vue'
-// 3.3.4-a VcsLog 框架——旧 LogGraph.vue 已无模板消费方，移除 import
-// （文件本身保留 1 release 兼容周期）。graph 视图改由 VcsLogPanel 承载。
+// 3.3.4-a VcsLog 框架——旧 LogGraph.vue 已删除（R4 P1-N/P2-1：此前文档
+// 声称已删但文件仍入库 226 行，且零模板/JS 消费方）。graph 视图改由 VcsLogPanel 承载。
 import VcsLogPanel from '../components/vcs-log/VcsLogPanel.vue'
 // 3.3.4-a VcsLog 框架——EditorArea 为 openTabs 的渲染入口（D21 决策）
 import EditorArea from '../components/editor/EditorArea.vue'

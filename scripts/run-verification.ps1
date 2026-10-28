@@ -282,9 +282,10 @@ Invoke-Suite 'config-bootstrap-test.mjs' 180 -NoProxy
 # vfs-test.mjs：V1-V7 VFS 端到端验收（独立 spawn 后端，临时项目目录；V3 文件变更监听
 #   250ms~2s 窗口断言 + V5 去抖动 coalesce + V6 TTL 命中/失效 + V7 路径遍历 400/404）
 Invoke-Suite 'vfs-test.mjs' 180 -NoProxy
-# vcslog-framework-test.mjs：VL-01~VL-16 VcsLog 框架验收（VcsLog API 端点/commits/refs/
+# vcslog-framework-test.mjs：VL-01~VL-17 VcsLog 框架验收（VcsLog API 端点/commits/refs/
 # commit/changes/containing-branches/cache-invalidate/空仓库/detached HEAD/CSRF/分页/
-# filter/多次打开/响应格式；与 run-verification.sh:133-135 镜像对齐）
+# filter/多次打开/响应格式 + VL-17 UI 级 DOM 断言（Alt+G + store 数据链鉴别力）；
+# 与 run-verification.sh 中同名套件镜像对齐）
 Invoke-Suite 'vcslog-framework-test.mjs' 180 -NoProxy
 # vcslog-store-test.mjs：vcsLog store 响应式回归（R2 P0-6）——PermanentGraph 必须用
 #   shallowRef + 每次创建新 Map 实例替换（D6 不可变更新契约）；纯 Node ESM 导入 store

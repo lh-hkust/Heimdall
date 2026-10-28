@@ -71,7 +71,9 @@ watch(
     if (newFilter) {
       localFilter.text = newFilter.text?.pattern || ''
       localFilter.regex = newFilter.text?.regex || false
-      localFilter.caseSensitive = newFilter.text?.caseSensitive || false
+      // 后端字段名为 snake_case（case_sensitive），兼容历史 camelCase 写法
+      localFilter.caseSensitive =
+        newFilter.text?.case_sensitive ?? newFilter.text?.caseSensitive ?? false
       localFilter.hash = newFilter.hash?.[0] || ''
     }
   },
@@ -79,6 +81,9 @@ watch(
 )
 
 // 过滤变更
+// 载荷字段必须与后端 VcsLogFilter/TextFilter 契约一致（snake_case）：
+// R3 审计 N-1——此前发 `caseSensitive`，后端要求 `case_sensitive`，
+// 任何文本过滤请求都被 serde 拒绝为 400，过滤功能实际不可用。
 function onFilterChange() {
   const newFilter = {
     ...props.filter,
@@ -86,7 +91,7 @@ function onFilterChange() {
       ? {
           pattern: localFilter.text,
           regex: localFilter.regex,
-          caseSensitive: localFilter.caseSensitive,
+          case_sensitive: localFilter.caseSensitive,
         }
       : null,
     hash: localFilter.hash ? [localFilter.hash] : [],
