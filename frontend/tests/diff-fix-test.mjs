@@ -17,6 +17,13 @@ const BASE = `http://localhost:${TEST_PORT}`
 const { check, summary } = makeReporter()
 
 // Windows 上临时目录可能被进程短暂占用导致 EPERM，清理失败不应让测试失败。
+// E2E 稳定性：删除临时仓库前先 close_project 注销 GitRepository，
+// 否则目录消失后刷新循环持续报错，可能压垮后端（3 连跑 ECONNRESET 根因）。
+async function closeAndRemove(id, dir) {
+  if (id) { try { await api('DELETE', `projects/${id}`) } catch (_) {} }
+  safeRmSync(dir)
+}
+
 function safeRmSync(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
@@ -127,7 +134,7 @@ let csrfToken = ''
     check('B2 no conflict markers left', !content.includes('<<<<<<<') && !content.includes('======='))
   }
 
-  safeRmSync(tmp)
+  await closeAndRemove(id, tmp)
 }
 
 // P0-A：context 块「仅一侧修改」的数据不得丢失。
@@ -200,7 +207,76 @@ let csrfToken = ''
     JSON.stringify(lines) === JSON.stringify(['l1', 'THEIRS2', 'l3', 'OURS4', 'l5']))
   check('P0A no conflict markers left', !content.includes('<<<<<<<') && !content.includes('======='))
 
-  safeRmSync(tmp)
+  await closeAndRemove(id, tmp)
+}
+
+// ---- R3 审计 D-2/D-3/D-4：冲突解决健壮性 ----
+{
+  const { repoPath, git, tmp } = setupRepo('r3')
+  const write = (rel, content) => fs.writeFileSync(path.join(repoPath, rel), content)
+  write('m.txt', 'l1\nl2\nl3\n')
+  write('d.txt', 'keep-a\nkeep-b\n')
+  write('u.txt', 'only-ours\n')
+  git('add', '-A')
+  git('commit', '-m', 'base')
+  git('checkout', '-b', 'feature')
+  write('m.txt', 'l1\nFEATURE2\nl3\n')
+  write('d.txt', 'feature-version\n')
+  try { git('rm', '-q', 'u.txt') } catch { fs.unlinkSync(path.join(repoPath, 'u.txt')) }
+  git('add', '-A')
+  git('commit', '-m', 'feature changes')
+  git('checkout', 'main')
+  write('m.txt', 'l1\nMAIN2\nl3\n')
+  write('d.txt', 'main-version\n')
+  write('u.txt', 'only-ours-changed\n')
+  git('add', '-A')
+  git('commit', '-m', 'main changes')
+  // merge feature → m.txt 冲突（both modified），u.txt 为 UD（theirs 删除）
+  spawnSync('git', ['-c', 'core.autocrlf=false', 'merge', 'feature'], { cwd: repoPath, windowsHide: true })
+
+  const r0 = await api('POST', 'projects', { path: repoPath })
+  const id = r0.body?.id
+  check('R3 repo opened', !!id)
+
+  const cv = await api('GET', `repos/${id}/conflict?path=m.txt`)
+  check('R3 conflict blocks present',
+    cv.status === 200 && Array.isArray(cv.body?.blocks) && cv.body.blocks.length > 0,
+    JSON.stringify(cv.body).slice(0, 150))
+
+  // --- D-2：malformed resolve 不得泄漏互斥锁 ---
+  const bad = await api('POST', `repos/${id}/conflict/resolve?path=m.txt`, {})
+  check('D-2 malformed resolve rejected (400)', bad.status === 400, `status=${bad.status}`)
+  const okAfter = await api('POST', `repos/${id}/conflict/resolve?path=m.txt`, {
+    content: 'l1\nRESOLVED\nl3\n',
+  })
+  check('D-2 repo still writable after malformed request', okAfter.status === 200,
+    `status=${okAfter.status} body=${JSON.stringify(okAfter.body).slice(0, 120)}`)
+
+  // --- D-3：重复 resolve 不得清空文件 ---
+  const before = fs.readFileSync(path.join(repoPath, 'm.txt'), 'utf8')
+  const again = await api('POST', `repos/${id}/conflict/resolve?path=m.txt`, {
+    content: 'SHOULD-NOT-BE-WRITTEN\n',
+  })
+  check('D-3 repeat resolve rejected (409/400)', again.status === 409 || again.status === 400,
+    `status=${again.status}`)
+  const after = fs.readFileSync(path.join(repoPath, 'm.txt'), 'utf8')
+  check('D-3 file not cleared by repeat resolve', after === before && after.length > 0,
+    `before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+
+  // --- D-4：UD 接受删除应为删除而非 0 字节文件 ---
+  const st = await api('GET', `repos/${id}/status`)
+  const statusText = JSON.stringify(st.body)
+  check('D-4 u.txt is unmerged', statusText.includes('u.txt'), statusText.slice(0, 200))
+  const del = await api('POST', `repos/${id}/conflict/resolve?path=u.txt`, {
+    choices: [{ choice: 'theirs' }],
+  })
+  const exists = fs.existsSync(path.join(repoPath, 'u.txt'))
+  const size = exists ? fs.statSync(path.join(repoPath, 'u.txt')).size : -1
+  check('D-4 accept-delete resolved 200', del.status === 200, `status=${del.status} body=${JSON.stringify(del.body).slice(0, 200)}`)
+  check('D-4 file removed (not 0-byte)', !exists,
+    `exists=${exists} size=${size}`)
+
+  await closeAndRemove(id, tmp)
 }
 
 const exitCode = summary('DIFF-FIX')

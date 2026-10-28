@@ -310,88 +310,6 @@ pub struct DiffRequestChain {
     pub producers: Vec<DiffRequestProducerSpec>,
 }
 
-/// 运行时 DiffRequestChain（持有 producer 实例，对应 Rebased `DiffRequestChain`）。
-///
-/// 与声明式 `DiffRequestChain`（序列化用）并存：
-/// - 声明式用于跨进程传递（`Vec<DiffRequestProducerSpec>`）
-/// - 运行时用于进程内按序加载（`Vec<Box<dyn DiffRequestProducer>>`）
-pub struct RuntimeDiffRequestChain {
-    title: String,
-    producers: Vec<Box<dyn DiffRequestProducer>>,
-}
-
-impl RuntimeDiffRequestChain {
-    /// 对应 Rebased `DiffRequestChain.new(producers)`。
-    pub fn new(title: impl Into<String>, producers: Vec<Box<dyn DiffRequestProducer>>) -> Self {
-        Self {
-            title: title.into(),
-            producers,
-        }
-    }
-
-    /// 对应 Rebased `DiffRequestChain.getSize()`。
-    pub fn len(&self) -> usize {
-        self.producers.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.producers.is_empty()
-    }
-
-    pub fn title(&self) -> &str {
-        &self.title
-    }
-
-    /// 按序加载第 N 个 producer（对应 `producer.process()`）。
-    pub fn process_at(&self, index: usize) -> Option<Result<DiffRequest, DiffProducerError>> {
-        self.producers.get(index).map(|p| p.process())
-    }
-
-    /// 链级容错加载：`Err` → `DiffRequest::Error` 占位，不影响后续（spec A5）。
-    pub fn process_at_or_placeholder(&self, index: usize) -> Option<DiffRequest> {
-        let producer = self.producers.get(index)?;
-        Some(match producer.process() {
-            Ok(req) => req,
-            Err(e) => DiffRequest::Error {
-                title: producer.title().to_string(),
-                error: e.to_string(),
-            },
-        })
-    }
-}
-
-/// 异步 DiffRequestChain（对应 Rebased `AsyncDiffRequestChain`）。
-///
-/// 文件列表需异步加载时（大 commit），先返回 Loading 占位（spec A4）。
-pub struct AsyncDiffRequestChain {
-    title: String,
-    loading: Vec<String>,
-}
-
-impl AsyncDiffRequestChain {
-    pub fn new(title: impl Into<String>, pending_titles: Vec<String>) -> Self {
-        Self {
-            title: title.into(),
-            loading: pending_titles,
-        }
-    }
-
-    pub fn title(&self) -> &str {
-        &self.title
-    }
-
-    pub fn size(&self) -> usize {
-        self.loading.len()
-    }
-
-    /// 第 N 项在加载完成前返回 `DiffRequest::Loading` 占位（spec A4）。
-    pub fn placeholder_at(&self, index: usize) -> Option<DiffRequest> {
-        self.loading
-            .get(index)
-            .map(|t| DiffRequest::Loading { title: t.clone() })
-    }
-}
-
 /// DiffRequestProducer 规格（声明式描述，实际加载由 `DiffManager` 执行）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffRequestProducerSpec {
@@ -673,35 +591,6 @@ mod tests {
         }))
     }
 
-    #[test]
-    fn runtime_chain_new_len_and_ordered_process() {
-        let chain = RuntimeDiffRequestChain::new("commit", vec![producer("a", true), producer("b", true), producer("c", true)]);
-        assert_eq!(chain.len(), 3);
-        assert!(!chain.is_empty());
-        assert_eq!(chain.title(), "commit");
-        for i in 0..3 {
-            let r = chain.process_at(i).expect("producer exists");
-            assert!(r.is_ok(), "第 {} 个 producer 应成功", i);
-        }
-        assert!(chain.process_at(3).is_none());
-    }
 
-    #[test]
-    fn runtime_chain_error_becomes_error_placeholder() {
-        let chain = RuntimeDiffRequestChain::new("c", vec![producer("bad", false), producer("good", true)]);
-        let first = chain.process_at_or_placeholder(0).unwrap();
-        assert!(matches!(first, DiffRequest::Error { .. }), "Err 应转 Error 占位: {:?}", first);
-        let second = chain.process_at_or_placeholder(1).unwrap();
-        assert!(matches!(second, DiffRequest::NoDiff { .. }), "后续不受影响");
-    }
 
-    #[test]
-    fn async_chain_returns_loading_placeholder() {
-        let chain = AsyncDiffRequestChain::new("big commit", vec!["a".into(), "b".into()]);
-        assert_eq!(chain.size(), 2);
-        assert_eq!(chain.title(), "big commit");
-        let p0 = chain.placeholder_at(0).unwrap();
-        assert!(matches!(p0, DiffRequest::Loading { .. }), "应返回 Loading 占位");
-        assert!(chain.placeholder_at(2).is_none());
-    }
 }

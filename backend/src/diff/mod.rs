@@ -25,19 +25,25 @@ pub mod cache;
 pub mod manager;
 pub mod model;
 
+// Re-export 是 diff 模块的**公开 API 面**（供下游 change / 后续集成引用），
+// 模块内部不一定全部使用，故显式豁免 unused_imports：
+// 删除它们会破坏 `crate::diff::Xxx` 的对外契约。
+#[allow(unused_imports)]
 pub use algo::{
     compare_chars, compare_lines, compare_lines_three_way, compare_words,
     diff3_blocks, DiffAlgoError, DiffTooBigException, ThreeWayBlock, ThreeWayBlockType,
     DIFF_TOO_BIG_LINE_THRESHOLD,
 };
+#[allow(unused_imports)]
 pub use cache::{
-    is_full_sha, sha256_hex, ContentCacheError, ContentRevisionCache, DiffRequestCache,
+    is_full_sha, sha256_hex, ContentCacheError, ContentRevisionCache,
     SoftHardCacheMap, DIFF_CACHE_DIR,
 };
 pub use manager::DiffManager;
+#[allow(unused_imports)]
 pub use model::{
-    AsyncDiffRequestChain, ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef,
+    ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef,
     DiffContentType, DiffFragment, DiffLine, DiffProducerError, DiffRequest, DiffRequestChain,
     DiffRequestKind, DiffRequestProducer, DiffRequestProducerSpec, DiffResponse, HighlightPolicy,
-    LineFragment, MergeResult, RuntimeDiffRequestChain, SimpleDiffRequestProducer,
+    LineFragment, MergeResult, SimpleDiffRequestProducer,
 };

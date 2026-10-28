@@ -11,9 +11,11 @@ const app = createApp(App)
 const pinia = createPinia()
 app.use(pinia)
 app.use(ElementPlus, { locale: zhCn })
-// 测试便利：暴露 pinia 实例供 E2E 驱动 store action（与用户点击等价）。
-// 仅暴露 store 容器，不写入任何敏感信息；生产构建同样保留以便 E2E 可用。
-window.__pinia = pinia
+// P2-6：仅在开发构建或显式 E2E 标记下暴露 pinia（供 E2E 驱动 store action）。
+// 生产发行版（build-dist）不携带该标记，故不暴露任何内部引用。
+if (import.meta.env.DEV || import.meta.env.VITE_E2E === '1') {
+  window.__pinia = pinia
+}
 for (const [key, component] of Object.entries({ ArrowDown, Plus, Delete })) {
   app.component(key, component)
 }

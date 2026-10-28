@@ -209,6 +209,8 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # diff-fix-test.mjs：冲突解决回归（B1 blocks 三路对齐 / B2 逐块 choices / B3 context 一致性）
 #   R2 审计 P1：此前为孤儿套件（sh/ps1 均未纳入），且 P0-A 数据丢失正需此套件覆盖。
 NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 150s node tests/diff-fix-test.mjs || fail_suite diff-fix-test
+# collapse-unit.mjs：A21 折叠纯函数单测（无需后端/浏览器）
+timeout 60s node tests/collapse-unit.mjs || fail_suite collapse-unit
 
 # ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
 # 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），

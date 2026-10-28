@@ -434,6 +434,61 @@ async function testVL17UiVcsLogPanel() {
     await page.waitForSelector('.vcslog-graph-table', { timeout: 20000 })
     report.check('VL-17: .vcslog-graph-table 渲染', (await page.locator('.vcslog-graph-table').count()) === 1)
 
+    // ---- 数据链断言（R4 N-3 修复，必须对 P0-1 有鉴别力）----
+    //
+    // R3 审计受控实验：把 editor.js:192 与 VcsLogPanel.vue 的两处 createLogTab
+    // 同时置空（完全复现 R2 P0-1 缺陷）后，原 DOM 断言仍全绿——因为
+    // VcsLogGraphTable 的 emptyText 在 visibleGraph===null 时恒输出"未就绪"，
+    // v-if 空态与空态文案互为兜底，第 4 条断言恒真。因此必须先断言 **store 侧**
+    // 数据链真的接通（logTabs 有 state 且 loaded 已置位），再断言 DOM。
+    //
+    // 读 store：main.js 暴露 window.__pinia（与 diff-framework.mjs 同一手法）。
+    await page.waitForFunction(() => {
+      const pinia = window.__pinia
+      return !!(pinia && pinia._s && pinia._s.has('vcsLog'))
+    }, { timeout: 20000 })
+
+    // 等待数据加载完成（loadLogData 异步；loaded 由 setVisibleGraph 置位）。
+    // 不加此等待则立即读 store 会与首次加载竞态 → 偶发 loaded=false（R4 N-4 时序问题）。
+    // 超时不抛错：由下面 3 条断言据实报 FAIL（区分"加载慢"与"数据链断裂"）。
+    await page.waitForFunction(() => {
+      const store = window.__pinia._s.get('vcsLog')
+      if (!store) return false
+      const tabs = store.logTabs instanceof Map ? Array.from(store.logTabs.values()) : []
+      return tabs.length > 0 && tabs.some((s) => s.loaded === true)
+    }, { timeout: 20000 }).catch(() => {})
+
+    const storeState = await page.evaluate(() => {
+      const store = window.__pinia._s.get('vcsLog')
+      if (!store) return { missing: true }
+      const tabs = store.logTabs instanceof Map ? store.logTabs : null
+      const entries = tabs ? Array.from(tabs.entries()) : []
+      return {
+        tabCount: entries.length,
+        tabs: entries.map(([id, s]) => ({
+          logId: id,
+          projectKey: s.projectKey || null,
+          loaded: s.loaded === true,
+          hasVisibleGraph: s.visibleGraph !== null && s.visibleGraph !== undefined,
+          isLoading: s.isLoading === true,
+          loadError: s.loadError || null,
+        })),
+      }
+    })
+    report.check(
+      'VL-17[store]: vcsLog.logTabs 存在且非空（P0-1 接线鉴别力断言）',
+      !storeState.missing && storeState.tabCount > 0,
+    )
+    const tab = (storeState.tabs || [])[0] || {}
+    report.check(
+      'VL-17[store]: Log Tab 已记录 projectKey（createLogTab 被真实调用）',
+      typeof tab.projectKey === 'string' && tab.projectKey.length > 0,
+    )
+    report.check(
+      'VL-17[store]: Log Tab 数据加载已完成（loaded=true，区分"从未加载"）',
+      tab.loaded === true,
+    )
+
     // Mock Provider（3.4.2 前）无数据 → 必须有明确空态，且不得伪造 commit 行。
     // 等待加载结束（isLoading=false 后才渲染空态或行）。
     await page.waitForFunction(() => {
@@ -447,9 +502,14 @@ async function testVL17UiVcsLogPanel() {
     const emptyText = rows === 0
       ? (await page.locator('.vcslog-empty-text').innerText().catch(() => '')).trim()
       : ''
+    const errorText = rows === 0
+      ? (await page.locator('.vcslog-error-text').innerText().catch(() => '')).trim()
+      : ''
+    // 非恒真断言：要么有真实行，要么有非空空态文案且**无加载错误**。
+    // 数据链是否接通已由上面 3 条 store 断言独立保证，DOM 侧只验渲染正确性。
     report.check(
-      'VL-17: 渲染提交行或明确空态（VCS Log Provider 未就绪 / 无匹配提交）',
-      rows > 0 || emptyText === 'VCS Log Provider 未就绪' || emptyText === '无匹配提交',
+      'VL-17: 渲染提交行或明确空态且无加载错误',
+      rows > 0 || (emptyText.length > 0 && errorText.length === 0),
     )
 
     // 回首页再关项目（避免关闭时页面仍在轮询该仓库）

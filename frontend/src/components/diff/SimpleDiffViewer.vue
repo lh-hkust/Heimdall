@@ -17,7 +17,7 @@
             :data-row-key="row.key"
             @click="expandCollapsed(row.startIdx, row.endIdx)"
           >
-            <span class="collapsed-label">… {{ row.endIdx - row.startIdx }} 行未变更 …</span>
+            <span class="collapsed-label">… {{ row.hiddenCount ?? (row.endIdx - row.startIdx) }} 行未变更 …</span>
           </div>
           <div
             v-else
@@ -60,6 +60,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { buildCollapsedRows } from './collapse.js'
 
 const props = defineProps({
   diff: Object,
@@ -146,60 +147,10 @@ function buildRow(key, l, r, idx) {
   }
 }
 
-// 折叠连续未变更行：把连续 N+ 行的未变更合并为 1 个 collapsed row
-const collapsedRows = computed(() => {
-  if (props.collapseThreshold <= 0) return rows.value
-  const result = []
-  let i = 0
-  while (i < rows.value.length) {
-    const r = rows.value[i]
-    const isUnchanged = r.left?.kind === ' ' && r.right?.kind === ' '
-    if (isUnchanged) {
-      // 计算连续未变更块
-      let j = i
-      while (j < rows.value.length) {
-        const rr = rows.value[j]
-        if (!(rr.left?.kind === ' ' && rr.right?.kind === ' ')) break
-        j++
-      }
-      const blockLen = j - i
-      if (blockLen > props.collapseThreshold) {
-        // 首行保留作为上下文
-        result.push(rows.value[i])
-        const isExpanded = expandedBlocks.value.has(i)
-        if (!isExpanded) {
-          // 中间折叠为 1 行
-          result.push({
-            key: `collapsed-${i}-${j}`,
-            idx: i + 1,
-            left: null,
-            right: null,
-            collapsed: true,
-            startIdx: i + 1,
-            endIdx: j - 1,
-          })
-        } else {
-          // 已展开：原样插入中间所有行
-          for (let k = i + 1; k < j - 1; k++) {
-            result.push(rows.value[k])
-          }
-        }
-        // 尾行保留
-        if (j - 1 > i) {
-          result.push(rows.value[j - 1])
-        }
-        i = j
-      } else {
-        result.push(r)
-        i++
-      }
-    } else {
-      result.push(r)
-      i++
-    }
-  }
-  return result
-})
+// 折叠连续未变更行（纯函数在 ./collapse.js，便于单测覆盖 A21）
+const collapsedRows = computed(() =>
+  buildCollapsedRows(rows.value, props.collapseThreshold, expandedBlocks.value)
+)
 
 // P2-E：highlight prop 真正生效——仅 by_word / by_char 渲染行内片段；
 // by_line / none 只保留整行背景色（后端也不会填充 inner_fragments）。
@@ -296,7 +247,13 @@ function onRowMouseUp() {
 }
 
 function expandCollapsed(startIdx, endIdx) {
-  expandedBlocks.value.add(startIdx)
+  // Vue 3 响应式陷阱：`ref(new Set()).value.add()` 不触发视图更新，
+  // 必须赋新 Set 实例（A21 点击展开此前静默无效）。
+  const next = new Set(expandedBlocks.value)
+  next.add(startIdx)
+  expandedBlocks.value = next
+  // 防止未使用参数告警（endIdx 保留以便未来按区间精确展开）
+  void endIdx
 }
 </script>
 
