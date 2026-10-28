@@ -369,12 +369,14 @@ impl Settings {
 /// 判定相对路径是否在排除目录中（扫描和搜索共用，单一来源）。
 ///
 /// `rel_path` 是相对项目根的路径（使用 `/` 分隔符）。
-/// 匹配规则：路径第一段等于任一排除目录，或以 `<排除目录>/` 为前缀。
+/// 匹配规则：路径**任一段**等于排除名单中的目录名。
+///
+/// 仅比对首段会漏掉 `frontend/node_modules/...`、`backend/target/...` 等嵌套路径，
+/// 导致文件计数虚高（实测 196K vs 真实 168K，虚高 28K），触发 20K 上限使全文索引整体跳过。
 pub fn is_excluded_dir(rel_path: &str) -> bool {
-    let first_segment = rel_path.split('/').next().unwrap_or("");
-    DEFAULT_EXCLUDED_DIRS
-        .iter()
-        .any(|dir| first_segment == *dir)
+    rel_path.split('/').any(|segment| {
+        DEFAULT_EXCLUDED_DIRS.iter().any(|dir| segment == *dir)
+    })
 }
 
 #[cfg(test)]
@@ -603,6 +605,27 @@ indexing = false
         assert!(is_excluded_dir("dist/app.js"));
         assert!(!is_excluded_dir("src/main.rs"));
         assert!(!is_excluded_dir("README.md"));
+    }
+
+    /// 嵌套路径：排除目录不在首段时也必须匹配。
+    /// 仅比对首段会漏掉这些路径，导致文件计数虚高、触发 20K 上限使索引整体跳过。
+    #[test]
+    fn is_excluded_dir_matches_nested_paths() {
+        assert!(is_excluded_dir("frontend/node_modules/vue/dist/vue.js"));
+        assert!(is_excluded_dir("backend/target/debug/heimdall.exe"));
+        assert!(is_excluded_dir("frontend/dist/assets/index.js"));
+        assert!(is_excluded_dir("sub/.git/objects/ab/cdef"));
+        assert!(is_excluded_dir("a/b/node_modules"));
+        assert!(is_excluded_dir("a/b/target"));
+    }
+
+    /// 非排除目录的嵌套路径不得被误判。
+    #[test]
+    fn is_excluded_dir_does_not_match_normal_nested_paths() {
+        assert!(!is_excluded_dir("frontend/src/main.js"));
+        assert!(!is_excluded_dir("backend/src/main.rs"));
+        assert!(!is_excluded_dir("src/target_config.rs"));
+        assert!(!is_excluded_dir("docs/.gitignore"));
     }
 
     #[test]
