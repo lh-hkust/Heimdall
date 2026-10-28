@@ -25,6 +25,8 @@ Thumbs.db
 *-report*.md
 # 调试残留（AGENTS.md do-not-commit 清单）
 debug*.tmp.mjs
+# 测试运行的临时 fixture 仓库（套件在 frontend/tests/ 下创建的 .tmp-* 目录）
+frontend/tests/.tmp-*/
 # 前端生成文件（unplugin-vue-components / unplugin-auto-import 自动生成）
 **/components.d.ts
 **/auto-imports.d.ts
