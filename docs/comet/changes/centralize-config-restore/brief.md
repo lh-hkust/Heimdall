@@ -42,6 +42,12 @@
 5. `frontend/src/settings/`：在可达的设置对话框新增"System Settings"页承载配置中心化复选框（`data-test="store-project-settings-in-project-root"` + Rebased 徽标 + Requires reload + Context help），Apply 时提示重新加载。
 6. `frontend/tests/settings-general-test.mjs`：修复断言至全绿，并纳入 `run-verification.sh`（ps1 已纳入）。
 7. 新增 E2E 覆盖三个文件操作端点（`frontend/tests/project-file-ops-test.mjs`），纳入两个 runner。
+8. **测试基础设施**（用户指定并入本 change，见 `# 决策` D9）：
+   - 6 个套件（config-bootstrap / credential-store / port-fallback / settings-general / tray-smoke / vfs）不再全量 `taskkill /F /IM heimdall.exe`，改为只终止自己 spawn 的 child（`helpers.killHeimdallPid`）；spawnSync 场景按端口兜底（`helpers.killHeimdallByPort`）。runner 侧同步为按端口清理。
+   - 全量 runner 首次可贯穿执行：`e2e-smoke` 的 `text=打开项目` 断言（UI 实为 `Open Project`）改为 `.welcome-btn` class 选择器；同类模式在 6 文件 9 处一并修复。
+   - `helpers.openRepo` 与 5 个套件不再从 URL 取项目 id（store 驱动视图下 URL 恒不变）→ `helpers.projectIdByPath`。
+   - `settings-general-test` 端口从固定 4652-4655 改为动态空闲端口。
+   - runner 增加后端端口硬性校验（回退到非 2652 即报错退出），避免全部套件以 ECONNREFUSED 假失败。
 
 # 非目标
 
@@ -145,6 +151,7 @@
 - **D6（前端清理调用参数）**：`frontend/src/api/index.js` 的 `deleteProjectConfig` 查询参数名由 `config_dir` 改为 `path`，与恢复后的后端契约一致。理由：后端 `DeleteConfigQuery` 只接受 `path`，`config_dir` 会被忽略导致 400。
 - **D7（清理归属校验与 close 顺序）**：保留归档 R2-7/R3 的 `_id` 归属校验（项目仍在列表时 `path` 必须等于其 `dot_idea`），并保留"close 后凭 path 清理"契约（项目已不在列表时跳过归属校验）。理由：两轮审计确认此组合既不误删他项目配置，也支持 close→cleanup 的正常流程。
 - **D8（E2E 新增资产）**：为三个文件操作端点新增 `frontend/tests/project-file-ops-test.mjs` 并接入两个 runner。理由：现有测试对这三个端点零覆盖（全仓 `grep` 无 `/projects/:id/file` 调用），仅恢复路由而无回归保护会重演同类丢失。
+- **D9（测试基础设施并入本 change）**：用户明确要求把 4 项测试基础设施优化（进程隔离 / 文案断言 / runner 可达性 / 动态端口）并入本 change 交付。理由：用户决策；且这些缺陷直接阻塞本 change 的验证——全量 runner 在首个套件即中止，导致必须逐套件手跑。实施中按 AGENTS「同类模式扩散排查」把「URL 取项目 id」也一并纳入（同属审计 D-3 的测试侧后果）。
 
 # 待解决问题
 
@@ -163,5 +170,10 @@
 - `frontend/tests/settings-general-test.mjs` 全部断言通过（该套件自 spawn 后端，临时 `HEIMDALL_CONFIG_PATH` + 专用端口）。
 - `frontend/tests/project-file-ops-test.mjs` 全部断言通过。
 - `frontend/tests/project-model-test.mjs` 的 `dot_idea` 断言通过（当前因 `dot_idea: None` 必红）。
-- `scripts/run-verification.sh` 全量回归通过（含既有 `file-indexing-test.mjs` / `audit-sweep-test.mjs` / `vcslog-framework-test.mjs` 不回归）。
+- `scripts/run-verification.sh` 从首个套件起可贯穿执行（不再在 `e2e-smoke` 处中止）；本 change 相关套件（settings-general / project-file-ops / project-model / file-indexing / audit-sweep / vcslog-framework / ui-framework）全绿。
 - 二进制与前端版本一致性校验通过（`githooks/pre-commit`）。
+
+## 已知限制（不在本 change 范围）
+
+- `tray-smoke-test.mjs` 的 `A4b 托盘额外开销 < 8MB` 在当前二进制上实测约 23.3MB。阈值为 v0.2.0 设定，后续多个 change（diff / vcslog / git-repo）的内存增长已超出。**不放宽阈值**——放宽会掩盖真实内存增长，应作为独立的内存预算议题处理。
+- `PUT /api/vfs/:project_id/file` 的关键目录写入保护属 editor-framework 范围（实测可写 `.git/config` 触发命令执行），需独立 change 承接，见 §非目标。
