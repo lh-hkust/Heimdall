@@ -101,8 +101,14 @@ await page.click('.commit-editor .el-button--primary');
 await page.waitForSelector('.el-message--success', { timeout: 15000 }).catch(() => {});
 // 以 git 真实状态为断言依据（UI 历史列表是分页/异步的，且各 change 改过渲染，
 // 用 `git log` 直接验证提交确实落库，再要求 UI 历史最终也出现该消息）。
-const commitLogged = gitIn(repoPath, 'log', '--grep', '^e2e commit$', '--format=%H')
-  .trim().length > 0;
+// 后端提交是异步完成的（UI 提示先于 git 落盘），轮询 git 直到出现该提交
+const commitLogged = await (async () => {
+  for (let i = 0; i < 40; i++) {
+    if (gitIn(repoPath, 'log', '--grep', '^e2e commit$', '--format=%H').length > 0) return true;
+    await page.waitForTimeout(250);
+  }
+  return false;
+})();
 check('提交已真实落库（git log 含 e2e commit）', commitLogged);
 const historyOk = await page.waitForFunction(
   () => document.querySelector('.commit-history')?.innerText.includes('e2e commit'),
