@@ -155,3 +155,102 @@ export function measureRss(pid) {
   if (!m) return -1;
   return parseInt(m[1].replace(/,/g, ''), 10); // KB
 }
+
+// ---- targeted process cleanup ----------------------------------------
+/**
+ * Kill a single heimdall process by PID.
+ *
+ * Why not `taskkill /F /IM heimdall.exe`: that kills **every** heimdall.exe on
+ * the machine, including the shared backend started by run-verification.sh and
+ * backends belonging to other concurrent agent sessions. Suites that use it
+ * consequently break each other (and slow the run down by forcing restarts).
+ *
+ * The `child.kill()` call every suite already makes is a no-op for GUI-subsystem
+ * binaries on Windows (no console to receive the signal), hence the PID-targeted
+ * taskkill here. Pass `child` when available; `pid` alone is accepted too.
+ */
+export function killHeimdallPid(childOrPid) {
+  if (childOrPid == null) return;
+  const pid = typeof childOrPid === 'number' ? childOrPid : childOrPid.pid;
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/F', '/PID', String(pid)], { encoding: 'utf8', windowsHide: true });
+    } else {
+      try { process.kill(pid, 'SIGKILL'); } catch (_) { /* already gone */ }
+    }
+  } catch (_) { /* best effort */ }
+}
+
+/**
+ * Wait until `port` stops answering /api/health (or the timeout expires).
+ * Used instead of a fixed `sleep(1s)` after killing a backend.
+ */
+export async function waitForPortExit(port, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://localhost:${port}/api/health`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      if (!res.ok) return true;
+    } catch (_) {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return false;
+}
+
+/** Find a free TCP port starting at `start` (best-effort, for isolated suites). */
+export async function findFreePort(start = 4700) {
+  const net = await import('node:net');
+  for (let p = start; p < start + 200; p++) {
+    const free = await new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.once('error', () => resolve(false));
+      srv.once('listening', () => srv.close(() => resolve(true)));
+      srv.listen(p, '127.0.0.1');
+    });
+    if (free) return p;
+  }
+  throw new Error(`找不到空闲端口（${start}-${start + 200}）`);
+}
+
+/**
+ * Kill the heimdall process listening on `port` (Windows/macOS/Linux).
+ *
+ * Used by suites that start the backend with `spawnSync` (no child handle is
+ * available after the timeout kills the direct child, which is a no-op for
+ * GUI-subsystem binaries). Targeting the port keeps the blast radius to the
+ * backend started by this suite instead of every heimdall.exe on the machine.
+ *
+ * Returns true if a process was found and killed.
+ */
+export function killHeimdallByPort(port) {
+  const pids = new Set();
+  if (process.platform === 'win32') {
+    const r = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true });
+    if (r.status === 0 && r.stdout) {
+      for (const line of r.stdout.split(/\r?\n/)) {
+        // "  TCP    127.0.0.1:2652   0.0.0.0:0   LISTENING   12345"
+        if (!line.includes(`:${port}`) || !line.includes('LISTENING')) continue;
+        const pid = line.trim().split(/\s+/).pop();
+        if (/^\d+$/.test(pid)) pids.add(pid);
+      }
+    }
+    for (const pid of pids) {
+      spawnSync('taskkill', ['/F', '/PID', pid], { encoding: 'utf8', windowsHide: true });
+    }
+  } else {
+    const r = spawnSync('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8' });
+    if (r.status === 0 && r.stdout) {
+      for (const pid of r.stdout.split(/\s+/)) {
+        if (/^\d+$/.test(pid)) {
+          try { process.kill(Number(pid), 'SIGKILL'); pids.add(pid); } catch (_) { /* gone */ }
+        }
+      }
+    }
+  }
+  return pids.size > 0;
+}

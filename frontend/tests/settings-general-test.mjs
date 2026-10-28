@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { killHeimdallPid, findFreePort } from './helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -79,10 +80,12 @@ async function fetchCsrfToken(base) {
   return m ? m[1] : null;
 }
 
-// ---- 辅助：kill heimdall.exe ----
-function killHeimdall() {
-  // windowsHide: 无控制台父进程下 taskkill 会弹 CMD 窗口（fe32993 修复同类问题）
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
+// ---- 辅助：只终止本套件自己 spawn 的后端 ----
+// 不用 `taskkill /F /IM heimdall.exe`：那会杀掉所有 heimdall 进程，包括
+// run-verification.sh 启动的共享后端和其它并发会话的后端。
+function killOwn(child) {
+  if (!child) return;
+  killHeimdallPid(child);
 }
 
 // ---- 辅助：等待端口可达 ----
@@ -111,16 +114,16 @@ async function waitForPortExit(port, timeoutMs = 20000) {
 }
 
 // ---- 启动后端 + 获取 CSRF ----
-async function startBackend(cfgPath, port = 4652) {
-  killHeimdall();
-  await new Promise((r) => setTimeout(r, 1000));
+// 端口从空闲端口动态分配：固定 4651-4655 会与并发会话/残留进程冲突
+async function startBackend(cfgPath, portHint = null) {
+  const port = portHint ?? await findFreePort(4652);
   const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1', HEIMDALL_PORT: String(port) };
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
   const ready = await waitForPort(port, 20000);
   if (!ready) {
-    child.kill();
+    killOwn(child);
     throw new Error(`端口 ${port} 未就绪。stderr: ${stderrText.slice(0, 500)}`);
   }
   return { child, base: `http://localhost:${port}`, port };
@@ -138,7 +141,7 @@ console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + 
   // 用于验证 PUT 后 config.toml 不被 env 端口值泄漏覆盖（load_for_update 不应用 env 覆盖）。
   writeFileSync(cfgPath, 'port = 4651\napi_prefix = "/api"\nmax_body_size = 1048576\nmax_recent_projects = 20\nstore_project_settings_in_project_root = true\n');
 
-  const { child, base, port } = await startBackend(cfgPath, 4652);
+  const { child, base, port } = await startBackend(cfgPath);
   try {
     const csrf = await fetchCsrfToken(base);
     check('A10 获取 CSRF token（index.html meta）', csrf !== null && csrf.length > 0);
@@ -289,8 +292,7 @@ console.log('\n[Scenario A10/A11/A12/A13/A14] Settings API 往返 + 默认值 + 
       cfgAfterIndexing.includes('indexing = false'),
       `config.toml 内容: ${cfgAfterIndexing.slice(0, 300)}`);
   } finally {
-    child.kill();
-    killHeimdall();
+    killOwn(child);
     await waitForPortExit(port);
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -308,7 +310,7 @@ console.log('\n[Scenario P0-2] 默认模式 close_project 返回 orphaned_config
   const projectRoot = path.join(tmpDir, 'my-project');
   mkdirSync(projectRoot, { recursive: true });
 
-  const { child, base, port } = await startBackend(cfgPath, 4653);
+  const { child, base, port } = await startBackend(cfgPath);
   try {
     const csrf = await fetchCsrfToken(base);
 
@@ -343,8 +345,7 @@ console.log('\n[Scenario P0-2] 默认模式 close_project 返回 orphaned_config
       deleteRes.status === 400,
       `status=${deleteRes.status} body=${deleteRes.body}`);
   } finally {
-    child.kill();
-    killHeimdall();
+    killOwn(child);
     await waitForPortExit(port);
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -363,7 +364,7 @@ console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
   const projectRoot = path.join(tmpDir, 'my-project');
   mkdirSync(projectRoot, { recursive: true });
 
-  const { child, base, port } = await startBackend(cfgPath, 4654);
+  const { child, base, port } = await startBackend(cfgPath);
   try {
     const csrf = await fetchCsrfToken(base);
 
@@ -497,8 +498,7 @@ console.log('\n[Scenario A9/P0-1/P1-2] 配置中心化模式清理流程');
       deleteMatch.status === 200,
       `status=${deleteMatch.status} body=${deleteMatch.body}`);
   } finally {
-    child.kill();
-    killHeimdall();
+    killOwn(child);
     await waitForPortExit(port);
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -519,7 +519,7 @@ console.log('\n[Scenario A10] 全局子目录创建失败降级');
   const projectRoot = path.join(tmpDir, 'my-project');
   mkdirSync(projectRoot, { recursive: true });
 
-  const { child, base, port } = await startBackend(realCfg, 4655);
+  const { child, base, port } = await startBackend(realCfg);
   try {
     const csrf = await fetchCsrfToken(base);
     const openRes = await httpRequest('POST', `${base}/api/projects`,
@@ -534,8 +534,7 @@ console.log('\n[Scenario A10] 全局子目录创建失败降级');
     check('A10 降级时项目根不产生 .idea',
       !existsSync(path.join(projectRoot, '.idea')));
   } finally {
-    child.kill();
-    killHeimdall();
+    killOwn(child);
     await waitForPortExit(port);
     rmSync(tmpDir, { recursive: true, force: true });
   }

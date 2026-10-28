@@ -105,9 +105,28 @@ if (Test-Path $BIN_PATH) {
     Write-Host "WARN: release binary not found (跳过体积断言，需先构建)" -ForegroundColor Yellow
 }
 
+
+# 只终止监听指定端口的 heimdall（替代全量 taskkill /IM heimdall.exe：
+# 后者会杀掉其它并发会话的后端）。
+function Stop-HeimdallOnPort {
+    param([int]$Port)
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+        foreach ($c in $conns) {
+            $proc = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+            if ($proc -and $proc.ProcessName -eq 'heimdall') {
+                Invoke-Native @("taskkill", "/F", "/PID", "$($proc.Id)")
+            }
+        }
+    } catch { }
+    $ErrorActionPreference = $prevEAP
+}
+
 # ---- 清理残留后端进程（多实例竞争 2652 端口导致 flaky）----
-Write-Step '清理残留 heimdall.exe 进程'
-Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
+Write-Step '清理占用 2652 的残留后端进程（仅按端口，不杀其它会话）'
+Stop-HeimdallOnPort 2652
 Start-Sleep -Seconds 1
 
 # ---- 启动后端（测试端口 2652，日志到 backend/target/verify.log）----
@@ -272,7 +291,7 @@ Invoke-Suite 'editor-framework-test.mjs' 300 -NoProxy
 Write-Step '关闭共享后端，释放 2652 端口（port-fallback/tray-smoke 需独立进程）'
 Invoke-Native @("taskkill", "/F", "/PID", "$backend.Id")
 Start-Sleep -Seconds 1
-Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
+Stop-HeimdallOnPort 2652
 Start-Sleep -Seconds 1
 
 # port-fallback-test.mjs：A1c 默认端口启动、A2a/A2b 回退、A2c 显式冲突退出
@@ -314,7 +333,7 @@ Invoke-Suite 'diff-fix-test.mjs' 150 -NoProxy
 # 不纳入本脚本避免本地+CI 重复 makensis 编译。
 
 # ---- 收尾 + 汇总（R3：不再首失败即中止；所有套件跑完后统一报告）----
-Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
+Stop-HeimdallOnPort 2652
 Remove-Item Env:HEIMDALL_PORT -ErrorAction SilentlyContinue
 Remove-Item Env:HEIMDALL_TEST -ErrorAction SilentlyContinue
 if ($script:FailedSuites.Count -gt 0) {

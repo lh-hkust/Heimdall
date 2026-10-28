@@ -16,6 +16,7 @@
  *
  * 运行：node tests/config-bootstrap-test.mjs
  */
+import { killHeimdallPid } from './helpers.mjs';
 import { spawnSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -54,10 +55,14 @@ function httpGet(url, timeoutMs = 3000) {
   });
 }
 
-// ---- 辅助：kill heimdall.exe ----
+// ---- 辅助：只终止本套件自己 spawn 的后端 ----
+// 不用 `taskkill /F /IM heimdall.exe`：那会杀掉所有 heimdall 进程，包括
+// run-verification.sh 的共享后端和其它并发会话的后端。
+const spawnedChildren = [];
 function killHeimdall() {
-  // windowsHide: 无控制台父进程下 taskkill 会弹 CMD 窗口（fe32993 修复同类问题）
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
+  for (const c of spawnedChildren.splice(0)) {
+    killHeimdallPid(c);
+  }
 }
 
 // ---- 辅助：等待端口不再可访问（进程退出）----
@@ -104,6 +109,7 @@ console.log('\n[Scenario A5+A1+A9] config.toml port=3000 生效 + health/about �
   const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1' };
   delete env.HEIMDALL_PORT;
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
+  spawnedChildren.push(child);
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
 
@@ -157,6 +163,7 @@ console.log('\n[Scenario A7] HEIMDALL_PORT 环境变量优先级高于配置文�
 
   const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1', HEIMDALL_PORT: '4000' };
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
+  spawnedChildren.push(child);
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
 
@@ -190,6 +197,7 @@ console.log('\n[Scenario A6] 非法 config.toml 降级默认值');
   const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1' };
   delete env.HEIMDALL_PORT;
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
+  spawnedChildren.push(child);
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
 
@@ -216,6 +224,7 @@ console.log('\n[Scenario A4] 配置文件不存在使用默认值');
   const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1' };
   delete env.HEIMDALL_PORT;
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
+  spawnedChildren.push(child);
 
   const ready = await waitForPort(2652, 20000);
   check('A4 配置文件不存在使用默认值 2652 启动', ready);
@@ -248,6 +257,7 @@ console.log('\n[Scenario A3] HEIMDALL_SHUTDOWN_FILE 触发 graceful shutdown');
   };
   delete env.HEIMDALL_PORT;
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
+  spawnedChildren.push(child);
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
 

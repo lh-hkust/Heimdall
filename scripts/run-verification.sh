@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Heimdall Phase 1 verification runner: starts backend, runs E2E suites.
 # Used by the Comet Runtime check plan.
-# 警告：脚本会 taskkill 所有 heimdall.exe 进程（含用户正在使用的桌面实例），
-# 因测试端口与默认端口同为 2652（AGENTS.md 单实例后端约束）——
-# 运行前请先手动退出 Heimdall 桌面实例（托盘「退出」）以免数据丢失。
+# 警告：脚本启动的 backend 与用户桌面实例共用默认端口 2652（AGENTS.md 单实例
+# 后端约束），且「后台运行 + 托盘」套件需要独占 2652 —— 运行前请手动退出
+# Heimdall 桌面实例（托盘「退出」）以免数据丢失。
+# 套件自身只终止自己 spawn 的进程（按 PID / 按端口），不再全量 taskkill
+# `/IM heimdall.exe`（那会杀掉其它并发会话的后端）。
 #
-# R3 修复（R2 审计 §8.2 P1）：去掉 `set -e`。原实现首个失败套件即中止脚本
-# （e2e-smoke 在 `text=打开项目` 断言超时 → vcslog-framework 套件永不执行）。
+# R3 修复（R2 审计 §8.2 P1）：去掉 `set -e`。原实现首个失败套件即中止脚本。
 # 现改为「记录失败但继续跑完，最后汇总退出码」，单套件仍由 timeout 保证失败快，
 # 但不再屏蔽后续套件。注意：前置硬性检查（版本不一致/二进制超限）仍立即退出。
 set -uo pipefail
@@ -157,7 +158,7 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 
 # ---- 项目树文件操作专项套件（/projects/:id/file 的 create/delete/rename）----
 # project-file-ops-test.mjs：A25-A28（创建/删除/重命名 + 越界拒绝 + 关键目录保护 + CSRF + 404）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-file-ops-test.mjs
+NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-file-ops-test.mjs || fail_suite project-file-ops-test
 
 # ---- file-indexing 专项套件（3.2.3 文件索引：索引禁用/启用/VFS/搜索/设置 + UTF-8 panic 回归）----
 # file-indexing-test.mjs：FI-01~FI-12 全部验收（索引禁用路径 + 启用模式全文搜索 + 增量更新 + 中文行不 panic）
@@ -239,11 +240,12 @@ fi
 # settings-general-test.mjs：3.2.4 配置中心化 Settings API 往返 + CSRF + 持久化 +
 # 注销清理端到端（close→?path→delete）+ 路径白名单 + 归属校验 + 幂等 + A3/A24 文件系统断言 +
 # A20 部分更新语义 + A22 兼容端点不覆盖新字段。
-# 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + 专用端口 4652-4654），Windows 依赖 GUI 二进制。
+# 独立 spawn 后端（临时 HEIMDALL_CONFIG_PATH + 动态空闲端口），Windows 依赖 GUI 二进制。
+# 只终止自己的 child 进程（按 PID），不影响本脚本启动的共享后端。
 if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: settings-general-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
-  timeout 180s node tests/settings-general-test.mjs
+  timeout 180s node tests/settings-general-test.mjs || fail_suite settings-general-test
 fi
 
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）

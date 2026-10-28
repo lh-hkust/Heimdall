@@ -13,6 +13,7 @@
  *
  * 运行：node tests/port-fallback-test.mjs
  */
+import { killHeimdallPid, killHeimdallByPort } from './helpers.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -104,10 +105,16 @@ function extractFallbackPort(stderr) {
   return m ? Number(m[1]) : null;
 }
 
-// ---- 辅助：kill heimdall.exe ----
+// ---- 辅助：只终止本套件自己 spawn 的后端 ----
+// 不用 `taskkill /F /IM heimdall.exe`：那会杀掉所有 heimdall 进程，包括
+// run-verification.sh 的共享后端和其它并发会话的后端。
+const spawnedChildren = [];
 function killHeimdall() {
-  // windowsHide: 无控制台父进程下 taskkill 会弹 CMD 窗口（fe32993 修复同类问题）
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
+  for (const c of spawnedChildren.splice(0)) {
+    killHeimdallPid(c);
+  }
+  // spawnSync 场景（A1c/A2c）没有 child 句柄，按端口兜底（仅杀监听该端口者）
+  killHeimdallByPort(2652);
 }
 
 // =====================================================================
@@ -179,6 +186,7 @@ console.log('\n[Scenario A2a/A2b] 默认端口冲突回退');
     delete env2.HEIMDALL_TEST;
     const { spawn } = await import('node:child_process');
     const child = spawn(HEIMDALL_EXE, [], { env: env2, windowsHide: true });
+  spawnedChildren.push(child);
     // 等待 3 秒让进程启动 + 绑定 + 回退
     await new Promise((r) => setTimeout(r, 3000));
     // 扫描 2653..2699 找到响应 200 的端口（递增探测回退端口范围）

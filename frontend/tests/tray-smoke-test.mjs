@@ -21,6 +21,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import http from 'node:http';
+import { killHeimdallPid } from './helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -48,9 +49,12 @@ if (!existsSync(HEIMDALL_EXE)) {
   process.exit(2);
 }
 
+// 只终止本套件自己 spawn 的后端（不用 taskkill /IM，避免杀掉共享后端/其它会话）。
+const spawnedChildren = [];
 function killHeimdall() {
-  // R4 audit-sweep 模式 K 修复：补 windowsHide:true，无控制台父进程下 taskkill 会弹 CMD 窗口
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
+  for (const c of spawnedChildren.splice(0)) {
+    killHeimdallPid(c);
+  }
 }
 
 function tasklistHeimdall() {
@@ -117,6 +121,7 @@ console.log('\n[Scenario A4a] 桌面模式启动后进程存活');
   // A4a/A4b 必须桌面模式：HEIMDALL_TEST=1 会跳过托盘，导致 A4b 无从测量托盘内存增量
   delete env.HEIMDALL_TEST;
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  spawnedChildren.push(child);
   let stderrData = '';
   child.stderr.on('data', (c) => { stderrData += c.toString(); });
 

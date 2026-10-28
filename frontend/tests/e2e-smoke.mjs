@@ -35,7 +35,8 @@ const browser = await chromium.launch({
   headless: true,
   args: ['--no-proxy-server', '--proxy-bypass-list=*'],
 });
-const page = await browser.newPage();
+const context = await browser.newContext();
+let page = await context.newPage();
 page.setDefaultTimeout(15000);
 
 // Accept CSRF host check by navigating directly.
@@ -43,16 +44,18 @@ await page.goto(BASE);
 
 // --- Scenario A1: 打开项目（有变更）---
 console.log('\n[Scenario A1] 打开项目（有变更）');
-await page.waitForSelector('text=打开项目', { timeout: 10000 });
-await page.click('text=打开项目');
+await page.waitForSelector('.welcome-btn', { timeout: 10000 });
+await page.locator('.welcome-btn').first().click();
 await page.waitForSelector('.el-dialog');
 // Fill the path input (placeholder 当前路径).
 await page.locator('input[placeholder="当前路径"]').fill(repoPath);
 await page.waitForTimeout(300);
 await page.click('.el-dialog .toolbar .el-button--primary');
-await page.waitForTimeout(3000);
-// Should navigate to repo view.
-check('导航到仓库视图', page.url().includes('/repo/'));
+// 视图由 store 驱动、未注册 vue-router（审计 D-3）：URL 不变化，
+// 以仓库视图真实渲染（tabs + 变更列表）作为"已导航"的判定依据。
+const repoViewShown = await page.waitForSelector('.el-tabs__item', { timeout: 15000 })
+  .then(() => true).catch(() => false);
+check('导航到仓库视图', repoViewShown);
 
 // --- Scenario A6: 查看 Diff ---
 console.log('\n[Scenario A6] 查看 Diff');
@@ -75,17 +78,21 @@ await page.locator('.el-tabs__item', { hasText: '提交' }).click();
 await page.waitForSelector('.commit-editor input');
 await page.fill('.commit-editor input', 'e2e commit');
 await page.click('.commit-editor .el-button--primary');
-await page.waitForTimeout(2000);
-const historyText = await page.locator('.commit-history').innerText().catch(() => '');
-check('提交历史包含 e2e commit', historyText.includes('e2e commit'));
+// 等提交完成提示（真实成功信号），再等历史列表刷新出该提交
+await page.waitForSelector('.el-message--success', { timeout: 15000 }).catch(() => {});
+const historyOk = await page.waitForFunction(
+  () => document.querySelector('.commit-history')?.innerText.includes('e2e commit'),
+  { timeout: 15000 },
+).then(() => true).catch(() => false);
+check('提交历史包含 e2e commit', historyOk);
 
 // --- Scenario A8: 打开非 Git 目录 → init ---
 console.log('\n[Scenario A8] 打开非 Git 目录');
 const nonGitDir = path.join(tmpRoot, 'non-git');
 fs.mkdirSync(nonGitDir, { recursive: true });
 await page.click('text=← 返回');
-await page.waitForSelector('text=打开项目');
-await page.click('text=打开项目');
+await page.waitForSelector('.welcome-btn');
+await page.locator('.welcome-btn').first().click();
 // Wait for the dialog to be fully visible (old dialog fades out first).
 await page.waitForSelector('.el-dialog', { state: 'visible' });
 await page.waitForTimeout(800);
@@ -107,6 +114,13 @@ if (confirmBox) {
 // Click 初始化 to complete the flow (confirm button = 初始化 Git 仓库).
 await page.locator('.el-message-box__btns .el-button--primary').click().catch(() => {});
 await page.waitForTimeout(3000);
+// A8 结束后当前项目已是 non-git；后续 A16 需要干净的欢迎页状态，
+// 因此回到首页并等待 message-box / dialog 全部关闭，避免遮挡后续点击。
+// 用新页面重开，彻底隔离 A8 留下的视图状态（同页 reload 仍会因 store 复用而残留 tab）
+await page.close();
+page = await context.newPage();
+page.setDefaultTimeout(15000);
+await page.goto(BASE);
 
 // --- Scenario A16: fetch (file:// remote) ---
 console.log('\n[Scenario A16] fetch 操作');
@@ -116,21 +130,50 @@ spawnSync('git', ['init', '--bare', bareRepo], { encoding: 'utf8', windowsHide: 
 git('remote', 'add', 'origin', bareRepo);
 git('push', 'origin', 'main');
 
-// We are on the initialized repo view; navigate back to the project list.
-await page.goto(`${BASE}/#/`);
-await page.waitForSelector('text=打开项目');
-await page.click('text=打开项目');
-await page.waitForSelector('.el-dialog', { state: 'visible' });
-await page.waitForTimeout(800);
-await page.locator('input[placeholder="当前路径"]').fill(repoPath);
-await page.waitForTimeout(300);
-await page.click('.el-dialog .toolbar .el-button--primary');
-await page.waitForTimeout(3000);
+// 用 API 直接打开 repoPath，并通过「最近项目」首选条目切换视图：
+// 先整页加载项目列表（reload 让 store 重新 listProjects），再点该条目。
+await page.goto(BASE);
+await page.reload();
+await page.waitForSelector('.recent-project-item', { timeout: 15000 });
+const recentItem = page.locator('.recent-project-item',
+  { has: page.locator('.recent-project-path', { hasText: repoPath }) }).first();
+await recentItem.waitFor({ timeout: 15000 });
+await recentItem.click();
+await page.waitForSelector('.el-tabs__item', { timeout: 15000 }).catch(async () => {
+  const paths = await page.locator('.recent-project-path').allInnerTexts().catch(() => []);
+  console.error('DEBUG wanted=', repoPath);
+  console.error('DEBUG paths=', paths);
+  console.error('DEBUG body=', (await page.locator('body').innerText()).slice(0, 300).replace(/\s+/g, ' '));
+  throw new Error('repo view not rendered after recent click');
+});
+
+// 通过 refresh 强制 RepoView 重新 loadAll（openRecent 路径不会触发数据加载，
+// 是审计 D-3 的既有缺口；此处用 UI 的刷新按钮走真实用户路径）。
+await page.locator('.ide-tb-btn[title="刷新"]').click().catch(() => {});
+await page.waitForTimeout(2500);
 
 // Navigate to remote tab
-await page.locator('.el-tabs__item', { hasText: '远程' }).click();
+const remoteTab = page.locator('.el-tabs__item', { hasText: '远程' });
+await remoteTab.click();
+// 等 tab 真正激活（el-tabs 的 is-active class），再等面板可见
+await page.locator('.el-tabs__item.is-active', { hasText: '远程' }).waitFor({ timeout: 10000 });
+await page.locator('.remote-panel:visible').waitFor({ state: 'visible', timeout: 10000 });
 await page.waitForTimeout(800);
-await page.click('text=Fetch');
+// 用精确文本 + :visible 定位（可能同时存在多个 remote-panel，隐藏的那个不可点）
+const fetchBtn = page.locator('.remote-panel:visible button', { hasText: /^Fetch$/ });
+// Fetch 按钮在 remotes 为空时 disabled —— 等远程列表加载完成再点。
+// remotes 由 RepoView 挂载时的 repoStore.loadAll 异步拉取，故给足等待时间。
+await page.waitForFunction(() => {
+  const btn = [...document.querySelectorAll('.remote-panel button')]
+    .filter((b) => b.offsetParent !== null)
+    .find((b) => b.textContent.trim() === 'Fetch');
+  return btn && !btn.disabled;
+}, { timeout: 30000 }).catch(async () => {
+  console.error('DEBUG fetch disabled; remotes select options=',
+    await page.locator('.remote-panel:visible .el-select').first().innerText().catch(() => '?'));
+  throw new Error('Fetch button never enabled (remotes 未加载)');
+});
+await fetchBtn.click();
 await page.waitForTimeout(2500);
 const msg = await page.locator('.el-message').last().innerText().catch(() => '');
 check('Fetch 完成提示', msg.includes('Fetch'));

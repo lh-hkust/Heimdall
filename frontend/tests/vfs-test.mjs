@@ -20,6 +20,7 @@
 process.env.NO_PROXY = process.env.NO_PROXY || 'localhost,127.0.0.1';
 process.env.no_proxy = process.env.no_proxy || 'localhost,127.0.0.1';
 
+import { killHeimdallPid } from './helpers.mjs';
 import { spawnSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -78,10 +79,14 @@ function httpPost(url, body, headers = {}, timeoutMs = 3000) {
   });
 }
 
-// ---- 辅助：kill heimdall.exe ----
+// ---- 辅助：只终止本套件自己 spawn 的后端 ----
+// 不用 `taskkill /F /IM heimdall.exe`：那会杀掉所有 heimdall 进程，包括
+// run-verification.sh 的共享后端和其它并发会话的后端。
+const spawnedChildren = [];
 function killHeimdall() {
-  // R4 audit-sweep 模式 K 修复：补 windowsHide:true，无控制台父进程下 taskkill 会弹 CMD 窗口
-  spawnSync('taskkill', ['/F', '/IM', 'heimdall.exe'], { encoding: 'utf8', windowsHide: true });
+  for (const c of spawnedChildren.splice(0)) {
+    killHeimdallPid(c);
+  }
 }
 
 // ---- 辅助：等待端口可访问 ----
@@ -156,6 +161,7 @@ const child = spawn(HEIMDALL_EXE, [], {
   env: { ...process.env, HEIMDALL_PORT: String(PORT), HEIMDALL_TEST: '1' },
   windowsHide: true,
 });
+  spawnedChildren.push(child);
 let stderrText = '';
 child.stderr.on('data', (d) => { stderrText += d.toString(); });
 
