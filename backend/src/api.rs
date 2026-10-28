@@ -3714,14 +3714,16 @@ async fn resolve_conflict(
             }
             let choice_names: Vec<String> = parsed.iter().map(|(_, c, _)| c.clone()).collect();
             let reconstructed = crate::git::reconstruct_from_choices(blocks, &parsed);
-            // D-4：整文件被「接受删除」——所有块都选了删除侧且重建结果为空。
-            // UD（theirs 删除文件）时 block.theirs 全为空 → 重建为 ""，应删除文件
-            // 而不是写 0 字节。版本侧全量内容为空（theirs=null 或 ""）即为删除方向。
+            // D-4b 修复：整文件被「接受删除」——所有块都选了删除侧且重建结果为空。
+            // **必须区分「theirs 是 None（stage 缺失 = 真删除）」与「theirs 是 Some("")（stage
+            // 存在但内容空 = 空文件）」**。修复前用 `is_empty()` 判断，导致 UU 空文件被误删。
+            // 正确判据：`cv.theirs.is_none()` 表示 stage 3 不存在 → 真删除；
+            // `cv.theirs == Some("")` 表示空文件 → 落盘 0 字节而非删除。
             let all_delete = !parsed.is_empty()
                 && choice_names.iter().all(|c| c == "theirs")
                 && reconstructed.is_empty();
-            let theirs_absent = cv.theirs.as_deref().map(str::is_empty).unwrap_or(true);
-            if all_delete && theirs_absent {
+            let theirs_stage_absent = cv.theirs.is_none();
+            if all_delete && theirs_stage_absent {
                 remove_file = true;
             }
             reconstructed
@@ -3746,15 +3748,14 @@ async fn resolve_conflict(
                         .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
                         .await?;
                     if !v.success {
-                        // D-4 修复：该侧无 stage 内容 = 该侧删除了文件（UD/DU 的删除方向）。
-                        // 修复前直接 409，用户无法「接受删除」。
-                        remove_file = true;
-                        String::new()
-                    } else if v.stdout.is_empty() {
-                        // stage 存在但内容为空同样按「删除」处理
+                        // D-4 修复：stage 不存在（git show 返回非零）= 该侧删除了文件
+                        // （UD/DU 的删除方向）→ 删除文件。
                         remove_file = true;
                         String::new()
                     } else {
+                        // D-4b 修复：stage 存在但内容为空 = 该侧保留了空文件
+                        // （UU 空文件场景）→ **不删除，落盘 0 字节文件**。
+                        // 修复前误判为删除，导致用户「接受对方清空文件」反而丢掉文件。
                         v.stdout
                     }
                 }

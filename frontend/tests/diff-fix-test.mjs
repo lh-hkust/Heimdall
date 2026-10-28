@@ -279,5 +279,103 @@ let csrfToken = ''
   await closeAndRemove(id, tmp)
 }
 
+// ---- R4 审计 D-4b：UU 空文件不被误删 ----
+// 构造 UU 冲突（双方保留文件，theirs 内容为空）→ 选 theirs → 应落盘 0 字节文件而非删除
+{
+  const { repoPath, git, tmp } = setupRepo('r4b')
+  const write = (rel, content) => fs.writeFileSync(path.join(repoPath, rel), content)
+  write('f.txt', 'content\n')
+  git('add', '-A'); git('commit', '-m', 'base')
+  git('checkout', '-b', 'feature')
+  write('f.txt', '')  // feature 分支清空文件
+  git('add', '-A'); git('commit', '-m', 'empty file')
+  git('checkout', 'main')
+  write('f.txt', 'main-content\n')
+  git('add', '-A'); git('commit', '-m', 'main changes')
+  spawnSync('git', ['-c', 'core.autocrlf=false', 'merge', 'feature'], { cwd: repoPath, windowsHide: true })
+
+  const r0 = await api('POST', 'projects', { path: repoPath })
+  const id = r0.body?.id
+  const cv = await api('GET', `repos/${id}/conflict?path=f.txt`)
+  check('D-4b conflict present', cv.status === 200 && Array.isArray(cv.body?.blocks) && cv.body.blocks.length > 0,
+    JSON.stringify(cv.body).slice(0, 200))
+
+  // 选 theirs（空文件版本）→ 应落盘 0 字节文件，而非删除
+  const blocks = cv.body?.blocks || []
+  const choices = blocks.map((b, i) => (b.type === 'conflict' ? { block: i, choice: 'theirs' } : null)).filter(Boolean)
+  const resolve = await api('POST', `repos/${id}/conflict/resolve?path=f.txt`, { choices })
+  check('D-4b resolve theirs 200', resolve.status === 200, `status=${resolve.status}`)
+
+  const exists = fs.existsSync(path.join(repoPath, 'f.txt'))
+  const size = exists ? fs.statSync(path.join(repoPath, 'f.txt')).size : -1
+  check('D-4b file exists (not deleted)', exists, `exists=${exists} size=${size}`)
+  check('D-4b file is 0-byte (empty, not deleted)', exists && size === 0,
+    `exists=${exists} size=${size}`)
+
+  await closeAndRemove(id, tmp)
+}
+
+// ---- R4 审计 D-1：rebase 冲突块方向 E2E ----
+// 构造 rebase 冲突 → 验证 block 的 ours/theirs 与顶栏一致换向
+{
+  const { repoPath, git, tmp } = setupRepo('r4rebase')
+  const write = (rel, content) => fs.writeFileSync(path.join(repoPath, rel), content)
+  write('f.txt', 'l1\nl2\nl3\n')
+  git('add', '-A'); git('commit', '-m', 'base')
+  git('checkout', '-b', 'feature')
+  write('f.txt', 'l1\nFEATURE2\nl3\n')
+  git('add', '-A'); git('commit', '-m', 'feature change')
+  git('checkout', 'main')
+  write('f.txt', 'l1\nMAIN2\nl3\n')
+  git('add', '-A'); git('commit', '-m', 'main change')
+  // rebase main onto feature → 冲突
+  spawnSync('git', ['-c', 'core.autocrlf=false', 'rebase', 'feature'], { cwd: repoPath, windowsHide: true })
+
+  const r0 = await api('POST', 'projects', { path: repoPath })
+  const id = r0.body?.id
+  const cv = await api('GET', `repos/${id}/conflict?path=f.txt`)
+  check('D-1 rebase conflict present',
+    cv.status === 200 && Array.isArray(cv.body?.blocks) && cv.body.blocks.length > 0,
+    JSON.stringify(cv.body).slice(0, 200))
+
+  // rebase 场景：ours = 被变基分支（main，HEAD），theirs = 上游（feature）
+  // apply_rebase_orientation 把 ours/theirs 换向 → ours=main、theirs=feature
+  // 验证顶栏与 block 都按同一方向换向（D-1 核心修复）
+  const topOurs = cv.body?.ours || ''
+  const topTheirs = cv.body?.theirs || ''
+  check('D-1 rebase top ours has MAIN2', topOurs.includes('MAIN2'),
+    `ours=${topOurs.slice(0, 80)}`)
+  check('D-1 rebase top theirs has FEATURE2', topTheirs.includes('FEATURE2'),
+    `theirs=${topTheirs.slice(0, 80)}`)
+
+  // 验证 block 的 ours/theirs 与顶栏一致（都按 rebase 方向换向）
+  const conflictBlocks = (cv.body?.blocks || []).filter(b => b.type === 'conflict')
+  if (conflictBlocks.length > 0) {
+    const b = conflictBlocks[0]
+    check('D-1 rebase block ours has MAIN2', b.ours.join('').includes('MAIN2'),
+      `block.ours=${JSON.stringify(b.ours).slice(0, 80)}`)
+    check('D-1 rebase block theirs has FEATURE2', b.theirs.join('').includes('FEATURE2'),
+      `block.theirs=${JSON.stringify(b.theirs).slice(0, 80)}`)
+  } else {
+    check('D-1 rebase has conflict block', false, 'no conflict block found')
+  }
+
+  // 选 ours（被变基分支 = main）→ 落盘应含 MAIN2 不含 FEATURE2
+  const choices = (cv.body?.blocks || []).map((b, i) =>
+    b.type === 'conflict' ? { block: i, choice: 'ours' } : null
+  ).filter(Boolean)
+  const resolve = await api('POST', `repos/${id}/conflict/resolve?path=f.txt`, { choices })
+  check('D-1 rebase resolve ours 200', resolve.status === 200, `status=${resolve.status}`)
+  if (resolve.status === 200) {
+    const content = fs.readFileSync(path.join(repoPath, 'f.txt'), 'utf8')
+    check('D-1 rebase resolve ours has MAIN2', content.includes('MAIN2'),
+      `content=${JSON.stringify(content).slice(0, 80)}`)
+    check('D-1 rebase resolve ours NOT has FEATURE2', !content.includes('FEATURE2'),
+      `content=${JSON.stringify(content).slice(0, 80)}`)
+  }
+
+  await closeAndRemove(id, tmp)
+}
+
 const exitCode = summary('DIFF-FIX')
 process.exit(exitCode)

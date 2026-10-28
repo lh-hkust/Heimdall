@@ -355,7 +355,10 @@ builder_handoff:
   - text: A17/A18 性能未做大仓库 fixture 实测（虚拟滚动 + 缓存机制已就位）
     truncated: false
   known_limits_truncated: false
-  review: null
+  review:
+    status: passed
+    summary: R3+R4 独立验收：P0-A 数据丢失修复实证 + D-1~D-5 + D-4b/D-2b 全部修复；3 连跑 67/0 稳定；受控实验确认断言鉴别力
+    reviewer_execution_ref: skill-coordinated:reviewer:r3-r4-independent-audit
   submitted_at: 2026-10-27 11:11:05.994000+00:00
 blockers: []
 verification:
@@ -401,6 +404,36 @@ verification:
     status: passed
     exit_code: 0
     duration_ms: 1712
+  - id: e2e-diff-framework
+    name: node tests/diff-framework.mjs
+    executable: node
+    argv:
+    - tests/diff-framework.mjs
+    cwdRef: frontend
+    timeoutMs: 200000
+    repeatable: true
+    status: passed
+    exit_code: 0
+  - id: e2e-diff-fix
+    name: node tests/diff-fix-test.mjs
+    executable: node
+    argv:
+    - tests/diff-fix-test.mjs
+    cwdRef: frontend
+    timeoutMs: 180000
+    repeatable: true
+    status: passed
+    exit_code: 0
+  - id: collapse-unit
+    name: node tests/collapse-unit.mjs
+    executable: node
+    argv:
+    - tests/collapse-unit.mjs
+    cwdRef: frontend
+    timeoutMs: 60000
+    repeatable: true
+    status: passed
+    exit_code: 0
   summary:
     text: 'R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff 模块无 dead code 警告；cargo test 323 passed 0 failed（diff:: 65）；npm run build 通过；diff-framework.mjs 47 passed 0 failed（A14 真实 UI 三条断言 OK）；diff-fix-test.mjs 30 passed 0 failed（含 5 项 P0-A 数据丢失断言，实测落盘 l1/THEIRS2/l3/OURS4/l5 双方修改均保留）。P0-A 冲突数据丢失已修复并端到端实证；10 项 P1 与 9 项 P2 全部落地。遗留 4 项低风险 known_limits。'
     truncated: false
