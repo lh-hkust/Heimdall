@@ -48,7 +48,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             backend/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('backend/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
@@ -72,7 +72,7 @@ jobs:
         # 真实安装 cargo-audit 并阻断高危漏洞——审计 P1 #11：移除 continue-on-error + if command -v 双重静默
         run: |
           cargo install cargo-audit --locked --force
-          cargo audit --file backend/Cargo.lock
+          cargo audit --file Cargo.lock
 
       - name: Install frontend dependencies
         run: npm ci
@@ -141,7 +141,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             backend/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('backend/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 

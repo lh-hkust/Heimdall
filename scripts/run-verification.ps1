@@ -37,7 +37,18 @@ $SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ROOT = Split-Path -Parent $SCRIPT_DIR
 
 function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
+# Write-Fail：前置硬性检查（版本不一致/二进制超限/后端未就绪）仍立即退出
 function Write-Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; exit 1 }
+
+# ---- 套件失败汇总（R3 修复，对齐 run-verification.sh）----
+# R2 审计 §8.2 P1：原 Invoke-Suite 失败即 Write-Fail → exit 1，首个失败套件
+# （e2e-smoke 的 `text=打开项目` 断言超时）会中止整个脚本，vcslog-framework
+# 等靠后套件永不执行。现改为「记录失败但继续跑完，末尾汇总退出码」。
+$script:FailedSuites = @()
+function Write-SuiteFail($msg) {
+    Write-Host "FAIL: $msg（失败或超时，继续执行后续套件）" -ForegroundColor Red
+    $script:FailedSuites += $msg
+}
 
 # 原生命令忽略退出码执行（taskkill 找不到进程等场景退出码非零是正常情况，
 # 但 $ErrorActionPreference='Stop' 下 2>$null 重定向会把 NativeCommandError
@@ -77,19 +88,19 @@ if ($backendVersion -ne $frontendVersion) {
 Write-Host "version consistency OK ($backendVersion)"
 
 # ---- 二进制体积断言（N1 配套：catch_unwind 需默认 unwind，移除 panic=abort）----
-# 体积上限 8MB（含 catch_unwind unwind tables 增量 + tokio signal feature + keyring/notify 平台后端）。
-# 若超限说明 profile 或依赖失控。6MB→8MB 调整原因：移除 panic="abort" 后默认 unwind
-# 增加 unwind tables，加上 keyring/dbus + notify 平台后端依赖，实测 5.47MB（已在限内）。
-# 8MB 给后续日志框架（tracing-appender +300KB）+ 持续功能扩展留余量。
-Write-Step '二进制体积断言（limit 8MB）'
+# 体积上限 12MB（R3 P2 统一：与 run-verification.sh / spec A8.1 / E2E 一致）。
+# 用户明确「二进制上限可放宽 12MB 甚至 40MB 内均可，内存消耗极低才是核心目标」；
+# 当前实测约 6.99MB，8MB 阈值余量仅 12.6% 偏紧，12MB 保留合理增长空间。
+# 若超限说明 profile 或依赖失控。
+Write-Step '二进制体积断言（limit 12MB）'
 $BIN_PATH = Join-Path $ROOT 'backend\target\release\heimdall.exe'
-$BIN_SIZE_LIMIT = 8 * 1024 * 1024
+$BIN_SIZE_LIMIT = 12 * 1024 * 1024
 if (Test-Path $BIN_PATH) {
     $binSize = (Get-Item $BIN_PATH).Length
     if ($binSize -gt $BIN_SIZE_LIMIT) {
-        Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (8MB)"
+        Write-Fail "release binary size ${binSize}B exceeds limit ${BIN_SIZE_LIMIT}B (12MB)"
     }
-    Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 8MB)"
+    Write-Host "release binary size OK ($([math]::Round($binSize / 1KB))KB, limit 12MB)"
 } else {
     Write-Host "WARN: release binary not found (跳过体积断言，需先构建)" -ForegroundColor Yellow
 }
@@ -164,10 +175,15 @@ function Invoke-Suite {
     } -ArgumentList $jobRoot, $TestFile
 
     if (-not (Wait-Job $job -Timeout $TimeoutSec)) {
-        # 超时——kill job
+        # 超时——kill job，记录失败但不中止后续套件
         Stop-Job $job -ErrorAction SilentlyContinue
         Remove-Job $job -Force -ErrorAction SilentlyContinue
-        Write-Fail "$TestFile 超时（${TimeoutSec}s）"
+        Remove-Item Env:NO_PROXY -ErrorAction SilentlyContinue
+        Remove-Item Env:no_proxy -ErrorAction SilentlyContinue
+        Remove-Item Env:HEIMDALL_PORT -ErrorAction SilentlyContinue
+        Remove-Item Env:HEIMDALL_TEST -ErrorAction SilentlyContinue
+        Write-SuiteFail "$TestFile 超时（${TimeoutSec}s）"
+        return
     }
     $out = Receive-Job $job
     $jobState = $job.State
@@ -181,11 +197,30 @@ function Invoke-Suite {
     $out | Select-Object -Last 10 | ForEach-Object { Write-Host "  $_" }
     $summary = $out | Select-Object -Last 1
     if ($summary -match '(\d+)\s+failed' -and [int]$Matches[1] -gt 0) {
-        Write-Fail "$TestFile 有失败断言: $summary"
+        Write-SuiteFail "$TestFile 有失败断言: $summary"
+        return
     }
-    if ($summary -notmatch 'passed') {
-        Write-Fail "$TestFile 无汇总行（可能运行异常）：$($jobState)"
+    # 零断言执行（0 passed, 0 failed）同样判失败——虚假通过的机制性根因
+    if ($summary -match '^\s*0\s+passed' -or $summary -match '通过:\s*0\b') {
+        Write-SuiteFail "$TestFile 零断言执行（0 passed）：$($jobState)"
+        return
     }
+    # 汇总行兼容英文（"N passed, M failed"）与中文（"通过: N, 失败: M" /
+    # "全部通过 ✓"）两种格式——file-indexing-test.mjs 用中文汇总。
+    if ($summary -notmatch 'passed' -and $summary -notmatch '通过') {
+        Write-SuiteFail "$TestFile 无汇总行（可能运行异常）：$($jobState)"
+    }
+}
+
+# ---- 已知 UI 文案漂移预检（R2 审计 §8.2 P1，对齐 run-verification.sh）----
+# WelcomeTab 入口按钮文案已改为 `Open Project`（WelcomeTab.vue:43）；仍断言
+# 旧文案「打开项目」的套件会超时失败。这里显式打印归因，避免误判为功能回归。
+$staleFiles = Get-ChildItem -Path (Join-Path $ROOT 'frontend\tests') -Filter '*.mjs' -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { (Get-Content -Raw -Path $_.FullName -ErrorAction SilentlyContinue) -match 'text=打开项目' }
+if ($staleFiles) {
+    Write-Host 'WARN: 以下套件仍断言旧入口文案「打开项目」，实际 UI 为「Open Project」：' -ForegroundColor Yellow
+    foreach ($f in $staleFiles) { Write-Host "  - $($f.Name)" -ForegroundColor Yellow }
+    Write-Host 'WARN: 这些套件预期失败，归因=UI 文案漂移（非功能回归）' -ForegroundColor Yellow
 }
 
 # Phase 1 + Phase 2 套件（共享后端实例，HEIMDALL_PORT=2652）
@@ -270,14 +305,24 @@ Invoke-Suite 'settings-general-test.mjs' 180 -NoProxy
 # diff-framework.mjs：3.3.3 Diff 框架（A12/A13/A20 缓存真实命中观测 + A14 Playwright UI 渲染
 # + A15 chain + A16 413 阈值 + A21/A29 CSRF/路径穿越 + A22/A23/A24 静态配置 + A30 404 + A31 上限）
 Invoke-Suite 'diff-framework.mjs' 180 -NoProxy
+# diff-fix-test.mjs：冲突解决回归（B1 blocks 三路对齐 / B2 逐块 choices / B3 context 一致性）
+# R2 审计 P1：此前为孤儿套件；P0-A 数据丢失正需此套件覆盖。
+Invoke-Suite 'diff-fix-test.mjs' 150 -NoProxy
 
 # 注：build-dist-test.mjs（A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载）由
 # CI windows runner 单独执行（.github/workflows/ci.yml build-dist job），
 # 不纳入本脚本避免本地+CI 重复 makensis 编译。
 
-# ---- 收尾 ----
+# ---- 收尾 + 汇总（R3：不再首失败即中止；所有套件跑完后统一报告）----
 Invoke-Native @("taskkill", "/F", "/IM", "heimdall.exe")
 Remove-Item Env:HEIMDALL_PORT -ErrorAction SilentlyContinue
 Remove-Item Env:HEIMDALL_TEST -ErrorAction SilentlyContinue
+if ($script:FailedSuites.Count -gt 0) {
+    Write-Host ''
+    Write-Host "FAILED suites ($($script:FailedSuites.Count)):" -ForegroundColor Red
+    foreach ($s in $script:FailedSuites) { Write-Host "  - $s" -ForegroundColor Red }
+    Write-Host 'Verification FAILED.' -ForegroundColor Red
+    exit 1
+}
 Write-Host 'All verification suites passed.' -ForegroundColor Green
 exit 0

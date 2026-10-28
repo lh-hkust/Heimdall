@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -42,7 +43,9 @@ pub struct AppState {
     /// AppState 构造点单点修改（对齐 D25 决策）。
     pub vcslog_provider: Arc<dyn VcsLogProvider>,
     /// VcsLog 数据层（3.3.4-a）—— 两层降级 / LRU 缓存 / 增量对齐。
-    pub vcslog_data: Arc<tokio::sync::RwLock<crate::vcslog::VcsLogData>>,
+    /// P0-3b 修复：按 repo_id 分片的 VcsLogDataStore（原为全局单一 VcsLogData，
+    /// 多项目并发时 PermanentGraph / refs / current_branch 相互覆盖）。
+    pub vcslog_data: Arc<tokio::sync::RwLock<crate::vcslog::VcsLogDataStore>>,
     /// TopCommitsCache（环形缓冲 N=1000）—— 首屏加速 + Memory 阶段过滤数据源。
     pub vcslog_top_commits_cache: Arc<crate::vcslog::TopCommitsCache>,
     /// MiniDetailsGetter（LRU 5000）—— VcsShortCommitDetails 内存缓存。
@@ -57,7 +60,12 @@ pub struct AppState {
     pub vcslog_refresher: Arc<crate::vcslog::VcsLogRefresher>,
     /// 运行时设置 `vcslog_show_in_editor`（默认 true）—— 内存值，GET/PUT /api/settings/general 读写。
     pub vcslog_show_in_editor: Arc<std::sync::atomic::AtomicBool>,
+    /// 60s 定期刷新任务的 JoinHandle（N-7 修复：shutdown 时可取消，避免后台任务悬挂）。
+    pub refresh_task: RefreshTaskHandle,
 }
+
+/// 60s 定期刷新任务的句柄槽位（N-7：shutdown 钩子 abort）。
+pub type RefreshTaskHandle = Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>;
 
 /// Recent projects persistence (Phase 1 minimal: last N paths).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -94,7 +102,9 @@ impl AppState {
         let vcslog_filterer = Arc::new(crate::vcslog::VcsLogFilterer::new_shared(
             vcslog_top_commits_cache.clone(),
         ));
-        let vcslog_data = Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogData::new()));
+        let vcslog_data = Arc::new(tokio::sync::RwLock::new(
+            crate::vcslog::VcsLogDataStore::new(),
+        ));
         let vcslog_mini_details_getter = Arc::new(crate::vcslog::MiniDetailsGetter::new());
         let vcslog_commit_details_getter = Arc::new(crate::vcslog::CommitDetailsGetter::new());
         let vcslog_sorter = Arc::new(crate::vcslog::VcsLogSorter::new());
@@ -108,10 +118,25 @@ impl AppState {
         //
         // tokio::spawn 在 current_thread flavor 下要求 Future: Send——GitRepositoryManager +
         // GitExecutor 都是 Send + Sync（Arc<dyn GitCommandRunner> 满足 Send + Sync）。
+        //
+        // # N-7 修复（R3 P3）
+        //
+        // 1. `MissedTickBehavior::Skip`：默认 `Burst` 在一次 tick 延迟后会把错过的 tick
+        //    全部"补发"（连续多次 refresh_all_repos 堆积），Skip 直接跳到下一个周期。
+        // 2. 保存 JoinHandle 到 `refresh_task`，shutdown 钩子 abort() 取消任务（避免
+        //    进程退出时后台任务持有 executor/manager 悬挂；测试模式下尤其重要）。
+        //
+        // `refresh_all_repos` 内部仍为串行（每 repo 持 tokio Mutex + 最多 6 个子进程）。
+        // 60s 周期 + Skip 已避免堆积，且并发刷新会放大 git 子进程数量（内存敏感项目
+        // 的低内存定位），故不引入 futures::buffer_unordered 依赖。
         let manager_for_task = git_repo_manager.clone();
         let executor_for_task = git_executor.clone();
-        tokio::spawn(async move {
+        let refresh_task: RefreshTaskHandle = Arc::new(std::sync::Mutex::new(None));
+        let refresh_task_slot = refresh_task.clone();
+        let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            // N-7：错过的 tick 直接跳过，不在同一时刻集中补发（避免 Burst 堆积）
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             interval.tick().await; // 跳过首次立即触发（启动时刻已 refresh_state）
             loop {
                 interval.tick().await;
@@ -120,6 +145,9 @@ impl AppState {
                     .await;
             }
         });
+        if let Ok(mut slot) = refresh_task_slot.lock() {
+            *slot = Some(handle);
+        }
 
 
         Arc::new(Self {
@@ -145,10 +173,28 @@ impl AppState {
             vcslog_filterer,
             vcslog_sorter,
             vcslog_refresher,
+            // P0-4 修复：读取持久化配置（原用 DEFAULT_VCSLOG_SHOW_IN_EDITOR 常量，
+            // 用户 PUT 写 config.toml=false 后重启仍返回 true）。
             vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
-                crate::config::DEFAULT_VCSLOG_SHOW_IN_EDITOR,
+                config.vcslog_show_in_editor,
             )),
+            refresh_task,
         })
+    }
+
+    /// 取消 60s 定期刷新任务（shutdown 钩子调用，N-7）。
+    ///
+    /// 幂等：重复调用安全（句柄取出后即刻 abort）。任务可能正在 `refresh_all_repos`
+    /// 中 await git 子进程，abort 会立即丢弃该 Future（子进程由 GitExecutor 侧回收）。
+    pub fn cancel_refresh_task(&self) {
+        let handle = self
+            .refresh_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(h) = handle {
+            h.abort();
+        }
     }
 
     /// 设置当前生命周期阶段。
@@ -239,6 +285,12 @@ mod tests {
 
     /// 构造一个指向临时 projects.json 的 AppState（隔离测试不污染用户配置）。
     fn isolated_state(store_in_root: bool) -> Arc<AppState> {
+        isolated_state_with_config(store_in_root, AppConfig::default())
+    }
+
+    /// 用指定 AppConfig 构造隔离 AppState（验证配置启动生效，如 P0-4）。
+    /// `store_in_root` 注入配置中心化设置的内存值（3.2.4）。
+    fn isolated_state_with_config(store_in_root: bool, config: AppConfig) -> Arc<AppState> {
         let tmp_dir = std::env::temp_dir().join(format!(
             "heimdall-state-test-{}-{}",
             std::process::id(),
@@ -246,7 +298,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&tmp_dir).expect("创建临时目录");
         let projects_path = tmp_dir.join("projects.json");
-        let config = AppConfig::default();
         let token = generate_token();
         let vfs = crate::vfs::VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
         let indexing_service = crate::indexing::IndexingService::new(config.indexing);
@@ -271,16 +322,19 @@ mod tests {
             diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor)),
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
             vcslog_provider: Arc::from(crate::vcslog::mock_provider()),
-            vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogData::new())),
+            vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogDataStore::new())),
             vcslog_top_commits_cache,
             vcslog_mini_details_getter: Arc::new(crate::vcslog::MiniDetailsGetter::new()),
             vcslog_commit_details_getter: Arc::new(crate::vcslog::CommitDetailsGetter::new()),
             vcslog_filterer,
             vcslog_sorter: Arc::new(crate::vcslog::VcsLogSorter::new()),
             vcslog_refresher: Arc::new(crate::vcslog::VcsLogRefresher::new()),
+            // P0-4 修复：与 new_with_config 同步读取配置（而非默认常量）。
             vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
-                crate::config::DEFAULT_VCSLOG_SHOW_IN_EDITOR,
+                config.vcslog_show_in_editor,
             )),
+            // 测试 fixture 不启动 60s 刷新任务（无 tokio runtime 依赖），句柄为空
+            refresh_task: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -364,8 +418,8 @@ mod tests {
     #[tokio::test]
     async fn vcslog_data_layer_wired_and_cache_shared() {
         let state = isolated_state(true);
-        // 数据层初始状态
-        assert!(state.vcslog_data.read().await.permanent_graph.is_none());
+        // 数据层初始状态（P0-3b：按 repo 分片的 store 初始为空）
+        assert!(state.vcslog_data.read().await.is_empty());
         assert!(state.vcslog_top_commits_cache.is_empty());
         assert!(state.vcslog_mini_details_getter.is_empty());
         assert!(state.vcslog_commit_details_getter.is_empty());
@@ -407,13 +461,19 @@ mod tests {
         );
         assert_eq!(result.matching_hashes.len(), 1);
 
-        // 数据层版本号递增（update_refs）
+        // 数据层版本号递增（按 repo 分片：update_refs 作用于指定 repo）
         state
             .vcslog_data
             .write()
             .await
+            .get_or_create("repo")
             .update_refs(vec![]);
-        assert_eq!(state.vcslog_data.read().await.version, 1);
+        assert_eq!(
+            state.vcslog_data.read().await.get("repo").unwrap().version,
+            1
+        );
+        // 未注册的 repo 不产生数据（隔离性）
+        assert!(state.vcslog_data.read().await.get("other-repo").is_none());
     }
 
     /// P0-3 回归保护：vcslog_show_in_editor 默认 true。
@@ -426,6 +486,43 @@ mod tests {
                 .vcslog_show_in_editor
                 .load(std::sync::atomic::Ordering::SeqCst),
             "默认 vcslog_show_in_editor 应为 true（Rebased 行为）"
+        );
+    }
+
+    /// P0-4 回归保护：持久化配置 `vcslog_show_in_editor=false` 启动即生效。
+    ///
+    /// 原实现用 `DEFAULT_VCSLOG_SHOW_IN_EDITOR` 常量初始化，忽略 config 值，
+    /// 用户 PUT 写 config.toml=false 后重启仍返回 true。
+    #[tokio::test]
+    async fn vcslog_show_in_editor_reads_config() {
+        let mut config = AppConfig::default();
+        config.vcslog_show_in_editor = false;
+        let state = isolated_state_with_config(true, config);
+        assert!(
+            !state
+                .vcslog_show_in_editor
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "应从 config.vcslog_show_in_editor=false 初始化（而非默认常量 true）"
+        );
+    }
+
+    /// D-R3-6：同一项目同时只允许一个 sink 刷新任务（后续事件被合并跳过）；
+    /// guard 释放后下一个事件可再次获得名额。
+    
+    /// D-R3-6：guard 在 panic 展开时也释放名额（Drop 语义），不会永久阻塞该项目。
+    
+    /// D-R3-6：刷新进行中到达的事件登记为 pending，任务完成前可取出补跑一次，
+    /// 不会因为合并窗口而永久丢失状态更新。
+    
+    /// N-7：cancel_refresh_task 幂等——句柄为空时重复调用不 panic。
+    #[tokio::test]
+    async fn cancel_refresh_task_is_idempotent() {
+        let state = isolated_state(false);
+        state.cancel_refresh_task();
+        state.cancel_refresh_task();
+        assert!(
+            state.refresh_task.lock().unwrap().is_none(),
+            "重复取消后句柄槽位应仍为空"
         );
     }
 }

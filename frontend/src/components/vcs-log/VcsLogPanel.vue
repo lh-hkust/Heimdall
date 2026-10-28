@@ -25,6 +25,17 @@
 -->
 <template>
   <div class="vcslog-panel">
+    <!-- 工具栏（R3 P2-12：清除缓存，消费 clearAllCaches 返回的 staleLogIds） -->
+    <div class="vcslog-toolbar">
+      <button
+        class="vcslog-toolbar-btn"
+        :disabled="isClearingCache"
+        @click="onClearCaches"
+      >
+        {{ isClearingCache ? '清除中...' : '清除缓存' }}
+      </button>
+    </div>
+
     <!-- 过滤栏 -->
     <VcsLogFilterBar
       :filter="currentFilter"
@@ -83,9 +94,12 @@
 
 <script setup>
 import { computed, reactive, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useVcsLogStore } from '../../stores/vcsLog'
+import { useEditorStore } from '../../stores/editor'
 // R2 接线：Panel 主动拉取 commits（含 VisibleGraph）+ refs
-import { vcslogCommits, vcslogRefs } from '../../api'
+// R3 P2-12：vcslogCacheInvalidate 用于「清除缓存」同时清空后端三层缓存
+import { vcslogCommits, vcslogRefs, vcslogCacheInvalidate } from '../../api'
 import VcsLogGraphTable from './VcsLogGraphTable.vue'
 import VcsLogFilterBar from './VcsLogFilterBar.vue'
 import VcsLogDetailPanel from './VcsLogDetailPanel.vue'
@@ -174,7 +188,10 @@ function onFilterChange(newFilter) {
 }
 
 // 选中 commit 处理
-function onSelectCommit(commitHash) {
+// VcsLogGraphTable 现在 emit commit 对象（与 CommitHistory 对齐），
+// 这里兼容旧的字符串载荷，统一取 hash 写入 store / 详情面板。
+function onSelectCommit(payload) {
+  const commitHash = typeof payload === 'string' ? payload : (payload?.hash || null)
   selectedCommitHash.value = commitHash
   vcsLogStore.setSelectedCommit(props.logId, commitHash)
 }
@@ -314,6 +331,12 @@ async function loadLogData() {
 onMounted(function () {
   document.addEventListener('mousedown', onDocumentMouseDown)
   document.addEventListener('keydown', onDocumentKeyDown)
+  // 兜底自建（双保险）：正常路径由 editor.openVcsLogTab 调 createLogTab，
+  // 但 Panel 可能被单独挂载（如恢复的 Tab / 测试直挂）。createLogTab 幂等，
+  // 已存在时不重置已加载的图表状态。
+  if (!vcsLogStore.logTabs.get(props.logId)) {
+    vcsLogStore.createLogTab(props.logProjectId, props.logFilter, props.logId)
+  }
   loadLogData()
 })
 
@@ -339,6 +362,38 @@ watch(
   },
   { immediate: true }
 )
+
+// ---- R3 P2-12：清除 VcsLog 缓存（clearAllCaches 返回的 staleLogIds 消费者）----
+// 职责：先调后端 POST /vcslog/cache/invalidate 清空服务端三层缓存，
+// 再清空前端 store（logTabs + PermanentGraph），最后关闭所有 stale 的 VcsLog Tab，
+// 避免"缓存已清但 UI 仍展示 stale 数据"。
+const isClearingCache = ref(false)
+
+async function onClearCaches() {
+  if (isClearingCache.value) return
+  isClearingCache.value = true
+  try {
+    // 后端缓存清空失败不阻断前端清理（离线时仍可清理本地状态）
+    try {
+      await vcslogCacheInvalidate()
+    } catch {
+      // 静默：本地清理照常执行
+    }
+    const staleLogIds = vcsLogStore.clearAllCaches()
+    // 消费 staleLogIds：关闭对应的 editor Tab（vcs-log://<logId> 为 D5 约定路径）
+    const editorStore = useEditorStore()
+    for (const logId of staleLogIds) {
+      try {
+        await editorStore.closeTab(`vcs-log://${logId}`)
+      } catch {
+        // 单个 Tab 关闭失败不影响其余清理
+      }
+    }
+    ElMessage.success(`缓存已清除（${staleLogIds.length} 个 Log Tab 已关闭）`)
+  } finally {
+    isClearingCache.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -351,6 +406,38 @@ watch(
   color: var(--ide-text, #333);
   font-family: 'Cascadia Mono', 'Consolas', monospace;
   font-size: 13px;
+}
+
+/* 工具栏（R3 P2-12：清除缓存按钮） */
+.vcslog-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  height: var(--ide-toolbar-height, 28px);
+  background: var(--ide-bg-toolbar, #f0f0f0);
+  border-bottom: 1px solid var(--ide-border, #d1d5d9);
+  flex-shrink: 0;
+}
+
+.vcslog-toolbar-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--ide-border, #d1d5d9);
+  background: var(--ide-bg-panel, #fff);
+  color: var(--ide-fg, #333);
+  cursor: pointer;
+  font-size: var(--ide-font-size-small, 12px);
+  border-radius: 2px;
+  font-family: inherit;
+}
+
+.vcslog-toolbar-btn:hover:not(:disabled) {
+  background: var(--ide-bg-stripe-hover, #e0e0e0);
+}
+
+.vcslog-toolbar-btn:disabled {
+  color: var(--ide-fg-secondary, #999);
+  cursor: default;
 }
 
 .vcslog-content {

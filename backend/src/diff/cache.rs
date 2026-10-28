@@ -13,12 +13,51 @@ use sha2::{Digest, Sha256};
 
 use super::model::DiffRequest;
 
-/// 缓存子目录名（相对工作区根目录）。
-pub const DIFF_CACHE_DIR: &str = ".heimdall/diff-cache";
+/// 缓存子目录名（相对用户配置目录 `~/.heimdall/`，**不再写入用户工作区**）。
+///
+/// P1-C 修复：原实现写入 `<repo>/.heimdall/diff-cache` 会污染 git status /
+/// 文件树 / 索引，且缓存内容含用户源码。改为 `~/.heimdall/diff-cache/<repo-id>/`。
+pub const DIFF_CACHE_DIR: &str = "diff-cache";
+
+/// 磁盘缓存总容量上限（字节）。P1-D：超出后按最旧文件淘汰。
+pub const DIFF_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
 
 /// Soft / Hard LRU 容量（对齐 Rebased `SoftHardCacheMap` 5+5 设计）。
 const SOFT_CAPACITY: usize = 5;
 const HARD_CAPACITY: usize = 5;
+
+/// 磁盘缓存容量淘汰（P1-D）：超出 `max_bytes` 时按 mtime 最旧优先删除。
+///
+/// 独立函数以便同步 `insert` 与异步 `insert_async`（生产唯一入口）共用。
+fn enforce_disk_limit_at(dir: &std::path::Path, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        total += size;
+        files.push((mtime, size, entry.path()));
+    }
+    if total <= max_bytes {
+        return;
+    }
+    files.sort_by_key(|(t, _, _)| *t);
+    for (_, size, path) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
 
 /// SoftHardCacheMap（对应 Rebased `SoftHardCacheMap`）。
 ///
@@ -139,6 +178,19 @@ impl ContentRevisionCache {
         self.inner.lock().unwrap().get(&sha.to_string())
     }
 
+    /// 内存 → 磁盘两级查询（P1-A：磁盘读路径真正接线）。
+    ///
+    /// 内存未命中时读磁盘并回填内存。返回 `(bytes, hit)`。
+    pub fn get_cached_or_disk(&self, sha: &str) -> Option<Vec<u8>> {
+        if !is_full_sha(sha) {
+            return None;
+        }
+        if let Some(bytes) = self.get_from_cache(sha) {
+            return Some(bytes);
+        }
+        self.load_from_disk_to_memory(sha)
+    }
+
     /// 仅加载（不查询缓存，对应 Rebased `ContentRevisionCache.loadAsBytes`）。
     ///
     /// `loader` 由调用方提供实际内容拉取逻辑（`DiffManager` 注入 git 调用），
@@ -198,7 +250,7 @@ impl ContentRevisionCache {
         std::fs::read(&path).ok()
     }
 
-    /// 内部：写入磁盘缓存。
+    /// 内部：写入磁盘缓存 + 容量淘汰（P1-D）。
     fn write_to_disk(&self, sha: &str, bytes: &[u8]) -> Result<(), ContentCacheError> {
         if !is_full_sha(sha) {
             return Err(ContentCacheError::DynamicReference(sha.to_string()));
@@ -207,21 +259,76 @@ impl ContentRevisionCache {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ContentCacheError::Io(e.to_string()))?;
         }
-        std::fs::write(&path, bytes).map_err(|e| ContentCacheError::Io(e.to_string()))
+        std::fs::write(&path, bytes).map_err(|e| ContentCacheError::Io(e.to_string()))?;
+        self.enforce_disk_limit();
+        Ok(())
+    }
+
+    /// 磁盘缓存容量淘汰（P1-D）：超出 `DIFF_CACHE_MAX_BYTES` 时按 mtime 最旧优先删除。
+    fn enforce_disk_limit(&self) {
+        enforce_disk_limit_at(&self.cache_root(), DIFF_CACHE_MAX_BYTES);
+    }
+
+    /// 缓存根目录：`~/.heimdall/diff-cache/<repo-id>/`（P1-C：不写入用户工作区）。
+    fn cache_root(&self) -> PathBuf {
+        let repo_id = crate::fsutil::project_id(&self.repo_root);
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        home.join(".heimdall").join(DIFF_CACHE_DIR).join(repo_id)
     }
 
     fn disk_path(&self, sha: &str) -> PathBuf {
-        self.repo_root.join(DIFF_CACHE_DIR).join(sha)
+        self.cache_root().join(sha)
     }
 
     /// 写入缓存（同时写入内存 + 磁盘）。
+    ///
+    /// P2-G：磁盘写失败**不阻止**内存缓存写入（缓存是优化，不是正确性前提）。
     pub fn insert(&self, sha: &str, bytes: Vec<u8>) -> Result<(), ContentCacheError> {
         if !is_full_sha(sha) {
             return Err(ContentCacheError::DynamicReference(sha.to_string()));
         }
-        self.write_to_disk(sha, &bytes)?;
-        self.inner.lock().unwrap().insert(sha.to_string(), bytes);
+        // 先写内存（保证本进程命中）
+        self.inner.lock().unwrap().insert(sha.to_string(), bytes.clone());
+        // 再写磁盘（失败仅记录，不回滚内存）
+        self.write_to_disk(sha, &bytes)
+    }
+
+    /// 异步写入缓存（P1：async 路径不阻塞 current_thread reactor）。
+    pub async fn insert_async(&self, sha: &str, bytes: Vec<u8>) -> Result<(), ContentCacheError> {
+        if !is_full_sha(sha) {
+            return Err(ContentCacheError::DynamicReference(sha.to_string()));
+        }
+        self.inner.lock().unwrap().insert(sha.to_string(), bytes.clone());
+        let path = self.disk_path(sha);
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| ContentCacheError::Io(e.to_string()))?;
+        }
+        tokio::fs::write(&path, &bytes)
+            .await
+            .map_err(|e| ContentCacheError::Io(e.to_string()))?;
+        // P1-D 修复（R3 独立验收发现）：insert_async 才是生产唯一入口，
+        // 必须在此执行容量淘汰，否则 DIFF_CACHE_MAX_BYTES 形同虚设。
+        // 目录扫描是阻塞 IO，放到 spawn_blocking 避免冻结 current_thread reactor。
+        let cache_root = self.cache_root();
+        let max = DIFF_CACHE_MAX_BYTES;
+        let _ = tokio::task::spawn_blocking(move || {
+            enforce_disk_limit_at(&cache_root, max);
+        })
+        .await;
         Ok(())
+    }
+
+    /// 异步从磁盘加载到内存（P1：避免 async 路径同步 IO 冻结 reactor）。
+    pub async fn load_from_disk_to_memory_async(&self, sha: &str) -> Option<Vec<u8>> {
+        if !is_full_sha(sha) {
+            return None;
+        }
+        let path = self.disk_path(sha);
+        let bytes = tokio::fs::read(&path).await.ok()?;
+        self.inner.lock().unwrap().insert(sha.to_string(), bytes.clone());
+        Some(bytes)
     }
 
     /// 从磁盘加载到内存（进程重启后首次访问时）。
@@ -254,7 +361,7 @@ impl ContentRevisionCache {
     pub fn clear_disk(&self) -> Result<(), ContentCacheError> {
         // 清内存（避免 contains 仍命中内存）
         self.inner.lock().unwrap().clear();
-        let dir = self.repo_root.join(DIFF_CACHE_DIR);
+        let dir = self.cache_root();
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| ContentCacheError::Io(e.to_string()))?;
         }
@@ -431,14 +538,18 @@ mod tests {
             cache.insert(sha, b"hello".to_vec()).unwrap();
             assert!(cache.contains(sha));
         }
-        // New cache instance loads from disk
+        // New cache instance loads from disk（P1-A：磁盘读路径）
         {
             let cache = ContentRevisionCache::new(&dir);
             assert!(cache.contains(sha));
-            let bytes = cache.load_from_disk_to_memory(sha);
-            assert_eq!(bytes, Some(b"hello".to_vec()));
-            // Subsequent memory hit
+            // 新实例内存为空，get_from_cache 必 miss
+            assert!(cache.get_from_cache(sha).is_none());
+            // get_cached_or_disk 必须从磁盘读到（P1-A 修复验证）
+            let bytes = cache.get_cached_or_disk(sha);
+            assert_eq!(bytes, Some(b"hello".to_vec()), "必须从磁盘读回");
+            // 回填内存后 get_from_cache 命中
             assert_eq!(cache.get_from_cache(sha), Some(b"hello".to_vec()));
+            cache.clear_disk().unwrap();
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -453,6 +564,23 @@ mod tests {
         cache.insert(sha2, b"b".to_vec()).unwrap();
         assert_eq!(cache.get_from_cache(sha1), Some(b"a".to_vec()));
         assert_eq!(cache.get_from_cache(sha2), Some(b"b".to_vec()));
+        cache.clear_disk().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// P1-C：缓存目录必须位于用户配置目录，而非用户工作区。
+    #[test]
+    fn cache_dir_not_in_user_workspace() {
+        let dir = temp_dir();
+        let cache = ContentRevisionCache::new(&dir);
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        cache.insert(sha, b"x".to_vec()).unwrap();
+        // 用户工作区不应出现 .heimdall
+        assert!(
+            !dir.join(".heimdall").exists(),
+            "缓存不得写入用户工作区（P1-C）"
+        );
+        cache.clear_disk().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -118,17 +118,13 @@ function makeStandardRepo(dir, { withRemote = false, withCommit = true } = {}) {
 }
 
 // ---- 辅助：写入 .git 状态文件 + 关闭重开项目触发 refresh_state + 断言 state，最后清理 ----
-// 注：VFS debounce 循环对 `.git/` 路径应用 `is_excluded_dir` 过滤（P1-2 修复），
-// 该过滤对所有 WatcherKind 一视同仁（包括 GitDir watcher），因此 `.git/MERGE_HEAD`
-// 写入事件在到达 GitRepositoryManager sink 前被丢弃。
+// 注：VFS debounce 循环已按 WatcherKind 区分过滤（P0-8 修复）：Indexing watcher 经
+// `is_excluded_dir` 过滤 `.git/`，GitDir watcher 不过滤（专为 .git/ 状态文件事件）。
+// 因此 `.git/MERGE_HEAD` 写入事件可正常到达 GitRepositoryManager sink；
+// R3 D-R3-1 另统一了 Windows 混合分隔符（`D:\Temp\.git/MERGE_HEAD`）的路径判定。
 //
-// 实际生效路径：
-// 1. 项目打开时 register_project_git_repos 调用 refresh_state（一次性初始化）
-// 2. 关键命令后主动 refresh_state_after_command（A4.1）
-// 3. 60s interval 定期 refresh_all_repos（A4.5 兜底）
-//
-// 本辅助函数用「关闭项目 → 重开项目」触发路径 1，避免 60s 等待。
-// 这验证了 detect_state 函数在 .git/ 状态文件存在/不存在时的正确性（端到端）。
+// 本辅助函数仍用「关闭项目 → 重开项目」触发确定性 refresh_state（避免依赖 notify 时序），
+// 端到端验证 detect_state 在 .git/ 状态文件存在/不存在时的正确性。
 //
 // 返回重开后的 project_id（供下一个测试复用）。
 async function testStateFile(prevProjectId, fixture, filename, isDir, expectedState, label) {
@@ -359,18 +355,11 @@ console.log('\n===== A4: VFS notify 触发状态刷新 =====');
 
 // A4 VFS notify：写 MERGE_HEAD 后轮询等待状态变化。
 //
-// 注：VFS debounce 循环对 `.git/` 路径应用 `is_excluded_dir` 过滤（P1-2 修复），
-// 该过滤对所有 WatcherKind 一视同仁（包括 GitDir watcher），因此 `.git/MERGE_HEAD`
-// 写入事件在到达 GitRepositoryManager sink 前被丢弃——这是已知的实现缺陷。
+// 注：VFS debounce 循环已按 WatcherKind 区分过滤（P0-8 修复）——GitDir watcher
+// 不过滤 `.git/` 事件，`.git/MERGE_HEAD` 写入事件可到达 GitRepositoryManager sink；
+// R3 D-R3-1 统一分隔符后，Windows 混合分隔符（`D:\...\.git/MERGE_HEAD`）也不再被丢弃。
 //
-// 实际生效路径：
-// 1. 60s interval 定期 `refresh_all_repos` 兜底（A4.5）—— 会生效但耗时长
-// 2. 关键命令后主动 `refresh_state_after_command`（A4.1）—— A4.1 测试覆盖
-// 3. 项目重开时一次性 `refresh_state` —— 上述 A3 测试覆盖
-//
-// 本测试用短窗口（5s）检测 VFS notify 即时路径——
-// - 当前实现缺陷下：会失败（known issue，需修复 is_excluded_dir 按 WatcherKind 区分过滤）
-// - 修复后：应 < 1s 通过
+// 本测试用短窗口（5s）检测 VFS notify 即时路径，预期 < 3s 通过。
 //
 // 失败时打印明确诊断信息，但不阻塞后续测试。
 {
@@ -394,7 +383,7 @@ console.log('\n===== A4: VFS notify 触发状态刷新 =====');
     await new Promise((r) => setTimeout(r, 100));
   }
   check('A4: VFS notify 即时触发 state=merging（5s 窗口）', detected,
-    detected ? `elapsed=${elapsed}ms` : 'VFS notify 路径失效（is_excluded_dir 过滤 .git/ 事件）——known issue');
+    detected ? `elapsed=${elapsed}ms` : 'VFS notify 即时路径未在 5s 内生效（检查 GitDir watcher 接线与分隔符判定）');
 
   if (detected) {
     // 阈值 3000ms：debounce 250ms + refresh_state（6 个 git 子进程：symbolic-ref/
@@ -462,8 +451,8 @@ console.log('\n===== A4.1: 关键命令后主动刷新（有鉴别力） =====')
   // 步骤 2：关键鉴别力断言——手动创建 .git/MERGE_HEAD 后执行 stage（关键命令）
   // → refresh_state_after_command 应检测到 MERGE_HEAD → state=merging
   // 注：stage 不会清除 MERGE_HEAD（与 commit 不同），故 stage 后 MERGE_HEAD 仍存在
-  // 注：在创建 MERGE_HEAD 后立即执行 stage，避免 VFS notify 干扰（VFS notify 路径
-  //   因 is_excluded_dir 过滤 .git/ 事件已失效，详见 A4 测试注释）
+  // 注：在创建 MERGE_HEAD 后立即执行 stage，确保本断言只由 refresh_state_after_command
+  //   触发（不依赖 VFS notify 时序，二者鉴别力互不干扰）
   writeFileSync(join(mainRepo, '.git', 'MERGE_HEAD'), 'a41-merge-head-test\n');
   try {
     // 创建新变更文件 → stage（关键命令）→ refresh_state_after_command 触发
@@ -654,6 +643,31 @@ const linkedWt = wtRes.body.find((w) =>
 check('A7: linked worktree 出现在列表', !!linkedWt,
   `paths=${wtRes.body.map((w) => w.path).join(',')}`);
 
+// R3 D-R3-2：locked / prunable 字段必须由解析器直通（旧实现硬编码 false，
+// 导致 WorktreeDialog 的「锁定/解锁」入口因 wt.locked 恒 false 失效）
+check('A7: linked worktree locked=false（未锁定基线）', linkedWt?.locked === false,
+  `actual.locked=${linkedWt?.locked}`);
+check('A7: linked worktree prunable=false（基线）', linkedWt?.prunable === false,
+  `actual.prunable=${linkedWt?.prunable}`);
+// R3 D-R3-3：WorktreeEntry 暴露 bare 字段且 linked worktree 非 bare
+check('A7: linked worktree bare=false', linkedWt?.bare === false,
+  `actual.bare=${linkedWt?.bare}`);
+
+// R3 D-R3-2：真实 `git worktree lock` 后重开项目，断言 locked=true（端到端验证解析器）
+gitIn(mainRepo, 'worktree', 'lock', linkedWtPath);
+const mainRepoIdLocked = await reopenProjectToRefresh();
+const wtLockedRes = await getRepositoryWorktrees(mainRepoIdLocked);
+const lockedWt = wtLockedRes.body.find((w) =>
+  typeof w.path === 'string' && w.path.replace(/\\/g, '/').includes('linked-wt'));
+check('A7: lock 后 GET worktrees 返回 200', wtLockedRes.status === 200);
+check('A7: lock 后 linked worktree locked=true（R3 D-R3-2）',
+  lockedWt?.locked === true, `actual.locked=${lockedWt?.locked}`);
+check('A7: lock 后主 worktree locked 仍为 false（不串扰）',
+  wtLockedRes.body.filter((w) => w.locked === true).length === 1,
+  `lockedCount=${wtLockedRes.body.filter((w) => w.locked === true).length}`);
+// 清理：解锁（保证随后 worktree remove 不被锁阻止）
+gitIn(mainRepo, 'worktree', 'unlock', linkedWtPath);
+
 // 打开 linked worktree 作为独立项目，验证 kind=worktree_linked
 const linkedProject = await openProjectAndWait(linkedWtPath);
 const linkedList = await listRepositories(linkedProject.id);
@@ -689,13 +703,14 @@ if (existsSync(exePath)) {
   const sizeMB = stat.size / (1024 * 1024);
   check('A8.1: backend 二进制存在', true);
   check('A8.1: 二进制大小为正数', stat.size > 0);
-  // F-7 修复：阈值从 12MB 收紧为 8MB，与 spec A8.1 + run-verification.sh BIN_SIZE_LIMIT_BYTES 一致。
-  // spec A8.1 明确要求「二进制大小 < 8MB（与 run-verification.sh BIN_SIZE_LIMIT_BYTES 一致，D13 阈值调整）」
-  // run-verification.sh:40 BIN_SIZE_LIMIT_BYTES=$((8 * 1024 * 1024))
-  // 原 E2E 阈值 12MB 比规范宽 50%，导致超限二进制仍通过 E2E 但被 run-verification.sh 拦截——
-  // 测试与构建参数漂移致虚假安全感。
-  check('A8.1: 二进制大小 < 8MB（与 spec + run-verification.sh 一致）',
-    stat.size < 8 * 1024 * 1024,
+  // R3 P2 统一：阈值恢复为 12MB，与 spec A8.1 + run-verification.sh BIN_SIZE_LIMIT_BYTES 一致。
+  // spec A8.1 明确要求「二进制大小 < 12MB（与 run-verification.sh BIN_SIZE_LIMIT_BYTES 一致，D13 阈值调整）」
+  // run-verification.sh BIN_SIZE_LIMIT_BYTES=$((12 * 1024 * 1024))；scripts/run-verification.ps1 同步。
+  // 依据：用户明确「二进制上限可放宽 12MB 甚至 40MB 内均可，内存消耗极低才是核心目标」；
+  // 当前实测约 6.99MB，8MB 阈值余量仅 12.6% 偏紧，12MB 保留合理增长空间。
+  // 关键约束：本阈值必须与 run-verification.sh/ps1 保持同一数值（防阈值多副本漂移）。
+  check('A8.1: 二进制大小 < 12MB（与 spec + run-verification.sh/ps1 一致）',
+    stat.size < 12 * 1024 * 1024,
     `size=${sizeMB.toFixed(2)}MB（${stat.size} 字节）`);
   check('A8.1: 二进制大小 > 1MB（含嵌入前端 bundle）', stat.size > 1 * 1024 * 1024,
     `size=${sizeMB.toFixed(2)}MB`);

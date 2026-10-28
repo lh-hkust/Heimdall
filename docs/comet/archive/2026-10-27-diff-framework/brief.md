@@ -262,6 +262,34 @@ WHEN 重复查看同一文件 5 次 → 第 2-5 次缓存命中，命中率 ≥ 
 **决定**：P1-1 sha 不存在返回 404（`commit_exists` 显式检查 `out.success`）；P1-2 `lcs_matches` 改用 `similar::TextDiff::from_slices`（O(n) 内存，替代 O(n*m) DP 表 20GB OOM）；P1-3 Default/Trim 模式消除 `\r`（CRLF/LF 不误判全变更）；P1-4 `MAX_CHAIN_PATHS=100` 上限；P1-5 `is_full_sha` 支持 64 字符 SHA-256；P1-6 `compute_inner_fragments` 合并 word/char 重复代码。
 **理由**：R1 审计 P1 项均影响正确性或可用性（尤其 lcs OOM 与 CRLF 误判）。
 
+## D9: R2 审计整改 — P0-A 数据丢失 + 10 项 P1（2026-10-27）
+
+**P0-A（数据丢失级，R1 修复引入）**：
+- 根因：R1 把「仅一侧修改」判为 `Context`，但 `reconstruct_from_choices` 对 context **只取 ours**，静默丢弃 theirs 的修改。
+- 修复：`ThreeWayBlock` / `ConflictBlock` 新增 `resolution_side`（`Both`/`Ours`/`Theirs`/`None`）；
+  `reconstruct_from_choices` 按生效侧取值（`theirs` 取 theirs，其余取 ours）；
+  相邻 context 仅在 `merge_resolution_side` 安全时才合并；
+  前端 `ConflictViewer` context 块按 `resolution_side` 展示实际生效侧并标注「仅 ours/theirs 修改」。
+- 验证：`diff-fix-test.mjs` 新增 5 项 P0-A 断言，实测落盘文件 `l1/THEIRS2/l3/OURS4/l5`（双方修改均保留）；30 passed 0 failed。
+
+**10 项 P1**：
+| 编号 | 修复 |
+|------|------|
+| P1-A 磁盘缓存只写不读 | `get_cached_or_disk`（内存→磁盘）接入 `diff_side`；重启后首次请求命中磁盘 |
+| P1-B 缓存 key 缺 highlight | key = `sha256(mode:highlight:path:raw)`，防跨高亮模式污染 |
+| P1-C `.heimdall` 污染工作区 | 缓存迁到 `~/.heimdall/diff-cache/<repo-id>/`；不写用户工作区 |
+| P1-D 缓存无上限/不清理 | `DIFF_CACHE_MAX_BYTES=64MiB` + mtime 淘汰；`close_project` 调 `release_project` |
+| P1-E A14 选择器不存在 | `ChangeFileList` 加 `data-test="change-file"`；A14 改 `channel:'chrome'` + 真实点击 + 打开项目路径 |
+| P1-F parse_diff 丢 `--`/`++` 行 | 移除 hunk 内前缀排除（hunk 内所有 `+`/`-`/` ` 均为内容）；补单测 |
+| 孤儿套件 | `diff-fix-test.mjs` 纳入 sh + ps1 runner |
+| 抽象层死代码 | `DiffContent`/`ContentRevision` 接线（`compare_contents`/`compare_revisions` + `POST /diff/texts`）；`DiffManager::three_way` 公开方法交付 |
+| async 同步 IO | `insert_async`/`load_from_disk_to_memory_async`；`release_project` 用 `spawn_blocking` |
+| CSS 变量分裂 | diff 组件 `--el-*` → `--ide-diff-*`（三套主题新增 11 个变量） |
+
+**P2 顺带**：`count_file_size`（metadata 短路 + 字节阈值 8MiB）、cache-stats 校验 repo、chain path 去重、highlight prop 接线 + 切换 UI、Ctrl+D 快捷键、磁盘失败不连带禁内存、项目级 cache 回收。
+
+**交付物**：`docs/comet/changes/diff-framework/simple-diff-viewer-contract.md`（供 vcslog 嵌入的 props 契约，集成审查 P1 任务）。
+
 # 待解决问题
 
 （用户已通过 AskUserQuestion 决策全部问题，无 blocking）

@@ -24,6 +24,8 @@
             @change="handleChange"
             @save="handleSave"
             @reload="handleReload"
+            @close="handleClose"
+            @activate="handleActivate"
           />
         </div>
         <div class="pane-col">
@@ -41,6 +43,8 @@
             @change="handleChange"
             @save="handleSave"
             @reload="handleReload"
+            @close="handleClose"
+            @activate="handleActivate"
           />
         </div>
       </div>
@@ -62,6 +66,8 @@
         @change="handleChange"
         @save="handleSave"
         @reload="handleReload"
+        @close="handleClose"
+        @activate="handleActivate"
       />
     </template>
   </div>
@@ -116,6 +122,16 @@ async function handleReload(path) {
   tab.error = null
   tab.largeFile = false
   await store.openFile(props.projectId, path)
+}
+
+/** 关闭 Tab（VcsLog Tab 需走 store.closeTab 以触发 vcsLog 双向同步） */
+async function handleClose(path) {
+  await store.closeTab(path)
+}
+
+/** 激活 Tab（VcsLog Panel 内部 activate 事件） */
+function handleActivate(path) {
+  store.activateTab(path)
 }
 
 /** 关闭全部 Tab */

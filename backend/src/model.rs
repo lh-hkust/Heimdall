@@ -381,6 +381,16 @@ pub struct ConflictBlock {
     pub ours: Vec<String>,
     pub theirs: Vec<String>,
     pub base: Vec<String>,
+    /// P0-A：context 块的实际生效侧。
+    ///
+    /// - `"both"`：三侧内容相同（或 ours == theirs 的相同修改）
+    /// - `"ours"`：仅 ours 修改（theirs == base）
+    /// - `"theirs"`：仅 theirs 修改（ours == base）
+    /// - `None`：conflict 块（无单一生效侧）
+    ///
+    /// 修复前 context 块一律取 `ours`，导致「仅 theirs 修改」的内容被静默丢弃。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_side: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -451,9 +461,15 @@ pub struct WorktreeEntry {
     pub path: String,
     pub branch: Option<String>,
     pub head: Option<String>,
+    /// detached HEAD（R3 D-R3-3：bare 仓库 branch 为 None 但语义上不是 detached）
     pub detached: bool,
+    /// 是否已锁定（`git worktree lock`）
     pub locked: bool,
+    /// 是否为 prune 候选
     pub prunable: bool,
+    /// 是否为 bare 仓库（R3 D-R3-3 新增；`#[serde(default)]` 保持向后兼容）
+    #[serde(default)]
+    pub bare: bool,
     pub main: bool,
 }
 

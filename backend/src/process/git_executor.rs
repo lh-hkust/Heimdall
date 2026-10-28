@@ -39,6 +39,8 @@ const SEMAPHORE_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct GitRawOutput {
     pub stdout: Vec<u8>,
     pub stderr: String,
+    /// 进程退出码（`None` 表示被信号终止）。用于 stderr 为空时生成可诊断错误。
+    pub exit_code: Option<i32>,
     pub success: bool,
 }
 
@@ -46,6 +48,9 @@ pub struct GitRawOutput {
 pub struct GitOutput {
     pub stdout: String,
     pub stderr: String,
+    /// 进程退出码（`None` 表示被信号终止）。用于 stderr 为空时生成可诊断错误
+    /// （R3 P2：子进程异常终止时仅打印空 stderr 会导致 "git status 失败: " 不可诊断）。
+    pub exit_code: Option<i32>,
     pub success: bool,
 }
 
@@ -129,6 +134,7 @@ impl GitExecutor {
         Ok(GitOutput {
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),
             stderr: out.stderr,
+            exit_code: out.exit_code,
             success: out.success,
         })
     }
@@ -201,6 +207,7 @@ impl GitExecutor {
         Ok(GitRawOutput {
             stdout: out.stdout,
             stderr: out.stderr,
+            exit_code: out.exit_code,
             success: out.success,
         })
     }
@@ -321,6 +328,7 @@ impl GitExecutor {
         Ok(GitOutput {
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),
             stderr: out.stderr,
+            exit_code: out.exit_code,
             success: out.success,
         })
     }

@@ -30,7 +30,7 @@
           >
             <span class="line-num left" :class="kindClass(row.left?.kind)">{{ row.left?.num ?? '' }}</span>
             <span class="line-content left" :class="kindClass(row.left?.kind)">
-              <template v-if="row.left && row.left.inner && row.left.inner.length">
+              <template v-if="showInner && row.left && row.left.inner && row.left.inner.length">
                 <template v-for="(seg, i) in renderFragments(row.left.text, row.left.inner, 'left')" :key="i">
                   <span v-if="seg.kind === 'minus'" class="word-frag minus">{{ seg.text }}</span>
                   <span v-else>{{ seg.text }}</span>
@@ -40,7 +40,7 @@
             </span>
             <span class="line-num right" :class="kindClass(row.right?.kind)">{{ row.right?.num ?? '' }}</span>
             <span class="line-content right" :class="kindClass(row.right?.kind)">
-              <template v-if="row.right && row.right.inner && row.right.inner.length">
+              <template v-if="showInner && row.right && row.right.inner && row.right.inner.length">
                 <template v-for="(seg, i) in renderFragments(row.right.text, row.right.inner, 'right')" :key="i">
                   <span v-if="seg.kind === 'plus'" class="word-frag plus">{{ seg.text }}</span>
                   <span v-else>{{ seg.text }}</span>
@@ -201,6 +201,10 @@ const collapsedRows = computed(() => {
   return result
 })
 
+// P2-E：highlight prop 真正生效——仅 by_word / by_char 渲染行内片段；
+// by_line / none 只保留整行背景色（后端也不会填充 inner_fragments）。
+const showInner = computed(() => props.highlight === 'by_word' || props.highlight === 'by_char')
+
 const totalRows = computed(() => collapsedRows.value.length)
 
 const startIndex = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - VISIBLE_PAD))
@@ -303,23 +307,23 @@ function expandCollapsed(startIdx, endIdx) {
 .diff-row { display: flex; min-height: 22px; line-height: 22px; min-width: max-content; cursor: default; }
 /* P2 修复：collapsed row 必须与 ROW_HEIGHT(22px) 等高，否则虚拟滚动 spacer 定位错位。
    使用固定 height + line-height 而非 padding，避免撑高行。 */
-.diff-row.collapsed-row { justify-content: center; background: var(--el-fill-color-light); color: var(--el-text-color-secondary); cursor: pointer; min-width: 100%; height: 22px; line-height: 22px; padding: 0 8px; box-sizing: border-box; }
+.diff-row.collapsed-row { justify-content: center; background: var(--ide-diff-collapsed-bg); color: var(--ide-diff-text-secondary); cursor: pointer; min-width: 100%; height: 22px; line-height: 22px; padding: 0 8px; box-sizing: border-box; }
 .collapsed-label { font-style: italic; font-size: 11px; }
-.line-num { width: 48px; text-align: right; padding-right: 6px; color: var(--el-text-color-secondary); user-select: none; flex-shrink: 0; }
+.line-num { width: 48px; text-align: right; padding-right: 6px; color: var(--ide-diff-text-secondary); user-select: none; flex-shrink: 0; }
 .line-content { flex: 1; min-width: 0; white-space: pre; }
-.line-content.left { border-right: 1px solid var(--el-border-color-lighter); }
-.line-num.left { border-right: 1px solid var(--el-border-color-lighter); }
-.line-content.left.plus, .line-content.right.plus { background: var(--el-color-success-light-8); }
-.line-content.left.minus, .line-content.right.minus { background: var(--el-color-danger-light-9); }
-.line-content.left.context, .line-content.right.context { background: var(--el-bg-color); }
-.line-num.left.plus { background: var(--el-color-success-light-7); }
-.line-num.left.minus { background: var(--el-color-danger-light-7); }
-.diff-row.selected .line-content { background: var(--el-color-warning-light-9) !important; }
-.diff-row.selected .line-num { background: var(--el-color-warning-light-8) !important; }
-.diff-row.selected { box-shadow: inset 3px 0 0 var(--el-color-warning); }
-.empty, .binary { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
+.line-content.left { border-right: 1px solid var(--ide-diff-border); }
+.line-num.left { border-right: 1px solid var(--ide-diff-border); }
+.line-content.left.plus, .line-content.right.plus { background: var(--ide-diff-add-bg); }
+.line-content.left.minus, .line-content.right.minus { background: var(--ide-diff-del-bg); }
+.line-content.left.context, .line-content.right.context { background: var(--ide-diff-context-bg); }
+.line-num.left.plus { background: var(--ide-diff-add-bg); }
+.line-num.left.minus { background: var(--ide-diff-del-bg); }
+.diff-row.selected .line-content { background: var(--ide-diff-selected-bg) !important; }
+.diff-row.selected .line-num { background: var(--ide-diff-selected-bg) !important; }
+.diff-row.selected { box-shadow: inset 3px 0 0 var(--ide-diff-selected-border); }
+.empty, .binary { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--ide-diff-text-secondary); }
 .no-change { padding: 20px; }
 /* word/char 级变更片段高亮 */
-.word-frag.minus { background: var(--el-color-danger-light-5); border-radius: 2px; }
-.word-frag.plus { background: var(--el-color-success-light-5); border-radius: 2px; }
+.word-frag.minus { background: var(--ide-diff-del-strong); border-radius: 2px; }
+.word-frag.plus { background: var(--ide-diff-add-strong); border-radius: 2px; }
 </style>

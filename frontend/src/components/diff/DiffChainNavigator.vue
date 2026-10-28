@@ -88,10 +88,10 @@ watch(
 
 <style scoped>
 .diff-chain { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-.chain-toolbar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--el-border-color-lighter); }
-.chain-count { font-size: 12px; color: var(--el-text-color-secondary); }
-.chain-path { font-family: monospace; font-size: 12px; color: var(--el-text-color-regular); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.chain-loading { font-size: 12px; color: var(--el-color-primary); }
-.chain-failed { font-size: 12px; color: var(--el-color-danger); }
+.chain-toolbar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--ide-diff-border); }
+.chain-count { font-size: 12px; color: var(--ide-diff-text-secondary); }
+.chain-path { font-family: monospace; font-size: 12px; color: var(--ide-diff-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chain-loading { font-size: 12px; color: var(--ide-accent); }
+.chain-failed { font-size: 12px; color: var(--ide-git-deleted); }
 .chain-body { flex: 1; min-height: 0; }
 </style>

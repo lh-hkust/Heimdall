@@ -101,19 +101,20 @@ impl VisibleGraph {
         current_head: Option<NodeId>,
         meta: Option<&std::collections::HashMap<NodeId, NodeDisplayMeta>>,
     ) -> Self {
+        // P2-8 修复：预先构建 child → parents 索引（一次 O(E)），
+        // 避免为每条边再次全量遍历 edges 找 child_parents（原 O(E²)）。
+        let mut child_parents_index: std::collections::HashMap<NodeId, Vec<NodeId>> =
+            std::collections::HashMap::new();
+        for &(child, parent) in &permanent.edges {
+            child_parents_index.entry(child).or_default().push(parent);
+        }
+
         // merge commit 判定：节点出边数 >= 2
-        let merge_nodes: std::collections::HashSet<NodeId> = {
-            let mut counts: std::collections::HashMap<NodeId, usize> =
-                std::collections::HashMap::new();
-            for (child, _parent) in &permanent.edges {
-                *counts.entry(*child).or_insert(0) += 1;
-            }
-            counts
-                .into_iter()
-                .filter(|(_, n)| *n >= 2)
-                .map(|(id, _)| id)
-                .collect()
-        };
+        let merge_nodes: std::collections::HashSet<NodeId> = child_parents_index
+            .iter()
+            .filter(|(_, parents)| parents.len() >= 2)
+            .map(|(&id, _)| id)
+            .collect();
 
         // 生成 NodePrintElement
         let node_elements: Vec<NodePrintElement> = visible_nodes
@@ -147,14 +148,11 @@ impl VisibleGraph {
             .map(|&(child, parent)| {
                 let child_column = permanent.layout.column_of(child).unwrap_or(0);
                 let parent_column = permanent.layout.column_of(parent).unwrap_or(0);
-                // merge commit 边：child 有多 parent
-                let child_parents: Vec<NodeId> = permanent
-                    .edges
-                    .iter()
-                    .filter(|(c, _)| *c == child)
-                    .map(|(_, p)| *p)
-                    .collect();
-                let is_merge = child_parents.len() >= 2;
+                // merge commit 边：child 有多 parent（查预建索引，O(1)）
+                let is_merge = child_parents_index
+                    .get(&child)
+                    .map(|parents| parents.len() >= 2)
+                    .unwrap_or(false);
                 EdgePrintElement {
                     child_node: child,
                     parent_node: parent,

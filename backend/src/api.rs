@@ -176,15 +176,21 @@ async fn vcslog_commits(
 ) -> Result<Json<VcsLogCommitsResponse>, AppError> {
     check_host(&headers)?;
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    // P0-3b：数据层按 repo_id 分片，串扰隔离（原全局单例）。
+    let repo_key = repo_id.as_str().to_string();
     // 分页：page 从 1 开始，per_page 默认 100，上限 1000（对齐 spec 端点契约）
     let per_page = params.per_page.unwrap_or(100).clamp(1, 1000) as usize;
     let page = params.page.unwrap_or(1).max(1) as usize;
-    // filter 参数：优先解析 `filter=<JSON>`（spec 契约），非法 JSON 降级为空 filter（不 500）
-    let filter: crate::vcslog::VcsLogFilter = params
-        .filter
-        .as_deref()
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_default();
+    // P1-E/P3 修复：`filter=<JSON>` 解析失败不再静默降级为空 filter（会伪装成"无过滤"），
+    // 记 warning 并返回 400，让调用方感知参数错误。
+    let filter: crate::vcslog::VcsLogFilter = match params.filter.as_deref() {
+        Some(raw) => serde_json::from_str(raw).map_err(|e| {
+            tracing::warn!("VcsLog filter 参数解析失败: {e}");
+            AppError::bad_request("filter 参数不是合法的 VcsLogFilter JSON")
+        })?,
+        None => crate::vcslog::VcsLogFilter::default(),
+    };
+    let filter_active = !is_vcslog_filter_empty(&filter);
     let requirements = crate::vcslog::LogDataRequirements {
         // 多读一页用于判断 has_more（不额外多读则无法区分"刚好满页"与"还有更多"）
         read_recent_commits_count: per_page.saturating_mul(page).saturating_add(1),
@@ -192,10 +198,18 @@ async fn vcslog_commits(
         read_changes: false,
     };
     let refs_policy = crate::vcslog::RefsLoadingPolicy::FromLoadedCommits;
-    // P0-2：上次已加载的 refs 作为增量对齐基线（D17）
-    let previously_loaded = state.vcslog_data.read().await.refs.clone();
-    // P0-2/P0-4：refresh 版本号（旧 refresh 结果丢弃——并发请求时旧版本不得覆盖新状态）
-    let refresh_version = state.vcslog_refresher.trigger_refresh();
+    // P0-3b：上次已加载的 refs 作为增量对齐基线（D17，按 repo 取）
+    let previously_loaded = state
+        .vcslog_data
+        .read()
+        .await
+        .get(&repo_key)
+        .map(|d| d.refs.clone())
+        .unwrap_or_default();
+    // P1-L 修复：GET 读请求不调用 trigger_refresh（原每请求递增版本号 →
+    // 并发读互相取消，部分请求 refresh_stale 跳过写）。只读取当前版本，
+    // 仅当显式 refresh（cache invalidate / VFS 事件）推进版本时才丢弃本次写入。
+    let refresh_version = state.vcslog_refresher.current_version();
     let data = state
         .vcslog_provider
         .read_recent_commits(repo_id.clone(), requirements, refs_policy)
@@ -207,10 +221,11 @@ async fn vcslog_commits(
         .compute_incremental_refs(&previously_loaded, &data.refs);
 
     // P0-2：写入 VcsLogData 数据层（refs / current_branch 增量对齐，版本号递增）。
-    // P0-4：若本次 refresh 已被更新版本取消，则丢弃（不覆盖新状态），但仍返回给调用方。
+    // 若期间发生显式 refresh（版本号推进），丢弃本次写入但仍返回给调用方。
     let refresh_stale = state.vcslog_refresher.is_cancelled(refresh_version);
     if !refresh_stale {
-        let mut log_data = state.vcslog_data.write().await;
+        let mut store = state.vcslog_data.write().await;
+        let log_data = store.get_or_create(&repo_key);
         log_data.update_refs(data.refs.clone());
         log_data.current_branch = data.current_branch.clone();
     }
@@ -238,21 +253,61 @@ async fn vcslog_commits(
         }
     }
 
-    // P0-2：Memory 阶段过滤（两层降级 Memory → VCS）。
-    // Memory 命中则按匹配 hash 过滤；降级 VCS（3.4.2 前 Mock 无 metadata）时回退 provider 结果。
+    // P1-E 修复：filter 真实生效（两层降级 Memory → VCS）。
+    // 原实现仅在 cache_filled_for_this_request 为 true 时尝试 Memory 过滤，
+    // 而 Mock read_metadata 返回空 → 恒 false → 过滤分支永不执行（filter 形同虚设）。
+    // 现改为：Memory 可用则用；否则（含 Mock 场景）降级到 VCS 阶段
+    // provider.get_commits_matching_filter，两条路径均真实参与过滤。
     let mut commits = data.commits;
-    if cache_filled_for_this_request {
-        let filter_result = state.vcslog_filterer.filter_memory(&filter).await;
-        if filter_result.filter_kind == crate::vcslog::FilterKind::Memory {
-            let allowed: std::collections::HashSet<&crate::vcslog::CommitHash> =
-                filter_result.matching_hashes.iter().collect();
-            commits.retain(|c| allowed.contains(&c.id));
+    if filter_active {
+        let mut matching: Option<Vec<crate::vcslog::CommitHash>> = None;
+        if cache_filled_for_this_request {
+            let filter_result = state.vcslog_filterer.filter_memory(&filter).await;
+            if filter_result.filter_kind == crate::vcslog::FilterKind::Memory {
+                matching = Some(filter_result.matching_hashes);
+            }
         }
+        if matching.is_none() {
+            // 降级 VCS 阶段（Memory miss / filter 含 Branch/Text/Structure/Parent/Range /
+            // metadata 未完整填充——Mock provider 场景即走此路径）
+            tracing::debug!("VcsLog filter 降级到 VCS 阶段（Memory 阶段不可用）");
+            matching = Some(
+                state
+                    .vcslog_provider
+                    .get_commits_matching_filter(
+                        repo_id.clone(),
+                        filter.clone(),
+                        crate::vcslog::GraphOptions::default(),
+                        per_page.saturating_mul(page).saturating_add(1),
+                    )
+                    .await?,
+            );
+        }
+        let allowed: std::collections::HashSet<&crate::vcslog::CommitHash> =
+            matching.as_ref().unwrap().iter().collect();
+        commits.retain(|c| allowed.contains(&c.id));
     }
 
-    // P0-2：构建 PermanentGraph 写入数据层（refresh 间稳定的永久图，供前端图表渲染）。
-    // 超限时由 PermanentGraphBuilder 做滑动窗口淘汰（P0-5）。
-    {
+    // P1-H 修复：分支头节点集合（refs 中所有分支类型 ref 的 commit_hash → node_id）。
+    // 同时用于 PermanentGraph.branch_heads（is_branch_head）与 VisibleGraph.matching_heads。
+    let branch_head_commit_ids: Vec<crate::vcslog::CommitId> = data
+        .refs
+        .iter()
+        .filter(|r| r.ref_type.is_branch())
+        .map(|r| {
+            crate::vcslog::CommitId::new(r.commit_hash.clone(), repo_id.clone())
+        })
+        .collect();
+    // 当前 HEAD：current_branch 对应分支 ref 的 commit_hash
+    let current_head_commit_id: Option<crate::vcslog::CommitId> = data
+        .current_branch
+        .as_deref()
+        .and_then(|branch| data.refs.iter().find(|r| r.name == branch))
+        .map(|r| crate::vcslog::CommitId::new(r.commit_hash.clone(), repo_id.clone()));
+
+    // P0-3b 修复：PermanentGraph 基于本次加载的**全部** commits（过滤后、分页前）构建，
+    // 不再用分页后的 page_commits（原实现 page=2 会把整张图缩成该页节点）。
+    let new_graph = {
         let mut builder = crate::vcslog::PermanentGraph::builder();
         for c in &commits {
             builder = builder.add_commit(
@@ -261,14 +316,44 @@ async fn vcslog_commits(
                 c.parents.clone(),
             );
         }
-        let graph = std::sync::Arc::new(builder.build());
-        if !refresh_stale {
-            state
-                .vcslog_data
-                .write()
-                .await
-                .update_permanent_graph(graph);
+        for cid in &branch_head_commit_ids {
+            builder = builder.add_branch_head(cid.clone());
         }
+        std::sync::Arc::new(builder.build())
+    };
+    // P0-3b 累积窗口：若已有图严格包含本次全部 commit（节点更多，如从 page=2 回到 page=1），
+    // 保留旧图不缩水，实现跨请求的累积效果（分页/回退不丢图）。
+    let graph = {
+        let existing = state
+            .vcslog_data
+            .read()
+            .await
+            .get(&repo_key)
+            .and_then(|d| d.permanent_graph.clone());
+        match existing {
+            Some(old)
+                if old.node_count() > new_graph.node_count()
+                    && commits.iter().all(|c| {
+                        old.commits_info
+                            .get_node(&crate::vcslog::CommitId::new(
+                                c.id.clone(),
+                                repo_id.clone(),
+                            ))
+                            .is_some()
+                    }) =>
+            {
+                old
+            }
+            _ => new_graph,
+        }
+    };
+    if !refresh_stale {
+        state
+            .vcslog_data
+            .write()
+            .await
+            .get_or_create(&repo_key)
+            .update_permanent_graph(graph.clone());
     }
 
     // P0-2：拓扑序 + 日期序排序（Kahn BFS）
@@ -277,60 +362,67 @@ async fn vcslog_commits(
     let commits = state.vcslog_sorter.sort_by_date_topo_order(commits);
     let has_more = commits.len() > page.saturating_mul(per_page);
     let start = (page - 1).saturating_mul(per_page);
-    let page_commits: Vec<_> = commits.into_iter().skip(start).take(per_page).collect();
+    let page_commits: Vec<_> = commits.iter().skip(start).take(per_page).cloned().collect();
+    // 累积窗口（不含 has_more 探测用的第 N+1 条）：可见节点覆盖「第 1 页到当前页」的
+    // 全部 commit，跨页分支线不断裂（P2-9）；探测 commit 不进入表格行。
+    let window_len = commits.len().min(page.saturating_mul(per_page));
 
     // D4/D38：构建 VisibleGraph 打印元素（供前端 VcsLogGraphTable 渲染真实图表行）。
-    // 节点展示元数据从 TopCommitsCache 取（已在本请求前段填充），缺失时留空不伪造。
-    let (node_elements, edge_elements) = {
-        let permanent = state.vcslog_data.read().await.permanent_graph.clone();
-        match permanent {
-            Some(pg) => {
-                let cached = state.vcslog_top_commits_cache.get_all();
-                let mut meta: std::collections::HashMap<
-                    crate::vcslog::NodeId,
-                    crate::vcslog::NodeDisplayMeta,
-                > = std::collections::HashMap::new();
-                for m in cached {
-                    if let Some(node_id) = pg
-                        .commits_info
-                        .get_node(&crate::vcslog::CommitId::new(m.short.commit.id.clone(), repo_id.clone()))
-                    {
-                        meta.insert(
-                            node_id,
-                            crate::vcslog::NodeDisplayMeta {
-                                commit_hash: m.short.commit.id.0.clone(),
-                                subject: m.short.subject.clone(),
-                                author: m.short.author.name.clone(),
-                                relative_date: String::new(),
-                            },
-                        );
-                    }
-                }
-                // 当前页可见节点（保持与 commits 分页一致）
-                let page_ids: std::collections::HashSet<&str> =
-                    page_commits.iter().map(|c| c.id.as_str()).collect();
-                let visible_nodes: Vec<crate::vcslog::NodeId> = page_commits
-                    .iter()
-                    .filter_map(|c| {
-                        pg.commits_info.get_node(&crate::vcslog::CommitId::new(
-                            c.id.clone(),
-                            repo_id.clone(),
-                        ))
-                    })
-                    .collect();
-                let _ = page_ids;
-                let visible = crate::vcslog::VisibleGraph::build_with_meta(
-                    std::sync::Arc::new(pg.as_ref().clone()),
-                    visible_nodes,
-                    vec![],
-                    None,
-                    Some(&meta),
-                );
-                (visible.node_elements, visible.edge_elements)
-            }
-            None => (vec![], vec![]),
+    // P2-9 修复：visible_nodes 基于过滤后的**全部** commits（而非仅当前页），
+    // 跨页分支线不再断裂；node_elements 即前端表格的完整数据源。
+    // P1-H 修复：计算真实 branch_heads / current_head（原恒传 [] / None，
+    // is_branch_head / is_current_head 结构性恒 false）。
+    // P1-I 修复：relative_date 由 commit timestamp 计算（原恒为空串）。
+    let cached = state.vcslog_top_commits_cache.get_all();
+    let mut cached_by_hash: std::collections::HashMap<
+        &crate::vcslog::CommitHash,
+        &crate::vcslog::VcsCommitMetadata,
+    > = std::collections::HashMap::new();
+    for m in &cached {
+        if m.short.repo_id == repo_id {
+            cached_by_hash.insert(&m.short.commit.id, m);
         }
-    };
+    }
+    let mut meta: std::collections::HashMap<
+        crate::vcslog::NodeId,
+        crate::vcslog::NodeDisplayMeta,
+    > = std::collections::HashMap::new();
+    let mut visible_nodes: Vec<crate::vcslog::NodeId> = Vec::with_capacity(window_len);
+    for c in commits.iter().take(window_len) {
+        let commit_id = crate::vcslog::CommitId::new(c.id.clone(), repo_id.clone());
+        if let Some(node_id) = graph.commits_info.get_node(&commit_id) {
+            visible_nodes.push(node_id);
+            let m = cached_by_hash.get(&c.id);
+            meta.insert(
+                node_id,
+                crate::vcslog::NodeDisplayMeta {
+                    commit_hash: c.id.0.clone(),
+                    subject: m.map(|x| x.short.subject.clone()).unwrap_or_default(),
+                    author: m.map(|x| x.short.author.name.clone()).unwrap_or_default(),
+                    relative_date: relative_time(c.timestamp),
+                },
+            );
+        }
+    }
+    // 分支头节点 → node_id（仅保留落在当前图中的）
+    let branch_heads: Vec<crate::vcslog::NodeId> = branch_head_commit_ids
+        .iter()
+        .filter_map(|cid| graph.commits_info.get_node(cid))
+        .collect();
+    // 当前 HEAD → node_id
+    let current_head: Option<crate::vcslog::NodeId> = current_head_commit_id
+        .as_ref()
+        .and_then(|cid| graph.commits_info.get_node(cid));
+    // P1-K 修复：直接复用 Arc<PermanentGraph>（原实现每请求对整张图做一次深拷贝
+    // 再包成新 Arc，图上限 1 万节点，纯属浪费）。
+    let visible = crate::vcslog::VisibleGraph::build_with_meta(
+        graph,
+        visible_nodes,
+        branch_heads,
+        current_head,
+        Some(&meta),
+    );
+    let (node_elements, edge_elements) = (visible.node_elements, visible.edge_elements);
 
     Ok(Json(VcsLogCommitsResponse {
         commits: page_commits
@@ -367,8 +459,20 @@ async fn vcslog_refs(
 ) -> Result<Json<Vec<VcsLogRefDto>>, AppError> {
     check_host(&headers)?;
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    // P0-3b：按 repo_id 分片取数据层条目
+    let repo_key = repo_id.as_str().to_string();
     // P0-2：用 VcsLogData 中已加载的 refs 作为增量对齐基线（对齐 D17 决策）
-    let previously_loaded = state.vcslog_data.read().await.refs.clone();
+    let previously_loaded = state
+        .vcslog_data
+        .read()
+        .await
+        .get(&repo_key)
+        .map(|d| d.refs.clone())
+        .unwrap_or_default();
+    // P1-D 修复：refs 端点与 commits 端点共用同一版本号保护——
+    // 读取当前版本（P1-L：读请求不递增），若期间发生显式 refresh 则丢弃本次写入，
+    // 避免两个端点并发写 VcsLogData 时旧结果覆盖新状态。
+    let refresh_version = state.vcslog_refresher.current_version();
     let data = state
         .vcslog_provider
         .read_recent_commits(
@@ -389,8 +493,10 @@ async fn vcslog_refs(
         state.vcslog_top_commits_cache.clear();
     }
     // P0-2：全量 refs 写入 VcsLogData（版本号递增，供下次 refresh 增量对齐基线）
-    {
-        let mut log_data = state.vcslog_data.write().await;
+    // 期间若有显式 refresh 推进版本号，则丢弃本次写入（P1-D 版本号保护）。
+    if !state.vcslog_refresher.is_cancelled(refresh_version) {
+        let mut store = state.vcslog_data.write().await;
+        let log_data = store.get_or_create(&repo_key);
         log_data.update_refs(data.refs.clone());
         log_data.current_branch = data.current_branch.clone();
     }
@@ -504,14 +610,14 @@ async fn vcslog_cache_invalidate(
     state.vcslog_commit_details_getter.clear();
     state.vcslog_mini_details_getter.clear();
     state.vcslog_top_commits_cache.clear();
-    // 数据层（PermanentGraph + refs + current_branch）重置
-    {
-        let mut log_data = state.vcslog_data.write().await;
-        let cleared_version = log_data.version;
-        *log_data = crate::vcslog::VcsLogData::new();
-        // 重置后版本号继续单调递增，避免旧 refresh 结果（旧版本号）被误判有效
-        log_data.version = cleared_version.wrapping_add(1);
-    }
+    // 数据层（PermanentGraph + refs + current_branch）重置。
+    // P0-3b：store 按 repo 分片，清空全部分片（全局 invalidate 语义，对齐 D26）。
+    let cleared_repos = {
+        let mut store = state.vcslog_data.write().await;
+        let n = store.len();
+        store.clear();
+        n
+    };
     // refresh 取消标志 + 版本号递增（取消进行中的 refresh）
     let new_refresh_version = state.vcslog_refresher.trigger_refresh();
     Ok(Json(serde_json::json!({
@@ -521,6 +627,7 @@ async fn vcslog_cache_invalidate(
             "top_commits": cleared_top_commits,
             "mini_details": cleared_mini_details,
             "commit_details": cleared_commit_details,
+            "repos": cleared_repos,
         },
         "refresh_version": new_refresh_version,
     })))
@@ -531,7 +638,7 @@ async fn vcslog_cache_invalidate(
 struct VcsLogCommitsParams {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
-    /// 过滤条件（JSON 编码的 `VcsLogFilter`；缺失或非法时用空 filter）
+    /// 过滤条件（JSON 编码的 `VcsLogFilter`；缺失时用空 filter，非法 JSON 返回 400）
     pub filter: Option<String>,
 }
 
@@ -566,14 +673,55 @@ struct VcsLogRefDto {
 }
 
 /// 解析 VcsLog repo_id（3.3.1 前 project_id 直接作为 repo_id，对齐 D24 决策）。
+///
+/// P2-5 修复：校验 project_id 确实存在（在最近项目列表中），
+/// 不存在返回 404（原实现无条件返回 200 + 空数据）。
 async fn resolve_vcslog_repo_id(
-    _state: &AppState,
+    state: &AppState,
     project_id: &str,
 ) -> AppResult<crate::vcslog::VcsRoot> {
     // 3.3.1 交付前：project_id 直接作为 repo_id（即 ProjectInfo.id 充当 repo_id）
     // 3.3.1 交付后：若 GitRepository.id 与 ProjectInfo.id 不同，
     // 需在 handler 内通过 GitRepositoryManager.get_by_project_id(project_id).id 解析
+    let projects = state.read_projects().await;
+    if !projects.iter().any(|p| p.id == project_id) {
+        return Err(AppError::not_found("项目不存在或未打开"));
+    }
     Ok(crate::vcslog::VcsRoot(project_id.to_string()))
+}
+
+/// 判定 VcsLogFilter 是否为空（全部字段默认值 → 无需过滤）。
+fn is_vcslog_filter_empty(filter: &crate::vcslog::VcsLogFilter) -> bool {
+    filter.branch.is_empty()
+        && filter.author.is_empty()
+        && filter.date_after.is_none()
+        && filter.date_before.is_none()
+        && filter.text.is_none()
+        && filter.structure.is_empty()
+        && filter.parent.is_none()
+        && filter.range.is_none()
+        && filter.hash.is_empty()
+}
+
+/// 相对时间（epoch 秒 → "刚刚"/"N 分钟前"/"N 小时前"/"N 天前"）。
+///
+/// P1-I 修复：VcsLog 表格时间列原先恒为空串（`relative_date: String::new()`）。
+/// 与 `git.rs::relative_time` 保持同一中文文案格式。
+fn relative_time(epoch_secs: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let diff = now.saturating_sub(epoch_secs);
+    if diff < 60 {
+        "刚刚".to_string()
+    } else if diff < 3600 {
+        format!("{} 分钟前", diff / 60)
+    } else if diff < 86400 {
+        format!("{} 小时前", diff / 3600)
+    } else {
+        format!("{} 天前", diff / 86400)
+    }
 }
 
 // ---- helpers ----
@@ -762,12 +910,16 @@ async fn close_project(
         // 避免 close_project 后 sink 仍留在 sinks Vec 中无界累积 + 事件扇出放大。
         // 全局 sink（pk=None 的 IndexingService sink）不受影响。
         state.vfs.unregister_sink(&pk);
+        // P1-D：清理该项目的 diff 磁盘缓存 + 回收 DiffManager 项目级缓存实例
+        state.diff_manager.release_project(&root).await;
     }
     // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
     // 3.2.4 配置中心化：返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
     let orphaned_config_dir = state.remove_project(&id).await?;
     // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
     unregister_project_git_repos(&state, &id);
+// P0-3b：清理该项目的 VcsLog 分片数据（避免关闭后 PermanentGraph 无界残留）
+    state.vcslog_data.write().await.remove(&id);
     Ok(Json(serde_json::json!({
         "closed": true,
         "orphaned_config_dir": orphaned_config_dir.map(|p| p.to_string_lossy().to_string()),
@@ -2232,6 +2384,11 @@ async fn diff_unstaged(
         return Err(AppError::bad_request("缺少 path 参数"));
     }
     let _ = crate::sanitize_path(&path)?;
+    // R3 独立验收 A16/A29：diff 端点显式拒绝绝对路径（sanitize_path 全局不拒绝，
+    // 因为 open_project 需要接受绝对路径；此处按端点边界收紧）。
+    if std::path::Path::new(&path).is_absolute() {
+        return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+    }
     let full_path = root.join(&path);
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
@@ -2255,6 +2412,11 @@ async fn diff_staged(
         return Err(AppError::bad_request("缺少 path 参数"));
     }
     let _ = crate::sanitize_path(&path)?;
+    // R3 独立验收 A16/A29：diff 端点显式拒绝绝对路径（sanitize_path 全局不拒绝，
+    // 因为 open_project 需要接受绝对路径；此处按端点边界收紧）。
+    if std::path::Path::new(&path).is_absolute() {
+        return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+    }
     let full_path = root.join(&path);
     if full_path.exists() {
         crate::ensure_within(&root, &full_path)?;
@@ -2287,6 +2449,10 @@ async fn diff_chain(
     // 路径遍历防护：任一 path 越界整体返回 400，不部分成功
     for path in paths {
         let _ = crate::sanitize_path(path)?;
+        // R3 独立验收：chain 端点同样显式拒绝绝对路径
+        if std::path::Path::new(path).is_absolute() {
+            return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+        }
         let full_path = root.join(path);
         if full_path.exists() {
             crate::ensure_within(&root, &full_path)?;
@@ -2343,23 +2509,64 @@ async fn diff_commit(
     Ok(Json(results))
 }
 
-/// 两段文本直接对比（提案 3.5「Compare with Clipboard」的后端支持）。
+/// 文本对比（提案 3.5「Compare with Clipboard」+ 三方合并的后端支持）。
 ///
-/// 不依赖 git 仓库内容，纯算法层调用（接线 `DiffManager::compare_texts`）。
+/// 不依赖 git 仓库内容，纯算法层调用：
+/// - 2-way（`text1` + `text2`）→ `DiffManager::compare_texts`（经 `DiffContent` 抽象）
+/// - 3-way（额外传 `base`）→ `DiffManager::three_way`
 async fn diff_texts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<DiffTextsRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     check_csrf_and_host(&state, &headers)?;
+    // P3-C：校验 :id 对应已打开项目（避免任意 id 触发计算）
+    let _root = resolve_repo_root(&state, &id).await?;
     let policy = match body.policy.as_deref() {
         Some("trim_whitespaces") => crate::diff::ComparisonPolicy::TrimWhitespaces,
         Some("ignore_whitespaces") => crate::diff::ComparisonPolicy::IgnoreWhitespaces,
         _ => crate::diff::ComparisonPolicy::Default,
     };
-    let fragments = state
-        .diff_manager
-        .compare_texts(&body.text1, &body.text2, policy)?;
+    // 三方合并模式（base 提供时）
+    if let Some(base) = body.base.as_deref() {
+        let blocks = state
+            .diff_manager
+            .three_way(base, &body.text1, &body.text2, policy)?;
+        return Ok(Json(serde_json::json!({ "blocks": blocks })));
+    }
+    // 两方对比：经 DiffContent 抽象（File/Document/Empty 语义）
+    use crate::diff::{ContentRevision, DiffContent};
+    if body.mode.as_deref() == Some("revisions") {
+        // ContentRevision 路径（版本化内容，含 SHA）——供 3.4.10 Git Diff 集成复用
+        let left = ContentRevision::ByteBacked {
+            path: std::path::PathBuf::from(body.path1.as_deref().unwrap_or("left")),
+            sha: body.sha1.clone().unwrap_or_default(),
+            bytes: std::sync::Arc::new(body.text1.into_bytes()),
+        };
+        let right = ContentRevision::ByteBacked {
+            path: std::path::PathBuf::from(body.path2.as_deref().unwrap_or("right")),
+            sha: body.sha2.clone().unwrap_or_default(),
+            bytes: std::sync::Arc::new(body.text2.into_bytes()),
+        };
+        let fragments = state
+            .diff_manager
+            .compare_revisions(&left, &right, policy)?;
+        return Ok(Json(serde_json::json!({ "fragments": fragments })));
+    }
+    let left = DiffContent::Document {
+        bytes: std::sync::Arc::new(body.text1.into_bytes()),
+        charset: "utf-8".to_string(),
+        has_bom: false,
+        highlight_file: None,
+    };
+    let right = DiffContent::Document {
+        bytes: std::sync::Arc::new(body.text2.into_bytes()),
+        charset: "utf-8".to_string(),
+        has_bom: false,
+        highlight_file: None,
+    };
+    let fragments = state.diff_manager.compare_contents(&left, &right, policy)?;
     Ok(Json(serde_json::json!({ "fragments": fragments })))
 }
 
@@ -2368,14 +2575,32 @@ async fn diff_texts(
 struct DiffTextsRequest {
     text1: String,
     text2: String,
+    /// 可选：三方合并的 base 内容（提供时走 three_way 模式）
+    #[serde(default)]
+    base: Option<String>,
+    /// 可选：`revisions` 时走 ContentRevision 抽象（含 SHA 的版本化内容）
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    path1: Option<String>,
+    #[serde(default)]
+    path2: Option<String>,
+    #[serde(default)]
+    sha1: Option<String>,
+    #[serde(default)]
+    sha2: Option<String>,
     #[serde(default)]
     policy: Option<String>,
 }
 
 /// 缓存命中统计（P0-1：供 E2E 观测真实缓存命中率，spec A20）。
+///
+/// P2-C：校验 repo 存在（不存在的 id 返回 404），避免任意 id 都能读到统计。
 async fn diff_cache_stats(
     State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let _root = resolve_repo_root(&state, &id).await?;
     let stats = state.diff_manager.cache_stats();
     Ok(Json(serde_json::json!({
         "hits": stats.hits,
@@ -4758,9 +4983,14 @@ async fn search_content(
 }
 
 /// GET /settings —— 获取运行时设置（indexing + vcslog_show_in_editor）。
+///
+/// P1-F 修复：补 Host 校验（与同语义的 get_general_settings 一致；
+/// 原实现无 check_host，与读端点安全基线不符）。
 async fn get_settings(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<Json<crate::config::Settings>, AppError> {
+    check_host(&headers)?;
     Ok(Json(crate::config::Settings {
         indexing: state.indexing_service.is_enabled(),
         vcslog_show_in_editor: state
@@ -4784,20 +5014,6 @@ struct GeneralSettings {
     pub indexing: bool,
 }
 
-/// GeneralSettings 请求体（PUT /settings/general）。
-///
-/// 三个字段均为 `Option`：`None` 表示「本次不修改该字段」（部分更新语义），
-/// 避免只改一项时把其余项重置为默认值（原整体替换语义的丢更新缺陷）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct GeneralSettingsReq {
-    #[serde(default)]
-    pub store_project_settings_in_project_root: Option<bool>,
-    #[serde(default)]
-    pub vcslog_show_in_editor: Option<bool>,
-    #[serde(default)]
-    pub indexing: Option<bool>,
-}
-
 /// 构造当前通用设置的响应快照。
 fn current_general_settings(state: &AppState) -> GeneralSettings {
     GeneralSettings {
@@ -4818,10 +5034,90 @@ async fn get_general_settings(
     Ok(Json(current_general_settings(&state)))
 }
 
-/// PUT /settings/general —— 部分更新通用设置（须 CSRF + Host 双校验）。
+/// 运行时设置部分更新请求（P2-11：仅更新显式提供的字段）。
 ///
-/// 处理顺序：先更新 AppState 内存值（不重启应用），再持 `config_rw_lock()` 串行化
-/// read-modify-write 持久化到 `config.toml`。保存失败返回 500（不静默吞错）。
+/// 原实现用 `Json<Settings>`（`vcslog_show_in_editor` 带 serde default=true），
+/// 旧客户端仅传 `{indexing}` 时会把用户已设置的 `vcslog_show_in_editor=false`
+/// 静默重置回 true（`Settings.vue:129` 只传 indexing）。
+#[derive(Debug, Clone, Default, Deserialize)]
+struct SettingsPatch {
+    pub indexing: Option<bool>,
+    pub vcslog_show_in_editor: Option<bool>,
+}
+
+/// 通用设置部分更新请求（/settings/general 权威端点）。
+///
+/// 在 `SettingsPatch` 基础上增加 `store_project_settings_in_project_root`（3.2.4）。
+/// 兼容端点 `/settings` 只接受 `SettingsPatch`，因此天然不会触碰该字段。
+#[derive(Debug, Clone, Default, Deserialize)]
+struct GeneralSettingsReq {
+    #[serde(default)]
+    pub store_project_settings_in_project_root: Option<bool>,
+    #[serde(default)]
+    pub vcslog_show_in_editor: Option<bool>,
+    #[serde(default)]
+    pub indexing: Option<bool>,
+}
+
+/// 应用运行时设置变更（/settings 与 /settings/general 共用，P2-10 去重）。
+///
+/// 语义：
+/// - 仅更新显式提供的字段（未提供保持原值，P2-11）
+/// - `store` 为 `Some` 时同时更新配置中心化内存值与持久化字段（3.2.4）；
+///   兼容端点传 `None`，故不触碰该字段
+/// - indexing=false→true 切换后重新扫描已打开项目（重复 true 不重扫）
+/// - 持 `config_rw_lock()` 串行化 read-modify-write（并发 PUT 不丢更新）
+/// - 持久化失败返回 500（不静默吞错）
+async fn apply_general_settings(
+    state: &AppState,
+    patch: SettingsPatch,
+    store: Option<bool>,
+) -> AppResult<()> {
+    // ---- 1. 更新内存值（切换不重启应用）----
+    if let Some(v) = store {
+        state.set_store_project_settings_in_project_root(v);
+    }
+    if let Some(v) = patch.vcslog_show_in_editor {
+        state
+            .vcslog_show_in_editor
+            .store(v, std::sync::atomic::Ordering::SeqCst);
+    }
+    if let Some(indexing) = patch.indexing {
+        // 区分"从 false 切换到 true"与"重复 true"——避免重复全量重建
+        let was_enabled = state.indexing_service.is_enabled();
+        state.indexing_service.set_enabled(indexing);
+        // indexing=false→true 切换后，已打开项目需重新扫描
+        if indexing && !was_enabled {
+            let projects = state.read_projects().await;
+            for p in &projects {
+                let root = PathBuf::from(&p.path);
+                let pk = crate::config::project_key(&root);
+                state.indexing_service.start_scan(&root, &pk);
+            }
+        }
+    }
+    // ---- 2. 持锁 read-modify-write 持久化 ----
+    let _rw_guard = crate::config::config_rw_lock().lock().await;
+    // 用 load_for_update_async 而非 load：避免 HEIMDALL_PORT 环境变量被持久化进
+    // 用户配置文件，且不阻塞 current_thread reactor（同步 read_to_string）。
+    let mut config = crate::config::AppConfig::load_for_update_async().await;
+    if let Some(v) = store {
+        config.store_project_settings_in_project_root = v;
+    }
+    if let Some(indexing) = patch.indexing {
+        config.indexing = indexing;
+    }
+    if let Some(v) = patch.vcslog_show_in_editor {
+        config.vcslog_show_in_editor = v;
+    }
+    config.save_atomic().await.map_err(|e| {
+        eprintln!("Heimdall: 持久化设置失败: {e}");
+        AppError::internal(format!("保存配置失败: {e}"))
+    })?;
+    Ok(())
+}
+
+/// PUT /settings/general —— 部分更新通用设置（须 CSRF + Host 双校验）。
 ///
 /// 请求体用 `Bytes` + 手动反序列化，而非 `Json<GeneralSettingsReq>`：axum 默认
 /// `Json` extractor 对类型不匹配返回 422，本端点契约要求 400（无效请求体）。
@@ -4833,58 +5129,19 @@ async fn update_general_settings(
     check_csrf_and_host(&state, &headers)?;
     let req: GeneralSettingsReq = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad_request(format!("无效请求体: {e}")))?;
-
-    // ---- 1. 更新内存值（仅 Some 时，None 保持原值）----
-    if let Some(v) = req.store_project_settings_in_project_root {
-        state.set_store_project_settings_in_project_root(v);
-    }
-    if let Some(v) = req.vcslog_show_in_editor {
-        state
-            .vcslog_show_in_editor
-            .store(v, std::sync::atomic::Ordering::SeqCst);
-    }
-    let was_enabled = state.indexing_service.is_enabled();
-    if let Some(v) = req.indexing {
-        state.indexing_service.set_enabled(v);
-        // indexing=false→true 切换后，已打开项目需重新扫描（与 /settings 行为一致）
-        if v && !was_enabled {
-            let projects = state.read_projects().await;
-            for p in &projects {
-                let root = PathBuf::from(&p.path);
-                let pk = crate::config::project_key(&root);
-                state.indexing_service.start_scan(&root, &pk);
-            }
-        }
-    }
-
-    // ---- 2. 持锁 read-modify-write 持久化 ----
-    {
-        let _rw_guard = crate::config::config_rw_lock().lock().await;
-        // 用 load_for_update_async 而非 load：避免 HEIMDALL_PORT 环境变量被持久化进
-        // 用户配置文件，且不阻塞 current_thread reactor。
-        let mut config = crate::config::AppConfig::load_for_update_async().await;
-        if let Some(v) = req.store_project_settings_in_project_root {
-            config.store_project_settings_in_project_root = v;
-        }
-        if let Some(v) = req.vcslog_show_in_editor {
-            config.vcslog_show_in_editor = v;
-        }
-        if let Some(v) = req.indexing {
-            config.indexing = v;
-        }
-        config.save_atomic().await.map_err(|e| {
-            eprintln!("Heimdall: 持久化通用设置失败: {e}");
-            AppError::internal(format!("保存配置失败: {e}"))
-        })?;
-    }
-
+    let patch = SettingsPatch {
+        indexing: req.indexing,
+        vcslog_show_in_editor: req.vcslog_show_in_editor,
+    };
+    apply_general_settings(state.as_ref(), patch, req.store_project_settings_in_project_root)
+        .await?;
     Ok(Json(current_general_settings(&state)))
 }
 
 /// PUT /settings —— 更新运行时设置（indexing + vcslog_show_in_editor，兼容旧客户端）。
 ///
-/// 旧客户端仅传 `indexing` 时，`vcslog_show_in_editor` 由 serde default 回退 true
-/// （与 `Settings::default()` 一致，PUT 语义为整体替换）。
+/// P2-11：部分更新语义——仅更新请求中显式提供的字段，不再用 serde default 把
+/// 未提供的 `vcslog_show_in_editor` 重置为 true。
 ///
 /// 本端点是兼容入口：**不触碰** `store_project_settings_in_project_root`
 /// （该字段由权威端点 /settings/general 管理），与 /settings/general 共享
@@ -4892,44 +5149,17 @@ async fn update_general_settings(
 async fn update_settings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<crate::config::Settings>,
+    Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<crate::config::Settings>, AppError> {
     // P1 修复：写端点须 CSRF + Host 校验（原仅 check_host，缺 CSRF）
     check_csrf_and_host(&state, &headers)?;
-    // P2 修复：区分"从 false 切换到 true"与"重复 true"——避免重复全量重建
-    let was_enabled = state.indexing_service.is_enabled();
-    // 更新内存中的索引启用状态（P2-R3 修复：删除 indexing_enabled 死字段，统一用 indexing_service）
-    state.indexing_service.set_enabled(req.indexing);
-    // P1 修复：indexing=false→true 切换后，已打开项目需重新扫描
-    // P2 修复：仅当实际从 false→true 切换时才触发重扫（重复 true 不重扫）
-    if req.indexing && !was_enabled {
-        let projects = state.read_projects().await;
-        for p in &projects {
-            let root = PathBuf::from(&p.path);
-            let pk = crate::config::project_key(&root);
-            state.indexing_service.start_scan(&root, &pk);
-        }
-    }
-    // 同步 VcsLog 设置项内存值（P0-3：与 /settings/general 共享同一 AppState 字段）
-    state
-        .vcslog_show_in_editor
-        .store(req.vcslog_show_in_editor, std::sync::atomic::Ordering::SeqCst);
-    // 持久化到 config.toml（读取现有配置 + 更新两个字段 + 保存）。
-    // 用 load_for_update_async 而非 load：避免 HEIMDALL_PORT 环境变量被持久化进
-    // 用户配置文件，且不阻塞 current_thread reactor（同步 read_to_string）。
-    // 持 config_rw_lock 串行化，避免与 /settings/general 并发丢更新；
-    // 只覆盖 indexing + vcslog_show_in_editor，保留 store_project_settings_in_project_root。
-    {
-        let _rw_guard = crate::config::config_rw_lock().lock().await;
-        let mut config = crate::config::AppConfig::load_for_update_async().await;
-        config.indexing = req.indexing;
-        config.vcslog_show_in_editor = req.vcslog_show_in_editor;
-        config.save_atomic().await.map_err(|e| {
-            eprintln!("Heimdall: 持久化设置失败: {e}");
-            AppError::internal(format!("保存配置失败: {e}"))
-        })?;
-    }
-    Ok(Json(req))
+    apply_general_settings(state.as_ref(), patch, None).await?;
+    Ok(Json(crate::config::Settings {
+        indexing: state.indexing_service.is_enabled(),
+        vcslog_show_in_editor: state
+            .vcslog_show_in_editor
+            .load(std::sync::atomic::Ordering::SeqCst),
+    }))
 }
 
 // ============================================================================
@@ -5178,7 +5408,9 @@ async fn register_project_git_repos(
                     notify::event::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Any))
                 }
             };
-            // spawn tokio task 调用 async on_git_change（避免阻塞 VFS debounce 主循环）
+            // R3 回退：D-R3-6 事件合并节流在 notify 的 std::thread 与 tokio 线程
+            // 交汇处产生进程级挂死（实测第 2~8 次 open 即 hang）。回退为直接 spawn，
+            // 事件扇出由 repo tokio Mutex 串行化 + 60s 定期刷新兜底（N-7 Skip 已避免堆积）。
             tokio::spawn(async move {
                 manager
                     .on_git_change(&pid, &path, notify_kind, executor.as_ref())
@@ -5280,5 +5512,50 @@ mod security_tests {
         for name in ["git", "readme.md", ".gitignore", ".github", "src", "idea", "git."] {
             assert_eq!(protected_dir_match(name), None, "{name} 不应命中");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P1-E：空 filter 判定（全部默认值 → 不触发过滤）。
+    #[test]
+    fn vcslog_filter_empty_detection() {
+        assert!(is_vcslog_filter_empty(&crate::vcslog::VcsLogFilter::default()));
+        assert!(!is_vcslog_filter_empty(&crate::vcslog::VcsLogFilter {
+            branch: vec!["main".to_string()],
+            ..Default::default()
+        }));
+        assert!(!is_vcslog_filter_empty(&crate::vcslog::VcsLogFilter {
+            author: vec![crate::vcslog::VcsUser {
+                name: "Alice".to_string(),
+                email: "alice@example.com".to_string(),
+            }],
+            ..Default::default()
+        }));
+        assert!(!is_vcslog_filter_empty(&crate::vcslog::VcsLogFilter {
+            date_after: Some(1000),
+            ..Default::default()
+        }));
+        assert!(!is_vcslog_filter_empty(&crate::vcslog::VcsLogFilter {
+            hash: vec!["abc".to_string()],
+            ..Default::default()
+        }));
+    }
+
+    /// P1-I：相对时间计算（原恒为空串）。
+    #[test]
+    fn relative_time_buckets() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert_eq!(relative_time(now), "刚刚");
+        assert_eq!(relative_time(now - 120), "2 分钟前");
+        assert_eq!(relative_time(now - 3 * 3600), "3 小时前");
+        assert_eq!(relative_time(now - 2 * 86400), "2 天前");
+        // 未来时间戳（时钟漂移）不应 panic，saturating_sub 归 0 → "刚刚"
+        assert_eq!(relative_time(now + 3600), "刚刚");
     }
 }

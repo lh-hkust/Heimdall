@@ -22,6 +22,11 @@ import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
 
 const settings = useSettingsStore()
+// 字段映射说明（R3 P1-A）：
+// - 本地 store 字段 showLogInEditor ↔ 后端 GET/PUT /api/settings/general 的 vcslog_show_in_editor
+//   映射在 stores/settings.js 的 loadFromBackend()/saveToBackend() 内完成，
+//   此处保持 v-model 绑定本地字段名，无需感知后端字段名（避免改动模板绑定）。
+// - autoFetch / maxCommitLength 为纯前端设置，仅 localStorage 持久化（后端无对应字段）。
 const { showLogInEditor, autoFetch, maxCommitLength } = storeToRefs(settings)
 </script>
 

@@ -41,6 +41,28 @@ pub fn is_auth_failure(stderr: &str) -> bool {
     AUTH_FAILURE_SIGNALS.iter().any(|s| stderr.contains(s))
 }
 
+/// 提取 git 失败的可诊断细节（R3 P2）。
+///
+/// 子进程异常终止（被信号杀死 / spawn 后立即退出 / Windows 0x800700e8 等）时
+/// stderr 常为空，直接拼接 `out.stderr.trim()` 会产出不可诊断的
+/// `"git status 失败: "`（R3 实测 A3.3 → 500 `{"message":"git status 失败: "}`）。
+/// 此时退化为携带 exit_code 的说明，便于定位。
+///
+/// 注意：调用点若同时用返回值做语义匹配（`contains(...)` / `is_auth_failure`
+/// / `detect_conflict`），stderr 为空时返回的诊断文案不会误命中这些模式，
+/// 与原始空串行为一致（它们都不会匹配诊断前缀）。
+pub(crate) fn stderr_detail(out: &GitOutput) -> String {
+    let stderr = out.stderr.trim();
+    if !stderr.is_empty() {
+        return stderr.to_string();
+    }
+    let code = match out.exit_code {
+        Some(c) => format!("exit_code={c}"),
+        None => "exit_code=None(被信号终止)".to_string(),
+    };
+    format!("{code} (stderr 为空，可能子进程异常终止)")
+}
+
 #[cfg(test)]
 mod auth_failure_tests {
     use super::*;
@@ -112,7 +134,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git status 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         parse_status(&out.stdout, repo_root).await
@@ -214,7 +236,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git branch 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         let mut branches = Vec::new();
@@ -282,7 +304,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git add 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -295,7 +317,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git reset 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -314,7 +336,7 @@ impl GitExecutor {
         }
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             return Err(AppError::git_error(format!("git commit 失败: {stderr}")));
         }
         Ok(())
@@ -330,7 +352,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git restore 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -435,8 +457,8 @@ impl GitExecutor {
             .run_utf8_with_stdin(repo_root, &apply_args, &patch, false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
-            if ConflictDetector::detect_conflict(stderr).is_some() {
+            let stderr = stderr_detail(&out);
+            if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("行级操作冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!(
@@ -657,7 +679,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git tag 列表失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         // Determine which tags exist on the remote (origin).
@@ -731,7 +753,7 @@ impl GitExecutor {
         }
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("already exists") {
                 return Err(AppError::tag_exists(format!("Tag {} 已存在", name)));
             }
@@ -755,7 +777,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["tag", "-d", name], false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("not found") || stderr.contains("not exist") {
                 return Err(AppError::not_found(format!("Tag {} 不存在", name)));
             }
@@ -773,7 +795,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["push", "origin", name], true)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("already exists")
                 || stderr.contains("rejected")
                 || stderr.contains("fetch first")
@@ -814,7 +836,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git log --graph 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         // Current HEAD hash for highlighting.
@@ -909,7 +931,7 @@ impl GitExecutor {
         args.push(path);
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("does not exist") || stderr.contains("No such") {
                 return Err(AppError::not_found(format!("文件不存在: {path}")));
             }
@@ -1028,7 +1050,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git add 标记解决失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1041,7 +1063,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git rebase --abort 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1069,7 +1091,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git rebase --continue 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1106,7 +1128,7 @@ impl GitExecutor {
             if !out.success {
                 return Err(AppError::git_error(format!(
                     "git branch -d 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
             return Ok(());
@@ -1142,7 +1164,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git branch -D 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1157,7 +1179,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["stash", "show", "-p", "--stat", &stash_ref], false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             // stash@{N} 不存在（越界）时返回 not_found 而非 500 GIT_ERROR。
             // git 在仓库无 stash / 请求越界时输出：
             //   "fatal: log for 'stash' only has N entries"
@@ -1330,7 +1352,7 @@ impl GitExecutor {
             if !out.stderr.contains("No local changes to save") {
                 return Err(AppError::git_error(format!(
                     "git stash 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
         }
@@ -1342,8 +1364,8 @@ impl GitExecutor {
             .run_utf8(repo_root, &["stash", "pop", "--index"], false)
             .await?;
         if !out.success && !out.stderr.contains("No stash entries found") {
-            let stderr = out.stderr.trim();
-            if ConflictDetector::detect_conflict(stderr).is_some() {
+            let stderr = stderr_detail(&out);
+            if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("stash pop 冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!("git stash pop 失败: {stderr}")));
@@ -1363,10 +1385,10 @@ impl GitExecutor {
         args.push(&stash_ref);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             // stash apply/pop 与工作区变更冲突时 git 在 stderr 输出 CONFLICT 信号；
             // 按审计要求返回 409 CONFLICT 而非 500 GIT_ERROR。
-            if ConflictDetector::detect_conflict(stderr).is_some() {
+            if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("stash 应用冲突: {stderr}")));
             }
             return Err(AppError::git_error(format!(
@@ -1382,7 +1404,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["stash", "drop", &stash_ref], false)
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             // stash@{N} 不存在（越界）时返回 not_found 而非 500 GIT_ERROR。
             // git 在仓库有 stash 但请求越界时输出 "fatal: log for 'stash' only has N entries"。
             if stderr.contains("log for 'stash' only has")
@@ -1411,7 +1433,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git checkout 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1434,7 +1456,7 @@ impl GitExecutor {
             if !out.success {
                 return Err(AppError::git_error(format!(
                     "git checkout -b 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
         } else {
@@ -1447,7 +1469,7 @@ impl GitExecutor {
             if !out.success {
                 return Err(AppError::git_error(format!(
                     "git branch 失败: {}",
-                    out.stderr.trim()
+                    stderr_detail(&out)
                 )));
             }
         }
@@ -1459,8 +1481,8 @@ impl GitExecutor {
     pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["fetch", remote], true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
-            if is_auth_failure(stderr) {
+            let stderr = stderr_detail(&out);
+            if is_auth_failure(&stderr) {
                 return Err(AppError::authentication_failed(format!(
                     "认证失败，凭证可能已过期: {stderr}"
                 )));
@@ -1487,7 +1509,7 @@ impl GitExecutor {
         args.push(branch);
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             let combined = format!("{} {}", stderr, out.stdout.trim());
             // git pull conflict: exit code 1 and MERGE_HEAD is created.
             let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
@@ -1537,13 +1559,13 @@ impl GitExecutor {
         }
         let out = self.run_utf8(repo_root, &args, true).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             if stderr.contains("non-fast-forward") || stderr.contains("rejected") {
                 return Err(AppError::push_rejected(
                     "推送被拒绝，远程有新提交，请先 pull",
                 ));
             }
-            if is_auth_failure(stderr) {
+            if is_auth_failure(&stderr) {
                 return Err(AppError::authentication_failed(format!(
                     "认证失败，凭证可能已过期: {stderr}"
                 )));
@@ -1565,7 +1587,7 @@ impl GitExecutor {
         args.push(branch);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = out.stderr.trim();
+            let stderr = stderr_detail(&out);
             let combined = format!("{} {}", stderr, out.stdout.trim());
             if ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("合并冲突: {stderr}")));
@@ -1582,7 +1604,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git merge --abort 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1600,7 +1622,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git reset 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1613,7 +1635,7 @@ impl GitExecutor {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git init 失败: {}",
-                out.stderr.trim()
+                stderr_detail(&out)
             )));
         }
         Ok(())
@@ -1636,8 +1658,8 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            let stderr = out.stderr.trim();
-            if is_auth_failure(stderr) {
+            let stderr = stderr_detail(&out);
+            if is_auth_failure(&stderr) {
                 return Err(AppError::authentication_failed(format!(
                     "认证失败，凭证可能已过期: {stderr}"
                 )));
@@ -1989,7 +2011,7 @@ impl GitExecutor {
     pub async fn cherry_pick_abort(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["cherry-pick", "--abort"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git cherry-pick --abort 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git cherry-pick --abort 失败: {}", stderr_detail(&out))));
         }
         Ok(())
     }
@@ -2008,7 +2030,7 @@ impl GitExecutor {
     pub async fn revert_abort(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["revert", "--abort"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git revert --abort 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git revert --abort 失败: {}", stderr_detail(&out))));
         }
         Ok(())
     }
@@ -2047,7 +2069,7 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git rev-list 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git rev-list 失败: {}", stderr_detail(&out))));
         }
         let mut entries = Vec::new();
         // rev-list --pretty emits "commit <hash>" header lines interleaved with
@@ -2247,6 +2269,7 @@ impl GitExecutor {
             self.rebase_continue(repo_root).await.map(|_| GitOutput {
                 stdout: String::new(),
                 stderr: String::new(),
+                exit_code: Some(0),
                 success: true,
             })
         }
@@ -2258,28 +2281,31 @@ impl GitExecutor {
         // D-12 修复（R2 跨 change 对接）：改用 `git_worktree::parse_worktree_list_porcelain`
         // 解析，统一与 `git-repo` crate 的 `refresh_state` 走同一解析器（D9 承诺迁移）。
         // 旧实现手工 split_prefix 解析与 crate 解析器双份并存，行为差异：
-        // - 旧实现识别 `locked` / `prunable` 字段；crate 解析器明确「不识别 lock 状态」(spec A7)
+        // - R3 D-R3-2 起 crate 解析器已识别 `locked` / `prunable`（旧实现能力已恢复，
+        //   迁移不再降级字段契约；R2 迁移时曾硬编码 false 导致 WorktreeDialog 锁定入口失效）
         // - 旧实现默认 `main=false`，由后续 canonicalize 比对标记 main 字段
         // 新实现保留 main 标记逻辑（crate 解析器不识别 main，需 backend 补标记）。
         let out = self
             .run_utf8(repo_root, &["worktree", "list", "--porcelain"], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git worktree list 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!("git worktree list 失败: {}", stderr_detail(&out))));
         }
         let git_worktrees = git_worktree::parse_worktree_list_porcelain(&out.stdout);
         let mut entries: Vec<crate::model::WorktreeEntry> = git_worktrees
             .into_iter()
             .map(|gw| {
                 // GitWorktree 无 detached 字段，用 branch.is_none() 推断（先取 detached 再 move branch）
-                let detached = gw.branch.is_none();
+                // R3 D-R3-3: bare 仓库 porcelain 无 `branch` 行，但它是 bare 而非 detached HEAD
+                let detached = gw.branch.is_none() && !gw.bare;
                 crate::model::WorktreeEntry {
                     path: gw.path,
                     branch: gw.branch,
                     head: if gw.head.is_empty() { None } else { Some(gw.head) },
                     detached,
-                    locked: false,                // GitWorktree 不识别 locked（spec A7 已声明非目标）
-                    prunable: false,              // 同上
+                    locked: gw.locked,            // R3 D-R3-2: 直通解析器（不再硬编码 false）
+                    prunable: gw.prunable,        // R3 D-R3-2: 同上
+                    bare: gw.bare,                // R3 D-R3-3
                     main: false,                  // 后续 canonicalize 比对补标记
                 }
             })
@@ -2370,7 +2396,7 @@ impl GitExecutor {
             .await?;
         if !cfg.success {
             // Bad config line.
-            let msg = cfg.stderr.trim();
+            let msg = stderr_detail(&cfg);
             if msg.contains("bad config") {
                 return Err(AppError::bad_request(format!(".gitmodules 格式错误: {msg}")));
             }
@@ -2603,7 +2629,7 @@ impl GitExecutor {
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         let out = self.run_utf8(repo_root, &arg_refs, false).await?;
         if !out.success {
-            let msg = out.stderr.trim();
+            let msg = stderr_detail(&out);
             if msg.contains("ambiguous") {
                 return Err(AppError::not_found("short object ID 有歧义"));
             }
@@ -2653,7 +2679,7 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
     // P0-4 修复：统一委托 `diff::algo::compare_lines_three_way`（公开算法入口，
     // 含 only_one_side_changed / both_sides_same 的正确 context 判定与阈值保护），
     // 避免旧实现 bug 双份存在，同时保证该算法入口被生产代码真实使用。
-    use crate::diff::algo::{compare_lines_three_way, ThreeWayBlockType};
+    use crate::diff::algo::{compare_lines_three_way, ThreeWayBlockType, ThreeWaySide};
     use crate::diff::model::ComparisonPolicy;
     let blocks = match compare_lines_three_way(base, ours, theirs, ComparisonPolicy::Default) {
         Ok(b) => b,
@@ -2669,6 +2695,13 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
             ThreeWayBlockType::Context => "context",
             ThreeWayBlockType::Conflict => "conflict",
         };
+        // P0-A：把算法层的生效侧映射为字符串，供 reconstruct 正确取内容。
+        let resolution_side = match block.resolution_side {
+            Some(ThreeWaySide::Both) => Some("both".to_string()),
+            Some(ThreeWaySide::Ours) => Some("ours".to_string()),
+            Some(ThreeWaySide::Theirs) => Some("theirs".to_string()),
+            None => None,
+        };
         let o_len = block.ours.len();
         let t_len = block.theirs.len();
         let b_len = block.base.len();
@@ -2683,6 +2716,7 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
             ours: block.ours,
             theirs: block.theirs,
             base: block.base,
+            resolution_side,
         });
         o_idx += o_len;
         t_idx += t_len;
@@ -2690,17 +2724,25 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
     }
 
     // 合并相邻 context 块以减少噪声（与原实现行为一致）。
+    // P0-A：仅当两侧 context 的生效侧可合并时才合并——`ours` + `theirs` 合并后
+    // 无单一侧能同时正确表达两段内容（会再次引入数据丢失），必须保留为两块。
     let mut merged: Vec<crate::model::ConflictBlock> = Vec::new();
     for block in out {
         if let Some(last) = merged.last_mut() {
             if last.block_type == "context" && block.block_type == "context" {
-                last.ours.extend(block.ours.clone());
-                last.theirs.extend(block.theirs.clone());
-                last.base.extend(block.base.clone());
-                last.ours_end = block.ours_end;
-                last.theirs_end = block.theirs_end;
-                last.base_end = block.base_end;
-                continue;
+                if let Some(side) = merge_resolution_side(
+                    last.resolution_side.as_deref(),
+                    block.resolution_side.as_deref(),
+                ) {
+                    last.ours.extend(block.ours.clone());
+                    last.theirs.extend(block.theirs.clone());
+                    last.base.extend(block.base.clone());
+                    last.ours_end = block.ours_end;
+                    last.theirs_end = block.theirs_end;
+                    last.base_end = block.base_end;
+                    last.resolution_side = side.map(str::to_string);
+                    continue;
+                }
             }
         }
         merged.push(block);
@@ -2708,12 +2750,33 @@ pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::m
     merged
 }
 
+/// 合并两个相邻 context 块的生效侧；返回 `None` 表示不可合并。
+///
+/// - 相同生效侧 → 保持
+/// - 任一侧为 `both`（三侧相同）→ 取另一侧（both 段在任一侧取值都正确）
+/// - `ours` + `theirs` → 不可合并（无单一侧能同时正确表达）
+fn merge_resolution_side(a: Option<&str>, b: Option<&str>) -> Option<Option<&'static str>> {
+    match (a, b) {
+        (Some(x), Some(y)) if x == y => match x {
+            "both" => Some(Some("both")),
+            "ours" => Some(Some("ours")),
+            "theirs" => Some(Some("theirs")),
+            _ => None,
+        },
+        (Some("both"), Some("ours")) | (Some("ours"), Some("both")) => Some(Some("ours")),
+        (Some("both"), Some("theirs")) | (Some("theirs"), Some("both")) => Some(Some("theirs")),
+        _ => None,
+    }
+}
+
 /// Reconstruct file content from base/ours/theirs line arrays and per-block
 /// choices. Each choice is (block_index, "ours"|"theirs"|"base"|"manual").
 /// Blocks without an explicit choice default to keeping all three sides
 /// concatenated in conflict-marker style (<<<<<<< / ======= / >>>>>>>) so the
-/// user can still edit manually; for context blocks the content is taken from
-/// ours (== theirs == base).
+/// user can still edit manually.
+///
+/// P0-A：context 块按 `resolution_side` 取实际生效侧，**绝不能只取 ours**——
+/// 否则「仅 theirs 修改」的 context 块会被静默丢弃，落盘文件缺失对方改动。
 pub(crate) fn reconstruct_from_choices(
     blocks: &[crate::model::ConflictBlock],
     choices: &[(usize, String, Option<String>)],
@@ -2727,8 +2790,21 @@ pub(crate) fn reconstruct_from_choices(
     let mut out: Vec<String> = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         if block.block_type == "context" {
-            // Context: take from ours (all three equal).
-            out.extend(block.ours.clone());
+            // P0-A：按 resolution_side 取实际生效侧，绝不只取 ours。
+            match block.resolution_side.as_deref() {
+                Some("theirs") => out.extend(block.theirs.clone()),
+                Some("ours") | Some("both") => out.extend(block.ours.clone()),
+                None => {
+                    // 兼容旧数据 / 手工构造：context 块理论上必有生效侧，
+                    // 缺省回退 ours（ours == theirs 时等价）。
+                    debug_assert!(
+                        block.ours == block.theirs || block.resolution_side.is_some(),
+                        "context block without resolution_side must have ours == theirs"
+                    );
+                    out.extend(block.ours.clone());
+                }
+                _ => out.extend(block.ours.clone()),
+            }
             continue;
         }
         match choice_map.get(&i) {
@@ -2752,4 +2828,147 @@ pub(crate) fn reconstruct_from_choices(
         }
     }
     out.join("\n")
+}
+
+#[cfg(test)]
+mod conflict_reconstruct_tests {
+    use super::*;
+    use crate::model::ConflictBlock;
+
+    /// 构造一个 context 块（1-based 行号，测试中不关心精确值）。
+    fn context_block(
+        base: &[&str],
+        ours: &[&str],
+        theirs: &[&str],
+        side: Option<&str>,
+    ) -> ConflictBlock {
+        let to_vec = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        ConflictBlock {
+            block_type: "context".to_string(),
+            ours_start: 1,
+            ours_end: ours.len() as u32,
+            theirs_start: 1,
+            theirs_end: theirs.len() as u32,
+            base_start: 1,
+            base_end: base.len() as u32,
+            ours: to_vec(ours),
+            theirs: to_vec(theirs),
+            base: to_vec(base),
+            resolution_side: side.map(str::to_string),
+        }
+    }
+
+    /// P0-A 直接回归：仅 theirs 修改的 context 块必须取 theirs，而不是 ours。
+    #[test]
+    fn reconstruct_context_block_uses_theirs_when_only_theirs_changed() {
+        let blocks = vec![context_block(&["l1"], &["l1"], &["Y"], Some("theirs"))];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "Y", "仅 theirs 修改的 context 块必须保留 theirs，实际: {out:?}");
+    }
+
+    /// 仅 ours 修改的 context 块取 ours。
+    #[test]
+    fn reconstruct_context_block_uses_ours_when_only_ours_changed() {
+        let blocks = vec![context_block(&["l1"], &["X"], &["l1"], Some("ours"))];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "X", "仅 ours 修改的 context 块应保留 ours，实际: {out:?}");
+    }
+
+    /// 三侧相同的真 context 块取 ours（与 theirs 等价）。
+    #[test]
+    fn reconstruct_true_context_uses_ours() {
+        let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], Some("both"))];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "l1");
+    }
+
+    /// 兼容旧数据：context 块无 resolution_side 且 ours == theirs 时回退 ours。
+    #[test]
+    fn reconstruct_context_without_side_falls_back_to_ours() {
+        let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], None)];
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "l1");
+    }
+
+    /// 端到端语义：context(theirs 改) + conflict(选 ours) 组合后两侧改动都保留。
+    #[test]
+    fn reconstruct_mixed_blocks_keeps_both_sides_changes() {
+        let blocks = vec![
+            // ours == base（ours 未改 l2），仅 theirs 改了 l2 → 必须保留 THEIRS2
+            context_block(&["l1", "l2", "l3"], &["l1", "l2", "l3"], &["l1", "THEIRS2", "l3"], Some("theirs")),
+            ConflictBlock {
+                block_type: "conflict".to_string(),
+                ours_start: 4,
+                ours_end: 4,
+                theirs_start: 4,
+                theirs_end: 4,
+                base_start: 4,
+                base_end: 4,
+                ours: vec!["OURS4".to_string()],
+                theirs: vec!["THEIRS4".to_string()],
+                base: vec!["l4".to_string()],
+                resolution_side: None,
+            },
+            context_block(&["l5"], &["l5"], &["l5"], Some("both")),
+        ];
+        let out = reconstruct_from_choices(&blocks, &[(1, "ours".to_string(), None)]);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines, vec!["l1", "THEIRS2", "l3", "OURS4", "l5"],
+            "theirs 单侧修改不得丢失，实际: {out:?}");
+    }
+
+    // ---- merge_resolution_side 分支覆盖 ----
+
+    /// 相同生效侧可合并。
+    #[test]
+    fn merge_resolution_side_same_side_merges() {
+        assert_eq!(merge_resolution_side(Some("both"), Some("both")), Some(Some("both")));
+        assert_eq!(merge_resolution_side(Some("ours"), Some("ours")), Some(Some("ours")));
+        assert_eq!(merge_resolution_side(Some("theirs"), Some("theirs")), Some(Some("theirs")));
+    }
+
+    /// both + 单侧 → 取单侧（both 段任一侧取值都正确）。
+    #[test]
+    fn merge_resolution_side_both_with_one_side() {
+        assert_eq!(merge_resolution_side(Some("both"), Some("ours")), Some(Some("ours")));
+        assert_eq!(merge_resolution_side(Some("ours"), Some("both")), Some(Some("ours")));
+        assert_eq!(merge_resolution_side(Some("both"), Some("theirs")), Some(Some("theirs")));
+        assert_eq!(merge_resolution_side(Some("theirs"), Some("both")), Some(Some("theirs")));
+    }
+
+    /// ours + theirs 不可合并（否则再次丢数据）。
+    #[test]
+    fn merge_resolution_side_ours_and_theirs_not_mergeable() {
+        assert_eq!(merge_resolution_side(Some("ours"), Some("theirs")), None);
+        assert_eq!(merge_resolution_side(Some("theirs"), Some("ours")), None);
+    }
+
+    /// 任一侧缺失（None）不可合并；未知值不可合并。
+    #[test]
+    fn merge_resolution_side_none_or_unknown_not_mergeable() {
+        assert_eq!(merge_resolution_side(None, Some("both")), None);
+        assert_eq!(merge_resolution_side(Some("both"), None), None);
+        assert_eq!(merge_resolution_side(Some("bogus"), Some("bogus")), None);
+    }
+
+    /// diff3_blocks 集成：同一文件里「仅 ours 改」与「仅 theirs 改」两段
+    /// context 块各自按生效侧取内容，两侧改动都不丢失。
+    #[test]
+    fn diff3_blocks_keeps_ours_and_theirs_context_changes() {
+        // base: a / mid / b；ours 改 a；theirs 改 b；mid 为共同锚点。
+        let blocks = diff3_blocks(
+            "a\nmid\nb\n",
+            "A\nmid\nb\n",
+            "a\nmid\nB\n",
+        );
+        let sides: Vec<Option<&str>> = blocks
+            .iter()
+            .filter(|b| b.block_type == "context")
+            .map(|b| b.resolution_side.as_deref())
+            .collect();
+        assert!(sides.contains(&Some("ours")), "应存在仅 ours 修改的 context 块: {sides:?}");
+        assert!(sides.contains(&Some("theirs")), "应存在仅 theirs 修改的 context 块: {sides:?}");
+        let out = reconstruct_from_choices(&blocks, &[]);
+        assert_eq!(out, "A\nmid\nB", "两侧单改都必须保留，实际: {out:?}");
+    }
 }

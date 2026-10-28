@@ -10,10 +10,11 @@
 //!
 //! refresh 触发条件：VFS watcher 检测 .git/refs 变化 + debounce 防抖。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::vcslog::api::types::{CommitHash, VcsRef};
+use crate::vcslog::api::types::VcsRef;
 use crate::vcslog::graph::permanent::PermanentGraph;
 
 /// VcsLogData：Log 数据容器（含 PermanentGraph + refs + current_branch）。
@@ -24,6 +25,56 @@ pub struct VcsLogData {
     pub current_branch: Option<String>,
     /// refresh 版本号（旧 refresh 结果丢弃，对齐 D17 决策）
     pub version: u64,
+}
+
+/// P0-3b：按 repo 分片的数据容器（key = repo_id 字符串）。
+///
+/// 原实现 `AppState.vcslog_data` 为单一 `VcsLogData`，多项目并发时互相串扰
+/// （后请求的 PermanentGraph/refs 覆盖先请求，分页 page=2 把图缩成该页节点）。
+/// 改为按 repo_id 分片后，每个仓库的 PermanentGraph / refs / current_branch / 版本号
+/// 相互独立（对齐 brief D6「PermanentGraph 跨 Tab 共享、按 project_key」契约）。
+#[derive(Debug, Default, Clone)]
+pub struct VcsLogDataStore {
+    inner: HashMap<String, VcsLogData>,
+}
+
+impl VcsLogDataStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 读取指定 repo 的数据（不存在返回 None）。
+    pub fn get(&self, repo_id: &str) -> Option<&VcsLogData> {
+        self.inner.get(repo_id)
+    }
+
+    /// 取得指定 repo 的数据，不存在则创建默认值。
+    pub fn get_or_create(&mut self, repo_id: &str) -> &mut VcsLogData {
+        self.inner
+            .entry(repo_id.to_string())
+            .or_insert_with(VcsLogData::new)
+    }
+
+    /// 移除指定 repo 的数据（项目关闭 / 注销时清理）。
+    pub fn remove(&mut self, repo_id: &str) {
+        self.inner.remove(repo_id);
+    }
+
+    /// 清空全部 repo 的数据（cache invalidate）。
+    pub fn clear(&mut self) {
+        self.inner.clear();
+    }
+
+    /// 已注册的 repo 数量（cache invalidate 时统计清空的分片数）。
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// 是否为空。
+    #[allow(dead_code)] // 与 len 成对提供（clippy len_without_is_empty），测试亦使用
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
 }
 
 impl Default for VcsLogData {
@@ -220,6 +271,114 @@ mod tests {
         assert_eq!(data.version, 1);
         data.update_refs(vec![]);
         assert_eq!(data.version, 2);
+    }
+
+    /// P0-3b 回归保护：不同 repo_id 的 VcsLogData 互不干扰。
+    ///
+    /// 原实现为全局单一 VcsLogData，多项目并发时 refs / PermanentGraph /
+    /// current_branch / version 相互覆盖（串扰）。
+    #[test]
+    fn vcs_log_data_store_isolates_repos() {
+        let mut store = VcsLogDataStore::new();
+        assert!(store.is_empty());
+
+        // repo-a 写入 refs + current_branch
+        {
+            let a = store.get_or_create("repo-a");
+            a.update_refs(vec![make_ref("main", "a1")]);
+            a.current_branch = Some("main".to_string());
+        }
+        // repo-b 写入不同 refs
+        {
+            let b = store.get_or_create("repo-b");
+            b.update_refs(vec![make_ref("dev", "b1"), make_ref("feature/x", "b2")]);
+            b.current_branch = Some("dev".to_string());
+        }
+
+        assert_eq!(store.len(), 2);
+        let a = store.get("repo-a").expect("repo-a 应存在");
+        let b = store.get("repo-b").expect("repo-b 应存在");
+        assert_eq!(a.refs.len(), 1);
+        assert_eq!(a.refs[0].name, "main");
+        assert_eq!(a.current_branch.as_deref(), Some("main"));
+        assert_eq!(b.refs.len(), 2);
+        assert_eq!(b.current_branch.as_deref(), Some("dev"));
+        // 版本号按 repo 独立递增（各自 1 次 update_refs）
+        assert_eq!(a.version, 1);
+        assert_eq!(b.version, 1);
+
+        // 再更新 repo-a 不影响 repo-b
+        store.get_or_create("repo-a").update_refs(vec![]);
+        assert_eq!(store.get("repo-a").unwrap().version, 2);
+        assert_eq!(store.get("repo-b").unwrap().version, 1);
+        assert_eq!(store.get("repo-b").unwrap().refs.len(), 2);
+
+        // 不存在的 repo 返回 None
+        assert!(store.get("repo-c").is_none());
+
+        // remove 只清理目标 repo
+        store.remove("repo-a");
+        assert!(store.get("repo-a").is_none());
+        assert!(store.get("repo-b").is_some());
+
+        // clear 清空全部
+        store.clear();
+        assert!(store.is_empty());
+    }
+
+    /// P0-3b：PermanentGraph 也按 repo 隔离（分页 page=2 不缩图）。
+    #[test]
+    fn vcs_log_data_store_per_repo_permanent_graph() {
+        use crate::vcslog::graph::permanent::PermanentGraphBuilder;
+        use crate::vcslog::api::types::{CommitId, VcsRoot};
+
+        let mut store = VcsLogDataStore::new();
+        let graph_a = Arc::new(
+            PermanentGraphBuilder::new()
+                .add_commit(
+                    CommitId::new(CommitHash("a1".to_string()), VcsRoot("repo-a".to_string())),
+                    1000,
+                    vec![],
+                )
+                .build(),
+        );
+        let graph_b = Arc::new(
+            PermanentGraphBuilder::new()
+                .add_commit(
+                    CommitId::new(CommitHash("b1".to_string()), VcsRoot("repo-b".to_string())),
+                    2000,
+                    vec![],
+                )
+                .add_commit(
+                    CommitId::new(CommitHash("b2".to_string()), VcsRoot("repo-b".to_string())),
+                    3000,
+                    vec![],
+                )
+                .build(),
+        );
+        store.get_or_create("repo-a").update_permanent_graph(graph_a);
+        store.get_or_create("repo-b").update_permanent_graph(graph_b);
+
+        assert_eq!(
+            store
+                .get("repo-a")
+                .unwrap()
+                .permanent_graph
+                .as_ref()
+                .unwrap()
+                .node_count(),
+            1
+        );
+        assert_eq!(
+            store
+                .get("repo-b")
+                .unwrap()
+                .permanent_graph
+                .as_ref()
+                .unwrap()
+                .node_count(),
+            2
+        );
     }
 
     #[test]

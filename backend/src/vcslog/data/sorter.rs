@@ -35,11 +35,15 @@ impl VcsLogSorter {
             hash_to_commit.insert(commit.id.clone(), commit);
         }
 
-        // 计算拓扑层级（递归 + memoization）
+        // 计算拓扑层级（递归 + memoization + P2-1 环检测）
+        // P2-1 修复：原递归无 visiting 集合，环形依赖图（如损坏仓库 / 人为构造）
+        // 会无限递归导致栈溢出。visiting 记录当前递归路径上的节点，
+        // 重复进入即判定成环，直接返回 0（不 panic、不无限递归）。
         let mut levels: std::collections::HashMap<CommitHash, u32> =
             std::collections::HashMap::new();
+        let mut visiting: std::collections::HashSet<CommitHash> = std::collections::HashSet::new();
         for commit in &commits {
-            Self::compute_level(&commit.id, &hash_to_commit, &mut levels);
+            Self::compute_level(&commit.id, &hash_to_commit, &mut levels, &mut visiting);
         }
 
         // 按拓扑层级 + commit_time 降序 + hash 二级排序
@@ -64,17 +68,27 @@ impl VcsLogSorter {
             .collect()
     }
 
-    /// 递归计算 commit 的拓扑层级（memoization）。
+    /// 递归计算 commit 的拓扑层级（memoization + 环检测）。
     ///
     /// root commit（无 parent 或 parent 不在已加载集合中）层级 0。
     /// 其他 commit 层级 = max(parents 层级) + 1。
+    ///
+    /// P2-1：`visiting` 为当前递归路径上的节点集合（进入 insert、返回 remove）。
+    /// 若 parent 已在 visiting 中，说明存在环形依赖，该分支直接返回 0，
+    /// 避免无限递归栈溢出（不 panic）。
     fn compute_level(
         hash: &CommitHash,
         hash_to_commit: &std::collections::HashMap<CommitHash, &TimedVcsCommit>,
         levels: &mut std::collections::HashMap<CommitHash, u32>,
+        visiting: &mut std::collections::HashSet<CommitHash>,
     ) -> u32 {
         if let Some(&level) = levels.get(hash) {
             return level;
+        }
+
+        // P2-1：环检测——当前递归路径已包含该节点，成环，返回 0 截断递归
+        if visiting.contains(hash) {
+            return 0;
         }
 
         let commit = match hash_to_commit.get(hash) {
@@ -92,13 +106,18 @@ impl VcsLogSorter {
             return 0;
         }
 
+        // 进入递归路径
+        visiting.insert(hash.clone());
         // 计算所有 parents 的层级，取 max + 1
         let max_parent_level = commit
             .parents
             .iter()
-            .map(|p| Self::compute_level(p, hash_to_commit, levels))
+            .map(|p| Self::compute_level(p, hash_to_commit, levels, visiting))
             .max()
             .unwrap_or(0);
+        // 离开递归路径（回溯，允许 DAG 中其他路径复用）
+        visiting.remove(hash);
+
         let level = max_parent_level + 1;
         levels.insert(hash.clone(), level);
         level
@@ -204,6 +223,35 @@ mod tests {
         assert_eq!(result[0].id.as_str(), "c1");
         assert_eq!(result[1].id.as_str(), "c2");
         assert_eq!(result[2].id.as_str(), "c3");
+    }
+
+    /// P2-1 回归保护：环形依赖图不得栈溢出（原实现无限递归）。
+    ///
+    /// 构造 c1→c2→c3→c1 的环，调用排序应正常返回且包含全部 commit。
+    #[test]
+    fn sorter_cyclic_graph_no_stack_overflow() {
+        let sorter = VcsLogSorter::new();
+        let commits = vec![
+            make_commit("c1", vec!["c3"], 1000),
+            make_commit("c2", vec!["c1"], 2000),
+            make_commit("c3", vec!["c2"], 3000),
+        ];
+        let result = sorter.sort_by_date_topo_order(commits);
+        assert_eq!(result.len(), 3, "环形图应返回全部 commit（不丢数据）");
+        let hashes: std::collections::HashSet<&str> =
+            result.iter().map(|c| c.id.as_str()).collect();
+        assert!(hashes.contains("c1"));
+        assert!(hashes.contains("c2"));
+        assert!(hashes.contains("c3"));
+    }
+
+    /// P2-1：自环（commit 自己是自己的 parent）不得栈溢出。
+    #[test]
+    fn sorter_self_loop_no_stack_overflow() {
+        let sorter = VcsLogSorter::new();
+        let commits = vec![make_commit("c1", vec!["c1"], 1000)];
+        let result = sorter.sort_by_date_topo_order(commits);
+        assert_eq!(result.len(), 1);
     }
 
     #[test]
