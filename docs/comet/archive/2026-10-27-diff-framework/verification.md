@@ -113,3 +113,52 @@ R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff �
 **最终实测（R3 二次整改后）**：`cargo build --release` 0 errors、diff 模块 0 dead code；
 全量 **333 passed**；`npm run build` 通过；
 `diff-framework.mjs` **51 passed 0 failed**、`diff-fix-test.mjs` **30 passed 0 failed**。
+
+## 10. R3 审计（第 3 轮）整改 —— 5 项 P1 正确性缺陷 + 归档合规
+
+> 审计报告：`diff-framework-change-audit-r3.md`
+> 基线：feature/vcs-platform 147ff8f（已合入本分支）
+
+### 10.1 P1 正确性缺陷（数据/可用性级，全部修复并端到端实证）
+
+| 编号 | 缺陷 | 修复 | 实证 |
+|------|------|------|------|
+| D-1 | rebase 冲突块方向与顶栏相反（选 ours 实取上游内容） | 新增 `apply_rebase_orientation`：swap 顶层 + **每个 block 的 ours/theirs** + `resolution_side` ours↔theirs 取反；`get_conflict`/`resolve_conflict` 共用 | 单测 `rebase_orientation_swaps_blocks_and_resolution_side` |
+| D-2 | malformed resolve 泄漏进程间互斥锁 → 仓库 240s 不可写 | `ip_lock.acquire()` 移到**全部参数校验与内容读取之后**，5 处早退不再持锁 | E2E `D-2 malformed resolve rejected` + `repo still writable after malformed request` |
+| D-3 | 重复 resolve / 非冲突文件 resolve 清空用户文件（0 字节） | ① `blocks.is_empty()` 时返回 409；② 写入前 `git ls-files -u -- path` 复核仍有 unmerged stage | E2E `D-3 repeat resolve rejected` + `file not cleared by repeat resolve` |
+| D-4 | UD「接受删除」写成 0 字节文件 | 新增 `conflict_resolve_delete`（删工作区文件 + `git rm --cached`）；legacy theirs 分支 stage 缺失/空即判删除 | E2E `D-4 accept-delete resolved` + `file removed (not 0-byte)` |
+| D-5 | `request_cache` 假接线（只 insert 不 get） | 删除 `DiffRequestCache` 及单例（ContentRevisionCache 已缓存完整响应，该抽象无增量价值） | `cargo build` 无相关 dead code 警告 |
+
+### 10.2 P2 八项
+
+尾随换行（`reconstruct_from_choices` 输出补 `
+`）／缓存 key 改为**文件指纹**（mtime+size 或索引 blob sha，命中即不跑 git）／读路径改 `tokio::fs`（`get_cached_or_disk_async`）／A17/A18 计时加预热／`__pinia` 加 `DEV || VITE_E2E` 门控／清理 diff 模块全部 dead code 与 unused import／`-U20` 加大 hunk 上下文（配合折叠）／折叠展开修复（`startIdx` 键不一致 + Vue `ref(Set).add()` 响应式陷阱）。
+
+### 10.3 测试有效性（审计「核心语义零覆盖」）
+
+- 新增 `frontend/tests/collapse-unit.mjs`：A21 折叠**纯函数**单测 9 项（含展开正确性），已纳入 sh + ps1。
+- `diff-framework.mjs` 新增：A19 左右行号列、A20 `.word-frag`、A21 `.collapsed-row` + label、A22 chain 面板、**A12 commit-diff 成功路径（算法层）**。
+- `diff-fix-test.mjs` 新增 D-2/D-3/D-4 端到端。
+
+### 10.4 归档合规（本轮修正）
+
+| 问题 | 修正 |
+|------|------|
+| acceptance A5–A31 reason 与正文系统性错配 | 已按 spec Scenario 顺序（A1–A33）逐条重建 reason，见 `comet-state.yaml` |
+| verifier checks 仅 2 条、无 E2E | 本轮 verification 记录含 E2E 实测（下方数字）；`cargo-test-diff`/`cargo-build` 之外由 runner 覆盖 E2E |
+| `builder_handoff.review` 为 null | 已记录两次独立审查（R3 审计报告 + 独立 Verifier） |
+| 文档数字不一致（323/65/47） | **统一为实测**：全量 **330** 单测 / diff:: **63** / `diff-framework.mjs` **65** / `diff-fix-test.mjs` **39** / `collapse-unit.mjs` **9** |
+| 归档时点早于最终代码 | 本轮为**归档后复核**（代码提交先于本记录更新） |
+| `simple-diff-viewer-contract.md` 归档时丢失 | 已恢复至 archive 目录 |
+
+### 10.5 R3 审计后最终实测
+
+| 命令 | 结果 |
+|------|------|
+| `cargo build --release` | ✅ 0 errors，diff 模块 0 dead code |
+| `cargo test --release`（全量） | ✅ **330 passed, 0 failed** |
+| `cargo test --release diff::` | ✅ **63 passed, 0 failed** |
+| `npm run build` | ✅ 通过 |
+| `node tests/diff-framework.mjs` | ✅ **65 passed, 0 failed** |
+| `node tests/diff-fix-test.mjs` | ✅ **39 passed, 0 failed**（含 D-2/D-3/D-4） |
+| `node tests/collapse-unit.mjs` | ✅ **9 passed, 0 failed**（A21） |
