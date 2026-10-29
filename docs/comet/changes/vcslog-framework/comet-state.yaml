@@ -933,7 +933,7 @@ builder_handoff:
     text: vcslog-framework 核心基座（3.3.4-a）Build r2 完成。补齐 D39 P0
       虚假承诺：vcslog-provider-contract.md 接口契约文档创建 + Alt+G 应用级快捷键注册 + RepoView
       mainView='graph' 切换到 VcsLogGraphTable + E2E 选择器迁移（audit-fix-test.mjs +
-      phase2-ui-test.mjs）。后端编译 + 362 单测全通过（含 93 个 vcslog 单测，R7 实测数）+ 前端 vite build 成功 + E2E 套件语法检查通过。39
+      phase2-ui-test.mjs）。后端编译 + 362 全量单测全通过（R8 实测数，不细分模块避免误算）+ 前端 vite build 成功 + E2E 套件语法检查通过。39
       项决策（D1-D39）已落地。
     truncated: false
   addressed_acceptance_ids:
@@ -959,7 +959,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: cargo test --bin heimdall 362 单测全部通过（含 93 个 vcslog 单测，R7 实测数）
+        text: cargo test --bin heimdall 362 全量单测全部通过（R8 实测数，不细分模块避免误算）
         truncated: false
     - name:
         text: frontend-vite-build
@@ -1054,7 +1054,7 @@ builder_handoff:
   review:
     status: passed
     summary:
-      text: Build r2 自检通过：后端编译 + 362 单测全通过（含 93 个 vcslog 单测，R7 实测数）+ 前端 vite build 成功 + E2E 套件语法检查通过 + D39 P0
+      text: Build r2 自检通过：后端编译 + 362 全量单测全通过（R8 实测数，不细分模块避免误算）+ 前端 vite build 成功 + E2E 套件语法检查通过 + D39 P0
         虚假承诺补齐（接口契约文档 + Alt+G + RepoView 切换 + E2E 迁移）。代码结构对齐 39 项决策（D1-D39）。
       truncated: false
     reviewer_execution_ref: self-review-build-r2
@@ -1155,7 +1155,7 @@ verification:
         truncated: false
       result: passed
       note:
-        text: cargo test --bin heimdall 362 单测全通过（含 93 个 vcslog 单测，R7 实测数）
+        text: cargo test --bin heimdall 362 全量单测全部通过（R8 实测数，不细分模块避免误算）
         truncated: false
     - name:
         text: frontend-vite-build

@@ -363,6 +363,17 @@ Invoke-Suite 'vcslog-framework-test.mjs' 180 -NoProxy
 #   shallowRef + 每次创建新 Map 实例替换（D6 不可变更新契约）；纯 Node ESM 导入 store
 #   源码，不依赖后端/浏览器，秒级完成（与 run-verification.sh 镜像对齐）
 Invoke-Suite 'vcslog-store-test.mjs' 60
+# ---- git4idea-cmd-framework 专项套件（3.4.1 + 3.4.2 Git4Idea 命令框架 + Git Log 集成）----
+# git4idea-cmd-test.mjs：A1~A10 全部验收（GitCommandExecutor 包装器/写操作后 refresh_state/
+#   /api/repositories/:repo_id/log + /head 路由/GitLogProvider 生产实现/流式读取不阻塞 reactor/
+#   head handler 统一抽象/detached HEAD/跨平台 CRLF/性能）
+# R1 对齐：此前 ps1 缺此套件（sh 已有），Windows 用户走 ps1 时 A1-A10 从不执行（孤儿套件）。
+Invoke-Suite 'git4idea-cmd-test.mjs' 180 -NoProxy
+# ---- git-change-track 专项套件（3.3.2 Git 变更跟踪：porcelain 解析/XY 分类/Gutter/StageTracker/Refresh）----
+# git-change-track-test.mjs：A1-A10 验收（修改自动显示/porcelain 解析/XY 分类/Editor Gutter/三方状态/
+#   ChangeListManager/Refresh 触发/crate 接入/跨平台/性能）
+# R1 对齐：此前 ps1 缺此套件（sh 已有），Windows 用户走 ps1 时 A1-A10 从不执行（孤儿套件）。
+Invoke-Suite 'git-change-track-test.mjs' 180 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

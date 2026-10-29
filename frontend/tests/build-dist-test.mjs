@@ -7,6 +7,13 @@
  *
  * 不依赖浏览器与后端进程；纯 node 脚本 + 文件系统断言。
  * 运行：node tests/build-dist-test.mjs
+ *
+ * CI-only 套件（不入 run-verification.sh/ps1）：
+ * 本套件依赖 makensis（NSIS 编译器）+ 真实安装/卸载（/S 静默模式），
+ * 编译耗时长且与 CI windows runner 重复。由 .github/workflows/ci.yml
+ * 的 build-dist job 单独执行，不纳入本地 runner 避免重复编译。
+ * 明确废弃决策（test-infra-ui-coverage R1 审查 T-4）：保留 CI-only 状态，
+ * 不接线到本地 runner。
  */
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';

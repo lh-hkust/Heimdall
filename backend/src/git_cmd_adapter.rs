@@ -89,8 +89,12 @@ pub(crate) async fn spawn_log_stream(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     cmd.stdin(std::process::Stdio::null());
-    // P0 修复（R1 审查 §2）：CREATE_NO_WINDOW 避免 Windows GUI 子系统下 CMD 窗口闪现，
-    // 与 `backend/src/process/executor.rs:101-105` 既有模式一致。
+    // P0 修复（R1 审查 §2 + R7 审计 §3 合并）：CREATE_NO_WINDOW 避免 Windows GUI 子系统下
+    // CMD 窗口闪现。spawn_log_stream 遗漏 CREATE_NO_WINDOW → 每次
+    // GET /api/vcslog/:id/commits + GET /api/repositories/:repo_id/log 触发 CMD 窗口闪现。
+    // 既有 ProcessExecutor::execute（executor.rs:103-104）有，但 spawn_log_stream 用
+    // tokio::process::Command 直接 spawn 未加。全仓 grep 确认唯一遗漏
+    //（api.rs:3352 ssh-add 有 / main.rs:591 cmd 有 / executor.rs:74 通用有 / git_executor.rs:348 测试有）。
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
