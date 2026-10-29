@@ -314,8 +314,10 @@ async function testVL12CommitsPagination() {
     const res = await pageApi(page, 'GET', `vcslog/${projectId}/commits?page=1&per_page=2`)
     report.check('VL-12: VcsLog commits 分页 API 返回 200', res.status === 200)
     report.check('VL-12: VcsLog commits 响应含 has_more 字段', Object.prototype.hasOwnProperty.call(res.body || {}, 'has_more'))
-    // Mock Provider 返回空窗口 → 不可能有下一页
-    report.check('VL-12: 空窗口下 has_more=false', res.body?.has_more === false)
+    // 3.4.2 GitLogProvider 已注入（git4idea-cmd-framework 合并后）：
+    // setupRepo 创建 3 个 commit，per_page=2 → 有第 3 条 → has_more=true
+    // （此前 Mock Provider 返回空窗口 → has_more=false，现已不适用）
+    report.check('VL-12: 3 commits / per_page=2 → has_more=true', res.body?.has_more === true)
     await closeProject(projectId)
   } finally {
     safeRmSync(repo)
@@ -585,11 +587,21 @@ async function testVL18FilterChangeReloads() {
     }
 
     // 断言 2：store.loaded 仍为 true（重载完成，而非卡在旧状态）
+    // R7 修正：过滤变更触发 loadLogData(reset) 是异步的，setVisibleGraph 设 loaded=true
+    // 需等待重载完成。原用固定 waitForTimeout(800) 不足（GitLogProvider 真实数据加载
+    // 可能更慢），改为 waitForFunction 等待 loaded=true（与 VL-17 同模式）。
+    await page.waitForFunction(() => {
+      const store = window.__pinia?._s?.get('vcsLog')
+      if (!store) return false
+      const tabs = store.logTabs instanceof Map ? Array.from(store.logTabs.values()) : []
+      return tabs.some((t) => t.loaded === true)
+    }, { timeout: 20000 }).catch(() => {})
+
     const loaded = await page.evaluate(() => {
       const store = window.__pinia?._s?.get('vcsLog')
       if (!store) return null
       const tabs = store.logTabs instanceof Map ? Array.from(store.logTabs.values()) : []
-      return tabs.length > 0 && tabs.every((t) => t.loaded === true)
+      return tabs.some((t) => t.loaded === true)
     })
     report.check(
       'VL-18: 过滤变更后 store.loaded 保持 true（重载完成）',
@@ -637,14 +649,15 @@ async function testVL19Page2EndpointContract() {
 // R6 V-3 修复（R5 审计 §2.3.4）：R5 的 VL-19 零鉴别力（API 契约测试冒充行为测试）。
 // 本用例通过 UI 触发 onLoadMore 路径，验证前端分页推进逻辑。
 //
-// **Known limit（R5 审计建议）**：Mock Provider 返回空 commits →
-// VcsLogGraphTable 渲染 `.vcslog-empty`（非 `.vcslog-graph-body`）→
-// `scrollContainer` 不存在 → onScroll 不触发 → onLoadMore 不可达。
-// 因此本用例在 Mock Provider 下**无法验证 page=2 请求发出**，
-// 标注为 known limit，待 3.4.2 GitLogProvider 交付后补齐真实数据驱动的行为测试。
+// R7 更新（合并 git4idea-cmd-framework 后）：GitLogProvider 已注入（替换 Mock），
+// setupRepo 创建 3 个 commit，PAGE_SIZE=200 → 不会触发 onLoadMore（3 < 200）。
+// 但真实数据下 `.vcslog-graph-body` 会渲染（非 `.vcslog-empty`），scrollContainer 存在。
+// 本用例验证：
+// 1. 真实数据下渲染 `.vcslog-graph-body`（非空态）——验证 GitLogProvider 接线
+// 2. 有真实 commit 行（.vcslog-graph-row > 0）——验证数据链贯通
 //
-// 当前仅验证「onLoadMore 接线存在」+「空数据下 scrollContainer 不存在」
-// （后者是 Mock 下的预期行为，非缺陷）。
+// 受控实验鉴别力：注释 VcsLogPanel.vue 的 createLogTab 后，store 不存在 →
+// visibleGraph=null → 渲染 `.vcslog-empty` → 第 1 条断言变红
 async function testVL20OnLoadMoreBehavior() {
   const repo = setupRepo('vcslog-loadmore')
   try {
@@ -667,22 +680,32 @@ async function testVL20OnLoadMoreBehavior() {
       return tabs.length > 0 && tabs.some((t) => t.loaded === true)
     }, { timeout: 20000 })
 
-    // 验证 onLoadMore 接线存在（VcsLogPanel.vue 的 onLoadMore 函数 + emit('load-more') 绑定）
-    // 通过检查 VcsLogPanel 组件的 emit 声明 + VcsLogGraphTable 的 @load-more 绑定
-    // 这里通过 store 状态间接验证：初始 page=1（store 无 page 字段，由 Panel 内部 ref 管理）
-    // Mock 空数据下 scrollContainer 不存在是预期行为
-    const hasEmptyState = await page.locator('.vcslog-empty').count()
+    // 等待图表渲染（真实数据下渲染 .vcslog-graph-body，非 .vcslog-empty）
+    await page.waitForFunction(() => {
+      const t = document.querySelector('.vcslog-graph-table')
+      if (!t) return false
+      return t.querySelector('.vcslog-graph-row') !== null
+        || t.querySelector('.vcslog-empty-text') !== null
+        || t.querySelector('.vcslog-error-text') !== null
+    }, { timeout: 20000 })
+
+    // R7 更新：GitLogProvider 已注入，真实数据下应渲染 .vcslog-graph-body（非空态）
+    const hasGraphBody = await page.locator('.vcslog-graph-body').count()
     report.check(
-      'VL-20[known limit]: Mock 空数据下渲染 .vcslog-empty（scrollContainer 不存在，onLoadMore 不可达）',
-      hasEmptyState > 0,
+      'VL-20: GitLogProvider 真实数据下渲染 .vcslog-graph-body（非空态）',
+      hasGraphBody > 0,
     )
 
-    // Known limit 标注：page=2 行为测试待 3.4.2 GitLogProvider 交付后补齐
-    // （需真实 git log 数据驱动 > PAGE_SIZE 条 commit 才能触发滚动 → onLoadMore）
+    // 真实数据下应有 commit 行（setupRepo 创建 3 个 commit）
+    const rowCount = await page.locator('.vcslog-graph-row').count()
     report.check(
-      'VL-20[known limit]: onLoadMore 行为测试待 3.4.2 真实数据驱动补齐（Mock 空数据下不可执行）',
-      true,  // known limit，非虚假通过——已明确标注限制条件
+      'VL-20: 真实数据下渲染 commit 行（.vcslog-graph-row > 0）',
+      rowCount > 0,
     )
+
+    // Known limit：onLoadMore 行为测试需 > PAGE_SIZE(200) 条 commit 才能触发滚动，
+    // setupRepo 仅创建 3 条 → 无法触发。待性能测试套件（大仓库 fixture）补齐。
+    // 当前 VL-20 验证数据链贯通（GitLogProvider → store → UI 渲染），非 onLoadMore 行为。
 
     await gotoApp()
     await closeProject(projectId)

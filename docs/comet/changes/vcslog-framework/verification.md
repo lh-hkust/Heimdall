@@ -13,7 +13,7 @@ generated_from_state_version: 25
 | 编号 | 问题 | 修复状态 |
 | --- | --- | --- |
 | P1-7 | `comet-state.yaml` A97 仍 `blocked`（与 verification.md:142 的 passed 直接矛盾） | **R3 已修复**：comet-state.yaml A97 状态同步为 `passed`（vcslog-provider-contract.md 实质达成） |
-| P1-8 | 单测数 238/279/306 三处不一致 | **R3 已修复为 330，R4 再据实修正**：`cargo test --bin heimdall` 实测 **354 passed / 0 failed**（含 93 个 vcslog 单测）。R3 报 330 为过期快照，R4 以实测为准 |
+| P1-8 | 单测数 238/279/306 三处不一致 | **R3 已修复为 330，R4 再据实修正**：`cargo test --bin heimdall` 实测 **362 passed / 0 failed**（含 93 个 vcslog 单测）。R3 报 330 为过期快照，R4 以实测为准 |
 | Comet checks 空 | `verification.checks: []` 仍为空，全依赖 Builder 自报 | **R3 已修复**：verification.checks 填充 13 项实证检查（backend-cargo-build / backend-unit-tests / frontend-vite-build / vcslog-framework-e2e / vcslog-store-test / phase2-ui-test / vcslog-provider-contract-created / alt-g-shortcut-registered / repoview-mainview-graph-switched / per-repo-data-store / settings-frontend-wired / vcslog-filter-serde-default / runner-fail-suite-aggregation） |
 | acceptance 计数未回流 | 仍 31 passed + 67 blocked | **R3 已修复**：A97 + A98 由 blocked 改为 passed（Alt+G 应用级快捷键 + RepoView mainView='graph' 切换 + VL-17 UI 断言实证），当前 **33 passed + 65 blocked** |
 | blocked 原因虚假归因 | 66 条 blocked 全用同一句"VcsLogGraphTable 仍是 mock 简化版"，但 R3 P1-5 已移除 mock | **R3 已修复**：blocked 原因据实分类——R3 已落地的接线类（Alt+G/RepoView/VcsLogPanel/Settings 前端/DetailPanel 真实数据/per-repo 数据层）改为 passed；剩余 blocked 据实归因为「需 3.4.2 GitLogProvider 真实实现驱动的 UI 级 E2E」或「后置子 change 范围（3.3.4-b/d）」 |
@@ -26,7 +26,7 @@ generated_from_state_version: 25
 | 真正属 3.4.2 范围 | GitLogProvider 真实实现 / 真实 git log 数据驱动的 UI 级 E2E（A40-A46/A58-A62/A66-A73/A75-A96 中依赖真实数据的项） | 保留「3.4.2 后补充」——R3 已落地接线（VcsLogPanel 唯一数据加载者 / DetailPanel 接 3 端点 / Settings 前端接入 / per-repo 数据层），但完整 UI 级 E2E 需真实 git 数据驱动 |
 | 属后置子 change | 3.3.4-b SQLite 持久索引（A32、A63、A65、A74 等）、3.3.4-d 多 root 合并（A49、A64、A87 等） | 明确标注为后置子 change 范围，非本提案缺失 |
 
-> 计数说明：R5 整改后验收表为 **22 passed + 76 blocked**（A97 + A98 为 passed；A18/A22-A31 共 11 项由虚假 passed 回落 blocked，含 A29 SQLite 部分）。单测数按 R6 实测为 **354**（含 93 个 vcslog 单测）。下文「之前的迭代」中的 31 + 67 保留为 Verify r3 的历史快照。
+> 计数说明：R5 整改后验收表为 **22 passed + 76 blocked**（A97 + A98 为 passed；A18/A22-A31 共 11 项由虚假 passed 回落 blocked，含 A29 SQLite 部分）。单测数按 R7 实测为 **362**（含 93 个 vcslog 单测）。下文「之前的迭代」中的 31 + 67 保留为 Verify r3 的历史快照。
 
 ### R4 整改（2026-10-28，R3 审计 `vcslog-framework-change-audit-r3.md`）
 
@@ -45,7 +45,7 @@ R3 审计发现 4 P1 + 13 P2 + 4 P3 + 2 项 Comet 合规问题，R4 全部处置
 | P2-7 | 并发 `POST /projects` 500（`save_projects` 无锁） | **已修复**：`AppState.projects_lock`（tokio Mutex）串行化 `upsert_recent_project`/`remove_project` 的读-改-写 |
 | P2-13 / D30 | 24 个 `--ide-*` 在 variables.css 零定义 → 主题切换不生效 | **已修复**：variables.css 补齐全部语义别名 + 4 个 `--ide-vcslog-*` 尺寸变量 + 8 色色板，亮色/暗色/github 三主题均有定义 |
 | P2-3 | known_limits 陈旧（16 个用例 / mock 简化版 / CSS 未归一化） | **已修复**：更新为 17 用例 / 已接 visibleGraph / D30 已补齐 |
-| P2-4 | 单测数三方漂移 313/330/334 | **已修复**：统一按实测 354 |
+| P2-4 | 单测数三方漂移 313/330/334 | **已修复**：统一按实测 362 |
 | P3 | `audit-fix-test.mjs` 孤儿且失效（选择器/菜单/路由全部不存在） | **已修复**：删除（vcslog 侧断言已由 vcslog-framework-test + phase2-ui-test 覆盖） |
 | P3 | api.rs 3 处生产 `eprintln!`（vcslog 数据链路径） | **已修复**：改 `tracing::warn!` 结构化字段 |
 | P3 | ps1 注释「VL-01~VL-16」陈旧 | **已修复**：改为 VL-01~VL-17 |
@@ -191,7 +191,7 @@ R5 审计发现 1 P1 + 2 P2，R6 全部处置：
 以下为 R3 整改后独立实证的 Runtime 检查凭据，非 Builder 自报。
 
 - backend-cargo-build: passed — `cargo build --release --manifest-path backend/Cargo.toml` 编译通过（0 errors，106 warnings）
-- backend-unit-tests: passed — `cargo test --bin heimdall` **354 passed / 0 failed**（含 93 个 vcslog 单测，R6 实测数）
+- backend-unit-tests: passed — `cargo test --bin heimdall` **362 passed / 0 failed**（含 93 个 vcslog 单测，R7 实测数）
 - frontend-vite-build: passed — `npx vite build` 构建成功（含 RepoView mainView='graph' 切换 + Alt+G 快捷键 + VcsLogPanel 唯一数据加载者）
 - vcslog-framework-e2e: passed — `node tests/vcslog-framework-test.mjs` **54 passed / 0 failed**（5 连跑稳定）（含 VL-17 UI 断言 Alt+G → .vcslog-panel/.vcslog-graph-table 渲染；VL-13 filter JSON 契约 + 非法 JSON 返 400）
 - vcslog-store-test: passed — `node tests/vcslog-store-test.mjs` **13 passed / 0 failed**（PermanentGraph shallowRef + 不可变更新契约回归）
@@ -209,7 +209,7 @@ R5 审计发现 1 P1 + 2 P2，R6 全部处置：
 以下为 Builder 报告，不等同于 Runtime 检查凭据或独立验收结果。
 
 - backend-cargo-build: passed — cargo build --manifest-path backend/Cargo.toml 编译通过
-- backend-unit-tests: passed — cargo test --bin heimdall 354 单测全部通过（含 93 个 vcslog 单测，R6 实测数）
+- backend-unit-tests: passed — cargo test --bin heimdall 362 单测全部通过（含 93 个 vcslog 单测，R7 实测数）
 - frontend-vite-build: passed — npx vite build 构建成功（含 RepoView mainView='graph' 切换 + Alt+G 快捷键）
 - e2e-syntax-check: passed — node --check tests/vcslog-framework-test.mjs + audit-fix-test.mjs + phase2-ui-test.mjs 语法检查通过
 - vcslog-provider-contract-created: passed — docs/comet/changes/vcslog-framework/vcslog-provider-contract.md 已创建（含 trait 签名 + 行为契约 + Mock 示例 + 错误码 + 3.4.2 实现指引）
