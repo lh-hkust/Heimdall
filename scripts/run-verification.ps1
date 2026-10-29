@@ -145,6 +145,28 @@ Write-Step '清理占用 2652 的残留后端进程（仅按端口，不杀其�
 Stop-HeimdallOnPort 2652
 Start-Sleep -Seconds 1
 
+# L1.4 修复（test-infra-ui-coverage）：清理无窗口 headless chrome 子进程。
+# Playwright 启动的 chromium 是 node 的孙进程，套件超时被 Stop-Job 杀掉 node 后，
+# chromium 可能残留累积导致主机内存压力 + 端口占用。本函数精确匹配测试用 chrome
+# （MainWindowHandle=0 且命令行含 headless），不杀用户正在使用的 Chrome 窗口。
+function Clear-HeadlessChromium {
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $procs = Get-CimInstance Win32_Process -Filter "name='chrome.exe'" -ErrorAction SilentlyContinue
+        foreach ($p in $procs) {
+            # 命令行含 headless（测试用 chrome），且无主窗口（非用户 Chrome）
+            if ($p.CommandLine -match 'headless' -or $p.CommandLine -match '--user-data-dir.*test') {
+                $proc = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+                if ($proc -and $proc.MainWindowHandle -eq 0) {
+                    Invoke-Native @("taskkill", "/F", "/PID", "$($p.ProcessId)")
+                }
+            }
+        }
+    } catch { }
+    $ErrorActionPreference = $prevEAP
+}
+
 # ---- 启动后端（测试端口 2652，日志到 backend/target/verify.log）----
 # 注：Start-Process 的 RedirectStandardOutput 与 RedirectStandardError 不能
 # 指向同一文件（PowerShell 限制，与 bash 的 2>&1 不同），因此用两个文件。
@@ -217,6 +239,10 @@ function Invoke-Suite {
         Remove-Item Env:no_proxy -ErrorAction SilentlyContinue
         Remove-Item Env:HEIMDALL_PORT -ErrorAction SilentlyContinue
         Remove-Item Env:HEIMDALL_TEST -ErrorAction SilentlyContinue
+        # L1.4 修复（test-infra-ui-coverage）：超时后清理无窗口 headless chrome
+        # 子进程。Playwright 启动的 chromium 是 node 的孙进程，Stop-Job 只杀 node
+        # 直接子进程，chromium 可能残留累积导致主机内存压力。
+        Clear-HeadlessChromium
         Write-SuiteFail "$TestFile 超时（${TimeoutSec}s）"
         return
     }
@@ -272,6 +298,10 @@ Invoke-Suite 'comprehensive-harness.mjs' 300
 Invoke-Suite 'memory-test.mjs' 180
 Invoke-Suite 'a40a41-final.mjs' 120
 Invoke-Suite 'pipe-buffer-deadlock-test.mjs' 120
+# process-exec-test.mjs：V1-V10 ProcessExecutor/GitExecutor 验收（执行/超时/环境清理/
+#   run_utf8/并发限制/事件检测/输出解析/无弹窗/管道不死锁/行为保持）；依赖共享后端。
+#   L3.4 修复：此前为孤儿套件（sh/ps1 均未纳入），接入 runner 避免 CI 永不执行。
+Invoke-Suite 'process-exec-test.mjs' 180 -NoProxy
 Invoke-Suite 'audit3-discard-test.mjs' 120
 Invoke-Suite 'audit3-reset-test.mjs' 120
 Invoke-Suite 'coverage-gap-test.mjs' 180
@@ -333,6 +363,17 @@ Invoke-Suite 'vcslog-framework-test.mjs' 180 -NoProxy
 #   shallowRef + 每次创建新 Map 实例替换（D6 不可变更新契约）；纯 Node ESM 导入 store
 #   源码，不依赖后端/浏览器，秒级完成（与 run-verification.sh 镜像对齐）
 Invoke-Suite 'vcslog-store-test.mjs' 60
+# ---- git4idea-cmd-framework 专项套件（3.4.1 + 3.4.2 Git4Idea 命令框架 + Git Log 集成）----
+# git4idea-cmd-test.mjs：A1~A10 全部验收（GitCommandExecutor 包装器/写操作后 refresh_state/
+#   /api/repositories/:repo_id/log + /head 路由/GitLogProvider 生产实现/流式读取不阻塞 reactor/
+#   head handler 统一抽象/detached HEAD/跨平台 CRLF/性能）
+# R1 对齐：此前 ps1 缺此套件（sh 已有），Windows 用户走 ps1 时 A1-A10 从不执行（孤儿套件）。
+Invoke-Suite 'git4idea-cmd-test.mjs' 180 -NoProxy
+# ---- git-change-track 专项套件（3.3.2 Git 变更跟踪：porcelain 解析/XY 分类/Gutter/StageTracker/Refresh）----
+# git-change-track-test.mjs：A1-A10 验收（修改自动显示/porcelain 解析/XY 分类/Editor Gutter/三方状态/
+#   ChangeListManager/Refresh 触发/crate 接入/跨平台/性能）
+# R1 对齐：此前 ps1 缺此套件（sh 已有），Windows 用户走 ps1 时 A1-A10 从不执行（孤儿套件）。
+Invoke-Suite 'git-change-track-test.mjs' 180 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）
@@ -347,6 +388,22 @@ Invoke-Suite 'diff-framework.mjs' 180 -NoProxy
 # diff-fix-test.mjs：冲突解决回归（B1 blocks 三路对齐 / B2 逐块 choices / B3 context 一致性）
 # R2 审计 P1：此前为孤儿套件；P0-A 数据丢失正需此套件覆盖。
 Invoke-Suite 'diff-fix-test.mjs' 150 -NoProxy
+
+# ---- L3.3 对齐：ps1 补齐 sh 独有的 3 个套件（audit-sweep/ui-framework-test/ui-framework-a33-check）----
+# 此前 ps1 缺这 3 个套件，导致 Windows 用户走 ps1 时这些验收从不执行（孤儿套件）。
+# audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）
+#   + AS-port-leak（update_settings 后端口未泄漏）+ AS-B-err（update_settings save 失败 500 对照基线）
+Invoke-Suite 'audit-sweep-test.mjs' 120 -NoProxy
+# ---- ui-framework 专项套件（3.2.1 UI 框架：三栏布局/工具窗口/项目树/主题图标/设置UI/Welcome屏）----
+# ui-framework-test.mjs：A1-A17 全部验收（IDE 布局/工具窗口/项目树/主题切换/设置/Welcome/Git 功能可达 + 文件操作 API + 路径穿越防护）
+Invoke-Suite 'ui-framework-test.mjs' 120 -NoProxy
+# ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
+Invoke-Suite 'ui-framework-a33-check.mjs' 30 -NoProxy
+
+# ---- ui-coverage 专项套件（test-infra-ui-coverage change，L2.1-L2.3）----
+# ui-coverage-test.mjs：3 个 UI 覆盖缺口场景（git 子目录识别 / close-reopen / watcher 清理）
+#   每个 scenario ≥ 3 条断言；接入 runner 避免「孤儿套件」（对齐 experience_new-e2e-not-wired-into-run-verification）
+Invoke-Suite 'ui-coverage-test.mjs' 180 -NoProxy
 
 # ---- blocked-harness（置于所有依赖共享后端的套件之后）----
 # fixture 在 Windows 上创建 50000 个文件并 git add，600s 内无法完成；timeout

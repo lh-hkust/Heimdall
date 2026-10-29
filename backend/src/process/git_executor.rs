@@ -57,7 +57,7 @@ pub struct GitOutput {
 /// Git 命令执行所需的环境加固配置（环境变量设置与清除）。
 ///
 /// 从 `LockRegistry` 迁移到 `GitExecutor` 独立字段（D5 兑现）。
-const GIT_ENV_SETS: &[(&str, &str)] = &[
+pub(crate) const GIT_ENV_SETS: &[(&str, &str)] = &[
     ("GIT_TERMINAL_PROMPT", "0"),
     (
         "GIT_SSH_COMMAND",

@@ -1,0 +1,20 @@
+[package]
+name = "git-cmd"
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+description = "GitCommandExecutor 包装器 + GitCommandRunnerExt trait（git4idea-cmd-framework change，D1）"
+
+[dependencies]
+async-trait = "0.1"
+# rt + sync 用于 spawn_blocking + Mutex；io-util 用于 AsyncBufReadExt（log_stream 流式读取）
+tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "io-util", "process"] }
+futures = "0.3"
+# GitRepository + GitCommandRunner trait + GitRepositoryManager（git-repo-model change）
+git-repo = { path = "../git-repo" }
+# CommitEntry 等数据模型（通过 re-export 暴露，避免 git-cmd 依赖 backend）
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

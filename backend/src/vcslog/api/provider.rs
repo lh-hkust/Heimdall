@@ -165,8 +165,9 @@ pub trait VcsLogRefresher: Send {
 
 /// VcsLogProvider Mock 注入辅助（对齐 D25 决策）。
 ///
-/// 3.4.2 前，生产环境注入 `MockVcsLogProvider`（返回空 DetailedLogData + UI 提示）。
-/// 3.4.2 交付时替换为 `GitLogProvider` 实例，AppState 构造点单点修改。
+/// 3.4.2 git4idea-cmd-framework 交付后，生产环境注入 `GitLogProvider`（`state.rs`），
+/// `mock_provider` 仅保留供测试环境使用（`#[cfg(test)]` 限制，避免生产路径误回退到 Mock）。
+#[cfg(test)]
 pub fn mock_provider() -> Box<dyn VcsLogProvider> {
     Box::new(super::mock::MockVcsLogProvider::default())
 }

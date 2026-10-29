@@ -1,0 +1,22 @@
+[package]
+name = "git-changes"
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+description = "Git 变更跟踪：porcelain 解析 + GitFileStatus + ChangeType 分类 + ConflictType + ChangeListManager + GitStageTracker + LineStatusTracker + GitStageLineStatusTracker（git-change-track change）"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+async-trait = "0.1"
+# P1-8: rt + rt-multi-thread 用于 spawn_blocking；sync 用于 Mutex；time 用于节流
+tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
+# 行级 diff（LineStatusTracker / GitStageLineStatusTracker 的 DocumentTracker）
+similar = "2"
+# workspace 内 lib crate 依赖（复用 GitRepository / GitCommandRunner trait）
+git-repo = { path = "../git-repo" }
+
+[dev-dependencies]
+tempfile = "3"

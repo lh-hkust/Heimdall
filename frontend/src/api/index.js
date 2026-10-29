@@ -25,6 +25,8 @@ export const canonicalPath = (path) => client.get('/fs/canonical', { params: { p
 
 // ---- repos ----
 export const repoStatus = (id, force = false) => client.get(`/repos/${id}/status`, { params: force ? { force: 'true' } : {} })
+// 3.3.2 git-change-track：Editor Gutter 行级状态跟踪（GitStageLineStatusTracker 三方投影）
+export const lineStatus = (id, path) => client.get(`/repos/${id}/line-status`, { params: { path } })
 export const listBranches = (id) => client.get(`/repos/${id}/branches`)
 export const currentBranch = (id) => client.get(`/repos/${id}/branches/current`)
 export const checkoutBranch = (id, branch, strategy = 'smart', on_conflict = 'keep_stashed') =>

@@ -63,32 +63,14 @@ const COLLECT_SOFT_LIMIT: usize = 5000;
 /// - rename/copy 条目：`XY<space>new\0old\0`（两个 NUL 分隔的路径，只取第一个）
 /// - 路径含特殊字符时由 `core.quotePath` 决定是否引号转义
 pub fn parse_porcelain_status(output: &[u8]) -> std::collections::HashMap<String, String> {
+    // 3.3.2 git-change-track：委托 git_changes::parse_status 单一权威解析器，
+    // 替换 MVP 版独立实现（与 git.rs::parse_status / process/output.rs::GitStatusParser 三处重复）。
+    let git_statuses = git_changes::parse_status(output);
     let mut map = std::collections::HashMap::new();
-    let text = String::from_utf8_lossy(output);
-    // 按 NUL 分隔；用索引遍历以便跳过 rename/copy 的第二个路径
-    let parts: Vec<&str> = text.split('\0').collect();
-    let mut i = 0;
-    while i < parts.len() {
-        let entry = parts[i];
-        i += 1;
-        if entry.len() < 3 {
-            continue;
-        }
-        let xy = &entry[..2];
-        // porcelain v1 -z：第 3 个字符是空格分隔符，路径从第 4 字符开始
-        let path = &entry[3..];
-        if path.is_empty() {
-            continue;
-        }
-        let status = xy_to_status(xy);
+    for s in &git_statuses {
+        let status = xy_to_status(s.index, s.work_tree);
         if status != "clean" {
-            map.insert(path.replace('\\', "/"), status.to_string());
-        }
-        // rename (R) / copy (C) 条目：第二个 NUL 后是旧路径，跳过
-        if xy.as_bytes().first() == Some(&b'R') || xy.as_bytes().first() == Some(&b'C') {
-            if i < parts.len() {
-                i += 1; // 跳过旧路径
-            }
+            map.insert(s.path.clone(), status.to_string());
         }
     }
     map
@@ -98,28 +80,30 @@ pub fn parse_porcelain_status(output: &[u8]) -> std::collections::HashMap<String
 ///
 /// porcelain v1 冲突状态：`UU`、`AA`、`DD`、`AU`、`UA`、`DU`、`UD`（至少一个 U，或 DD/AA/CC 双方删除/新增/复制）。
 /// `C`（copy）与 `R`（rename）在 X 位置是 staged 操作，不是冲突。
-fn xy_to_status(xy: &str) -> &'static str {
-    let (x, y) = (xy.as_bytes().first().copied().unwrap_or(b' '), xy.as_bytes().get(1).copied().unwrap_or(b' '));
+///
+/// 3.3.2 git-change-track：签名从 `xy_to_status(xy: &str)` 改为 `xy_to_status(x: char, y: char)`，
+/// 接收 `git_changes::GitFileStatus` 的 `index` / `work_tree` 字段。
+fn xy_to_status(x: char, y: char) -> &'static str {
     // 冲突状态：任一位置为 U；或 DD（双方删除）；或 AA（双方新增，merge 双方 added 同一路径）；或 CC（双方复制）
-    // —— 与 git.rs parse_status 的冲突判定保持一致（避免同一逻辑两处实现漂移）。
-    if x == b'U'
-        || y == b'U'
-        || (x == b'D' && y == b'D')
-        || (x == b'A' && y == b'A')
-        || (x == b'C' && y == b'C')
+    // —— 与 git_changes::is_conflicted_xy 保持一致（单一权威实现）。
+    if x == 'U'
+        || y == 'U'
+        || (x == 'D' && y == 'D')
+        || (x == 'A' && y == 'A')
+        || (x == 'C' && y == 'C')
     {
         return "conflicted";
     }
     // 未跟踪
-    if x == b'?' && y == b'?' {
+    if x == '?' && y == '?' {
         return "untracked";
     }
     // 已暂存（index 有变更；含 R/C/A/D/M 在 X 位置）
-    if x != b' ' && x != b'?' {
+    if x != ' ' && x != '?' {
         return "staged";
     }
     // 未暂存（working tree 有变更）
-    if y != b' ' && y != b'?' {
+    if y != ' ' && y != '?' {
         return "unstaged";
     }
     "clean"
@@ -339,32 +323,32 @@ mod tests {
     #[test]
     fn test_xy_to_status_conflict_u_variants() {
         // 冲突状态：任一位置为 U（UU/AU/UA/DU/UD）
-        assert_eq!(xy_to_status("UU"), "conflicted");
-        assert_eq!(xy_to_status("AU"), "conflicted");
-        assert_eq!(xy_to_status("UA"), "conflicted");
-        assert_eq!(xy_to_status("DU"), "conflicted");
-        assert_eq!(xy_to_status("UD"), "conflicted");
+        assert_eq!(xy_to_status('U', 'U'), "conflicted");
+        assert_eq!(xy_to_status('A', 'U'), "conflicted");
+        assert_eq!(xy_to_status('U', 'A'), "conflicted");
+        assert_eq!(xy_to_status('D', 'U'), "conflicted");
+        assert_eq!(xy_to_status('U', 'D'), "conflicted");
     }
 
     #[test]
     fn test_xy_to_status_conflict_dd_aa_cc() {
         // DD（双方删除）、AA（双方新增）、CC（双方复制）都是冲突
-        assert_eq!(xy_to_status("DD"), "conflicted");
-        assert_eq!(xy_to_status("AA"), "conflicted");
-        assert_eq!(xy_to_status("CC"), "conflicted");
+        assert_eq!(xy_to_status('D', 'D'), "conflicted");
+        assert_eq!(xy_to_status('A', 'A'), "conflicted");
+        assert_eq!(xy_to_status('C', 'C'), "conflicted");
     }
 
     #[test]
     fn test_xy_to_status_staged_vs_unstaged() {
         // X=index 状态，Y=worktree 状态
-        assert_eq!(xy_to_status(" M"), "unstaged");
-        assert_eq!(xy_to_status("M "), "staged");
-        assert_eq!(xy_to_status("MM"), "staged"); // index 优先
-        assert_eq!(xy_to_status("A "), "staged");
-        assert_eq!(xy_to_status("D "), "staged");
-        assert_eq!(xy_to_status("R "), "staged"); // rename 是 staged 操作
-        assert_eq!(xy_to_status("??"), "untracked");
-        assert_eq!(xy_to_status("  "), "clean");
+        assert_eq!(xy_to_status(' ', 'M'), "unstaged");
+        assert_eq!(xy_to_status('M', ' '), "staged");
+        assert_eq!(xy_to_status('M', 'M'), "staged"); // index 优先
+        assert_eq!(xy_to_status('A', ' '), "staged");
+        assert_eq!(xy_to_status('D', ' '), "staged");
+        assert_eq!(xy_to_status('R', ' '), "staged"); // rename 是 staged 操作
+        assert_eq!(xy_to_status('?', '?'), "untracked");
+        assert_eq!(xy_to_status(' ', ' '), "clean");
     }
 
     #[test]

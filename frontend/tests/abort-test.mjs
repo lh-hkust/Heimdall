@@ -1,9 +1,16 @@
-import { chromium } from 'playwright';
-import { spawnSync } from 'node:child_process';
+/**
+ * A27 merge --abort 测试。
+ *
+ * L3.1 修复（test-infra-ui-coverage R1）：移除冗余浏览器启动。
+ * 原实现用 Playwright 浏览器仅用于（1）获取 CSRF token（2）通过 UI 打开项目
+ * （welcome-btn → dialog → fill → confirm）+ 浏览器内 evaluate 调 fetch。
+ * 本套件无任何 UI 交互断言，浏览器是不必要开销。改为纯 API 测试：
+ * HTTP GET 首页提取 CSRF meta + nodeApi 调用所有端点。
+ */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeReporter, gitIn, pageApi, TEST_PORT, projectIdByPath } from './helpers.mjs';
+import { makeReporter, gitIn, nodeApi, TEST_PORT } from './helpers.mjs';
 
 const PORT = TEST_PORT;
 const BASE = `http://localhost:${PORT}`;
@@ -29,28 +36,31 @@ fs.writeFileSync(path.join(repoPath, 'c.txt'), 'main\n');
 g('add', '.');
 g('commit', '-m', 'main change');
 
-const browser = await chromium.launch({
-  channel: 'chrome', headless: true, args: ['--no-proxy-server'],
-});
-const page = await browser.newPage();
-await page.goto(BASE);
-const csrfToken = await page.locator('meta[name="heimdall-csrf"]').getAttribute('content') || 'test-token';
-await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
-await page.waitForTimeout(1500);
-await page.locator('.welcome-btn').first().click();
-await page.waitForSelector('.el-dialog', { state: 'visible' });
-await page.waitForTimeout(800);
-await page.locator('input[placeholder="当前路径"]').fill(repoPath);
-await page.waitForTimeout(300);
-await page.click('.el-dialog .toolbar .el-button--primary');
-await page.waitForTimeout(3000);
-const repoId = await projectIdByPath(page, repoPath);
-
 const { check, summary } = makeReporter();
 
-async function api(method, ep, body) {
-  return pageApi(page, method, ep, body);
+// ---- 辅助：从首页 HTML 提取 CSRF token（与 clone-test/memory-test 同模式）----
+async function getCsrfToken() {
+  const res = await fetch(BASE, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`获取首页失败: ${res.status}`);
+  const html = await res.text();
+  const m = html.match(/<meta\s+name="heimdall-csrf"\s+content="([^"]+)"/);
+  if (!m) throw new Error('CSRF meta tag not found in homepage');
+  return m[1];
 }
+
+const csrf = await getCsrfToken();
+console.log('CSRF token acquired');
+
+async function api(method, ep, body) {
+  return nodeApi(BASE, method, ep, body, csrf);
+}
+
+// 打开项目（纯 API：POST projects + GET projects find by path 获取 repoId）
+const openRes = await api('POST', 'projects', { path: repoPath });
+const projects = await api('GET', 'projects', undefined);
+const hit = (projects.body || []).find((x) => x.path === repoPath);
+const repoId = hit ? hit.id : '';
+check('项目打开成功', !!repoId, openRes.status);
 
 console.log('\n[A27] merge --abort（冲突场景）');
 // Merge feature into main → conflict expected (same file changed differently).
@@ -71,6 +81,4 @@ const st2 = await api('GET', `repos/${repoId}/status`);
 check('abort 后 merge 状态清除', st2.body.merge_in_progress === false);
 check('abort 后冲突文件消失', st2.body.conflicted.length === 0);
 
-await browser.close();
 process.exit(summary('A27 结果'));
-

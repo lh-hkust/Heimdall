@@ -1279,40 +1279,23 @@ impl GitExecutor {
         page: u32,
         per_page: u32,
     ) -> AppResult<Vec<CommitEntry>> {
-        let skip = (page.saturating_sub(1)) * per_page;
-        let args = [
-            "log",
-            "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s",
-            "--skip",
-            &skip.to_string(),
-            "--max-count",
-            &per_page.to_string(),
-        ];
-        let out = self.run_utf8(repo_root, &args, false).await?;
+        // 3.4.2 git4idea-cmd-framework（D6 流式改造）：
+        // 改用 spawn_log_stream + parse_log_stream 流式读取，避免大仓库一次性 read_to_string
+        // 阻塞 reactor（vcslog-framework D15 P0 风险）。既有 CommitEntry 结构向后兼容。
+        use futures::StreamExt;
+        let lines = crate::git_cmd_adapter::spawn_log_stream(repo_root, page, per_page).await?;
+        let mut stream = crate::git_cmd_adapter::parse_log_stream(lines);
         let mut commits = Vec::new();
-        for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
-            let mut parts = line.split('\t');
-            let hash = parts.next().unwrap_or("").to_string();
-            let parents = parts
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .map(|s| s.to_string())
-                .collect();
-            let author = parts.next().unwrap_or("").to_string();
-            let relative = parts.next().unwrap_or("").to_string();
-            let message = parts.next().unwrap_or("").to_string();
-            if hash.is_empty() {
-                continue;
-            }
+        while let Some(entry) = stream.next().await {
+            let entry = entry.map_err(AppError::git_error)?;
             commits.push(CommitEntry {
-                hash: hash.clone(),
-                short_hash: hash.chars().take(7).collect(),
-                parents,
-                author,
-                date: relative.clone(),
-                relative_date: relative,
-                message,
+                hash: entry.hash.clone(),
+                short_hash: entry.short_hash,
+                parents: entry.parents,
+                author: entry.author,
+                date: entry.date,
+                relative_date: entry.relative_date,
+                message: entry.message,
             });
         }
         Ok(commits)
@@ -1869,53 +1852,85 @@ pub(crate) fn is_rebase_in_progress(root: &Path) -> bool {
 
 // ---- parsers ----
 
+/// 解析 `git status --porcelain=v1 -z` 输出为 `StatusResponse`。
+///
+/// 3.3.2 git-change-track：委托 `git_changes::parse_status` + `classify` 进行单一权威解析，
+/// 替换 MVP 版逐行 `raw.lines()` 解析（不支持 `-z` NUL 分隔 + rename/copy 双路径）。
+///
+/// 输入是 `git status --porcelain=v1 -M --untracked-files=all` 的非 `-z` 输出（既有 `status()` 调用）。
+/// 为了复用 `git_changes::parse_status`（期望 `-z` NUL 分隔字节流），将每行末尾追加 `\0` 模拟 `-z` 格式。
 async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
-    let mut staged = Vec::new();
-    let mut unstaged = Vec::new();
-    let mut untracked = Vec::new();
-    let mut conflicted = Vec::new();
+    use git_changes::{parse_status as parse_status_z, ChangeType};
 
+    // 将非 -z 输出转换为 -z 格式（每行末尾追加 NUL）。
+    // 注意：rename/copy 在非 -z 模式下用 " -> " 分隔，在 -z 模式下用 NUL 分隔。
+    // 既有 `status()` 使用非 -z 模式，这里转换为 -z 格式以复用 git_changes 解析器。
+    let mut z_output = Vec::new();
     for line in raw.lines() {
         if line.is_empty() {
             continue;
         }
-        // porcelain v1: XY PATH
+        // 处理 rename/copy：非 -z 格式 "R  old -> new" → -z 格式 "R  new\0old"
+        // 非 -z 格式中 "old_name -> new_name"，-z 格式中是 "new_name\0old_name"
         let bytes = line.as_bytes();
         if bytes.len() < 3 {
             continue;
         }
         let x = bytes[0] as char;
-        let y = bytes[1] as char;
-        let path = &line[3..];
-        // Handle rename: "R  old -> new"
-        let path = if path.contains(" -> ") {
-            path.split(" -> ").last().unwrap_or(path).to_string()
-        } else {
-            path.to_string()
-        };
-        // Strip surrounding quotes (porcelain v1 quotes paths with spaces).
-        let path = path.trim_matches('"').to_string();
+        let path_part = &line[3..];
+        if (x == 'R' || x == 'C') && path_part.contains(" -> ") {
+            // rename/copy：拆分 old/new，用 NUL 分隔（-z 格式：new\0old）
+            let parts: Vec<&str> = path_part.splitn(2, " -> ").collect();
+            if parts.len() == 2 {
+                let old_name = parts[0].trim_matches('"');
+                let new_name = parts[1].trim_matches('"');
+                z_output.extend_from_slice(line[..3].as_bytes());
+                z_output.extend_from_slice(new_name.as_bytes()); // -z 格式第一个路径是 new
+                z_output.push(0);
+                z_output.extend_from_slice(old_name.as_bytes()); // -z 格式第二个路径是 old
+                z_output.push(0);
+                continue;
+            }
+        }
+        // 普通条目：直接追加 NUL
+        z_output.extend_from_slice(line.as_bytes());
+        z_output.push(0);
+    }
 
-        let conflicted_flag = x == 'U'
-            || y == 'U'
-            || (x == 'D' && y == 'D')
-            || (x == 'A' && y == 'A')
-            || (x == 'C' && y == 'C');
-        let binary = is_binary(repo_root, &path).await;
+    let git_statuses = parse_status_z(&z_output);
+
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut untracked = Vec::new();
+    let mut conflicted = Vec::new();
+
+    for s in &git_statuses {
+        let x = s.index;
+        let y = s.work_tree;
+        let path = &s.path;
+        let conflicted_flag = s.is_conflicted();
+        let binary = is_binary(repo_root, path).await;
+
+        // XY → status 字符（保持与既有 MVP 契约一致）
+        let status_char = if x == '?' {
+            'U' // 未跟踪在 MVP 契约中用 'U' 表示
+        } else if x == 'R' {
+            'R'
+        } else if x == 'D' {
+            'D'
+        } else if x == 'A' {
+            'A'
+        } else if x == 'C' {
+            'C'
+        } else if x == 'T' {
+            'T'
+        } else {
+            'M'
+        };
 
         let entry = ChangeEntry {
             path: path.clone(),
-            status: String::from(if x == '?' {
-                'U'
-            } else if x == 'R' {
-                'R'
-            } else if x == 'D' {
-                'D'
-            } else if x == 'A' {
-                'A'
-            } else {
-                'M'
-            }),
+            status: String::from(status_char),
             staged: x != ' ' && x != '?',
             conflicted: conflicted_flag,
             binary,
@@ -1937,6 +1952,9 @@ async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> 
             unstaged.push(entry);
         }
     }
+
+    let _ = ChangeType::Added; // 触发 use（避免 unused import warning，ChangeType 供未来枚举化使用）
+    let _ = ChangeType::Modified;
 
     Ok(StatusResponse {
         branch: None,
