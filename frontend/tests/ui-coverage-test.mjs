@@ -23,18 +23,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 
-import { makeReporter, gitIn, pageApi, TEST_PORT } from './helpers.mjs';
+import { makeReporter, gitIn, pageApi, TEST_PORT, withBrowser } from './helpers.mjs';
 
 const BASE = `http://localhost:${TEST_PORT}`;
 const report = makeReporter();
 
-// 启动 Playwright 浏览器（channel:'chrome'——本机 chromium 版本不匹配，对齐 vcslog-framework-test）
-const { chromium } = await import('playwright');
-const browser = await chromium.launch({
-  channel: 'chrome',
-  headless: true,
-  args: ['--no-proxy-server', '--proxy-bypass-list=*'],
-});
+// 浏览器启动移至 withBrowser 封装（见主测试流程），保证 try/finally 中 browser.close() 必执行
+// （channel:'chrome' + no-proxy 由 withBrowser 默认提供，对齐 vcslog-framework-test）
 
 // ---- 辅助函数 ----
 
@@ -183,9 +178,7 @@ function setupSimpleRepo(prefix = 'heimdall-ui-cov') {
 }
 
 // ---- 主测试流程 ----
-try {
-  const context = await browser.newContext();
-  const page = await context.newPage();
+const exitCode = await withBrowser(async (page, browser) => {
   page.setDefaultTimeout(20000);
 
   // ============================================================
@@ -367,10 +360,8 @@ try {
   } finally {
     safeRmSync(repo3);
   }
-} finally {
-  await browser.close().catch(() => { /* best effort; suite error already surfaced */ });
-}
+  // 退出码非 0 表示失败（对齐 experience_e2e-exit-code-always-zero-summary-discarded）
+  return report.summary('UI 覆盖缺口测试结果');
+});
 
-// 退出码非 0 表示失败（对齐 experience_e2e-exit-code-always-zero-summary-discarded）
-const exitCode = report.summary('UI 覆盖缺口测试结果');
 process.exit(exitCode);

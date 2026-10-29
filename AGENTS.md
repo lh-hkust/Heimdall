@@ -77,6 +77,12 @@ cd frontend && npm ci && npm run build
 - **例外**：Comet 工作流归档目录 `docs/comet/archive/` 内的 `verification.md` 与 `docs/superpowers/reports/` 内的验证报告属工作流归档证据，可作为审计/合规证据入库。
 - 新增测试文件提交前执行 `node --check <file>` 验证语法。
 
+## 测试编写规范（重要）
+
+- **编写 E2E/集成测试前必须先读** [`docs/testing-guidelines.md`](docs/testing-guidelines.md)——涵盖弹窗抑制（`windowsHide`/`CREATE_NO_WINDOW`）、浏览器管理（headless + try/finally + withBrowser）、代理绕过（`localhost` + `--no-proxy-server`）、git credential 弹窗规避（`file://` bare repo）、进程残留清理（按 PID 杀 + open/close 配对）。
+- 核心：测试不得干扰前台任务——不得弹 CMD 窗口、不得打开可见浏览器页签、不得触发认证弹窗、不得残留进程。
+- 新增 `spawnSync`/`spawn`/`Command::new` 调用时，必须 grep 全仓确认同类调用都设了 `windowsHide: true` / `CREATE_NO_WINDOW`（同类模式扩散排查）。
+
 ## 验证原则（重要）
 
 - 自动化验证的应该/禁止项见 [`docs/verification-principles.md`](docs/verification-principles.md)，**执行验证前必须先读**。
