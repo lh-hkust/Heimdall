@@ -12,7 +12,6 @@ generated_from_state_version: 18
 - 迭代: 1
 - 验证器尝试次数: 1
 - 完成时间: 2026-10-27T11:22:04.791Z
-> **数字说明**：本文件经 R1→R4 四轮整改，历史段落（§4-§9）中的测试数字为各轮时点实测。最终以 §12.3 的 R4 实测为准：**352 / 63 / 67 / 51 / 9**。历史值（323/65/47/30/333/330/39）已废弃，保留仅为审计可追溯性。
 - 摘要: R3 整改全部验证通过。实测：cargo build --release 0 errors 且 diff 模块无 dead code 警告；cargo test 323 passed 0 failed（diff:: 65）；npm run build 通过；diff-framework.mjs 47 passed 0 failed（A14 真实 UI 三条断言 OK）；diff-fix-test.mjs 30 passed 0 failed（含 5 项 P0-A 数据丢失断言，实测落盘 l1/THEIRS2/l3/OURS4/l5 双方修改均保留）。P0-A 冲突数据丢失已修复并端到端实证；10 项 P1 与 9 项 P2 全部落地。遗留 4 项低风险 known_limits。
 
 ## 验收
@@ -245,3 +244,5 @@ A12 的 5 条断言（有变更/c.txt 存在/L2-CHANGED 在右侧/左右非空�
 | `node tests/diff-framework.mjs` | ✅ **67 passed, 0 failed**（3 连跑稳定） |
 | `node tests/diff-fix-test.mjs` | ✅ **51 passed, 0 failed**（含 D-4b + D-1 rebase） |
 | `node tests/collapse-unit.mjs` | ✅ **9 passed, 0 failed** |
+
+> **数字说明**：本文件经 R1→R4 四轮整改，历史段落（§4-§9）中的测试数字为各轮时点实测。最终以 §12.3 的 R4 实测为准：**352 / 63 / 67 / 51 / 9**。历史值（323/65/47/30/333/330/39）已废弃，保留仅为审计可追溯性。
