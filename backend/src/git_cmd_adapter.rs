@@ -87,6 +87,17 @@ pub(crate) async fn spawn_log_stream(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     cmd.stdin(std::process::Stdio::null());
+    // R8 P0 修复（R7 审计 §3）：spawn_log_stream 遗漏 CREATE_NO_WINDOW →
+    // 每次 GET /api/vcslog/:id/commits + GET /api/repositories/:repo_id/log
+    // 触发 CMD 窗口闪现。既有 ProcessExecutor::execute（executor.rs:103-104）有，
+    // 但 spawn_log_stream 用 tokio::process::Command 直接 spawn 未加。
+    // 全仓 grep 确认唯一遗漏（api.rs:3352 ssh-add 有 / main.rs:591 cmd 有 /
+    // executor.rs:74 通用有 / git_executor.rs:348 测试有）。
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
     let mut child = cmd
         .spawn()
