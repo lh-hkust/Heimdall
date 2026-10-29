@@ -30,29 +30,51 @@ pub trait OutputParser<T> {
 
 /// `git status --porcelain=v1` 输出解析器。
 ///
+/// 3.3.2 git-change-track：委托 `git_changes::parse_status` 单一权威解析器，
+/// 替换 MVP 版独立实现（与 `git.rs::parse_status` / `project/tree.rs::parse_porcelain_status` 三处重复）。
+///
 /// 每行格式 `XY path`（X=staged 状态，Y=unstaged 状态）。
 /// 解析为 `Vec<ChangeEntry>`。
 pub struct GitStatusParser;
 
 impl OutputParser<ChangeEntry> for GitStatusParser {
     fn parse(input: &str) -> AppResult<Vec<ChangeEntry>> {
-        let mut entries = Vec::new();
+        // 将非 -z 输出转换为 -z 格式（每行末尾追加 NUL）。
+        let mut z_output = Vec::new();
         for line in input.lines() {
-            if line.len() < 3 {
+            if line.is_empty() {
                 continue;
             }
-            let x = line.chars().next().unwrap_or(' ');
-            let y = line.chars().nth(1).unwrap_or(' ');
-            let path = line[3..].trim();
-            if path.is_empty() {
+            let bytes = line.as_bytes();
+            if bytes.len() < 3 {
                 continue;
             }
-            // Rename entries have format `XY old_name -> new_name`.
-            let file = if let Some(idx) = path.find(" -> ") {
-                path[idx + 4..].to_string()
-            } else {
-                path.to_string()
-            };
+            let x = bytes[0] as char;
+            let path_part = &line[3..];
+            // rename/copy：非 -z 格式 "R  old -> new" → -z 格式 "R  new\0old"
+            // 非 -z 格式中 "old_name -> new_name"，-z 格式中是 "new_name\0old_name"
+            if (x == 'R' || x == 'C') && path_part.contains(" -> ") {
+                let parts: Vec<&str> = path_part.splitn(2, " -> ").collect();
+                if parts.len() == 2 {
+                    let old_name = parts[0].trim_matches('"');
+                    let new_name = parts[1].trim_matches('"');
+                    z_output.extend_from_slice(line[..3].as_bytes());
+                    z_output.extend_from_slice(new_name.as_bytes()); // -z 格式第一个路径是 new
+                    z_output.push(0);
+                    z_output.extend_from_slice(old_name.as_bytes()); // -z 格式第二个路径是 old
+                    z_output.push(0);
+                    continue;
+                }
+            }
+            z_output.extend_from_slice(line.as_bytes());
+            z_output.push(0);
+        }
+
+        let git_statuses = git_changes::parse_status(&z_output);
+        let mut entries = Vec::new();
+        for s in &git_statuses {
+            let x = s.index;
+            let y = s.work_tree;
             // Determine the primary status character (prefer staged over unstaged).
             let status_char = if x != ' ' && x != '?' {
                 x
@@ -72,16 +94,10 @@ impl OutputParser<ChangeEntry> for GitStatusParser {
             }
             .to_string();
             entries.push(ChangeEntry {
-                path: file,
+                path: s.path.clone(),
                 status,
                 staged: x != ' ' && x != '?',
-                // Conflicted判定对齐 git.rs parse_status：U/DD/AA/CC 均为冲突
-                // （审查 P0 §1.2 #7：原实现漏 DD/CC）
-                conflicted: x == 'U'
-                    || y == 'U'
-                    || (x == 'D' && y == 'D')
-                    || (x == 'A' && y == 'A')
-                    || (x == 'C' && y == 'C'),
+                conflicted: s.is_conflicted(),
                 binary: false,
             });
         }

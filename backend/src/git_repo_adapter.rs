@@ -159,6 +159,49 @@ impl git_repo::GitCommandRunner for GitExecutor {
         }
         Ok(out.stdout)
     }
+
+    /// `git status --porcelain=v1 -z -M --untracked-files=all` → 原始字节流。
+    ///
+    /// 3.3.2 git-change-track：复用既有 `GitExecutor::run_raw`，返回 NUL 分隔的原始字节，
+    /// 供 `git_changes::parse_status` 解析。沿用 `SIMPLE_OP_TIMEOUT`（15s）。
+    async fn status_porcelain_z(&self, cwd: &Path) -> Result<Vec<u8>, String> {
+        let out = self
+            .run_raw(
+                cwd,
+                &["status", "--porcelain=v1", "-z", "-M", "--untracked-files=all"],
+                None,
+                crate::process::SIMPLE_OP_TIMEOUT,
+            )
+            .await
+            .map_err(|e| e.message().to_string())?;
+        if !out.success {
+            return Err(format!(
+                "git status --porcelain=v1 -z 失败: {}",
+                out.stderr.trim()
+            ));
+        }
+        Ok(out.stdout)
+    }
+
+    /// `git show <ref>:<path>` → 原始字节流。
+    ///
+    /// 3.3.2 git-change-track：用于 `GitStageLineStatusTracker` 读取 HEAD/Staged/Local 三方内容。
+    /// `<ref_spec>` 已含完整路径（如 `HEAD:src/main.rs` 或 `:src/main.rs`），直接传给 git。
+    async fn show_blob(&self, cwd: &Path, ref_spec: &str) -> Result<Vec<u8>, String> {
+        let out = self
+            .run_raw(
+                cwd,
+                &["show", ref_spec],
+                None,
+                crate::process::SIMPLE_OP_TIMEOUT,
+            )
+            .await
+            .map_err(|e| e.message().to_string())?;
+        if !out.success {
+            return Err(format!("git show {} 失败: {}", ref_spec, out.stderr.trim()));
+        }
+        Ok(out.stdout)
+    }
 }
 
 /// 刷新单个 GitRepository 的状态（D8：失败不重试 + 保留旧 state）。

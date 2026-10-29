@@ -47,6 +47,10 @@ pub struct AppState {
     pub diff_manager: Arc<DiffManager>,
     /// GitRepository 多仓库管理器（3.3.1 git-repo-model）—— 维护 ProjectId → GitRepository 映射。
     pub git_repo_manager: Arc<git_repo::GitRepositoryManager>,
+    /// ChangeListManager（3.3.2 git-change-track）—— 维护 ProjectId → LocalChangeList 映射。
+    pub change_list_manager: Arc<git_changes::ChangeListManager>,
+    /// GitStageTracker（3.3.2 git-change-track）—— 项目级 Staging Area 状态跟踪（三方投影）。
+    pub git_stage_tracker: Arc<git_changes::GitStageTracker>,
     /// VcsLog 框架 Provider（3.3.4-a）—— 3.4.2 前 MockVcsLogProvider，3.4.2 后 GitLogProvider。
     /// AppState 构造点单点修改（对齐 D25 决策）。
     pub vcslog_provider: Arc<dyn VcsLogProvider>,
@@ -113,6 +117,9 @@ impl AppState {
         indexing_service.register_vfs_sink(&vfs);
         // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
         let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
+        // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
+        let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
+        let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
         // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）。
         // GitLogProvider 实现 VcsLogProvider trait，调用 log_stream 流式读取 git log，
         // 通过 GitRepositoryManager::find_repo_by_id 获取 GitRepository（current_head/current_branch）。
@@ -192,6 +199,8 @@ impl AppState {
             indexing_service,
             diff_manager,
             git_repo_manager,
+            change_list_manager,
+            git_stage_tracker,
             vcslog_provider,
             vcslog_data,
             vcslog_top_commits_cache,
@@ -367,6 +376,8 @@ mod tests {
             indexing_service,
             diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor.clone())),
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
+            change_list_manager: Arc::new(git_changes::ChangeListManager::new()),
+            git_stage_tracker: Arc::new(git_changes::GitStageTracker::new()),
             // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）
             vcslog_provider: Arc::new(crate::git_log_provider::GitLogProvider::new(
                 Arc::new(git_repo::GitRepositoryManager::new()),

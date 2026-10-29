@@ -54,6 +54,8 @@ export const useEditorStore = defineStore('editor', () => {
       path,
       name: getFileName(path),
       fileType,
+      // 3.3.2 git-change-track：记录所属项目 ID（Editor Gutter 行级状态跟踪用）
+      repoId: projectId,
       content: '',
       dirty: false,
       loading: true,
