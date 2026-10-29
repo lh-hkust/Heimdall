@@ -23,10 +23,14 @@ git-repo = { path = "../crates/git-repo" }
 git-discovery = { path = "../crates/git-discovery" }
 git-remote = { path = "../crates/git-remote" }
 git-worktree = { path = "../crates/git-worktree" }
+git-cmd = { path = "../crates/git-cmd" }
 # 既有依赖保持不变
 axum = "0.7"
 tokio = { version = "1", features = ["rt", "macros", "process", "sync", "time", "io-util", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }
+# git4idea-cmd-framework: futures + async-stream 用于 log_stream 流式读取（D6）
+futures = "0.3"
+async-stream = "0.3"
 serde_json = "1"
 sha2 = "0.10"
 hex = "0.4"

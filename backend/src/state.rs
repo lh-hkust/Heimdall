@@ -113,9 +113,15 @@ impl AppState {
         indexing_service.register_vfs_sink(&vfs);
         // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
         let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
-        // 3.3.4-a VcsLog 框架：注入 MockVcsLogProvider（3.4.2 前用，对齐 D25 决策）。
-        // 3.4.2 交付时替换为 GitLogProvider 实例，AppState 构造点单点修改。
-        let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::from(crate::vcslog::mock_provider());
+        // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）。
+        // GitLogProvider 实现 VcsLogProvider trait，调用 log_stream 流式读取 git log，
+        // 通过 GitRepositoryManager::find_repo_by_id 获取 GitRepository（current_head/current_branch）。
+        let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::new(
+            crate::git_log_provider::GitLogProvider::new(
+                git_repo_manager.clone(),
+                git_executor.clone(),
+            ),
+        );
         // 3.3.4-a VcsLog 数据层：TopCommitsCache 单实例共享给 Filterer（P0-2 修复：
         // 数据层注入 AppState，6 个端点不再直接绕过数据层调 provider）。
         let vcslog_top_commits_cache = Arc::new(crate::vcslog::TopCommitsCache::new());
@@ -359,9 +365,13 @@ mod tests {
             credential_store: Arc::new(crate::credential::CredentialStoreManager::new()),
             store_project_settings_in_project_root: Arc::new(AtomicBool::new(store_in_root)),
             indexing_service,
-            diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor)),
+            diff_manager: Arc::new(crate::diff::DiffManager::new(git_executor.clone())),
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
-            vcslog_provider: Arc::from(crate::vcslog::mock_provider()),
+            // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）
+            vcslog_provider: Arc::new(crate::git_log_provider::GitLogProvider::new(
+                Arc::new(git_repo::GitRepositoryManager::new()),
+                git_executor.clone(),
+            )),
             vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogDataStore::new())),
             vcslog_top_commits_cache,
             vcslog_mini_details_getter: Arc::new(crate::vcslog::MiniDetailsGetter::new()),

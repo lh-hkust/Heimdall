@@ -149,6 +149,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repositories/:repo_id/remotes", get(get_repository_remotes))
         .route("/repositories/:repo_id/branches", get(get_repository_branches))
         .route("/repositories/:repo_id/worktrees", get(get_repository_worktrees))
+        // 3.4.1 + 3.4.2 git4idea-cmd-framework：新增 /repositories/:repo_id/log + /head 路由
+        // 基于 GitRepository.current_head / current_branch，既有 /repos/:id/log + /head 保留兼容
+        .route("/repositories/:repo_id/log", get(repository_log))
+        .route("/repositories/:repo_id/head", get(repository_head))
         // VcsLog 框架（3.3.4-a）—— Log 数据模型 + VcsLogProvider 抽象 + PermanentGraph/VisibleGraph
         // 6 个新端点（对齐 D24 决策）：commits/refs/commit/changes/containing-branches/cache-invalidate
         .route("/vcslog/:project_id/commits", get(vcslog_commits))
@@ -2644,7 +2648,7 @@ async fn log(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Result<Json<Vec<CommitEntry>>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let page: u32 = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
     let per_page: u32 = params
@@ -2654,13 +2658,25 @@ async fn log(
     let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    Ok(Json(git.log(&root, page, per_page).await?))
+    let commits = git.log(&root, page, per_page).await?;
+    // 3.4.1 git4idea-cmd-framework：既有 /repos/:id/log 标记 deprecated，
+    // 建议迁移到 /api/repositories/:repo_id/log（基于 GitRepository.current_head）
+    let mut response = Json(commits).into_response();
+    response.headers_mut().insert(
+        "deprecation",
+        "true".parse().unwrap(),
+    );
+    response.headers_mut().insert(
+        "sunset",
+        "v0.4.0".parse().unwrap(),
+    );
+    Ok(response)
 }
 
 async fn head(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
@@ -2686,14 +2702,26 @@ async fn head(
         .map(|o| o.stdout.trim().to_string())
         .unwrap_or_default();
     let op_in_progress = git.op_in_progress(&root).await;
-    Ok(Json(serde_json::json!({
+    let body = serde_json::json!({
         "branch": if detached { None } else { Some(branch) },
         "hash": hash,
         "detached": detached,
         "merge_in_progress": crate::git::is_merge_or_rebase_in_progress(&root),
         "rebase_in_progress": crate::git::is_rebase_in_progress(&root),
         "op_in_progress": op_in_progress,
-    })))
+    });
+    // 3.4.1 git4idea-cmd-framework：既有 /repos/:id/head 标记 deprecated，
+    // 建议迁移到 /api/repositories/:repo_id/head（复用 GitRepository.current_branch/current_head）
+    let mut response = Json(body).into_response();
+    response.headers_mut().insert(
+        "deprecation",
+        "true".parse().unwrap(),
+    );
+    response.headers_mut().insert(
+        "sunset",
+        "v0.4.0".parse().unwrap(),
+    );
+    Ok(response)
 }
 
 async fn file_content(
@@ -5367,6 +5395,98 @@ async fn get_repository_worktrees(
             return Ok(Json(serde_json::to_value(&g.worktrees).unwrap_or(
                 serde_json::Value::Array(vec![]),
             )));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/log` —— 基于 GitRepository 的 log 查询
+/// （spec A3：基于 GitRepository.current_head + log_stream 流式读取）
+///
+/// 返回 `{ current_head, commits: Vec<CommitEntry>, has_more }`。
+/// 既有 `/repos/:id/log` 保留兼容（响应头加 Deprecation: true）。
+async fn repository_log(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    let page: u32 = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let per_page: u32 = params
+        .get("per_page")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
+
+    // 通过 repo_id 查找 GitRepository
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            let root = g.root.clone();
+            // 非 detached 时 current_head 为 None（git-repo-model D1 设计），
+            // 从 current_branch.hash 获取 HEAD commit hash 作为 current_head 返回。
+            let current_head = g.current_head.clone().or_else(|| {
+                g.current_branch.as_ref().map(|b| b.hash.clone())
+            });
+            drop(g);
+            // 调用 GitExecutor::log（内部使用 log_stream 流式收集，D6 流式改造）
+            let commits = state.git_executor.log(&root, page, per_page).await?;
+            let has_more = commits.len() as u32 == per_page;
+            return Ok(Json(serde_json::json!({
+                "current_head": current_head,
+                "commits": commits,
+                "has_more": has_more,
+            })));
+        }
+    }
+    Err(AppError::not_found("GitRepository 不存在"))
+}
+
+/// `GET /api/repositories/:repo_id/head` —— 基于 GitRepository 的 HEAD 查询
+/// （spec A3.1 + A8：复用 GitRepository.current_branch + current_head + state，
+/// 消除 api.rs:2678-2697 重复实现）
+///
+/// 返回 `{ current_head, current_branch, detached, op_in_progress }`。
+/// 既有 `/repos/:id/head` 保留兼容（响应头加 Deprecation: true）。
+async fn repository_head(
+    State(state): State<Arc<AppState>>,
+    AxumPath(repo_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    check_host(&headers)?;
+    // 通过 repo_id 查找 GitRepository
+    let projects = state.read_projects().await;
+    for project in &projects {
+        let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
+        if let Some(r) = repo {
+            let g = r.lock().await;
+            // A8: 复用 GitRepository.current_branch（Option<GitBranch>，detached 时 None）
+            // + current_head（Option<String>，仅 detached 时有值）+ state（GitRepositoryState）
+            // 消除 api.rs:2678-2697 重复实现 detached 判定逻辑
+            //
+            // 非 detached 时 current_head 为 None（git-repo-model D1 设计：current_head 仅 detached 时填充），
+            // 从 current_branch.hash 获取 HEAD commit hash 作为 current_head 返回。
+            let detached = g.current_branch.is_none();
+            let current_head = g.current_head.clone().or_else(|| {
+                g.current_branch.as_ref().map(|b| b.hash.clone())
+            });
+            let current_branch = g.current_branch.as_ref().map(|b| b.name.clone());
+            let op_in_progress = match g.state {
+                git_repo::GitRepositoryState::Normal => None,
+                git_repo::GitRepositoryState::Merging => Some("merging"),
+                git_repo::GitRepositoryState::Rebasing => Some("rebasing"),
+                git_repo::GitRepositoryState::Reverting => Some("reverting"),
+                git_repo::GitRepositoryState::CherryPicking => Some("cherry_picking"),
+                git_repo::GitRepositoryState::Bisecting => Some("bisecting"),
+            };
+            return Ok(Json(serde_json::json!({
+                "current_head": current_head,
+                "current_branch": current_branch,
+                "detached": detached,
+                "op_in_progress": op_in_progress,
+            })));
         }
     }
     Err(AppError::not_found("GitRepository 不存在"))

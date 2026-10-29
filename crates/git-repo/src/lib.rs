@@ -726,6 +726,26 @@ impl GitRepositoryManager {
         best.map(|(_, rid)| rid.clone())
     }
 
+    /// 根据 repo_id 全局查找 GitRepository（3.4.1 git4idea-cmd-framework 新增）。
+    ///
+    /// VcsLogProvider 的 `repo_id`（`VcsRoot`）即 `GitRepository.id`，但 `get_repo` 需要
+    /// `project_id` + `repo_id` 双层 key。本方法遍历所有 project 查找匹配 `repo_id` 的实体，
+    /// 供 `GitLogProvider::read_recent_commits` 等仅持 `repo_id` 的调用方使用。
+    ///
+    /// 返回 `(project_id, Arc<Mutex<GitRepository>>)`，`project_id` 供后续 `get_repo` 直取。
+    pub fn find_repo_by_id(
+        &self,
+        repo_id: &str,
+    ) -> Option<(String, Arc<tokio::sync::Mutex<GitRepository>>)> {
+        let repos = self.repos.lock().unwrap();
+        for (project_id, inner) in repos.iter() {
+            if let Some(repo) = inner.get(repo_id) {
+                return Some((project_id.clone(), repo.clone()));
+            }
+        }
+        None
+    }
+
     /// 注销单个 repo（.git/ 删除时调用，D11）。
     ///
     /// # P0-5 修复：双层 map 直接 remove，去除 try_lock

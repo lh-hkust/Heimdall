@@ -1279,40 +1279,23 @@ impl GitExecutor {
         page: u32,
         per_page: u32,
     ) -> AppResult<Vec<CommitEntry>> {
-        let skip = (page.saturating_sub(1)) * per_page;
-        let args = [
-            "log",
-            "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s",
-            "--skip",
-            &skip.to_string(),
-            "--max-count",
-            &per_page.to_string(),
-        ];
-        let out = self.run_utf8(repo_root, &args, false).await?;
+        // 3.4.2 git4idea-cmd-framework（D6 流式改造）：
+        // 改用 spawn_log_stream + parse_log_stream 流式读取，避免大仓库一次性 read_to_string
+        // 阻塞 reactor（vcslog-framework D15 P0 风险）。既有 CommitEntry 结构向后兼容。
+        use futures::StreamExt;
+        let lines = crate::git_cmd_adapter::spawn_log_stream(repo_root, page, per_page).await?;
+        let mut stream = crate::git_cmd_adapter::parse_log_stream(lines);
         let mut commits = Vec::new();
-        for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
-            let mut parts = line.split('\t');
-            let hash = parts.next().unwrap_or("").to_string();
-            let parents = parts
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .map(|s| s.to_string())
-                .collect();
-            let author = parts.next().unwrap_or("").to_string();
-            let relative = parts.next().unwrap_or("").to_string();
-            let message = parts.next().unwrap_or("").to_string();
-            if hash.is_empty() {
-                continue;
-            }
+        while let Some(entry) = stream.next().await {
+            let entry = entry.map_err(AppError::git_error)?;
             commits.push(CommitEntry {
-                hash: hash.clone(),
-                short_hash: hash.chars().take(7).collect(),
-                parents,
-                author,
-                date: relative.clone(),
-                relative_date: relative,
-                message,
+                hash: entry.hash.clone(),
+                short_hash: entry.short_hash,
+                parents: entry.parents,
+                author: entry.author,
+                date: entry.date,
+                relative_date: entry.relative_date,
+                message: entry.message,
             });
         }
         Ok(commits)

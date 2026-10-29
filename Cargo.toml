@@ -17,6 +17,7 @@ members = [
     "crates/git-discovery",
     "crates/git-remote",
     "crates/git-worktree",
+    "crates/git-cmd",
 ]
 # 注意：`[workspace] target-dir` 不是 Cargo 支持的 manifest key（warning: unused manifest key）。
 # target-dir 通过 `.cargo/config.toml` 的 `[build] target-dir = "backend/target"` 设置，

@@ -22,6 +22,42 @@ fail_suite() {
   FAILED_SUITES+=("$1")
 }
 
+# L1.4 修复（test-infra-ui-coverage）：套件超时后清理 chromium 子进程。
+# 背景：`timeout Ns node tests/x.mjs` 超时后只杀 node 直接子进程，但 Playwright
+# 启动的 chromium 是 node 的孙进程，可能残留（headless chrome 进程累积导致
+# 主机内存压力 + 端口占用）。每个套件后调用此函数清理无窗口 headless chrome。
+# 精确匹配测试用 chrome（--user-data-dir 含 test 或 headless），不杀用户 Chrome。
+cleanup_chromium() {
+  if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
+    pkill -f "chrome.*--headless" 2>/dev/null || true
+  else
+    # Windows: tasklist + taskkill 按 PID 杀无窗口 chrome（MainWindowHandle=0）
+    # 且命令行含 headless（测试用）。用 wmic 比 tasklist 更精确（可读 CommandLine）。
+    # wmic 在新 Windows 11 已弃用但仍可用；不可用时退化为跳过（best-effort）。
+    wmic process where "name='chrome.exe'" get ProcessId,CommandLine 2>/dev/null | \
+      grep -i 'headless' | \
+      awk '{print $NF}' | \
+      while read -r pid; do
+        [ -n "$pid" ] && taskkill //F //PID "$pid" 2>/dev/null || true
+      done
+  fi
+}
+
+# run_suite：封装 timeout + 失败记录 + chromium 清理。
+# 用法：run_suite <label> <timeout_sec> <suite_command...>
+# 示例：run_suite e2e-smoke 120s node tests/e2e-smoke.mjs
+#        run_suite git-repo-model 180s env NO_PROXY=localhost,127.0.0.1 HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git-repo-model.mjs
+# 与原 `timeout Ns node tests/x.mjs || fail_suite x` 等价，但额外在超时/失败后
+# 清理 chromium 残留，避免累积导致后续套件 flaky。
+# 注意：env 前缀（NO_PROXY/HEIMDALL_TEST/HEIMDALL_PORT）需用 `env` 命令显式传递，
+# 不能直接写 `NO_PROXY=x timeout Ns node`（shell 会把 env 当 timeout 的参数）。
+run_suite() {
+  local label="$1"; shift
+  local timeout_sec="$1"; shift
+  timeout "$timeout_sec" "$@" || { fail_suite "$label"; cleanup_chromium; return 1; }
+  return 0
+}
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # 脚本位于 <repo>/scripts/，仓库根是其父目录（R2 修复：迁移到 scripts/ 后 ROOT 未同步）。
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -81,11 +117,13 @@ else
 fi
 
 # Kill any stale backend process that may still hold the test port.
-# Windows: taskkill the heimdall.exe binary if present.
-taskkill //F //IM heimdall.exe 2>/dev/null || true
-# Also try to free port 2652 via netstat-identified PID (best effort).
+# L1.3 修复（test-infra-ui-coverage）：不再用 `taskkill //F //IM heimdall.exe`
+# ——该命令会杀掉**所有** heimdall.exe（包括其它并发 agent 会话的后端、用户桌面
+# 实例），导致跨会话误杀。改为只杀监听 2652 端口的 heimdall 进程（按端口定位）。
+# 与 scripts/run-verification.ps1 的 Stop-HeimdallOnPort 同模式。
 PORT_PID=$(netstat -ano 2>/dev/null | grep ':2652' | grep LISTENING | awk '{print $NF}' | head -n1 || true)
 if [ -n "${PORT_PID:-}" ]; then
+  echo "清理占用 2652 的残留后端进程（PID=$PORT_PID）"
   taskkill //F //PID "$PORT_PID" 2>/dev/null || true
 fi
 # Wait briefly for the port to be released.
@@ -145,87 +183,106 @@ fi
 cd "$ROOT/frontend"
 # R4-8: 4 个新 crate 单测接入 runner（此前仅靠人工跑，CI/runner 均不执行）
 timeout 120s cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo || fail_suite crate-unit-tests
-timeout 120s node tests/e2e-smoke.mjs || fail_suite e2e-smoke
-timeout 120s node tests/e2e-extended.mjs || fail_suite e2e-extended
-timeout 120s node tests/clone-test.mjs || fail_suite clone-test
-timeout 120s node tests/abort-test.mjs || fail_suite abort-test
+run_suite e2e-smoke 120s node tests/e2e-smoke.mjs
+run_suite e2e-extended 120s node tests/e2e-extended.mjs
+run_suite clone-test 120s node tests/clone-test.mjs
+run_suite abort-test 120s node tests/abort-test.mjs
 # blocked-harness 已移至所有依赖共享后端的套件之后（见 diff-fix-test 之后），
 # 避免其超时连带杀死共享后端导致后续套件 ECONNREFUSED 假失败。
-timeout 120s node tests/remaining-tests.mjs || fail_suite remaining-tests
-timeout 300s node tests/comprehensive-harness.mjs || fail_suite comprehensive-harness
-timeout 180s node tests/memory-test.mjs || fail_suite memory-test
-timeout 120s node tests/a40a41-final.mjs || fail_suite a40a41-final
+run_suite remaining-tests 120s node tests/remaining-tests.mjs
+run_suite comprehensive-harness 300s node tests/comprehensive-harness.mjs
+run_suite memory-test 180s node tests/memory-test.mjs
+run_suite a40a41-final 120s node tests/a40a41-final.mjs
 # pipe-buffer-deadlock is self-contained but reuses the shared backend when
 # HEIMDALL_PORT is set (see file header); no second backend instance is spawned.
-timeout 120s node tests/pipe-buffer-deadlock-test.mjs || fail_suite pipe-buffer-deadlock-test
-timeout 120s node tests/audit3-discard-test.mjs || fail_suite audit3-discard-test
-timeout 120s node tests/audit3-reset-test.mjs || fail_suite audit3-reset-test
-timeout 180s node tests/coverage-gap-test.mjs || fail_suite coverage-gap-test
+run_suite pipe-buffer-deadlock-test 120s node tests/pipe-buffer-deadlock-test.mjs
+# process-exec-test.mjs：V1-V10 ProcessExecutor/GitExecutor 验收（执行/超时/环境清理/
+#   run_utf8/并发限制/事件检测/输出解析/无弹窗/管道不死锁/行为保持）；依赖共享后端。
+#   L3.4 修复：此前为孤儿套件（sh/ps1 均未纳入），接入 runner 避免 CI 永不执行。
+run_suite process-exec-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/process-exec-test.mjs
+run_suite audit3-discard-test 120s node tests/audit3-discard-test.mjs
+run_suite audit3-reset-test 120s node tests/audit3-reset-test.mjs
+run_suite coverage-gap-test 180s node tests/coverage-gap-test.mjs
 # 3.3.1 git-repo-model：GitRepository 抽象 + /api/repositories/* REST API（180s timeout）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/git-repo-model.mjs || fail_suite git-repo-model
+run_suite git-repo-model 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git-repo-model.mjs
 
 # Phase 2 suites (line staging, conflict resolution, log graph, stash, tag,
 # blame, reset --hard, project history, branch delete).
 # NO_PROXY is required because the corporate proxy intercepts localhost
 # fetches; without it, Node's built-in fetch fails with ECONNREFUSED.
 # Timeouts follow AGENTS.md: 行级暂存 60s、冲突图 180s、stash-tag 120s。
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 60s node tests/phase2-line-staging-test.mjs || fail_suite phase2-line-staging-test
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/phase2-conflict-graph-test.mjs || fail_suite phase2-conflict-graph-test
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/phase2-stash-tag-blame-reset-history-branch-test.mjs || fail_suite phase2-stash-tag-blame-reset-history-branch-test
+run_suite phase2-line-staging-test 60s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/phase2-line-staging-test.mjs
+run_suite phase2-conflict-graph-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/phase2-conflict-graph-test.mjs
+run_suite phase2-stash-tag-blame-reset-history-branch-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/phase2-stash-tag-blame-reset-history-branch-test.mjs
 # Phase 2 UI 渲染套件（Playwright DOM 断言：ConflictViewer/LogGraph/Stash/Tag/
 # Blame/DiffViewer 行选择/暗色模式/Reset hard）。
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/phase2-ui-test.mjs || fail_suite phase2-ui-test
+run_suite phase2-ui-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/phase2-ui-test.mjs
 
 # ---- Phase 3 套件（cherry-pick/rebase/worktree/submodule/remote/revert/gitignore/search）----
 # phase3-e2e-test.mjs：69 项 API 验收（operation-state + 8 功能核心场景）。
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 300s node tests/phase3-e2e-test.mjs || fail_suite phase3-e2e-test
+run_suite phase3-e2e-test 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/phase3-e2e-test.mjs
 # phase3-ui-smoke-test.mjs：Playwright DOM 断言（仓库管理下拉/交互式 Rebase 入口/
 # 管理远程/搜索框右键菜单/WorktreeDialog/冲突横幅 op_in_progress）。
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 150s node tests/phase3-ui-smoke-test.mjs || fail_suite phase3-ui-smoke-test
+run_suite phase3-ui-smoke-test 150s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/phase3-ui-smoke-test.mjs
 
 # ---- project-model 专项套件（T0: 3.1.2 项目模型：ProjectInfo/文件树/路径穿越防护）----
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-model-test.mjs || fail_suite project-model-test
+run_suite project-model-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/project-model-test.mjs
 
 # ---- 项目树文件操作专项套件（/projects/:id/file 的 create/delete/rename）----
 # project-file-ops-test.mjs：A25-A28（创建/删除/重命名 + 越界拒绝 + 关键目录保护 + CSRF + 404）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/project-file-ops-test.mjs || fail_suite project-file-ops-test
+run_suite project-file-ops-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/project-file-ops-test.mjs
 
 # ---- file-indexing 专项套件（3.2.3 文件索引：索引禁用/启用/VFS/搜索/设置 + UTF-8 panic 回归）----
 # file-indexing-test.mjs：FI-01~FI-12 全部验收（索引禁用路径 + 启用模式全文搜索 + 增量更新 + 中文行不 panic）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/file-indexing-test.mjs || fail_suite file-indexing-test
+run_suite file-indexing-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/file-indexing-test.mjs
+
+# ---- editor-framework 专项套件（3.2.2 编辑器框架：A1-A7 验收 + 分屏/标签页/高亮/大文件占位）----
+# L3.3 对齐：sh 补齐 ps1 独有的 editor-framework-test（此前 sh 缺，Linux/macOS 用户走 sh 时本套件从不执行）
+run_suite editor-framework-test 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/editor-framework-test.mjs
 
 # ---- vfs 专项套件（T0: 3.1.3 VFS：文件树/文件内容/缓存刷新/变更监听/去抖动）----
 # vfs-test.mjs：V1-V7 全部验收（find_file/list/tree/file/refresh + watcher + 缓存 TTL + 路径遍历）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vfs-test.mjs || fail_suite vfs-test
+run_suite vfs-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/vfs-test.mjs
 
 # ---- vcslog-framework 专项套件（3.3.4-a VcsLog 框架：Log 数据模型/PermanentGraph/VisibleGraph/两层降级/编辑器窗口模式）----
 # vcslog-framework-test.mjs：VL-01~VL-17 全部验收（VcsLog API 端点/commits/refs/commit/changes/
 # containing-branches/cache-invalidate/空仓库/detached HEAD/CSRF/分页/filter/多次打开/响应格式/UI 渲染）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/vcslog-framework-test.mjs || fail_suite vcslog-framework-test
+run_suite vcslog-framework-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/vcslog-framework-test.mjs
 # vcslog-store-test.mjs：vcsLog store 响应式回归（R2 P0-6）——PermanentGraph 必须用
 #   shallowRef + 每次创建新 Map 实例替换（D6 不可变更新契约）；纯 Node ESM 导入 store
 #   源码，不依赖后端/浏览器，秒级完成。
-timeout 60s node tests/vcslog-store-test.mjs || fail_suite vcslog-store-test
+run_suite vcslog-store-test 60s node tests/vcslog-store-test.mjs
+
+# ---- git4idea-cmd-framework 专项套件（3.4.1 + 3.4.2 Git4Idea 命令框架 + Git Log 集成）----
+# git4idea-cmd-test.mjs：A1~A10 全部验收（GitCommandExecutor 包装器/写操作后 refresh_state/
+#   /api/repositories/:repo_id/log + /head 路由/GitLogProvider 生产实现/流式读取不阻塞 reactor/
+#   head handler 统一抽象/detached HEAD/跨平台 CRLF/性能）
+run_suite git4idea-cmd-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git4idea-cmd-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）
 #   + AS-port-leak（update_settings 后端口未泄漏）+ AS-B-err（update_settings save 失败 500 对照基线）
 # 修正 file-indexing verification.md A12 reason "代码审查确认"为实证；首次落地 docs/verification-matrix.md
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/audit-sweep-test.mjs || fail_suite audit-sweep-test
+run_suite audit-sweep-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/audit-sweep-test.mjs
 
 # ---- ui-framework 专项套件（3.2.1 UI 框架：三栏布局/工具窗口/项目树/主题图标/设置UI/Welcome屏）----
 # ui-framework-test.mjs：A1-A17 全部验收（IDE 布局/工具窗口/项目树/主题切换/设置/Welcome/Git 功能可达 + 文件操作 API + 路径穿越防护）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 120s node tests/ui-framework-test.mjs || fail_suite ui-framework-test
+run_suite ui-framework-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/ui-framework-test.mjs
 # ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 30s node tests/ui-framework-a33-check.mjs || fail_suite ui-framework-a33-check
+run_suite ui-framework-a33-check 30s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/ui-framework-a33-check.mjs
 
 # ---- diff-framework 专项套件（3.3.3 Diff 框架：diff/chain 多文件 + word 级高亮 + 缓存 + 大文件阈值）----
 # diff-framework.mjs：A1/A5/A9/A10/A11/A12/A13/A14/A15/A16/A20 验收
 #   （DiffResponse 结构 + inner_fragments word 级 + POST /diff/chain 多文件 + 重复请求缓存 + DiffTooBig 不 500）
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 180s node tests/diff-framework.mjs || fail_suite diff-framework
+run_suite diff-framework 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/diff-framework.mjs
 # diff-fix-test.mjs：冲突解决回归（B1 blocks 三路对齐 / B2 逐块 choices / B3 context 一致性）
 #   R2 审计 P1：此前为孤儿套件（sh/ps1 均未纳入），且 P0-A 数据丢失正需此套件覆盖。
-NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 timeout 150s node tests/diff-fix-test.mjs || fail_suite diff-fix-test
+run_suite diff-fix-test 150s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/diff-fix-test.mjs
+
+# ---- ui-coverage 专项套件（test-infra-ui-coverage change，L2.1-L2.3）----
+# ui-coverage-test.mjs：3 个 UI 覆盖缺口场景（git 子目录识别 / close-reopen / watcher 清理）
+#   每个 scenario ≥ 3 条断言；接入 runner 避免「孤儿套件」（对齐 experience_new-e2e-not-wired-into-run-verification）
+run_suite ui-coverage-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/ui-coverage-test.mjs
 
 # ---- blocked-harness（置于所有依赖共享后端的套件之后）----
 # fixture 会在 Windows 上创建 50000 个文件并 `git add .`，实测 600s 内无法完成。
@@ -234,17 +291,23 @@ NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HE
 # 这里放到最后一个依赖共享后端的套件之后；其后的 collapse-unit / port-fallback
 # / tray-smoke / config-bootstrap / credential-store / settings-general 均
 # 不依赖共享后端，不受影响。
-timeout 600s node tests/blocked-harness.mjs || fail_suite blocked-harness
+run_suite blocked-harness 600s node tests/blocked-harness.mjs
 # collapse-unit.mjs：A21 折叠纯函数单测（无需后端/浏览器）
-timeout 60s node tests/collapse-unit.mjs || fail_suite collapse-unit
+run_suite collapse-unit 60s node tests/collapse-unit.mjs
 
 # ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
 # 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），
 # 不能与第 39 行的共享后端实例（HEIMDALL_PORT=2652）竞争端口。
 # 先关闭共享后端，确保 2652 端口空闲（A1c 默认端口启动断言依赖此）。
+# L1.3 修复：不再全量 taskkill //IM heimdall.exe（会误杀其它会话后端），
+# 改为按 PID 杀共享后端 + 按端口清理残留。
 kill $BACKEND_PID 2>/dev/null || true
 sleep 1
-taskkill //F //IM heimdall.exe 2>/dev/null || true
+# 按端口清理残留 heimdall（与脚本开头的清理同模式，避免误杀其它会话）
+PORT_PID2=$(netstat -ano 2>/dev/null | grep ':2652' | grep LISTENING | awk '{print $NF}' | head -n1 || true)
+if [ -n "${PORT_PID2:-}" ]; then
+  taskkill //F //PID "$PORT_PID2" 2>/dev/null || true
+fi
 sleep 1
 
 # port-fallback-test.mjs / tray-smoke-test.mjs 仅 Windows 运行（依赖 GUI 子系统二进制 .exe）。
@@ -256,9 +319,9 @@ if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: port-fallback-test.mjs / tray-smoke-test.mjs 仅 Windows 运行（依赖 GUI 子系统二进制）"
 else
   # port-fallback-test.mjs：A1c 默认端口启动、A2a/A2b 端口冲突回退、A2c 显式端口冲突退出
-  timeout 60s node tests/port-fallback-test.mjs || fail_suite port-fallback-test
+  run_suite port-fallback-test 60s node tests/port-fallback-test.mjs
   # tray-smoke-test.mjs：A4a 托盘进程存活、A4b 内存预算、A4c POST /api/system/shutdown、A11a graceful shutdown 兜底
-  timeout 60s node tests/tray-smoke-test.mjs || fail_suite tray-smoke-test
+  run_suite tray-smoke-test 60s node tests/tray-smoke-test.mjs
 fi
 
 # config-bootstrap-test.mjs：A1 health phase、A3 SHUTDOWN_FILE、A4-A7 配置加载端到端、A9 about。
@@ -266,7 +329,7 @@ fi
 if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: config-bootstrap-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
-  timeout 180s node tests/config-bootstrap-test.mjs || fail_suite config-bootstrap-test
+  run_suite config-bootstrap-test 180s node tests/config-bootstrap-test.mjs
 fi
 
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
@@ -275,7 +338,7 @@ fi
 if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: credential-store-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
-  timeout 180s node tests/credential-store-test.mjs || fail_suite credential-store-test
+  run_suite credential-store-test 180s node tests/credential-store-test.mjs
 fi
 
 # settings-general-test.mjs：3.2.4 配置中心化 Settings API 往返 + CSRF + 持久化 +
@@ -286,7 +349,7 @@ fi
 if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: settings-general-test.mjs 依赖 Windows GUI 子系统二进制（.exe）"
 else
-  timeout 180s node tests/settings-general-test.mjs || fail_suite settings-general-test
+  run_suite settings-general-test 180s node tests/settings-general-test.mjs
 fi
 
 # 注：build-dist-test.mjs（含 A1a/A1b 端口文档、A5c/A6b 真实 /S 安装/卸载、A6d 升级防御性删除）

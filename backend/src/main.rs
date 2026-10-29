@@ -28,6 +28,8 @@ mod error;
 mod fsutil;
 mod git;
 mod git_repo_adapter;
+mod git_cmd_adapter;
+mod git_log_provider;
 mod indexing;
 mod lifecycle;
 mod locks;
