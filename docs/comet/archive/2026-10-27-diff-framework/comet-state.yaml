@@ -8,9 +8,9 @@ brief: brief.md
 document_constraints_version: 1
 shape_confirmation_hash: 0154aa9d17e07c93c0c84ad6ed5cdad087181c521dcbd4e4a77d555a24edc247
 spec_changes:
-  - capability: diff-framework
-    operation: create
-    source: specs/diff-framework/spec.md
+  - capability: heimdall
+    operation: modify
+    source: specs/heimdall/spec.md
 workspace:
   isolation: worktree
   change_branch: feature/diff-framework
@@ -26,7 +26,7 @@ loop:
   no_progress_count: 0
   execution_failure_count: 0
   previous_unresolved_ids: []
-  next_action: done
+  next_action: null
 acceptance:
   - id: A1
     source: specs/heimdall/spec.md
@@ -384,12 +384,7 @@ builder_handoff:
   builder_execution_ref: skill-coordinated:builder:d79847fb-3fdc-4827-8a3a-7d2acdcd0352
   iteration: 1
   summary:
-    text: R3 整改：修复 R2 审计 P0-A 冲突数据丢失（context 块新增 resolution_side，reconstruct
-      按生效侧取值，实测 THEIRS2/OURS4 均保留）+ 10 项 P1（磁盘缓存读路径、cache key 加
-      highlight、缓存迁出用户工作区、容量上限+close 清理、A14 选择器+channel chrome、parse_diff
-      边界、diff-fix 入 runner、抽象层接线+three_way 交付、异步 IO、CSS --ide-diff-* 变量）+ 9 项
-      P2。实测：后端 323 单测全通过（diff 65）、npm build 通过、diff-framework.mjs 47 passed 0
-      failed（A14 UI 真实执行）、diff-fix-test.mjs 30 passed 0 failed（含 5 项 P0-A 断言）。
+    text: diff-framework archive complete: R1-R4 remediation, E2E stable, acceptance 33/33 passed
     truncated: false
   addressed_acceptance_ids:
     - A1
