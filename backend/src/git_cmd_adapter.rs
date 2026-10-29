@@ -2,8 +2,10 @@
 //! `git_cmd::GitCommandRunnerExt` trait（D2：依赖反转，避免循环依赖）。
 //!
 //! `git-cmd` crate 不能依赖 `backend`（backend 依赖 git-cmd，会循环），
-//! 通过 trait 抽象解耦：`GitCommandExecutor` 持有 `Arc<dyn GitCommandRunnerExt>`，
-//! backend 实现 `impl GitCommandRunnerExt for GitExecutor`。
+//! 通过 trait 抽象解耦：backend 实现 `impl GitCommandRunnerExt for GitExecutor`。
+//!
+//! 本 adapter 仅实现 `log_stream`（流式读取，被 `GitLogProvider` 调用）。写操作（stage/commit/push 等）
+//! 由 backend 直接调 `GitExecutor` 固有方法 + `refresh_state_after_command`（`backend/src/api.rs`），不经本 trait。
 //!
 //! # log_stream 流式实现（D6）
 //!
@@ -12,7 +14,7 @@
 //! （vcslog-framework D15 P0 风险）。复用既有 `GitExecutor::log` 命令参数格式：
 //! `log --pretty=format:%H%x09%P%x09%an%x09%ar%x09%s --skip <skip> --max-count <per_page>`。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -87,6 +89,14 @@ pub(crate) async fn spawn_log_stream(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     cmd.stdin(std::process::Stdio::null());
+    // P0 修复（R1 审查 §2）：CREATE_NO_WINDOW 避免 Windows GUI 子系统下 CMD 窗口闪现，
+    // 与 `backend/src/process/executor.rs:101-105` 既有模式一致。
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
     let mut child = cmd
         .spawn()
@@ -131,181 +141,6 @@ pub(crate) fn parse_log_stream(
 
 #[async_trait]
 impl GitCommandRunnerExt for GitExecutor {
-    async fn stage_files(&self, repo_root: &Path, files: &[String]) -> Result<(), String> {
-        GitExecutor::stage_files(self, repo_root, files)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn unstage_files(&self, repo_root: &Path, files: &[String]) -> Result<(), String> {
-        GitExecutor::unstage_files(self, repo_root, files)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn commit(
-        &self,
-        repo_root: &Path,
-        message: &str,
-        description: Option<&str>,
-    ) -> Result<(), String> {
-        GitExecutor::commit(self, repo_root, message, description)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn discard(&self, repo_root: &Path, files: &[String]) -> Result<(), String> {
-        GitExecutor::discard(self, repo_root, files)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn discard_untracked(&self, repo_root: &Path, files: &[String]) -> Result<(), String> {
-        GitExecutor::discard_untracked(self, repo_root, files)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn fetch(&self, repo_root: &Path, remote: &str) -> Result<(), String> {
-        GitExecutor::fetch(self, repo_root, remote)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn pull(
-        &self,
-        repo_root: &Path,
-        remote: &str,
-        branch: &str,
-        strategy: Option<&str>,
-    ) -> Result<(), String> {
-        GitExecutor::pull(self, repo_root, remote, branch, strategy)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn push(
-        &self,
-        repo_root: &Path,
-        remote: &str,
-        branch: &str,
-        force: bool,
-        force_with_lease: bool,
-    ) -> Result<(), String> {
-        GitExecutor::push(self, repo_root, remote, branch, force, force_with_lease)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn merge(&self, repo_root: &Path, branch: &str, mode: Option<&str>) -> Result<(), String> {
-        GitExecutor::merge(self, repo_root, branch, mode)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn merge_abort(&self, repo_root: &Path) -> Result<(), String> {
-        GitExecutor::merge_abort(self, repo_root)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn reset(&self, repo_root: &Path, mode: &str, reference: &str) -> Result<(), String> {
-        GitExecutor::reset(self, repo_root, mode, reference)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn init(&self, repo_root: &Path) -> Result<(), String> {
-        GitExecutor::init(self, repo_root)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn checkout(&self, repo_root: &Path, branch: &str, force: bool) -> Result<(), String> {
-        GitExecutor::checkout(self, repo_root, branch, force)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn create_branch(
-        &self,
-        repo_root: &Path,
-        name: &str,
-        start: Option<&str>,
-        checkout: bool,
-    ) -> Result<(), String> {
-        GitExecutor::create_branch(self, repo_root, name, start, checkout)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn stash_push(
-        &self,
-        repo_root: &Path,
-        message: Option<&str>,
-        include_untracked: bool,
-    ) -> Result<(), String> {
-        GitExecutor::stash_push(self, repo_root, message, include_untracked)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn stash_pop(&self, repo_root: &Path) -> Result<(), String> {
-        GitExecutor::stash_pop(self, repo_root)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn stash_apply(&self, repo_root: &Path, id: u32, drop: bool) -> Result<(), String> {
-        GitExecutor::stash_apply(self, repo_root, id, drop)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn stash_drop(&self, repo_root: &Path, id: u32) -> Result<(), String> {
-        GitExecutor::stash_drop(self, repo_root, id)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn rebase_abort(&self, repo_root: &Path) -> Result<(), String> {
-        GitExecutor::rebase_abort(self, repo_root)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn rebase_continue(&self, repo_root: &Path) -> Result<(), String> {
-        GitExecutor::rebase_continue(self, repo_root)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn cherry_pick(&self, repo_root: &Path, commits: &[String]) -> Result<(), String> {
-        GitExecutor::cherry_pick(self, repo_root, commits)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn cherry_pick_abort(&self, repo_root: &Path) -> Result<(), String> {
-        GitExecutor::cherry_pick_abort(self, repo_root)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn revert(&self, repo_root: &Path, commits: &[String]) -> Result<(), String> {
-        GitExecutor::revert(self, repo_root, commits)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.message().to_string())
-    }
-
-    async fn revert_abort(&self, repo_root: &Path) -> Result<(), String> {
-        GitExecutor::revert_abort(self, repo_root)
-            .await
-            .map_err(|e| e.message().to_string())
-    }
-
     /// `git log` 流式读取（D6 流式改造）。
     ///
     /// 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` + 每行 `yield_now` 流式读取，
