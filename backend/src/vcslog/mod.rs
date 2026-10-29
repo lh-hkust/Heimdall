@@ -47,10 +47,11 @@ pub use graph::{
 };
 pub use tabs::{VcsLogTabLocation, VcsLogTabState, VcsLogTabsManagerContract};
 
-/// Mock VcsLogProvider 工厂函数（AppState 构造点调用，对齐 D25 决策）。
+/// Mock VcsLogProvider 工厂函数（仅测试环境，对齐 D25 决策）。
 ///
-/// 3.4.2 GitLogProvider 实现前用 Mock VcsLogProvider 验证 UI 框架。
-/// 3.4.2 交付时替换为 `GitLogProvider` 实例，AppState 构造点单点修改。
+/// 3.4.2 git4idea-cmd-framework 交付后，生产环境注入 `GitLogProvider`（`state.rs`），
+/// `mock_provider` 仅保留供测试环境使用（`#[cfg(test)]` 限制，避免生产路径误回退到 Mock）。
+#[cfg(test)]
 pub fn mock_provider() -> Box<dyn VcsLogProvider> {
     api::mock_provider()
 }

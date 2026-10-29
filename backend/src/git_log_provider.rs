@@ -9,10 +9,11 @@
 //!
 //! # 关键设计（D5）
 //!
-//! - `GitLogProvider` 持 `Arc<GitRepositoryManager>` + `Arc<dyn GitCommandRunnerExt>`
+//! - `GitLogProvider` 持 `Arc<GitRepositoryManager>` + `Arc<GitExecutor>`
 //! - `read_recent_commits` 调 `manager.find_repo_by_id(repo_id)` 获取 `GitRepository`
-//! - 调 `runner.log_stream(repo.root, page, per_page)` 流式收集 commits
+//! - 调 `runner.log_stream(repo.root, page, per_page)` 流式收集 commits（trait 方法，通过 `use GitCommandRunnerExt as _` 启用）
 //! - `get_current_branch` 通过 `GitRepository.current_branch` 返回（detached 时 None）
+//! - `get_current_user` 调 `runner.run_utf8`（`GitExecutor` 固有方法，不经 trait），故 `runner` 用具体类型而非 trait 对象
 //! - 其他方法（`read_all_hashes`/`read_metadata`/`read_full_details` 等）基础实现或默认空
 //!
 //! # 不实现 GPG 签名状态（D7）
@@ -38,12 +39,15 @@ use crate::vcslog::api::types::{
 
 /// GitLogProvider：VcsLogProvider trait 的生产实现（D5）。
 ///
-/// 调用 `GitCommandRunnerExt::log_stream` 流式获取 commits，通过 `GitRepositoryManager`
-/// 获取 `GitRepository`（`current_head`/`current_branch`/`root`）。
+/// 调用 `GitCommandRunnerExt::log_stream` 流式获取 commits（trait 方法，通过 `use GitCommandRunnerExt as _` 启用），
+/// 通过 `GitRepositoryManager` 获取 `GitRepository`（`current_head`/`current_branch`/`root`）。
+///
+/// `runner` 字段为 `Arc<GitExecutor>` 具体类型（非 trait 对象）：`log_stream` 通过 trait 引入启用，
+/// `get_current_user` 调 `runner.run_utf8`（`GitExecutor` 固有方法，不在 trait 上）。
 pub struct GitLogProvider {
     /// 多仓库管理器（获取 GitRepository）
     manager: Arc<git_repo::GitRepositoryManager>,
-    /// 命令执行器（trait 对象，backend GitExecutor 实现 GitCommandRunnerExt）
+    /// 命令执行器（具体类型：log_stream 用 trait 方法，get_current_user 用 run_utf8 固有方法）
     runner: Arc<GitExecutor>,
 }
 

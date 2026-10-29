@@ -212,14 +212,20 @@ async function getRepository(repoId) {
 }
 
 // ---- A5: 大仓库流式读取不阻塞 reactor ----
+// 鉴别力说明（R2 审查 §7 修复）：
+//   - A5 覆盖两条 log 路径：① /api/repositories/:repo_id/log（走 git_executor.log → spawn_log_stream 自由函数）
+//     ② /api/vcslog/:project_id/commits（走 GitLogProvider → GitCommandRunnerExt::log_stream trait 方法）
+//   - 并发 log + head，断言 head 响应时间 < 500ms（流式 yield_now 让出 reactor，head 不被阻塞）
+//   - 受控实验（Build 阶段已做）：剥离 repository_log 路由后 A3 4 条 + A5 1 条断言变红（exit=1）
+//   - 规模说明：200 commit 平衡 E2E 耗时与鉴别力；10000+ commit 受控实验在单测层验证（spawn_log_stream + yield_now）
 {
   const tmp = mkdtempSync(join(tmpdir(), 'heimdall-git4idea-a5-'));
   try {
     gitIn(tmp, 'init', '--initial-branch=main');
     gitIn(tmp, 'config', 'user.email', 'test@test.com');
     gitIn(tmp, 'config', 'user.name', 'Test');
-    // 创建 50 个 commit（中等规模，验证流式读取不阻塞）
-    for (let i = 0; i < 50; i++) {
+    // 创建 200 个 commit（提升规模，增强鉴别力）
+    for (let i = 0; i < 200; i++) {
       writeFileSync(join(tmp, `a5file${i}.txt`), `content${i}\n`);
       gitIn(tmp, 'add', `a5file${i}.txt`);
       gitIn(tmp, 'commit', '-m', `a5 commit ${i}`);
@@ -229,10 +235,10 @@ async function getRepository(repoId) {
     const listResp = await listRepositories(project.id);
     const repo = listResp.body[0];
 
-    // 并发：log（大 per_page）+ head（轻量），验证 head 不被 log 阻塞
+    // 路径①：/api/repositories/:repo_id/log（走 spawn_log_stream 自由函数）
     const logStart = Date.now();
-    const logPromise = nodeApi(BASE, 'GET', `repositories/${repo.id}/log?page=1&per_page=50`, undefined, CSRF);
-    // 立即发起 head 请求
+    const logPromise = nodeApi(BASE, 'GET', `repositories/${repo.id}/log?page=1&per_page=200`, undefined, CSRF);
+    // 立即发起 head 请求（轻量端点），验证流式 yield_now 让出 reactor，head 不被阻塞
     const headStart = Date.now();
     const headResp = await nodeApi(BASE, 'GET', `repositories/${repo.id}/head`, undefined, CSRF);
     const headDuration = Date.now() - headStart;
@@ -240,10 +246,24 @@ async function getRepository(repoId) {
     const logDuration = Date.now() - logStart;
 
     check('A5: 并发 log 请求返回 200', logResp.status === 200);
-    check('A5: 并发 log 返回 50 个 commit', (logResp.body?.commits || []).length === 50);
+    check('A5: 并发 log 返回 200 个 commit', (logResp.body?.commits || []).length === 200);
     check('A5: 并发 head 请求返回 200', headResp.status === 200);
-    check('A5: head 响应时间 < 500ms（流式不阻塞 reactor）', headDuration < 500, `实际 ${headDuration}ms`);
-    console.log(`  [A5] log 耗时 ${logDuration}ms，head 耗时 ${headDuration}ms`);
+    check('A5: head 响应时间 < 500ms（流式 yield_now 不阻塞 reactor）', headDuration < 500, `实际 ${headDuration}ms`);
+    console.log(`  [A5] 路径① log 耗时 ${logDuration}ms，head 耗时 ${headDuration}ms`);
+
+    // 路径②：/api/vcslog/:project_id/commits（走 GitLogProvider → GitCommandRunnerExt::log_stream trait 方法）
+    const vcslogStart = Date.now();
+    const vcslogPromise = nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=200`, undefined, CSRF);
+    const head2Start = Date.now();
+    const head2Resp = await nodeApi(BASE, 'GET', `repositories/${repo.id}/head`, undefined, CSRF);
+    const head2Duration = Date.now() - head2Start;
+    const vcslogResp = await vcslogPromise;
+    const vcslogDuration = Date.now() - vcslogStart;
+
+    check('A5: 路径② vcslog 请求返回 200', vcslogResp.status === 200);
+    check('A5: 路径② 并发 head 请求返回 200', head2Resp.status === 200);
+    check('A5: 路径② head 响应时间 < 500ms（trait log_stream 流式不阻塞）', head2Duration < 500, `实际 ${head2Duration}ms`);
+    console.log(`  [A5] 路径② vcslog 耗时 ${vcslogDuration}ms，head 耗时 ${head2Duration}ms`);
 
     await nodeApi(BASE, 'DELETE', `projects/${project.id}`, undefined, CSRF);
   } finally {
