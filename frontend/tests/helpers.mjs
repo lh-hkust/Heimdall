@@ -24,6 +24,46 @@
  */
 import { spawnSync } from 'node:child_process';
 
+// ---- browser launch ----------------------------------------------------
+/**
+ * Launch a Playwright chromium browser with the standard E2E test options
+ * (headless chrome channel, no proxy to bypass the local corporate proxy that
+ * intercepts 127.0.0.1) and run `fn(page, browser)` inside a try/finally that
+ * guarantees `browser.close()` runs even if the suite throws.
+ *
+ * Why this wrapper exists: 15/19 browser suites had `browser.close()` after
+ * the test body without try/finally. Any throw (assertion failure, page
+ * timeout, network error) skipped close, leaving a chromium process behind.
+ * Over a full run that accumulated into 10+ zombie chrome processes and
+ * measurable memory pressure on the host. The try/finally pattern below is
+ * the canonical fix; new suites should use `withBrowser` instead of calling
+ * `chromium.launch(...)` directly.
+ *
+ * `options` extends the launch options (channel/headless/args are merged:
+ * caller-provided args are appended to the default `--no-proxy-server` +
+ * `--proxy-bypass-list=*`).
+ *
+ * Returns whatever `fn(page, browser)` returns.
+ */
+export async function withBrowser(fn, options = {}) {
+  // Import lazily so suites that don't use the browser (and test environments
+  // without playwright installed) don't pay the import cost.
+  const { chromium } = await import('playwright');
+  const mergedArgs = ['--no-proxy-server', '--proxy-bypass-list=*', ...(options.args || [])];
+  const browser = await chromium.launch({
+    channel: 'chrome',
+    headless: true,
+    ...options,
+    args: mergedArgs,
+  });
+  try {
+    const page = await browser.newPage();
+    return await fn(page, browser);
+  } finally {
+    await browser.close().catch(() => { /* best effort; suite error already surfaced */ });
+  }
+}
+
 // ---- shared test port -------------------------------------------------
 // Single source of truth for the E2E test port (2652). run-verification.sh,
 // the CI workflow and README all reference the same value. Suites may still
