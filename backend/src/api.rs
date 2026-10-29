@@ -931,6 +931,22 @@ async fn close_project(
     let orphaned_config_dir = state.remove_project(&id).await?;
     // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
     unregister_project_git_repos(&state, &id);
+    // P0-1 修复（spec A6.7）：注销 ChangeListManager + GitStageTracker
+    state.change_list_manager.unregister_project(&id).await;
+    // GitStageTracker 按 repo_id 注销（repo_id = SHA-256(repo_root)）
+    // 获取该项目的所有 repo_id 后逐个注销
+    let repo_ids_to_unreg: Vec<String> = {
+        let repos = state.git_repo_manager.list_repos(&id);
+        let mut ids = Vec::new();
+        for repo_arc in &repos {
+            let repo = repo_arc.lock().await;
+            ids.push(repo.id.clone());
+        }
+        ids
+    };
+    for repo_id in &repo_ids_to_unreg {
+        state.git_stage_tracker.unregister_project(repo_id).await;
+    }
 // P0-3b：清理该项目的 VcsLog 分片数据（避免关闭后 PermanentGraph 无界残留）
     state.vcslog_data.write().await.remove(&id);
     Ok(Json(serde_json::json!({
@@ -1875,7 +1891,46 @@ async fn repo_status(
         .get_or_init(|| async {
             let git = state.git_executor.clone();
             let _read = guard.rw_lock.read().await;
-            git.status_with_branch(&root).await
+            let status_resp = git.status_with_branch(&root).await;
+
+            // P0-1 修复（spec A1.1/A6.3）：接线 ChangeProvider::get_changes
+            //
+            // 在 git.status_with_branch 成功后，调用 ChangeProvider::get_changes
+            // 填充 ChangeListManager.LocalChangeList.changes + GitStageTracker.RootState.statuses。
+            // ChangeProvider 通过 GitCommandRunner trait 调用 GitExecutor 执行 git status --porcelain=v1 -z。
+            // 子模块递归跟踪（A8.4-A8.7）在 ChangeProvider::get_changes 内部处理。
+            if let Ok(ref _status) = status_resp {
+                use git_repo::GitCommandRunner;
+                let git_ref: &dyn GitCommandRunner = git.as_ref();
+                // 获取该项目的子模块根路径列表（用于递归跟踪）
+                let submodule_roots: Vec<(String, std::path::PathBuf)> = {
+                    let repos = state.git_repo_manager.list_repos(&id);
+                    let mut subs = Vec::new();
+                    for repo_arc in &repos {
+                        let repo = repo_arc.lock().await;
+                        for sub in &repo.submodules {
+                            let sub_root = repo.root.join(&sub.path);
+                            subs.push((sub.path.clone(), sub_root));
+                        }
+                    }
+                    subs
+                };
+                // 调用 ChangeProvider::get_changes（9 步流程）
+                let provider = git_changes::ChangeProvider::new(state.git_stage_tracker.as_ref());
+                let repo_id_for_provider = &id; // 用 project_id 作为 repo_id（与 register_project 一致）
+                if let Err(e) = provider
+                    .get_changes(repo_id_for_provider, git_ref, &root, &submodule_roots)
+                    .await
+                {
+                    // best-effort：ChangeProvider 失败不阻塞 status 响应，记录 warning
+                    eprintln!(
+                        "warning: ChangeProvider::get_changes 失败: {}（status 响应仍返回）",
+                        e
+                    );
+                }
+            }
+
+            status_resp
         })
         .await
         .clone();
@@ -4967,30 +5022,53 @@ async fn get_line_status(
     let root = resolve_repo_root(&state, &id).await?;
     let git = state.git_executor.clone();
 
+    // P1-4：路径遍历防护——`local_path` 的 `tokio::fs::read` 必须校验路径位于 `root` 内，
+    // 防止 `..`/符号链接绕过。`head_ref`/`staged_ref` 的 `git show` 由 git 自身限制在 repo 内，无需校验。
+    let local_path = root.join(&path);
+    reject_parent_dir_components(&local_path)?;
+    // 语义防护：canonicalize 后比较真实路径（与 ensure_within_project 同策略，
+    // 但此处允许 target == root 的子文件，故不调用 ensure_within_project 的「拒绝等于 root」分支）
+    let canon_root = dunce::canonicalize(&root)
+        .map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_target = dunce::canonicalize(&local_path)
+        .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(AppError::bad_request("路径超出项目根目录"));
+    }
+
     // 读取 HEAD 版本内容（git show HEAD:<path>）
+    // P1-5：区分「HEAD 无此文件」（staged 新增 A 状态）与「git 执行失败」。
+    // `show_blob` 失败返回 Err，HEAD 无此文件时 git show 退出非 0 → Err；两者均映射为 None。
     let head_ref = format!("HEAD:{}", path);
-    let head_bytes = git.show_blob(&root, &head_ref).await.unwrap_or_default();
-    let head_text = String::from_utf8_lossy(&head_bytes);
-    let head_lines: Vec<String> = head_text.lines().map(|s| s.to_string()).collect();
+    let head_lines: Vec<String> = match git.show_blob(&root, &head_ref).await {
+        Ok(b) => {
+            let t = String::from_utf8_lossy(&b);
+            t.lines().map(|s| s.to_string()).collect()
+        }
+        Err(_) => Vec::new(), // HEAD 无此文件（staged 新增）→ head_lines 为空
+    };
 
     // 读取 Staged 版本内容（git show :<path>，index 版本）
     let staged_ref = format!(":{}", path);
-    let staged_result: Result<Vec<u8>, String> = git.show_blob(&root, &staged_ref).await;
-    let (staged_lines, has_staged_version) = match staged_result {
+    let (staged_lines, has_staged_version) = match git.show_blob(&root, &staged_ref).await {
         Ok(b) => {
             let t = String::from_utf8_lossy(&b);
-            (t.lines().map(|s| s.to_string()).collect::<Vec<String>>(), true)
+            (
+                t.lines().map(|s| s.to_string()).collect::<Vec<String>>(),
+                true,
+            )
         }
         Err(_) => (head_lines.clone(), false), // 无 staged 版本，回退到 HEAD
     };
 
-    // 读取 Local 版本内容（工作区文件）
-    let local_path = root.join(&path);
+    // 读取 Local 版本内容（工作区文件）——路径已在上方校验
     let local_bytes = tokio::fs::read(&local_path).await.unwrap_or_default();
     let local_text = String::from_utf8_lossy(&local_bytes);
     let local_lines: Vec<String> = local_text.lines().map(|s| s.to_string()).collect();
 
     // 构造 GitStageLineStatusTracker（三方投影 HEAD↔Staged↔Local）
+    // P1-5：staged 新增（HEAD 无此文件）时 head_lines 为空，staged_lines 从 `git show :<path>` 获取（非空），
+    // 三方 diff 正确处理空 head_lines（staged 新增行全标为 staged Added）。
     let tracker = if has_staged_version {
         git_changes::GitStageLineStatusTracker::new(&path, &head_lines, &staged_lines, &local_lines)
     } else {
@@ -5627,6 +5705,20 @@ async fn register_project_git_repos(
         }
     }
 
+    // P0-1 修复（spec A6.2/A1.1）：注册 ChangeListManager + GitStageTracker
+    //
+    // 项目打开时注册 ChangeListManager（默认 LocalChangeList）+ GitStageTracker（RootState），
+    // 后续 repo_status 端点调用 ChangeProvider::get_changes() 填充 LocalChangeList.changes。
+    state.change_list_manager.register_project(project_id).await;
+    for repo_id in &repo_ids {
+        if let Some(repo_arc) = state.git_repo_manager.get_repo(project_id, repo_id) {
+            let repo = repo_arc.lock().await;
+            let repo_root = repo.root.clone();
+            drop(repo);
+            state.git_stage_tracker.register_project(repo_id, repo_root).await;
+        }
+    }
+
     // P0-1 修复（D7 + A4.4）：注册 GitDir sink 监听 .git/ 元数据变化
     //
     // 设计要点：**不启动独立 watcher**。open_project 已通过 `start_watcher`
@@ -5731,6 +5823,9 @@ async fn register_project_git_repos(
 /// 在 close_project 时注销 GitRepository（3.3.1 git-repo-model 接线）。
 fn unregister_project_git_repos(state: &AppState, project_id: &str) {
     state.git_repo_manager.unregister_project(project_id);
+    // P0-1 修复（spec A6.7）：注销 ChangeListManager + GitStageTracker
+    // 注意：这是同步函数，ChangeListManager/GitStageTracker 的注销是 async，
+    // 由 close_project handler 在调用本函数前/后异步注销。
 }
 
 /// 关键命令后主动刷新 GitRepository 状态（P0-1 修复：D3 双保险策略）。

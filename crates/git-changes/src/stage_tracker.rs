@@ -87,11 +87,18 @@ impl GitStageTracker {
     }
 
     /// 刷新仓库状态（整体替换 statuses，标记 initialized=true）。
+    ///
+    /// P2-1 修复：先 clone Arc 后 drop 读锁再获取写锁，避免持读锁 await 写锁
+    /// （同构 experience_holding-lock-await-subprocess-blocks-get-60s.md）。
     pub async fn refresh(&self, repo_id: &str, git_statuses: Vec<GitFileStatus>) -> bool {
-        let states = self.root_states.read().await;
-        let Some(state_arc) = states.get(repo_id) else {
-            return false;
+        let state_arc = {
+            let states = self.root_states.read().await;
+            match states.get(repo_id) {
+                Some(arc) => arc.clone(),
+                None => return false,
+            }
         };
+        // 读锁已释放，安全获取内层写锁
         let mut state = state_arc.write().await;
         // 整体替换（非合并），与 Rebased `doUpdateState` 一致
         state.statuses.clear();

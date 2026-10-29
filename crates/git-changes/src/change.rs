@@ -10,8 +10,9 @@ use crate::status::GitFileStatus;
 ///
 /// 序列化为单字符字符串（"M"/"A"/"D"/"R"/"C"/"T"/"U"）保持与 MVP `ChangeEntry.status: String`
 /// 的 JSON 向后兼容。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
+///
+/// P0-3 修复：自定义 Serialize/Deserialize 实现单字符序列化（替代 `#[serde(rename_all = "UPPERCASE")]`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeType {
     /// 已添加（C/A → ADDED，beforePath=null）
     Added,
@@ -27,6 +28,29 @@ pub enum ChangeType {
     TypeChanged,
     /// 冲突（U → MERGED_WITH_CONFLICTS）
     MergedWithConflicts,
+}
+
+impl Serialize for ChangeType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.as_char().to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for ChangeType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        if s.is_empty() {
+            return Err(serde::de::Error::custom("ChangeType 字符串为空"));
+        }
+        ChangeType::from_char(s.chars().next().unwrap())
+            .ok_or_else(|| serde::de::Error::custom(format!("未知 ChangeType 字符: {}", s)))
+    }
 }
 
 impl ChangeType {
@@ -184,28 +208,33 @@ pub fn classify(status: &GitFileStatus) -> Option<Change> {
     }
     // staged 标记
     let staged = x != ' ' && x != '?' && x != '!';
-    // XY → ChangeType
-    let (change_type, before, after) = match (x, y) {
-        // X 位置（staged）优先
-        ('A', _) | ('C', ' ') if x == 'A' => (ChangeType::Added, None, Some(path.clone())),
-        ('C', ' ') => (
+    // XY → ChangeType（P1-3：显式分支表，去掉守卫 `if x == 'A'` 与死分支 `('A', ' ')`）
+    // 原代码 `('A', _) | ('C', ' ') if x == 'A'` 的守卫使 `('A', ' ')` 被首条覆盖，
+    // 后续 `('A', ' ')` 分支永不命中属于死代码；重构为 if-else 链消除死分支。
+    let (change_type, before, after) = if x == 'A' {
+        (ChangeType::Added, None, Some(path.clone()))
+    } else if x == 'C' && y == ' ' {
+        (
             ChangeType::Copied,
             status.orig_path.clone(),
             Some(path.clone()),
-        ),
-        ('R', ' ') => (
+        )
+    } else if x == 'R' && y == ' ' {
+        (
             ChangeType::Renamed,
             status.orig_path.clone(),
             Some(path.clone()),
-        ),
-        ('M', _) | (' ', 'M') => (ChangeType::Modified, Some(path.clone()), Some(path.clone())),
-        ('D', _) | (' ', 'D') => (ChangeType::Deleted, Some(path.clone()), None),
-        ('T', _) | (' ', 'T') => {
-            (ChangeType::TypeChanged, Some(path.clone()), Some(path.clone()))
-        }
-        ('A', ' ') => (ChangeType::Added, None, Some(path.clone())),
-        (' ', 'A') => (ChangeType::Added, None, Some(path.clone())),
-        _ => (ChangeType::Modified, Some(path.clone()), Some(path.clone())),
+        )
+    } else if x == 'M' || (x == ' ' && y == 'M') {
+        (ChangeType::Modified, Some(path.clone()), Some(path.clone()))
+    } else if x == 'D' || (x == ' ' && y == 'D') {
+        (ChangeType::Deleted, Some(path.clone()), None)
+    } else if x == 'T' || (x == ' ' && y == 'T') {
+        (ChangeType::TypeChanged, Some(path.clone()), Some(path.clone()))
+    } else if x == ' ' && y == 'A' {
+        (ChangeType::Added, None, Some(path.clone()))
+    } else {
+        (ChangeType::Modified, Some(path.clone()), Some(path.clone()))
     };
     Some(Change {
         file: path.clone(),

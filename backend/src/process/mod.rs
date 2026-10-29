@@ -10,7 +10,7 @@
 //! - [`git_executor`] — Git 专用执行器（`GitExecutor`），在 `ProcessExecutor`
 //!   之上添加 `-c` 前缀、环境变量清理、并发信号量、UTF-8 / raw 双模式输出。
 //! - [`output`] — 进程输出模型（`ProcessOutput`）与输出解析器框架
-//!   （`OutputParser` trait + `GitStatusParser`）。
+//!   （`OutputParser` trait）。`GitStatusParser` 已删除（P1-1：dead code，生产路径走 `git_changes::parse_status`）。
 //! - [`event`] — 事件检测框架（`EventDetector` trait + `ConflictDetector`）。
 
 pub mod event;
@@ -23,4 +23,4 @@ pub use event::{ConflictDetector, EventDetector};
 pub(crate) use event::CONFLICT_SIGNALS;
 pub use executor::ProcessExecutor;
 pub use git_executor::{GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT};
-pub use output::{GitStatusParser, OutputParser, ProcessOutput};
+pub use output::{OutputParser, ProcessOutput};

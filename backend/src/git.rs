@@ -122,19 +122,27 @@ mod auth_failure_tests {
 impl GitExecutor {
     // ---- status ----
 
-    /// `git status --porcelain=v1 -M` with UTF-8 paths.
+    /// `git status --porcelain=v1 -z -M` with raw bytes（P1-2：直接使用 `-z` NUL 分隔输出，
+    /// 替代原非-z模式 + 模拟转换逻辑，由 `git_changes::parse_status` 单一权威解析器直接处理）。
     pub async fn status(&self, repo_root: &Path) -> AppResult<StatusResponse> {
         let out = self
-            .run_utf8(
+            .run_raw(
                 repo_root,
-                &["status", "--porcelain=v1", "-M", "--untracked-files=all"],
-                false,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "-M",
+                    "--untracked-files=all",
+                ],
+                None,
+                SIMPLE_OP_TIMEOUT,
             )
             .await?;
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git status 失败: {}",
-                stderr_detail(&out)
+                out.stderr.trim()
             )));
         }
         parse_status(&out.stdout, repo_root).await
@@ -1857,47 +1865,13 @@ pub(crate) fn is_rebase_in_progress(root: &Path) -> bool {
 /// 3.3.2 git-change-track：委托 `git_changes::parse_status` + `classify` 进行单一权威解析，
 /// 替换 MVP 版逐行 `raw.lines()` 解析（不支持 `-z` NUL 分隔 + rename/copy 双路径）。
 ///
-/// 输入是 `git status --porcelain=v1 -M --untracked-files=all` 的非 `-z` 输出（既有 `status()` 调用）。
-/// 为了复用 `git_changes::parse_status`（期望 `-z` NUL 分隔字节流），将每行末尾追加 `\0` 模拟 `-z` 格式。
-async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> {
-    use git_changes::{parse_status as parse_status_z, ChangeType};
+/// P1-2：输入是 `git status --porcelain=v1 -z -M --untracked-files=all` 的 `-z` NUL 分隔字节流
+/// （`status()` 直接调用 `run_raw` 传 `-z`），无需模拟转换，直接传给 `git_changes::parse_status`。
+async fn parse_status(raw: &[u8], repo_root: &Path) -> AppResult<StatusResponse> {
+    use git_changes::parse_status as parse_status_z;
 
-    // 将非 -z 输出转换为 -z 格式（每行末尾追加 NUL）。
-    // 注意：rename/copy 在非 -z 模式下用 " -> " 分隔，在 -z 模式下用 NUL 分隔。
-    // 既有 `status()` 使用非 -z 模式，这里转换为 -z 格式以复用 git_changes 解析器。
-    let mut z_output = Vec::new();
-    for line in raw.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        // 处理 rename/copy：非 -z 格式 "R  old -> new" → -z 格式 "R  new\0old"
-        // 非 -z 格式中 "old_name -> new_name"，-z 格式中是 "new_name\0old_name"
-        let bytes = line.as_bytes();
-        if bytes.len() < 3 {
-            continue;
-        }
-        let x = bytes[0] as char;
-        let path_part = &line[3..];
-        if (x == 'R' || x == 'C') && path_part.contains(" -> ") {
-            // rename/copy：拆分 old/new，用 NUL 分隔（-z 格式：new\0old）
-            let parts: Vec<&str> = path_part.splitn(2, " -> ").collect();
-            if parts.len() == 2 {
-                let old_name = parts[0].trim_matches('"');
-                let new_name = parts[1].trim_matches('"');
-                z_output.extend_from_slice(line[..3].as_bytes());
-                z_output.extend_from_slice(new_name.as_bytes()); // -z 格式第一个路径是 new
-                z_output.push(0);
-                z_output.extend_from_slice(old_name.as_bytes()); // -z 格式第二个路径是 old
-                z_output.push(0);
-                continue;
-            }
-        }
-        // 普通条目：直接追加 NUL
-        z_output.extend_from_slice(line.as_bytes());
-        z_output.push(0);
-    }
-
-    let git_statuses = parse_status_z(&z_output);
+    // 直接调用 git_changes::parse_status 处理 -z NUL 分隔字节流（单一权威解析器）
+    let git_statuses = parse_status_z(raw);
 
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
@@ -1928,9 +1902,11 @@ async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> 
             'M'
         };
 
+        // P0-3 修复：status 字段枚举化为 ChangeType（序列化为单字符保持 JSON 向后兼容）
         let entry = ChangeEntry {
             path: path.clone(),
-            status: String::from(status_char),
+            status: crate::model::ChangeType::from_char(status_char)
+                .unwrap_or(crate::model::ChangeType::Modified),
             staged: x != ' ' && x != '?',
             conflicted: conflicted_flag,
             binary,
@@ -1952,9 +1928,6 @@ async fn parse_status(raw: &str, repo_root: &Path) -> AppResult<StatusResponse> 
             unstaged.push(entry);
         }
     }
-
-    let _ = ChangeType::Added; // 触发 use（避免 unused import warning，ChangeType 供未来枚举化使用）
-    let _ = ChangeType::Modified;
 
     Ok(StatusResponse {
         branch: None,

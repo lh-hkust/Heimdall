@@ -2,11 +2,20 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// 变更类型枚举（P0-3 修复 spec A8.3：ChangeEntry.status 枚举化）。
+///
+/// 复用 `git_changes::ChangeType`，序列化为单字符（"M"/"A"/"D"/"R"/"C"/"T"/"U"）
+/// 保持与既有 MVP `ChangeEntry.status: String` 的 JSON 向后兼容，前端无需改动。
+pub use git_changes::ChangeType;
+
 /// Repository status entry (one changed file).
+///
+/// P0-3 修复（spec A8.3）：`status` 字段从 `String` 枚举化为 `ChangeType`，
+/// 序列化为单字符（"M"/"A"/"D"/"R"/"U"/"C"/"T"）保持 JSON 向后兼容，前端无需改动。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeEntry {
     pub path: String,
-    pub status: String, // M/A/D/R/U/C
+    pub status: ChangeType,
     pub staged: bool,
     pub conflicted: bool,
     pub binary: bool,

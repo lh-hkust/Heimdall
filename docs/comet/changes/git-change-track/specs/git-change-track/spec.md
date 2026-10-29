@@ -571,3 +571,29 @@ Given `ChangeProvider::get_changes()` 在后端 tokio runtime 执行 When 前端
 | ChangeListManager | `platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ChangeListManagerImpl.kt` | |
 | LineStatusTracker | `platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LineStatusTracker.kt` | |
 | VCS 注册 | `plugins/git4idea/backend/resources/intellij.vcs.git.backend.xml` | changeProvider 注册 |
+
+## Acceptance ID 映射说明
+
+本 spec 含 **75 个** `### Scenario:` 子场景（ID 格式 `A<主ID>.<子ID>`，如 `A2.1`-`A2.10`、`A3.1`-`A3.14`、`A5.1`-`A5.14`、`A4.1`-`A4.7`、`A6.1`-`A6.7`、`A7.1`-`A7.5`、`A1.1`-`A1.4`、`A8.1`-`A8.7`、`A9.1`-`A9.3`、`A10.1`-`A10.4`）。
+
+Comet Runtime 将每个子场景聚合为独立 acceptance ID（`A1`-`A86`，共 **86 个**）。聚合规则：按 spec 中 `### Scenario:` 出现顺序 + `brief.md` 顶层验收示例，统一顺序编号。
+
+### 聚合映射表
+
+| Spec 子场景 ID 范围 | 数量 | Acceptance ID 范围 | 对应 Requirement |
+|---|---|---|---|
+| A2.1-A2.10 | 10 | A12-A21 | Porcelain Parser |
+| A3.1-A3.14 | 14 | A22-A35 | Change Classification |
+| A5.1-A5.14 | 14 | A36-A49 | Stage Tracker |
+| A4.1-A4.7 | 7 | A50-A56 | Editor Gutter |
+| A6.1-A6.7 | 7 | A57-A63 | ChangeListManager |
+| A7.1-A7.5 | 5 | A64-A68 | Refresh Trigger |
+| A1.1-A1.4 | 4 | A69-A72 | ChangeProvider |
+| A8.1-A8.7 | 7 | A73-A79 | Workspace Integration + Submodule Recursive |
+| A9.1-A9.3 | 3 | A80-A82 | Cross-Platform |
+| A10.1-A10.4 | 4 | A83-A86 | Performance |
+| **合计** | **75** | **A12-A86**（75 项）+ A1-A11（11 项 brief 顶层验收示例）= **86** | — |
+
+### Brief 顶层验收示例（A1-A11）
+
+`brief.md` 的「验收示例」段含 11 项顶层验收 ID（A1-A11），对应 spec 中各 Requirement 的主验收项，与子场景 ID 是 1:N 聚合关系。Runtime 将 brief 顶层 11 项 + spec 子场景 75 项聚合为 86 个 acceptance ID。

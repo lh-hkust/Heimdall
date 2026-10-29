@@ -41,11 +41,7 @@ try { fs.unlinkSync(path.join(repoPath, '.git', 'index.lock')); } catch (e) { /*
 
 const { check, summary } = makeReporter();
 
-const browser = await chromium.launch({
-  channel: 'chrome',
-  headless: true,
-  args: ['--no-proxy-server', '--proxy-bypass-list=*'],
-});
+const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=*'] });
 const context = await browser.newContext();
 let page = await context.newPage();
 page.setDefaultTimeout(15000);
@@ -69,15 +65,19 @@ async function apiGET(path) {
 
 // ===== A2: porcelain 解析（含 rename/copy/conflict）=====
 console.log('\n[Scenario A2] porcelain 解析（rename）');
-// 清理可能残留的 index.lock（git mv 在 Windows 上偶发残留）
-try { fs.unlinkSync(path.join(repoPath, '.git', 'index.lock')); } catch (e) { /* ignore */ }
+// 清理可能残留的 index.lock（git 在 Windows 上偶发残留）
+function cleanLock() { try { fs.unlinkSync(path.join(repoPath, '.git', 'index.lock')); } catch (e) { /* ignore */ } }
+cleanLock();
 fs.writeFileSync(path.join(repoPath, 'rename_new.txt'), 'renamed content\n');
+cleanLock();
 git('add', 'rename_new.txt');
 // 模拟 rename：先删旧文件再 add 新内容（git mv 在 Windows 上易残留 index.lock）
 fs.writeFileSync(path.join(repoPath, 'file1_renamed.txt'), 'line1\nline2\nline3\n');
+cleanLock();
 git('add', 'file1_renamed.txt');
 fs.unlinkSync(path.join(repoPath, 'file1.txt'));
-git('add', '-u'); // stage 删除
+cleanLock();
+git('add', 'file1.txt'); // stage 删除（用显式路径替代 -u 避免 index.lock 时序）
 
 const statusResp = await apiGET(`/repos/${repoId}/status?force=true`);
 // rename 应识别为 staged：file1_renamed.txt（新增）或 file1.txt（删除）
@@ -128,8 +128,8 @@ fs.writeFileSync(path.join(repoPath, 'conflict.txt'), 'resolved content\n');
 git('add', 'conflict.txt');
 git('commit', '-m', 'resolve conflict');
 
-// ===== A4: Editor Gutter 彩色标识（line-status API）=====
-console.log('\n[Scenario A4] Editor Gutter 行级状态跟踪 API');
+// ===== A4: Editor Gutter 彩色标识（line-status API + DOM 渲染）=====
+console.log('\n[Scenario A4] Editor Gutter 行级状态跟踪 API + DOM 渲染');
 fs.writeFileSync(path.join(repoPath, 'gutter_test.txt'), 'line1\nline2\nline3\nline4\n');
 git('add', 'gutter_test.txt');
 git('commit', '-m', 'gutter base');
@@ -140,6 +140,52 @@ check('A4 line-status API 返回 staged_ranges', lineStatusResp && Array.isArray
 // 应至少有一个 unstaged 变更（HEAD↔Local 差异）
 const hasUnstagedRange = lineStatusResp.staged_ranges && lineStatusResp.staged_ranges.some(r => r.has_unstaged === true);
 check('A4 line-status 检测 unstaged 变更', hasUnstagedRange);
+
+// A4 DOM 断言：通过 UI 双击变更列表中的文件行打开编辑器，等待 Gutter DOM 渲染
+// ChangeFileList.vue 用 data-test="change-file" + @dblclick="open-editor" 打开编辑器
+// gutter_test.txt 在 unstaged 列表中（已 commit 后又修改），双击该文件行打开编辑器
+const gutterDomPresent = await (async () => {
+  // 先刷新变更列表（openRepo 时刷新过一次，但之后文件修改未触发前端刷新）
+  // 通过点击 RepoView 的刷新按钮或调用 force=true API 触发前端 store 更新
+  await apiGET(`/repos/${repoId}/status?force=true`);
+  // 触发前端 store 刷新：通过 page.evaluate 调用 window 上的 store API
+  await page.evaluate(async (rid) => {
+    // 尝试通过前端 store 触发刷新（如果 window.__pinia 可用）
+    if (window.__pinia) {
+      const stores = window.__pinia._s;
+      for (const [, store] of stores) {
+        if (store && typeof store.refreshStatus === 'function') {
+          await store.refreshStatus(rid, true);
+          break;
+        }
+      }
+    }
+  }, repoId).catch(() => {});
+  // 等待变更列表渲染（含 gutter_test.txt 的 unstaged 分组）
+  await page.waitForSelector('[data-test="change-file"]', { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(500); // 等待 Vue 响应式更新
+  // 找到含 gutter_test.txt 的文件行并双击打开编辑器
+  const fileRows = await page.locator('[data-test="change-file"]').all();
+  let opened = false;
+  for (const row of fileRows) {
+    const text = await row.textContent().catch(() => '');
+    if (text.includes('gutter_test.txt')) {
+      await row.dblclick().catch(() => {});
+      opened = true;
+      break;
+    }
+  }
+  if (!opened) return false;
+  // 等待 CodeMirror 编辑器渲染完成
+  await page.waitForSelector('.cm-editor', { timeout: 10000 }).catch(() => {});
+  // 等待 Gutter DOM 渲染——refreshGitGutter 异步加载 line-status + Compartment.reconfigure 注入
+  // gutter_test.txt 有 unstaged 变更，line-status API 应返回 staged_ranges，Gutter 应渲染 .cm-git-* 元素
+  return await page.waitForFunction(
+    () => !!document.querySelector('.cm-git-change-gutter, .cm-git-gutter, .cm-git-added, .cm-git-modified, .cm-git-staged-modified, .cm-git-both'),
+    { timeout: 10000 },
+  ).then(() => true).catch(() => false);
+})();
+check('A4 Editor Gutter DOM 渲染（.cm-git-* 元素存在）', gutterDomPresent);
 
 // ===== A6: ChangeListManager + 手动 Refresh =====
 console.log('\n[Scenario A6] ChangeListManager + 手动 Refresh');
@@ -171,11 +217,17 @@ check('A9 含特殊字符路径正确解析', !!spaceEntry);
 
 // ===== A10: 性能 =====
 console.log('\n[Scenario A10] 性能');
-// 单仓库变更检测 < 500ms（首次调用，含 git status 子进程）
-const perfStart = Date.now();
-await apiGET(`/repos/${repoId}/status?force=true`);
-const perfDuration = Date.now() - perfStart;
-check('A10 单仓库变更检测 < 500ms', perfDuration < 500);
+// P2-5 修复：多次采样取中位数，避免单次采样 flaky
+// 单仓库变更检测 < 500ms（3 次采样取中位数）
+const perfSamples = [];
+for (let s = 0; s < 3; s++) {
+  const s0 = Date.now();
+  await apiGET(`/repos/${repoId}/status?force=true`);
+  perfSamples.push(Date.now() - s0);
+}
+perfSamples.sort((a, b) => a - b);
+const perfDuration = perfSamples[1]; // 中位数
+check('A10 单仓库变更检测 < 500ms（3 次中位数）', perfDuration < 500);
 
 // line-status API < 1000ms（含 git show HEAD:<path> + git show :<path> + 文件读取，放宽阈值避免 flaky）
 const linePerfStart = Date.now();

@@ -169,6 +169,8 @@ fn compute_line_ranges(
             DiffTag::Delete => {
                 // 删除行：在 new 中无对应行，用 new_line-1 表示插入点之前
                 // 对齐 Rebased：行高为 0 时绘制三角形，start_line=end_line=new_line-1（前一行之后）
+                // P2-3 说明：`new_line > 1` 守卫跳过首行删除（new_line=1 时无前一行锚点，三角形无法绘制）。
+                // 这是设计妥协：首行删除在 Gutter 中不显示三角形标记。未来可改用 new_line=0 表示文件起始锚点。
                 if new_line > 1 {
                     ranges.push(LineRange {
                         start_line: new_line - 1,

@@ -73,7 +73,7 @@
  */
 import { ref, watch, watchEffect, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, rectangularSelection, gutter, GutterMarker } from '@codemirror/view'
-import { EditorState, RangeSetBuilder } from '@codemirror/state'
+import { EditorState, RangeSetBuilder, Compartment } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { foldGutter, indentUnit, foldKeymap, indentOnInput, syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
@@ -186,23 +186,24 @@ function gitChangeGutterExtension(stagedRanges) {
   })
 }
 
-/** 当前 tab 的 Git Change Gutter 扩展实例（每次 createEditor 时重建） */
-let gitGutterExt = null
+/**
+ * Git Change Gutter Compartment（实例级）
+ * 用于运行时 reconfigure gutter 扩展，避免空 dispatch 不触发更新
+ */
+const gitGutterCompartment = new Compartment()
 
 /** 异步加载 line-status 并更新 Gutter */
 async function refreshGitGutter() {
   if (!props.tab || !props.tab.repoId || !props.tab.path) return
+  if (!view) return
   try {
     const resp = await lineStatus(props.tab.repoId, props.tab.path)
     const stagedRanges = resp?.data?.staged_ranges || []
-    if (view && stagedRanges.length > 0) {
-      // 重建 Gutter 扩展并 reconfigure
-      gitGutterExt = gitChangeGutterExtension(stagedRanges)
-      view.dispatch({
-        effects: [],
-      })
-      // 简化：通过 reconfigure state 重建（实际项目中用 Compartment 更优雅）
-    }
+    // 通过 Compartment.reconfigure 注入新 extension，触发 view 实际更新
+    const ext = gitChangeGutterExtension(stagedRanges)
+    view.dispatch({
+      effects: gitGutterCompartment.reconfigure(ext),
+    })
   } catch (e) {
     // line-status 失败时静默降级（不显示 Gutter），不影响编辑器正常使用
   }
@@ -227,8 +228,8 @@ async function createEditor() {
 
     const extensions = [
       ...baseExtensions(),
-      // 3.3.2 git-change-track：Git Change Gutter 占位扩展（refreshGitGutter 异步加载后填充）
-      gitGutterExt || gutter({ class: 'cm-git-change-gutter', markers: () => new RangeSetBuilder().finish() }),
+      // 3.3.2 git-change-track：Git Change Gutter 占位扩展（refreshGitGutter 异步加载后通过 Compartment reconfigure）
+      gitGutterCompartment.of(gutter({ class: 'cm-git-change-gutter', markers: () => new RangeSetBuilder().finish() })),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const content = update.state.doc.toString()
@@ -310,7 +311,7 @@ function setDoc(content) {
   })
 }
 
-/** Tab 变更监听（切换 Tab 时替换文档 + 重载高亮） */
+/** Tab 变更监听（切换 Tab 时替换文档 + 重载高亮 + 刷新 Git Gutter） */
 watch(
   () => props.tab,
   async (newTab, oldTab) => {
@@ -328,6 +329,8 @@ watch(
     if (textMateExt) {
       textMateExt.setActive(scopeName, loadedGrammar, view)
     }
+    // 3.3.2 git-change-track：切换文件后刷新 Git Gutter（不同文件 line-status 不同）
+    refreshGitGutter()
   },
   { deep: false },
 )

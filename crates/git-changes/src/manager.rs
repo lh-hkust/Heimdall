@@ -248,12 +248,12 @@ impl<'a> ChangeProvider<'a> {
             return vec![];
         }
 
-        // 串行调度子模块 git status（避免 Send/Sync 问题；信号量上限 4 保留作为并发控制扩展点）
-        // 注意：runner 是 &dyn trait，跨 await 边界需保证 Send + Sync。GitCommandRunner: Send + Sync，
-        // 但 &dyn 在 async move 闭包中捕获需要 Arc 包装。此处改为串行调度，简化生命周期管理。
+        // P2-2 说明：当前串行调度子模块 git status（避免 &dyn trait 跨 async move 闭包的 Send/Sync 问题）。
+        // 信号量 SUBMODULE_CONCURRENCY_LIMIT=4 保留作为未来并发改造的扩展点（需将 runner 包装为 Arc<dyn>）。
+        // spec A8.5 要求"并发上限 4"，当前实际为串行（功能正确，仅性能差异）；未来并发改造后信号量将生效。
         let mut all_sub_changes = Vec::new();
         for (sub_path, sub_root) in changed_submodules {
-            // 获取信号量 permit（限制并发；当前串行实现，permit 立即获取）
+            // 获取信号量 permit（当前串行无竞争，permit 立即获取；未来并发改造后限流）
             let _permit = self.submodule_semaphore.acquire().await;
             // A8.7：子模块 git status 失败降级
             match runner.status_porcelain_z(sub_root).await {
