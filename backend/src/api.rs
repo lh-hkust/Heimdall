@@ -161,6 +161,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/vcslog/:project_id/refs", get(vcslog_refs))
         .route("/vcslog/:project_id/commit/:hash", get(vcslog_commit_detail))
         .route("/vcslog/:project_id/commit/:hash/changes", get(vcslog_commit_changes))
+        // 3.4.2 Git Log 集成：新增 /signature + /diff 端点（D5 + D8 决策）
+        .route("/vcslog/:project_id/commit/:hash/signature", get(vcslog_commit_signature))
+        .route("/vcslog/:project_id/commit/:hash/diff", get(vcslog_commit_diff))
         .route(
             "/vcslog/:project_id/containing-branches/:hash",
             get(vcslog_containing_branches),
@@ -575,6 +578,75 @@ async fn vcslog_commit_changes(
     let changes = detail.changes.clone();
     state.vcslog_commit_details_getter.add(commit_id, detail);
     Ok(Json(changes))
+}
+
+/// GET /api/vcslog/:project_id/commit/:hash/signature
+///
+/// 3.4.2 Git Log 集成：异步加载 commit 的 GPG 签名状态（D5 决策）。
+/// 调用 GitCommitSignatureLoader 加载签名状态，5s 超时返回 Unknown。
+async fn vcslog_commit_signature(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_host(&headers)?;
+    let _repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let root = resolve_repo_root(&state, &project_id).await?;
+    // 调用 GitCommitSignatureLoader 加载签名状态（5s 超时返回 Unknown）
+    let status = state
+        .git_commit_signature_loader
+        .load_signature(&root, &hash)
+        .await?;
+    let status_str = match status {
+        Some(crate::vcslog::SignatureStatus::Verified) => "Verified",
+        Some(crate::vcslog::SignatureStatus::Unverified) => "Unverified",
+        Some(crate::vcslog::SignatureStatus::Unknown) => "Unknown",
+        Some(crate::vcslog::SignatureStatus::None) => "None",
+        None => "None",
+    };
+    Ok(Json(serde_json::json!({
+        "status": status_str,
+        "hash": hash,
+    })))
+}
+
+/// GET /api/vcslog/:project_id/commit/:hash/diff
+///
+/// 3.4.2 Git Log 集成：commit 完整 Diff（D8 决策：复用 DiffManager::diff_commit）。
+/// 作为既有 /repos/:id/diff/commit/:sha 的 alias，handler 内调 state.diff_manager.diff_commit。
+async fn vcslog_commit_diff(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, hash)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<DiffResponse>>, AppError> {
+    check_host(&headers)?;
+    let root = resolve_repo_root(&state, &project_id).await?;
+    // SHA 校验：必须完整 commit hash（40 字符 SHA-1 或 64 字符 SHA-256）
+    if !crate::diff::is_full_sha(&hash) {
+        return Err(AppError::bad_request(format!(
+            "hash 必须为完整 commit hash（40 或 64 位十六进制）: {}",
+            hash
+        )));
+    }
+    let parent = params.get("parent").cloned();
+    if let Some(p) = &parent {
+        if !crate::diff::is_full_sha(p) {
+            return Err(AppError::bad_request(format!(
+                "parent 必须为完整 commit hash（40 或 64 位十六进制）: {}",
+                p
+            )));
+        }
+    }
+    let highlight = parse_highlight_policy(params.get("highlight"));
+    let guard = state.locks.guard(&project_id).await;
+    let _read = guard.rw_lock.read().await;
+    // D8 决策：复用 DiffManager::diff_commit（既有 /repos/:id/diff/commit/:sha 逻辑）
+    let results = state
+        .git_log_diff_handler
+        .diff_commit(&root, &hash, highlight)
+        .await?;
+    Ok(Json(results))
 }
 
 /// GET /api/vcslog/:project_id/containing-branches/:hash
@@ -3404,7 +3476,7 @@ async fn credentials(
         }
     }
     // SSH agent check.
-    let mut agent_cmd = tokio::process::Command::new("ssh-add");
+    let mut agent_cmd = tokio::process::Command::new("ssh-add"); // CREATE_NO_WINDOW set below (Windows cfg block)
     agent_cmd
         .args(["-L"])
         .stdout(std::process::Stdio::piped())

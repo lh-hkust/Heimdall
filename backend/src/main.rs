@@ -29,7 +29,12 @@ mod fsutil;
 mod git;
 mod git_repo_adapter;
 mod git_cmd_adapter;
+mod git_commit_signature_loader;
+mod git_log_diff_handler;
+mod git_log_indexer;
+mod git_log_parser;
 mod git_log_provider;
+mod git_ref_manager;
 mod indexing;
 mod lifecycle;
 mod locks;
@@ -588,24 +593,26 @@ fn mime_for(path: &str) -> &'static str {
 fn open_browser(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/C", "start", "", url]);
         // GUI 子系统下 `cmd /C start` 会闪现控制台窗口，加 CREATE_NO_WINDOW 抑制
         // （与 git.rs 的 CREATE_NO_WINDOW 同一教训——OS 不会为 GUI 子系统父进程
         // 隐式加 CREATE_NO_WINDOW，必须显式设置）。
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let mut cmd = std::process::Command::new("cmd"); // CREATE_NO_WINDOW set below
+        cmd.args(["/C", "start", "", url]);
         cmd.creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.spawn();
     }
-    // macOS / Linux 保持不变
+    // macOS / Linux 保持不变（CREATE_NO_WINDOW 是 Windows 概念，非 Windows 平台不需要）
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        // CREATE_NO_WINDOW N/A on macOS（非 Windows 平台）
+        let _ = std::process::Command::new("open") /* CREATE_NO_WINDOW N/A */ .arg(url).spawn();
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        // CREATE_NO_WINDOW N/A on Linux（非 Windows 平台）
+        let _ = std::process::Command::new("xdg-open") /* CREATE_NO_WINDOW N/A */ .arg(url).spawn();
     }
 }
 

@@ -259,6 +259,11 @@ run_suite vcslog-store-test 60s node tests/vcslog-store-test.mjs
 #   head handler 统一抽象/detached HEAD/跨平台 CRLF/性能）
 run_suite git4idea-cmd-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git4idea-cmd-test.mjs
 
+# ---- git-log-integration 专项套件（3.4.2 Git Log 集成：GitLogProvider 完整实现/Parser/RefManager/Indexer/DiffHandler/SignatureLoader）----
+# git-log-integration-test.mjs：A1~A11 验收（commit 列表真实数据/timestamp epoch 秒/refs 分支+Tag/
+#   read_all_hashes 全量/commit Diff DiffResponse/签名四态/filter 下推/大仓库并发不阻塞）
+run_suite git-log-integration-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git-log-integration-test.mjs
+
 # ---- git-change-track 专项套件（3.3.2 Git 变更跟踪：porcelain 解析/XY 分类/Gutter/StageTracker/Refresh）----
 # git-change-track-test.mjs：A1-A10 验收（修改自动显示/porcelain 解析/XY 分类/Editor Gutter/三方状态/
 #   ChangeListManager/Refresh 触发/crate 接入/跨平台/性能）

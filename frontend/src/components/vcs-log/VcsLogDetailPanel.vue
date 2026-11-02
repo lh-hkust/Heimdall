@@ -54,8 +54,20 @@
           <div v-if="committerLine" class="vcslog-detail-committer">
             Committer: {{ committerLine }}
           </div>
-          <!-- GPG 签名状态（四态，3.4.2 实现前默认 Unknown，对齐 D10 决策） -->
-          <div class="vcslog-detail-gpg vcslog-gpg-unknown">签名状态未知</div>
+          <!-- GPG 签名状态（四态，3.4.2 异步加载，对齐 D5+D10 决策） -->
+          <div
+            v-if="signatureStatus"
+            class="vcslog-detail-gpg"
+            :class="signatureClass"
+          >
+            {{ signatureLabel }}
+          </div>
+          <div v-else-if="signatureLoading" class="vcslog-detail-gpg vcslog-gpg-loading">
+            签名加载中...
+          </div>
+          <div v-else-if="signatureError" class="vcslog-detail-gpg vcslog-gpg-error">
+            签名加载失败
+          </div>
         </div>
 
         <!-- Commit message 面板 -->
@@ -108,10 +120,51 @@
           <div v-else class="vcslog-detail-no-data">无数据</div>
         </div>
 
-        <!-- Diff 预览（3.3.3 未交付前占位提示，对齐 D19 决策） -->
+        <!-- Diff Preview（3.4.2 接线 /vcslog/:id/commit/:hash/diff，复用 SimpleDiffViewer） -->
         <div class="vcslog-detail-section">
-          <div class="vcslog-detail-label">Diff Preview</div>
-          <div class="vcslog-diff-placeholder">Diff 框架未就绪</div>
+          <div class="vcslog-detail-label">
+            Diff Preview
+            <span v-if="diffFiles.length > 0" class="vcslog-diff-count">
+              ({{ diffFiles.length }} 文件)
+            </span>
+          </div>
+
+          <!-- 加载中 -->
+          <div v-if="diffLoading" class="vcslog-diff-placeholder">
+            Diff 加载中...
+          </div>
+
+          <!-- 加载错误 -->
+          <div v-else-if="diffError" class="vcslog-diff-placeholder vcslog-diff-error">
+            Diff 加载失败：{{ diffError }}
+          </div>
+
+          <!-- 无数据 -->
+          <div v-else-if="diffFiles.length === 0" class="vcslog-diff-placeholder">
+            无 Diff 数据
+          </div>
+
+          <!-- Diff 渲染：文件列表 + 切换查看 -->
+          <div v-else class="vcslog-diff-container">
+            <div class="vcslog-diff-file-list">
+              <div
+                v-for="(file, idx) in diffFiles"
+                :key="file.path"
+                class="vcslog-diff-file-item"
+                :class="{ active: idx === selectedDiffIndex }"
+                @click="selectedDiffIndex = idx"
+              >
+                <span class="vcslog-diff-file-path">{{ file.path }}</span>
+                <span v-if="file.binary" class="vcslog-diff-file-binary">二进制</span>
+              </div>
+            </div>
+            <div class="vcslog-diff-viewer-wrap">
+              <SimpleDiffViewer
+                :diff="selectedDiff"
+                empty-text="选择左侧文件查看 Diff"
+              />
+            </div>
+          </div>
         </div>
       </template>
     </div>
@@ -120,8 +173,15 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { vcslogCommitDetail, vcslogCommitChanges, vcslogContainingBranches } from '../../api'
+import {
+  vcslogCommitDetail,
+  vcslogCommitChanges,
+  vcslogContainingBranches,
+  vcslogCommitSignature,
+  vcslogCommitDiff,
+} from '../../api'
 import VcsLogRefLabel from './VcsLogRefLabel.vue'
+import SimpleDiffViewer from '../diff/SimpleDiffViewer.vue'
 
 const props = defineProps({
   /** 选中的 commit hash */
@@ -150,8 +210,23 @@ const loadError = ref(null)
 // 404 语义：commit 不存在或 Provider 未提供详情（Mock Provider 生产环境恒空）——
 // 这是「无数据」而非「错误」，不展示重试按钮，也不伪造内容。
 const isNotFound = ref(false)
+
+// 3.4.2 Git Log 集成：签名状态（D5 决策，异步加载，不阻塞 commit 详情）
+const signatureStatus = ref(null) // "Verified"|"Unverified"|"Unknown"|"None"|null
+const signatureLoading = ref(false)
+const signatureError = ref(null)
+
+// 3.4.2 Git Log 集成：commit Diff（D8 决策，异步加载，复用 /vcslog/:id/commit/:hash/diff）
+const diffFiles = ref([])
+const diffLoading = ref(false)
+const diffError = ref(null)
+const selectedDiffIndex = ref(0)
+
 // 请求序号：快速切换 commit 时丢弃过期响应，避免旧数据覆盖新选中项
 let requestSeq = 0
+// 签名 + Diff 独立序号（与详情解耦，避免互相覆盖序号导致竞态）
+let signatureSeq = 0
+let diffSeq = 0
 
 // 仅展示属于当前 commit 的 refs（refs 传入全量时按 commit_hash 过滤）
 const visibleRefs = computed(() => {
@@ -190,6 +265,34 @@ const messageText = computed(() => {
   return ''
 })
 
+// 3.4.2 GPG 签名四态展示（Verified=绿/Unverified=红/Unknown=灰/None=不显示）
+// None 状态视为无签名，不展示徽章（对齐 D10 决策）
+const signatureLabel = computed(() => {
+  const s = signatureStatus.value
+  if (!s) return ''
+  const map = {
+    Verified: '签名已验证',
+    Unverified: '签名未验证',
+    Unknown: '签名状态未知',
+    None: '',
+  }
+  return map[s] || ''
+})
+const signatureClass = computed(() => {
+  const s = signatureStatus.value
+  if (!s) return ''
+  const map = {
+    Verified: 'vcslog-gpg-verified',
+    Unverified: 'vcslog-gpg-unverified',
+    Unknown: 'vcslog-gpg-unknown',
+    None: 'vcslog-gpg-none',
+  }
+  return map[s] || 'vcslog-gpg-unknown'
+})
+
+// 当前选中的 Diff 文件（切换文件列表时更新）
+const selectedDiff = computed(() => diffFiles.value[selectedDiffIndex.value] || null)
+
 // epoch 秒 → 本地可读时间（后端未提供时返回空串，由 UI 显示「无数据」）
 function formatEpoch(seconds) {
   const num = Number(seconds)
@@ -227,6 +330,8 @@ function unwrap(res) {
  *
  * 三个端点独立请求（Promise.allSettled），任一失败不影响其余数据展示；
  * 详情端点失败视为整体失败（commit 不存在时其余端点必然为空）。
+ *
+ * 3.4.2：详情加载成功后异步触发 signature + diff 加载（不阻塞面板）。
  */
 async function loadDetail() {
   const hash = props.commitHash
@@ -235,6 +340,9 @@ async function loadDetail() {
     changes.value = []
     containingBranches.value = []
     loadError.value = null
+    // 同步清空签名 + Diff 状态，避免切换到无选中时残留旧数据
+    resetSignatureState()
+    resetDiffState()
     return
   }
 
@@ -266,6 +374,8 @@ async function loadDetail() {
     detail.value = {}
     changes.value = []
     containingBranches.value = []
+    resetSignatureState()
+    resetDiffState()
     const status = detailRes.reason?.response?.status
     if (status === 404) {
       // 404 = 无数据（Mock Provider 生产环境返回空 → not_found），非错误
@@ -281,6 +391,83 @@ async function loadDetail() {
     branchesRes.status === 'fulfilled' ? toArray(unwrap(branchesRes.value)) : []
 
   isLoading.value = false
+
+  // 3.4.2：详情加载成功后异步触发签名 + Diff 加载（不阻塞面板主信息渲染）
+  loadSignature()
+  loadDiff()
+}
+
+/**
+ * 3.4.2 加载 commit GPG 签名状态（D5 决策，异步，不阻塞面板）。
+ *
+ * 切换 commit 时通过 signatureSeq 丢弃过期响应，避免旧数据覆盖新选中项。
+ * 加载失败时显示友好提示（非崩溃），错误状态 5s 后自动清除。
+ */
+async function loadSignature() {
+  const hash = props.commitHash
+  if (!hash || !props.projectId) {
+    resetSignatureState()
+    return
+  }
+  const seq = ++signatureSeq
+  signatureLoading.value = true
+  signatureError.value = null
+  signatureStatus.value = null
+  try {
+    const res = await vcslogCommitSignature(props.projectId, hash)
+    if (seq !== signatureSeq) return // 过期响应丢弃
+    const data = unwrap(res) || {}
+    signatureStatus.value = data.status || 'Unknown'
+  } catch (err) {
+    if (seq !== signatureSeq) return
+    signatureError.value = err?.message || '签名加载失败'
+  } finally {
+    if (seq === signatureSeq) signatureLoading.value = false
+  }
+}
+
+/**
+ * 3.4.2 加载 commit 完整 Diff（D8 决策，复用 /vcslog/:id/commit/:hash/diff）。
+ *
+ * 切换 commit 时通过 diffSeq 丢弃过期响应，避免旧数据覆盖新选中项。
+ * 加载失败时显示友好提示（非崩溃）。
+ */
+async function loadDiff() {
+  const hash = props.commitHash
+  if (!hash || !props.projectId) {
+    resetDiffState()
+    return
+  }
+  const seq = ++diffSeq
+  diffLoading.value = true
+  diffError.value = null
+  diffFiles.value = []
+  selectedDiffIndex.value = 0
+  try {
+    const res = await vcslogCommitDiff(props.projectId, hash)
+    if (seq !== diffSeq) return // 过期响应丢弃
+    const data = unwrap(res)
+    diffFiles.value = Array.isArray(data) ? data : []
+    selectedDiffIndex.value = 0
+  } catch (err) {
+    if (seq !== diffSeq) return
+    diffError.value = err?.message || 'Diff 加载失败'
+  } finally {
+    if (seq === diffSeq) diffLoading.value = false
+  }
+}
+
+function resetSignatureState() {
+  signatureStatus.value = null
+  signatureLoading.value = false
+  signatureError.value = null
+}
+
+function resetDiffState() {
+  diffFiles.value = []
+  diffLoading.value = false
+  diffError.value = null
+  selectedDiffIndex.value = 0
 }
 
 function toArray(value) {
@@ -395,6 +582,27 @@ watch(
   color: var(--ide-text-secondary, #999);
 }
 
+/* 3.4.2 GPG 签名四态（D5+D10 决策） */
+.vcslog-gpg-verified {
+  background: #e6f7ec;
+  color: #2ca05a;
+}
+
+.vcslog-gpg-unverified {
+  background: #fdecea;
+  color: #d63b3b;
+}
+
+.vcslog-gpg-loading,
+.vcslog-gpg-error {
+  background: var(--ide-bg-secondary, #f0f0f0);
+  color: var(--ide-text-secondary, #999);
+}
+
+.vcslog-gpg-none {
+  display: none;
+}
+
 .vcslog-detail-label {
   font-size: 11px;
   color: var(--ide-text-secondary, #999);
@@ -485,5 +693,73 @@ watch(
   font-size: 12px;
   border-radius: 3px;
   text-align: center;
+}
+
+/* 3.4.2 Diff 容器（文件列表 + viewer） */
+.vcslog-diff-count {
+  color: var(--ide-text-secondary, #999);
+  font-weight: normal;
+  margin-left: 4px;
+}
+
+.vcslog-diff-container {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vcslog-diff-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 160px;
+  overflow-y: auto;
+  border: 1px solid var(--ide-border, #eee);
+  border-radius: 3px;
+  padding: 4px;
+}
+
+.vcslog-diff-file-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.vcslog-diff-file-item:hover {
+  background: var(--ide-bg-secondary, #f5f5f5);
+}
+
+.vcslog-diff-file-item.active {
+  background: var(--ide-accent-soft, #e6f0ff);
+  color: var(--ide-accent, #4a87d6);
+}
+
+.vcslog-diff-file-path {
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vcslog-diff-file-binary {
+  color: var(--ide-text-secondary, #999);
+  font-size: 11px;
+}
+
+.vcslog-diff-viewer-wrap {
+  height: 400px;
+  border: 1px solid var(--ide-border, #eee);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.vcslog-diff-error {
+  color: var(--ide-error, #d33);
 }
 </style>

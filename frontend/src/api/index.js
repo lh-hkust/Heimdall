@@ -181,6 +181,17 @@ export const vcslogCommitDetail = (projectId, hash) =>
   client.get(`/vcslog/${projectId}/commit/${hash}`)
 export const vcslogCommitChanges = (projectId, hash) =>
   client.get(`/vcslog/${projectId}/commit/${hash}/changes`)
+// 3.4.2 Git Log 集成：commit GPG 签名状态（D5 决策，异步加载）
+// 返回 { status: "Verified"|"Unverified"|"Unknown"|"None", hash }
+export const vcslogCommitSignature = (projectId, hash) =>
+  client.get(`/vcslog/${projectId}/commit/${hash}/signature`)
+// 3.4.2 Git Log 集成：commit 完整 Diff（D8 决策，复用 DiffManager::diff_commit）
+// 返回 Vec<DiffResponse>（{ path, binary, left_lines, right_lines }），
+// 与既有 /repos/:id/diff/commit/:sha 一致——作为其 alias。
+export const vcslogCommitDiff = (projectId, hash, parent = null, highlight = 'by_word') =>
+  client.get(`/vcslog/${projectId}/commit/${hash}/diff`, {
+    params: { ...(parent ? { parent } : {}), highlight },
+  })
 export const vcslogContainingBranches = (projectId, hash) =>
   client.get(`/vcslog/${projectId}/containing-branches/${hash}`)
 export const vcslogCacheInvalidate = () => client.post('/vcslog/cache/invalidate')

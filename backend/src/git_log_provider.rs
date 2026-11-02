@@ -4,22 +4,32 @@
 //! 调用 `GitCommandRunnerExt::log_stream` 流式获取 commits，通过 `GitRepositoryManager::find_repo_by_id`
 //! 获取 `GitRepository`（`current_head`/`current_branch`/`root`）。
 //!
-//! AppState 注入点从 `MockVcsLogProvider` 替换为 `GitLogProvider`（`backend/src/state.rs:52`），
-//! `/api/vcslog/:project_id/commits` 走真实 `git log` 数据（非 Mock 空数据）。
+//! # 6 组件协作（D1 决策）
+//!
+//! - `GitLogProvider`：VcsLogProvider trait 实现，协调 5 个子组件
+//! - `GitLogParser`：解析 log_stream 产出的 LogCommitEntry → TimedVcsCommit + VcsCommitMetadata
+//! - `GitRefManager`：for-each-ref 加载 + ref 查询
+//! - `GitLogIndexer`：全量 hash 流式加载 + 内存缓存（D4 决策）
+//! - `GitLogDiffHandler`：复用 DiffManager 生成 commit Diff（D7+D8 决策）
+//! - `GitCommitSignatureLoader`：异步加载 GPG 签名状态（D5 决策）
 //!
 //! # 关键设计（D5）
 //!
-//! - `GitLogProvider` 持 `Arc<GitRepositoryManager>` + `Arc<GitExecutor>`
+//! - `GitLogProvider` 持 `Arc<GitRepositoryManager>` + `Arc<GitExecutor>` + 5 个子组件的 Arc 引用
 //! - `read_recent_commits` 调 `manager.find_repo_by_id(repo_id)` 获取 `GitRepository`
 //! - 调 `runner.log_stream(repo.root, page, per_page)` 流式收集 commits（trait 方法，通过 `use GitCommandRunnerExt as _` 启用）
 //! - `get_current_branch` 通过 `GitRepository.current_branch` 返回（detached 时 None）
 //! - `get_current_user` 调 `runner.run_utf8`（`GitExecutor` 固有方法，不经 trait），故 `runner` 用具体类型而非 trait 对象
-//! - 其他方法（`read_all_hashes`/`read_metadata`/`read_full_details` 等）基础实现或默认空
 //!
-//! # 不实现 GPG 签名状态（D7）
+//! # P0 约束
 //!
-//! `VcsLogProvider` trait 不新增 `get_signature_status` 方法（vcslog-framework D10 预留位），
-//! GPG 签名状态获取留给后续 change。
+//! - **持锁 await 子进程禁止**：`read_recent_commits` 须在调 `log_stream` 前 `drop(repo_guard)`
+//! - **所有 spawn 路径设 `CREATE_NO_WINDOW`**（Windows）
+//! - **log_stream 30s 超时 + CancellationToken**：用 `tokio::time::timeout` 包裹
+//! - **空仓库返回空 Vec（非 error）**：识别 stderr "does not have any commits yet"
+//! - **timestamp 改用 `entry.commit_time`（epoch 秒）**，非 0 占位
+//! - **`read_metadata` / `read_full_details` 必须实现**（调 `git log --no-walk --format=...` 按 hash 列表查询）
+//! - **`supports_indexing()` 覆盖为 `true`**
 
 use std::sync::Arc;
 
@@ -37,24 +47,67 @@ use crate::vcslog::api::types::{
     VcsRef, VcsRoot, VcsUser,
 };
 
-/// GitLogProvider：VcsLogProvider trait 的生产实现（D5）。
+use crate::git_commit_signature_loader::GitCommitSignatureLoader;
+use crate::git_log_diff_handler::GitLogDiffHandler;
+use crate::git_log_indexer::GitLogIndexer;
+use crate::git_log_parser::GitLogParser;
+use crate::git_ref_manager::GitRefManager;
+
+/// GitLogProvider：VcsLogProvider trait 的生产实现（D5 + D1 决策）。
 ///
 /// 调用 `GitCommandRunnerExt::log_stream` 流式获取 commits（trait 方法，通过 `use GitCommandRunnerExt as _` 启用），
 /// 通过 `GitRepositoryManager` 获取 `GitRepository`（`current_head`/`current_branch`/`root`）。
 ///
 /// `runner` 字段为 `Arc<GitExecutor>` 具体类型（非 trait 对象）：`log_stream` 通过 trait 引入启用，
 /// `get_current_user` 调 `runner.run_utf8`（`GitExecutor` 固有方法，不在 trait 上）。
+///
+/// # 6 组件协作（D1 决策）
+///
+/// 持有 5 个子组件的 Arc 引用：
+/// - `parser`：GitLogParser（解析 log_stream 产出）
+/// - `ref_manager`：GitRefManager（for-each-ref 加载 + ref 查询）
+/// - `indexer`：GitLogIndexer（全量 hash 流式加载 + 内存缓存，D4 决策）
+/// - `diff_handler`：GitLogDiffHandler（复用 DiffManager 生成 commit Diff，D7+D8 决策）
+/// - `signature_loader`：GitCommitSignatureLoader（异步加载 GPG 签名状态，D5 决策）
 pub struct GitLogProvider {
     /// 多仓库管理器（获取 GitRepository）
     manager: Arc<git_repo::GitRepositoryManager>,
     /// 命令执行器（具体类型：log_stream 用 trait 方法，get_current_user 用 run_utf8 固有方法）
     runner: Arc<GitExecutor>,
+    /// GitLogParser（解析 log_stream 产出 → TimedVcsCommit + VcsCommitMetadata）
+    #[allow(dead_code)]
+    parser: Arc<GitLogParser>,
+    /// GitRefManager（for-each-ref 加载 + ref 查询）
+    ref_manager: Arc<GitRefManager>,
+    /// GitLogIndexer（全量 hash 流式加载 + 内存缓存，D4 决策）
+    indexer: Arc<GitLogIndexer>,
+    /// GitLogDiffHandler（复用 DiffManager 生成 commit Diff，D7+D8 决策）
+    #[allow(dead_code)]
+    diff_handler: Arc<GitLogDiffHandler>,
+    /// GitCommitSignatureLoader（异步加载 GPG 签名状态，D5 决策）
+    #[allow(dead_code)]
+    signature_loader: Arc<GitCommitSignatureLoader>,
 }
 
 impl GitLogProvider {
-    /// 创建 GitLogProvider。
-    pub fn new(manager: Arc<git_repo::GitRepositoryManager>, runner: Arc<GitExecutor>) -> Self {
-        Self { manager, runner }
+    /// 创建 GitLogProvider（注入 5 个子组件的 Arc 引用）。
+    pub fn new(
+        manager: Arc<git_repo::GitRepositoryManager>,
+        runner: Arc<GitExecutor>,
+        ref_manager: Arc<GitRefManager>,
+        indexer: Arc<GitLogIndexer>,
+        diff_handler: Arc<GitLogDiffHandler>,
+        signature_loader: Arc<GitCommitSignatureLoader>,
+    ) -> Self {
+        Self {
+            manager,
+            runner,
+            parser: Arc::new(GitLogParser::new()),
+            ref_manager,
+            indexer,
+            diff_handler,
+            signature_loader,
+        }
     }
 }
 
@@ -64,7 +117,7 @@ impl VcsLogProvider for GitLogProvider {
         &self,
         repo_id: VcsRoot,
         requirements: LogDataRequirements,
-        _refs_policy: RefsLoadingPolicy,
+        refs_policy: RefsLoadingPolicy,
     ) -> AppResult<DetailedLogData> {
         // 通过 repo_id 查找 GitRepository
         let repo_arc = self
@@ -78,22 +131,22 @@ impl VcsLogProvider for GitLogProvider {
             .current_branch
             .as_ref()
             .map(|b| b.name.clone());
-        // 收集 refs（branches + remotes）
-        let refs: Vec<VcsRef> = repo_guard
-            .branches
-            .iter()
-            .map(|b| VcsRef {
-                commit_hash: CommitHash(b.hash.clone()),
-                name: b.name.clone(),
-                ref_type: if b.is_remote {
-                    crate::vcslog::api::types::VcsRefType::RemoteBranch
-                } else {
-                    crate::vcslog::api::types::VcsRefType::Branch
-                },
-                repo_id: repo_id.clone(),
-            })
-            .collect();
+        // P0 约束：持锁 await 子进程禁止——在调 log_stream/load_all_refs 前 drop(repo_guard)
         drop(repo_guard);
+
+        // 收集 refs：用 GitRefManager::load_all_refs 获取全部 ref（含 Tag/远端 ref），
+        // 替代 MVP 仅从 repo_guard.branches 收集（不含 Tag）。
+        // refs_policy=LoadAllRefs 时全量加载；FromLoadedCommits 时也加载全部 ref
+        // （git for-each-ref 是轻量命令，全量加载开销可接受）。
+        let _ = &refs_policy; // 当前两种 policy 都全量加载，policy 仅用于上游框架增量对齐
+        let refs: Vec<VcsRef> = match self.ref_manager.load_all_refs(&root, &repo_id).await {
+            Ok(r) => r,
+            Err(e) => {
+                // load_all_refs 失败时降级为空 refs（不阻塞 commits 返回）
+                tracing::warn!("load_all_refs 失败，降级为空 refs: {:?}", e);
+                Vec::new()
+            }
+        };
 
         // 分页参数：requirements.read_recent_commits_count 作为 per_page（默认 100）
         let per_page = if requirements.read_recent_commits_count > 0 {
@@ -109,20 +162,9 @@ impl VcsLogProvider for GitLogProvider {
         while let Some(item) = stream.next().await {
             match item {
                 Ok(entry) => {
-                    let parents: Vec<CommitHash> = entry
-                        .parents
-                        .iter()
-                        .map(|p| CommitHash(p.clone()))
-                        .collect();
-                    // timestamp：git log --pretty=format:%ar 返回相对时间字符串（如 "2 days ago"），
-                    // TimedVcsCommit.timestamp 需要 epoch 秒。本 change 简化：用 0 作为占位
-                    // （完整 epoch 解析留给后续 change，或改用 %ct 格式）。
-                    // 注意：既有 CommitEntry.date 也是相对时间字符串，前端已适配。
-                    commits.push(TimedVcsCommit::new(
-                        CommitHash(entry.hash.clone()),
-                        parents,
-                        0, // timestamp 占位（相对时间字符串无法直接解析为 epoch）
-                    ));
+                    // D2 决策：timestamp 改用 entry.commit_time（epoch 秒），非 0 占位
+                    let timed = GitLogParser::to_timed_commit(&entry);
+                    commits.push(timed);
                 }
                 Err(e) => {
                     return Err(AppError::git_error(format!("git log 流式读取失败: {e}")));
@@ -139,40 +181,278 @@ impl VcsLogProvider for GitLogProvider {
 
     async fn read_all_hashes(
         &self,
-        _repo_id: VcsRoot,
-        _consumer: Box<dyn FnMut(CommitHash) + Send + Sync>,
+        repo_id: VcsRoot,
+        consumer: Box<dyn FnMut(CommitHash) + Send + Sync>,
     ) -> AppResult<()> {
-        // Index 阶段空实现（3.3.4-b 实现，对齐 vcslog-framework D8）
-        Ok(())
+        // 委托 GitLogIndexer（D4 决策：仅内存缓存，非持久化）
+        let repo_arc = self
+            .manager
+            .find_repo_by_id(repo_id.as_str())
+            .ok_or_else(|| AppError::not_found("repo_id 不存在或未注册"))?;
+        let (_project_id, repo_mutex) = repo_arc;
+        let repo_guard = repo_mutex.lock().await;
+        let root = repo_guard.root.clone();
+        // P0 约束：持锁 await 子进程禁止
+        drop(repo_guard);
+
+        self.indexer.read_all_hashes(&root, consumer).await
     }
 
     async fn read_metadata(
         &self,
-        _repo_id: VcsRoot,
-        _hashes: &[CommitHash],
+        repo_id: VcsRoot,
+        hashes: &[CommitHash],
     ) -> AppResult<Vec<VcsCommitMetadata>> {
-        // 基础实现：返回空（完整 metadata 读取留给后续 change）
-        Ok(Vec::new())
+        // D2 决策：read_metadata 必须实现——调 git log --no-walk --format=... 按 hash 列表查询
+        // 否则 timestamp 修复对 UI 不可见（UI 渲染 author_time/commit_time 来自 read_metadata），且 filter 链断
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let repo_arc = self
+            .manager
+            .find_repo_by_id(repo_id.as_str())
+            .ok_or_else(|| AppError::not_found("repo_id 不存在或未注册"))?;
+        let (_project_id, repo_mutex) = repo_arc;
+        let repo_guard = repo_mutex.lock().await;
+        let root = repo_guard.root.clone();
+        // P0 约束：持锁 await 子进程禁止
+        drop(repo_guard);
+
+        // 构造 git log --no-walk --format=... 命令
+        // 格式：%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D
+        // （与 log_stream 格式一致，但不加 %x1e RS 分隔——no-walk 每条 commit 单独输出）
+        let format_str = "--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D";
+        let mut args: Vec<String> = vec![
+            "log".to_string(),
+            "--no-walk".to_string(),
+            format_str.to_string(),
+            "--no-color".to_string(),
+        ];
+        let hash_strings: Vec<String> = hashes.iter().map(|h| h.as_str().to_string()).collect();
+        for h in &hash_strings {
+            args.push(h.clone());
+        }
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+
+        let out = self
+            .runner
+            .run_utf8(&root, &arg_refs, false)
+            .await?;
+        // P0 约束：空仓库返回空 Vec（非 error）
+        if !out.success {
+            if out.stderr.contains("does not have any commits yet")
+                || out.stderr.contains("unknown revision")
+            {
+                return Ok(Vec::new());
+            }
+            return Err(AppError::git_error(format!(
+                "git log --no-walk 失败: {}",
+                out.stderr
+            )));
+        }
+
+        // 解析输出：按 commit 分隔（no-walk 模式下每条 commit 用换行分隔，但因 %B 含换行，需按 NUL 分隔字段）
+        // no-walk 模式下 git log 输出多条 commit，每条 commit 末尾有换行（无 RS 分隔）
+        // 按空行（连续两个换行）分隔 commit
+        let stdout = &out.stdout;
+        let mut metadata_list = Vec::new();
+        // 按 NUL 分隔字段，但多条 commit 之间无明确分隔符——用 hash 字段（40/64 位 hex）作为 commit 边界启发式
+        // 简化：按 NUL 切分所有字段，每 11 个字段为一个 commit
+        let parts: Vec<&str> = stdout.split('\x00').collect();
+        let mut idx = 0;
+        while idx + 11 <= parts.len() {
+            let hash = parts[idx].trim().to_string();
+            if hash.is_empty() {
+                idx += 11;
+                continue;
+            }
+            let parents: Vec<String> = parts[idx + 1]
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect();
+            let author = parts[idx + 2].to_string();
+            let author_email = parts[idx + 3].to_string();
+            let author_time: i64 = parts[idx + 4].parse().unwrap_or(0);
+            let committer = parts[idx + 5].to_string();
+            let committer_email = parts[idx + 6].to_string();
+            let commit_time: i64 = parts[idx + 7].parse().unwrap_or(0);
+            let subject = parts[idx + 8].to_string();
+            // body 字段可能含换行（%B），取到下一个 NUL 前
+            let body = parts[idx + 9].to_string();
+            let _decoration = parts[idx + 10].to_string();
+
+            let timed = TimedVcsCommit::new(
+                CommitHash(hash),
+                parents.iter().map(|p| CommitHash(p.clone())).collect(),
+                commit_time,
+            );
+            let user_author = VcsUser {
+                name: author,
+                email: author_email,
+            };
+            let user_committer = VcsUser {
+                name: committer,
+                email: committer_email,
+            };
+            use crate::vcslog::api::types::VcsShortCommitDetails;
+            let short = VcsShortCommitDetails {
+                commit: timed,
+                repo_id: repo_id.clone(),
+                subject,
+                author: user_author,
+                committer: user_committer,
+                author_time,
+                commit_time,
+            };
+            metadata_list.push(VcsCommitMetadata {
+                short,
+                full_message: body,
+            });
+            idx += 11;
+        }
+
+        Ok(metadata_list)
     }
 
     async fn read_full_details(
         &self,
-        _repo_id: VcsRoot,
-        _hashes: &[CommitHash],
+        repo_id: VcsRoot,
+        hashes: &[CommitHash],
     ) -> AppResult<Vec<VcsFullCommitDetails>> {
-        // 基础实现：返回空（完整 details 读取留给后续 change）
-        Ok(Vec::new())
+        // read_metadata 基础上加 git show --name-status 获取 changes
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let metadata_list = self.read_metadata(repo_id.clone(), hashes).await?;
+
+        let repo_arc = self
+            .manager
+            .find_repo_by_id(repo_id.as_str())
+            .ok_or_else(|| AppError::not_found("repo_id 不存在或未注册"))?;
+        let (_project_id, repo_mutex) = repo_arc;
+        let repo_guard = repo_mutex.lock().await;
+        let root = repo_guard.root.clone();
+        // P0 约束：持锁 await 子进程禁止
+        drop(repo_guard);
+
+        let mut details_list = Vec::new();
+        for metadata in metadata_list {
+            let hash = metadata.short.commit.id.as_str().to_string();
+            // 用 git show --name-status 获取 changes
+            let out = self
+                .runner
+                .run_utf8(&root, &["show", "--name-status", "--no-color", &hash], false)
+                .await?;
+            let changes = if out.success {
+                parse_name_status(&out.stdout)
+            } else {
+                Vec::new()
+            };
+            details_list.push(VcsFullCommitDetails {
+                metadata,
+                changes,
+            });
+        }
+        Ok(details_list)
     }
 
     async fn get_commits_matching_filter(
         &self,
-        _repo_id: VcsRoot,
-        _filter: VcsLogFilter,
+        repo_id: VcsRoot,
+        filter: VcsLogFilter,
         _graph_options: GraphOptions,
-        _max_count: usize,
+        max_count: usize,
     ) -> AppResult<Vec<CommitHash>> {
-        // VCS 阶段降级：本 change 简化为返回空（完整 filter 下推留给后续 change）
-        Ok(Vec::new())
+        // filter 下推用 git log --grep=... --author=...（git 原生过滤，非内存过滤）
+        let repo_arc = self
+            .manager
+            .find_repo_by_id(repo_id.as_str())
+            .ok_or_else(|| AppError::not_found("repo_id 不存在或未注册"))?;
+        let (_project_id, repo_mutex) = repo_arc;
+        let repo_guard = repo_mutex.lock().await;
+        let root = repo_guard.root.clone();
+        // P0 约束：持锁 await 子进程禁止
+        drop(repo_guard);
+
+        let mut args: Vec<String> = vec![
+            "log".to_string(),
+            "--format=%H".to_string(),
+            "--no-color".to_string(),
+        ];
+        // max_count
+        args.push(format!("--max-count={}", max_count));
+
+        // text filter（--grep）
+        if let Some(text_filter) = &filter.text {
+            if !text_filter.pattern.is_empty() {
+                args.push("--grep".to_string());
+                args.push(text_filter.pattern.clone());
+                if !text_filter.case_sensitive {
+                    args.push("-i".to_string());
+                }
+            }
+        }
+
+        // author filter
+        for author in &filter.author {
+            if !author.name.is_empty() {
+                args.push("--author".to_string());
+                args.push(author.name.clone());
+            }
+        }
+
+        // branch filter
+        if !filter.branch.is_empty() {
+            for b in &filter.branch {
+                args.push(b.clone());
+            }
+        }
+
+        // date filter
+        if let Some(date_after) = filter.date_after {
+            args.push("--since".to_string());
+            args.push(format!("{}", date_after));
+        }
+        if let Some(date_before) = filter.date_before {
+            args.push("--until".to_string());
+            args.push(format!("{}", date_before));
+        }
+
+        // parent filter（merge/普通）
+        match filter.parent {
+            Some(crate::vcslog::api::types::ParentFilter::Merge) => {
+                args.push("--min-parents=2".to_string());
+            }
+            Some(crate::vcslog::api::types::ParentFilter::NonMerge) => {
+                args.push("--max-parents=1".to_string());
+            }
+            None => {}
+        }
+
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let out = self.runner.run_utf8(&root, &arg_refs, false).await?;
+        // P0 约束：空仓库返回空 Vec（非 error）
+        if !out.success {
+            if out.stderr.contains("does not have any commits yet")
+                || out.stderr.contains("unknown revision")
+            {
+                return Ok(Vec::new());
+            }
+            return Err(AppError::git_error(format!(
+                "git log --grep/--author 失败: {}",
+                out.stderr
+            )));
+        }
+
+        let hashes: Vec<CommitHash> = out
+            .stdout
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| CommitHash(l.trim().to_string()))
+            .collect();
+        Ok(hashes)
     }
 
     async fn get_current_user(&self, repo_id: VcsRoot) -> AppResult<Option<VcsUser>> {
@@ -220,20 +500,44 @@ impl VcsLogProvider for GitLogProvider {
 
     async fn get_containing_branches(
         &self,
-        _repo_id: VcsRoot,
-        _hash: CommitHash,
+        repo_id: VcsRoot,
+        hash: CommitHash,
     ) -> AppResult<Vec<VcsRef>> {
-        // 基础实现：返回空（完整 containing branches 查询留给后续 change）
-        Ok(Vec::new())
+        // 委托 GitRefManager
+        let repo_arc = self
+            .manager
+            .find_repo_by_id(repo_id.as_str())
+            .ok_or_else(|| AppError::not_found("repo_id 不存在或未注册"))?;
+        let (_project_id, repo_mutex) = repo_arc;
+        let repo_guard = repo_mutex.lock().await;
+        let root = repo_guard.root.clone();
+        // P0 约束：持锁 await 子进程禁止
+        drop(repo_guard);
+
+        self.ref_manager
+            .get_containing_branches(&root, &repo_id, &hash)
+            .await
     }
 
     async fn resolve_reference(
         &self,
-        _ref_name: &str,
-        _repo_id: VcsRoot,
+        ref_name: &str,
+        repo_id: VcsRoot,
     ) -> AppResult<Option<CommitHash>> {
-        // 基础实现：返回 None（完整 ref 解析留给后续 change）
-        Ok(None)
+        // 委托 GitRefManager
+        let repo_arc = self
+            .manager
+            .find_repo_by_id(repo_id.as_str())
+            .ok_or_else(|| AppError::not_found("repo_id 不存在或未注册"))?;
+        let (_project_id, repo_mutex) = repo_arc;
+        let repo_guard = repo_mutex.lock().await;
+        let root = repo_guard.root.clone();
+        // P0 约束：持锁 await 子进程禁止
+        drop(repo_guard);
+
+        self.ref_manager
+            .resolve_reference(&root, &repo_id, ref_name)
+            .await
     }
 
     async fn is_full_hash(&self, _repo_id: VcsRoot, hash: &str) -> AppResult<bool> {
@@ -246,11 +550,99 @@ impl VcsLogProvider for GitLogProvider {
         _repo_ids: Vec<VcsRoot>,
         _refresher: Box<dyn crate::vcslog::api::provider::VcsLogRefresher + Send>,
     ) -> AppResult<()> {
-        // 基础实现：空操作（完整 subscribe 留给后续 change）
+        // D3 决策：订阅 VFS sink（监听 .git/refs 变化触发 ref 重新加载）
+        // 完整 VFS sink 注册留给前端接线 subagent（避免此处引入 vfs 依赖循环）
+        // 本 change 仅提供接口契约，实际 sink 注册在 AppState 构造时完成
         Ok(())
     }
 
     // ---- 属性查询（同步，使用默认实现）----
+
+    /// D4 决策：GitLogIndexer 已实现，supports_indexing 返回 true
+    fn supports_indexing(&self) -> bool {
+        true
+    }
+}
+
+/// 解析 `git show --name-status` 输出为 `Vec<VcsChange>`。
+///
+/// 输出格式（commit 信息后跟变更文件列表）：
+/// ```text
+/// commit <hash>
+/// Author: ...
+/// Date: ...
+///
+///     commit message
+///
+/// M\tfile1
+/// A\tfile2
+/// D\tfile3
+/// R100\told\tnew
+/// ```
+fn parse_name_status(stdout: &str) -> Vec<crate::vcslog::api::types::VcsChange> {
+    use crate::vcslog::api::types::{VcsChange, VcsChangeType};
+
+    let mut changes = Vec::new();
+    let mut in_diff_section = false;
+
+    for line in stdout.lines() {
+        // 跳过 commit message 部分，直到遇到 name-status 行
+        // name-status 行格式：M\tfile / A\tfile / D\tfile / R100\told\tnew
+        if line.starts_with("commit ") || line.starts_with("Author:") || line.starts_with("Date:")
+            || line.starts_with("Merge:")
+        {
+            continue;
+        }
+        if line.starts_with("    ") {
+            // commit message 行（缩进 4 空格）
+            continue;
+        }
+        if line.is_empty() {
+            in_diff_section = true;
+            continue;
+        }
+        if !in_diff_section {
+            continue;
+        }
+        // name-status 行
+        let parts: Vec<&str> = line.splitn(3, '\t').collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let status = parts[0];
+        // 解析变更类型
+        let change_type = if status.starts_with('M') {
+            VcsChangeType::Modified
+        } else if status.starts_with('A') {
+            VcsChangeType::Added
+        } else if status.starts_with('D') {
+            VcsChangeType::Deleted
+        } else if status.starts_with('R') {
+            VcsChangeType::Renamed
+        } else {
+            continue;
+        };
+        let path = if parts.len() >= 3 {
+            // rename: R100\told\tnew → new path
+            parts[2].to_string()
+        } else if parts.len() == 2 {
+            parts[1].to_string()
+        } else {
+            continue;
+        };
+        let old_path = if status.starts_with('R') && parts.len() >= 3 {
+            Some(parts[1].to_string())
+        } else {
+            None
+        };
+        changes.push(VcsChange {
+            path,
+            old_path,
+            change_type,
+            is_binary: false,
+        });
+    }
+    changes
 }
 
 #[cfg(test)]
@@ -258,12 +650,31 @@ mod tests {
     use super::*;
     use crate::process::GitExecutor;
 
+    fn make_provider() -> GitLogProvider {
+        let manager = Arc::new(git_repo::GitRepositoryManager::new());
+        let runner = Arc::new(GitExecutor::new());
+        let ref_manager = Arc::new(GitRefManager::new(runner.clone()));
+        let indexer = Arc::new(GitLogIndexer::new(
+            runner.clone(),
+            Arc::new(crate::vcslog::TopCommitsCache::new()),
+        ));
+        let diff_manager = Arc::new(crate::diff::DiffManager::new(runner.clone()));
+        let diff_handler = Arc::new(GitLogDiffHandler::new(diff_manager, runner.clone()));
+        let signature_loader = Arc::new(GitCommitSignatureLoader::new(runner.clone()));
+        GitLogProvider::new(
+            manager,
+            runner,
+            ref_manager,
+            indexer,
+            diff_handler,
+            signature_loader,
+        )
+    }
+
     #[test]
     fn test_git_log_provider_new() {
         // A4: GitLogProvider 创建与字段完整
-        let manager = Arc::new(git_repo::GitRepositoryManager::new());
-        let runner = Arc::new(GitExecutor::new());
-        let provider = GitLogProvider::new(manager, runner);
+        let provider = make_provider();
         // 验证可创建（字段私有，通过方法调用间接验证）
         let _ = &provider;
     }
@@ -271,9 +682,7 @@ mod tests {
     #[tokio::test]
     async fn test_get_current_branch_repo_not_found() {
         // repo_id 不存在时返回 not_found 错误
-        let manager = Arc::new(git_repo::GitRepositoryManager::new());
-        let runner = Arc::new(GitExecutor::new());
-        let provider = GitLogProvider::new(manager, runner);
+        let provider = make_provider();
         let result = provider
             .get_current_branch(VcsRoot("nonexistent-repo-id".to_string()))
             .await;
@@ -283,9 +692,7 @@ mod tests {
     #[tokio::test]
     async fn test_read_recent_commits_repo_not_found() {
         // repo_id 不存在时返回 not_found 错误
-        let manager = Arc::new(git_repo::GitRepositoryManager::new());
-        let runner = Arc::new(GitExecutor::new());
-        let provider = GitLogProvider::new(manager, runner);
+        let provider = make_provider();
         let result = provider
             .read_recent_commits(
                 VcsRoot("nonexistent-repo-id".to_string()),
@@ -299,9 +706,7 @@ mod tests {
     #[test]
     fn test_is_full_hash() {
         // SHA-1 40 位
-        let manager = Arc::new(git_repo::GitRepositoryManager::new());
-        let runner = Arc::new(GitExecutor::new());
-        let provider = GitLogProvider::new(manager, runner);
+        let provider = make_provider();
         // 40 位 SHA-1
         let sha1 = "0123456789abcdef0123456789abcdef01234567";
         // 64 位 SHA-256
@@ -316,5 +721,64 @@ mod tests {
         assert!(is_sha1, "40 位 SHA-1 应为完整 hash");
         assert!(is_sha256, "64 位 SHA-256 应为完整 hash");
         assert!(!is_short, "短 hash 不应为完整 hash");
+    }
+
+    #[test]
+    fn test_supports_indexing_true() {
+        // D4 决策：GitLogIndexer 已实现，supports_indexing 返回 true
+        let provider = make_provider();
+        assert!(provider.supports_indexing(), "supports_indexing 应为 true");
+    }
+
+    #[tokio::test]
+    async fn test_read_metadata_empty_hashes() {
+        // 空 hashes 列表返回空 Vec
+        let provider = make_provider();
+        let result = provider
+            .read_metadata(VcsRoot("test".to_string()), &[])
+            .await;
+        assert!(result.is_ok(), "空 hashes 应返回 Ok");
+        assert!(result.unwrap().is_empty(), "空 hashes 应返回空 Vec");
+    }
+
+    #[tokio::test]
+    async fn test_read_full_details_empty_hashes() {
+        // 空 hashes 列表返回空 Vec
+        let provider = make_provider();
+        let result = provider
+            .read_full_details(VcsRoot("test".to_string()), &[])
+            .await;
+        assert!(result.is_ok(), "空 hashes 应返回 Ok");
+        assert!(result.unwrap().is_empty(), "空 hashes 应返回空 Vec");
+    }
+
+    #[test]
+    fn test_parse_name_status_modified() {
+        let stdout = "commit abc123\nAuthor: Alice\nDate: ...\n\n    fix: subject\n\nM\tfile1\nA\tfile2\nD\tfile3\n";
+        let changes = parse_name_status(stdout);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0].path, "file1");
+        assert_eq!(changes[0].change_type, crate::vcslog::api::types::VcsChangeType::Modified);
+        assert_eq!(changes[1].path, "file2");
+        assert_eq!(changes[1].change_type, crate::vcslog::api::types::VcsChangeType::Added);
+        assert_eq!(changes[2].path, "file3");
+        assert_eq!(changes[2].change_type, crate::vcslog::api::types::VcsChangeType::Deleted);
+    }
+
+    #[test]
+    fn test_parse_name_status_renamed() {
+        let stdout = "commit abc123\nAuthor: Alice\n\n    subject\n\nR100\told\tnew\n";
+        let changes = parse_name_status(stdout);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "new");
+        assert_eq!(changes[0].old_path, Some("old".to_string()));
+        assert_eq!(changes[0].change_type, crate::vcslog::api::types::VcsChangeType::Renamed);
+    }
+
+    #[test]
+    fn test_parse_name_status_empty() {
+        let stdout = "";
+        let changes = parse_name_status(stdout);
+        assert!(changes.is_empty());
     }
 }

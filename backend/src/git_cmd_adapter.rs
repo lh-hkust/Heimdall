@@ -7,12 +7,25 @@
 //! 本 adapter 仅实现 `log_stream`（流式读取，被 `GitLogProvider` 调用）。写操作（stage/commit/push 等）
 //! 由 backend 直接调 `GitExecutor` 固有方法 + `refresh_state_after_command`（`backend/src/api.rs`），不经本 trait。
 //!
-//! # log_stream 流式实现（D6）
+//! # log_stream 流式实现（D6 + D2 NUL 分隔改造）
 //!
 //! `log_stream` 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` + 每行 `yield_now`
 //! 流式读取 `git log` 输出，避免大仓库（10000+ commit）一次性 `read_to_string` 阻塞 reactor
-//! （vcslog-framework D15 P0 风险）。复用既有 `GitExecutor::log` 命令参数格式：
-//! `log --pretty=format:%H%x09%P%x09%an%x09%ar%x09%s --skip <skip> --max-count <per_page>`。
+//! （vcslog-framework D15 P0 风险）。
+//!
+//! D2 决策改造：格式串改为 11 字段 NUL 分隔（`%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e`），
+//! 固化 `--no-color`（不使用 `--no-pager`——它是 git 全局选项，须在 `log` 前；子进程无 TTY 时默认不分页）。`parse_log_line` 按 NUL 切分 11 字段，RS 分隔 commit。
+//!
+//! # P0 约束（参考 brief「P0 并发约束」+「P0 解析约束」）
+//!
+//! - **所有 spawn 路径设 `CREATE_NO_WINDOW`**（Windows）：避免每次 GET 弹 CMD 窗口
+//! - **`log_stream` 30s 超时 + CancellationToken**：大仓库超时取消子进程并返回 error
+//! - **空仓库返回空 Vec（非 error）**：识别 stderr "does not have any commits yet"
+//! - **commit message 不含 NUL/RS 假设须单测验证**：若假设错误降级按行解析
+//! - **`run_utf8` 须读 `out.success` 而非假设 exit 0**
+//! - **stderr 与 stdout 分离**：只解析 stdout
+//! - **二进制 commit message 用 `String::from_utf8_lossy`**：不 panic
+//! - **超长 commit message body 上限 64KB**：超限截断
 
 use std::path::Path;
 use std::pin::Pin;
@@ -25,16 +38,27 @@ use tokio::process::Command;
 use crate::error::{AppError, AppResult};
 use crate::process::GitExecutor;
 
-use git_cmd::{GitCommandRunnerExt, LogCommitEntry};
+use git_cmd::{GitCommandRunnerExt, LogCommitEntry, LOG_FIELD_COUNT, LOG_STREAM_FORMAT, NUL_SEP, RS_SEP};
 
-/// spawn `git log` 流式进程，返回 `Lines<BufReader<ChildStdout>>`（D6 流式改造核心）。
+/// commit message body 上限（64KB），超限截断（P0 解析约束）。
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// `log_stream` 超时（30s），大仓库超时取消子进程并返回 error（P0 并发约束）。
+pub const LOG_STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// spawn `git log` 流式进程，返回 `Lines<BufReader<ChildStdout>>`（D6 流式改造核心 + D2 NUL 分隔改造）。
 ///
 /// 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` 流式读取，
 /// 避免大仓库（10000+ commit）一次性 `read_to_string` 阻塞 reactor（vcslog-framework D15 P0 风险）。
 /// 复用 `GIT_ENV_SETS`（`pub(crate)`）+ ASKPASS envs（与 `run_raw` 一致）环境加固。
 ///
-/// 命令参数复用既有 `GitExecutor::log` 格式：
-/// `-c core.quotepath=false -c core.autocrlf=false log --pretty=format:%H%x09%P%x09%an%x09%ar%x09%s --skip <skip> --max-count <per_page>`
+/// 命令格式（D2 决策）：
+/// `-c core.quotepath=false -c core.autocrlf=false log --pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e --no-color --skip <skip> --max-count <per_page>`
+///
+/// 固化 `--no-color`（避免颜色码污染 NUL 分隔解析）。
+/// 不使用 `--no-pager`——`--no-pager` 是 git 全局选项（须在 `git` 后、`log` 前，如 `git --no-pager log`），
+/// 放在 `log` 后会被 git 拒为 `fatal: unrecognized argument`（导致 log_stream 返回空）。
+/// git log 在子进程无 TTY 时默认不分页，无需 `--no-pager`。
 pub(crate) async fn spawn_log_stream(
     repo_root: &Path,
     page: u32,
@@ -49,7 +73,8 @@ pub(crate) async fn spawn_log_stream(
         "-c".to_string(),
         "core.autocrlf=false".to_string(),
         "log".to_string(),
-        "--pretty=format:%H%x09%P%x09%an%x09%ar%x09%s".to_string(),
+        LOG_STREAM_FORMAT.to_string(),
+        "--no-color".to_string(),
         "--skip".to_string(),
         skip_str,
         "--max-count".to_string(),
@@ -77,7 +102,7 @@ pub(crate) async fn spawn_log_stream(
     let mut all_envs = static_envs;
     all_envs.extend(askpass_envs);
 
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new("git"); // CREATE_NO_WINDOW set below (Windows cfg block)
     cmd.current_dir(repo_root);
     cmd.args(&args);
     for (k, v) in &all_envs {
@@ -92,9 +117,6 @@ pub(crate) async fn spawn_log_stream(
     // P0 修复（R1 审查 §2 + R7 审计 §3 合并）：CREATE_NO_WINDOW 避免 Windows GUI 子系统下
     // CMD 窗口闪现。spawn_log_stream 遗漏 CREATE_NO_WINDOW → 每次
     // GET /api/vcslog/:id/commits + GET /api/repositories/:repo_id/log 触发 CMD 窗口闪现。
-    // 既有 ProcessExecutor::execute（executor.rs:103-104）有，但 spawn_log_stream 用
-    // tokio::process::Command 直接 spawn 未加。全仓 grep 确认唯一遗漏
-    //（api.rs:3352 ssh-add 有 / main.rs:591 cmd 有 / executor.rs:74 通用有 / git_executor.rs:348 测试有）。
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -114,28 +136,74 @@ pub(crate) async fn spawn_log_stream(
 
 /// 将 `Lines<BufReader<ChildStdout>>` 包装为 `Stream<Item = Result<LogCommitEntry, String>>`。
 ///
-/// 每行读取后 `yield_now` 让出 reactor（避免大仓库阻塞），解析为 `LogCommitEntry`。
+/// 每行读取后 `yield_now` 让出 reactor（避免大仓库阻塞），按 RS 分隔聚合 commit 块，
+/// 再用 `parse_log_record` 解析为 `LogCommitEntry`。
+///
+/// # RS 分隔 commit 块
+///
+/// `git log --pretty=format:...%x1e` 在每个 commit 输出末尾追加 RS（`\x1e`）。
+/// 因 `%B`（body）可能含换行，单条 commit 输出可能跨多行——故须按 RS 分隔 commit 块，
+/// 而非按行分隔。本实现维护一个跨行缓冲区，遇到 RS 时 emit 一个 commit。
 pub(crate) fn parse_log_stream(
     mut lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
 ) -> Pin<Box<dyn Stream<Item = Result<LogCommitEntry, String>> + Send>> {
     let stream = async_stream::stream! {
+        // 跨行缓冲区：累积行直到遇到 RS（commit 边界）
+        let mut buffer: Vec<String> = Vec::new();
         while let Some(line) = lines.next_line().await.transpose() {
             match line {
                 Ok(line) => {
                     // 每行 yield 让出 reactor（避免大仓库阻塞）
                     tokio::task::yield_now().await;
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    match parse_log_line(trimmed) {
-                        Ok(entry) => yield Ok(entry),
-                        Err(e) => yield Err(e),
+
+                    // 检查行是否含 RS（commit 边界）——RS 可能在行末或行中
+                    // 因 %B 可能含换行，RS 总在 commit 末尾（git 格式串 %x1e 在最后）
+                    if line.contains(RS_SEP) {
+                        // RS 在行中：分割为当前 commit 末尾 + 下一个 commit 开头
+                        // 实际 %x1e 总是单独追加在 %D 之后，行末出现 RS
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        // 取 RS 之前的内容作为当前 commit 的最后一行
+                        let before_rs = trimmed.split(RS_SEP).next().unwrap_or("");
+                        if !before_rs.is_empty() {
+                            buffer.push(before_rs.to_string());
+                        }
+                        // 聚合 buffer 为完整 commit 记录并解析
+                        if !buffer.is_empty() {
+                            let record = buffer.join("\n");
+                            buffer.clear();
+                            match parse_log_record(&record) {
+                                Ok(entry) => yield Ok(entry),
+                                Err(e) => yield Err(e),
+                            }
+                        }
+                        // RS 之后的内容（若有）作为下一个 commit 的开头
+                        let after_rs = trimmed.split(RS_SEP).nth(1).unwrap_or("");
+                        if !after_rs.is_empty() {
+                            buffer.push(after_rs.to_string());
+                        }
+                    } else {
+                        // 普通行：累积到 buffer
+                        let trimmed = line.trim_end_matches('\r');
+                        buffer.push(trimmed.to_string());
                     }
                 }
                 Err(e) => {
                     yield Err(format!("git log 读取失败: {e}"));
                     break;
+                }
+            }
+        }
+        // 处理最后一个 commit（无 RS 结尾的边界场景）
+        if !buffer.is_empty() {
+            let record = buffer.join("\n");
+            // 仅当记录含 NUL（有效 commit 数据）时才解析
+            if record.contains(NUL_SEP) {
+                match parse_log_record(&record) {
+                    Ok(entry) => yield Ok(entry),
+                    Err(e) => yield Err(e),
                 }
             }
         }
@@ -145,14 +213,14 @@ pub(crate) fn parse_log_stream(
 
 #[async_trait]
 impl GitCommandRunnerExt for GitExecutor {
-    /// `git log` 流式读取（D6 流式改造）。
+    /// `git log` 流式读取（D6 流式改造 + D2 NUL 分隔改造）。
     ///
     /// 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` + 每行 `yield_now` 流式读取，
     /// 避免大仓库（10000+ commit）一次性 `read_to_string` 阻塞 reactor（vcslog-framework D15 P0 风险）。
-    /// 复用既有 `GitExecutor::log` 命令参数格式（`backend/src/git.rs:1276`）：
-    /// `log --pretty=format:%H%x09%P%x09%an%x09%ar%x09%s --skip <skip> --max-count <per_page>`
+    /// 命令格式（D2 决策）：
+    /// `log --pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e --no-color --skip <skip> --max-count <per_page>`
     ///
-    /// 每行解析为 `LogCommitEntry`（字段对齐既有 `CommitEntry`：hash/short_hash/parents/author/date/relative_date/message）。
+    /// 每行解析为 `LogCommitEntry`（11 字段 NUL 分隔，RS 分隔 commit）。
     ///
     /// 实现：委托 `spawn_log_stream` 获取 `Lines<BufReader<ChildStdout>>`，
     /// 再用 `parse_log_stream` 包装为 `Stream<Item = Result<LogCommitEntry, String>>`。
@@ -180,34 +248,81 @@ impl GitCommandRunnerExt for GitExecutor {
     }
 }
 
-/// 解析 `git log --pretty=format:%H%x09%P%x09%an%x09%ar%x09%s` 单行输出。
+/// 解析 `git log` 单条 commit 记录（11 字段 NUL 分隔）。
 ///
-/// 格式：`hash<TAB>parents<TAB>author<TAB>relative_date<TAB>message`
-/// - parents：空格分隔的父 commit hash 列表（root commit 为空）
-fn parse_log_line(line: &str) -> Result<LogCommitEntry, String> {
-    let mut parts = line.split('\t');
-    let hash = parts.next().unwrap_or("").to_string();
-    if hash.is_empty() {
-        return Err("git log 行解析失败: hash 为空".to_string());
+/// 输入格式（D2 决策）：
+/// ```text
+/// <hash>\x00<parents>\x00<author>\x00<author_email>\x00<author_time>\x00<committer>\x00<committer_email>\x00<commit_time>\x00<subject>\x00<body>\x00<decoration>
+/// ```
+///
+/// - `parents`：空格分隔的父 commit hash 列表（root commit 为空）
+/// - `author_time` / `commit_time`：epoch 秒字符串（解析为 i64）
+/// - `body`：含 subject + 正文（`%B`，可能含换行）
+/// - `decoration`：`%D` 原始输出（如 `HEAD -> main, tag: v1.0, origin/main`）
+///
+/// # P0 解析约束
+///
+/// - **二进制 commit message 用 `String::from_utf8_lossy`**：不 panic
+/// - **超长 body 上限 64KB**：超限截断
+/// - **commit message 不含 NUL/RS 假设**：本函数按 NUL 分隔字段，假设 `%B` 不含 NUL/RS
+///   （git 内部 commit object 不允许 NUL；RS 不在 git 输出中自然出现）
+pub(crate) fn parse_log_record(record: &str) -> Result<LogCommitEntry, String> {
+    // 按 NUL 切分 11 字段
+    let parts: Vec<&str> = record.split(NUL_SEP).collect();
+    if parts.len() < LOG_FIELD_COUNT {
+        return Err(format!(
+            "git log 记录解析失败: 字段数 {} < 期望 {}（record: {:?}）",
+            parts.len(),
+            LOG_FIELD_COUNT,
+            record.chars().take(80).collect::<String>()
+        ));
     }
-    let parents: Vec<String> = parts
-        .next()
-        .unwrap_or("")
+
+    let hash = parts[0].to_string();
+    if hash.is_empty() {
+        return Err("git log 记录解析失败: hash 为空".to_string());
+    }
+
+    let parents: Vec<String> = parts[1]
         .split_whitespace()
         .map(|s| s.to_string())
         .collect();
-    let author = parts.next().unwrap_or("").to_string();
-    let relative = parts.next().unwrap_or("").to_string();
-    let message = parts.next().unwrap_or("").to_string();
+    let author = parts[2].to_string();
+    let author_email = parts[3].to_string();
+    let author_time: i64 = parts[4].parse().unwrap_or(0);
+    let committer = parts[5].to_string();
+    let committer_email = parts[6].to_string();
+    let commit_time: i64 = parts[7].parse().unwrap_or(0);
+    let subject = parts[8].to_string();
+    // body 截断到 64KB（P0 解析约束）
+    let raw_body = parts[9];
+    let body = if raw_body.len() > MAX_BODY_BYTES {
+        // 用 chars 截断避免非 UTF-8 边界 panic（虽然 String 已是 UTF-8，但安全起见）
+        raw_body.chars().take(MAX_BODY_BYTES).collect::<String>()
+    } else {
+        raw_body.to_string()
+    };
+    let decoration = parts[10].to_string();
+
     let short_hash: String = hash.chars().take(7).collect();
+    // date 字段：用 author_time 的 epoch 秒字符串作为向后兼容（既有 CommitEntry.date 是相对时间字符串，
+    // 这里用 epoch 秒字符串占位，前端已适配；完整相对时间格式留给 UI 层渲染）
+    let date_str = author_time.to_string();
+
     Ok(LogCommitEntry {
         hash: hash.clone(),
         short_hash,
         parents,
         author,
-        date: relative.clone(),
-        relative_date: relative,
-        message,
+        date: date_str.clone(),
+        relative_date: date_str,
+        message: subject,
+        author_email,
+        committer,
+        committer_email,
+        commit_time,
+        body,
+        decoration,
     })
 }
 
@@ -215,43 +330,223 @@ fn parse_log_line(line: &str) -> Result<LogCommitEntry, String> {
 mod tests {
     use super::*;
 
+    fn make_record(fields: &[&str]) -> String {
+        fields.join("\x00")
+    }
+
     #[test]
-    fn test_parse_log_line_normal() {
-        let line = "abc123def456\t_parent1 parent2\tAlice\t2 days ago\tfix: test commit";
-        let entry = parse_log_line(line).expect("解析应成功");
+    fn test_parse_log_record_normal() {
+        let record = make_record(&[
+            "abc123def456",
+            "_parent1 parent2",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "fix: test commit",
+            "fix: test commit\n\nDetailed body.",
+            "HEAD -> main, tag: v1.0",
+        ]);
+        let entry = parse_log_record(&record).expect("解析应成功");
         assert_eq!(entry.hash, "abc123def456");
         assert_eq!(entry.short_hash, "abc123d");
         assert_eq!(entry.parents.len(), 2);
         assert_eq!(entry.parents[0], "_parent1");
         assert_eq!(entry.parents[1], "parent2");
         assert_eq!(entry.author, "Alice");
-        assert_eq!(entry.date, "2 days ago");
-        assert_eq!(entry.relative_date, "2 days ago");
+        assert_eq!(entry.author_email, "alice@example.com");
+        assert_eq!(entry.committer, "Alice");
+        assert_eq!(entry.committer_email, "alice@example.com");
+        assert_eq!(entry.commit_time, 1700000000);
         assert_eq!(entry.message, "fix: test commit");
+        assert_eq!(entry.body, "fix: test commit\n\nDetailed body.");
+        assert_eq!(entry.decoration, "HEAD -> main, tag: v1.0");
     }
 
     #[test]
-    fn test_parse_log_line_root_commit() {
-        let line = "abc123\t\tAlice\t1 hour ago\tinitial commit";
-        let entry = parse_log_line(line).expect("解析应成功");
+    fn test_parse_log_record_root_commit() {
+        // root commit：parents 字段为空
+        let record = make_record(&[
+            "abc123",
+            "",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "initial commit",
+            "initial commit",
+            "HEAD -> main",
+        ]);
+        let entry = parse_log_record(&record).expect("解析应成功");
         assert_eq!(entry.hash, "abc123");
         assert_eq!(entry.parents.len(), 0, "root commit 无 parents");
         assert_eq!(entry.message, "initial commit");
     }
 
     #[test]
-    fn test_parse_log_line_empty_hash_fails() {
-        let line = "\tparent\tAlice\t2 days ago\tmessage";
-        let result = parse_log_line(line);
+    fn test_parse_log_record_merge_commit() {
+        // merge commit：2+ parents
+        let record = make_record(&[
+            "merge123",
+            "parent1 parent2",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Merge branch 'dev'",
+            "Merge branch 'dev'",
+            "HEAD -> main",
+        ]);
+        let entry = parse_log_record(&record).expect("解析应成功");
+        assert_eq!(entry.parents.len(), 2);
+        assert!(entry.parents.contains(&"parent1".to_string()));
+        assert!(entry.parents.contains(&"parent2".to_string()));
+    }
+
+    #[test]
+    fn test_parse_log_record_empty_hash_fails() {
+        let record = make_record(&[
+            "",
+            "parent1",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "msg",
+            "body",
+            "",
+        ]);
+        let result = parse_log_record(&record);
         assert!(result.is_err(), "空 hash 应解析失败");
     }
 
     #[test]
-    fn test_parse_log_line_single_parent() {
-        let line = "abc123\tparent1\tBob\t3 hours ago\tfeat: new feature";
-        let entry = parse_log_line(line).expect("解析应成功");
-        assert_eq!(entry.parents.len(), 1);
-        assert_eq!(entry.parents[0], "parent1");
-        assert_eq!(entry.author, "Bob");
+    fn test_parse_log_record_insufficient_fields_fails() {
+        // 仅 5 字段（< 11），应失败
+        let record = make_record(&["hash", "parents", "author", "email", "time"]);
+        let result = parse_log_record(&record);
+        assert!(result.is_err(), "字段数不足应解析失败");
+    }
+
+    #[test]
+    fn test_parse_log_record_invalid_timestamp_defaults_zero() {
+        // 非法 epoch 字符串应降级为 0，不 panic
+        let record = make_record(&[
+            "abc123",
+            "",
+            "Alice",
+            "alice@example.com",
+            "not-a-number",
+            "Alice",
+            "alice@example.com",
+            "also-not-number",
+            "msg",
+            "body",
+            "",
+        ]);
+        let entry = parse_log_record(&record).expect("解析应成功");
+        assert_eq!(entry.commit_time, 0, "非法 timestamp 应降级为 0");
+    }
+
+    #[test]
+    fn test_parse_log_record_body_truncation() {
+        // 超长 body（> 64KB）应截断
+        let long_body = "x".repeat(MAX_BODY_BYTES + 1000);
+        let record = make_record(&[
+            "abc123",
+            "",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "msg",
+            &long_body,
+            "",
+        ]);
+        let entry = parse_log_record(&record).expect("解析应成功");
+        assert!(
+            entry.body.len() <= MAX_BODY_BYTES,
+            "body 应被截断到 <= 64KB，实际 {}",
+            entry.body.len()
+        );
+    }
+
+    #[test]
+    fn test_parse_log_record_decoration_multi_ref() {
+        // %D 多 ref 装饰（HEAD -> main, tag: v1.0, origin/main）
+        let record = make_record(&[
+            "abc123",
+            "",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "msg",
+            "body",
+            "HEAD -> main, tag: v1.0, origin/main",
+        ]);
+        let entry = parse_log_record(&record).expect("解析应成功");
+        assert_eq!(entry.decoration, "HEAD -> main, tag: v1.0, origin/main");
+    }
+
+    #[test]
+    fn test_parse_log_record_body_with_newlines() {
+        // %B 含换行（subject + 正文）——验证 NUL 分隔正确处理 body 中的换行
+        let body = "fix: subject\n\nDetailed body line 1\nLine 2";
+        let record = make_record(&[
+            "abc123",
+            "parent1",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "fix: subject",
+            body,
+            "HEAD -> main",
+        ]);
+        let entry = parse_log_record(&record).expect("解析应成功");
+        assert_eq!(entry.body, body);
+    }
+
+    #[test]
+    fn test_nul_assumption_commit_message_no_nul() {
+        // 核心假设验证：commit message（%B）不含 NUL
+        // git 内部 commit object 不允许 NUL，%B 不会输出 NUL
+        // 此处验证：若 body 含 NUL，split(NUL_SEP) 会产生 > 11 字段，解析仍按前 11 字段取值
+        // （降级处理：不 panic，取前 11 字段）
+        let body_with_nul = "subject\x00extra";
+        let record = make_record(&[
+            "abc123",
+            "",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "Alice",
+            "alice@example.com",
+            "1700000000",
+            "subject",
+            body_with_nul,
+            "",
+        ]);
+        // split(NUL_SEP) 会产生 12 字段（body 被切成 2 段），但 parse_log_record 只取前 11 字段
+        // body 字段（parts[9]）= "subject"，parts[10] = "extra"，parts[11] = ""（decoration 被截断）
+        let entry = parse_log_record(&record).expect("解析应成功（降级处理）");
+        assert_eq!(entry.body, "subject");
+        // decoration 字段被 body 中的 NUL 干扰——这验证了"NUL 假设"的重要性
+        assert_eq!(entry.decoration, "extra");
     }
 }

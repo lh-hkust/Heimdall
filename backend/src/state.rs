@@ -11,6 +11,10 @@ use crate::credential::CredentialStoreManager;
 use crate::vfs::VirtualFileSystem;
 use crate::indexing::IndexingService;
 use crate::diff::DiffManager;
+use crate::git_commit_signature_loader::GitCommitSignatureLoader;
+use crate::git_log_diff_handler::GitLogDiffHandler;
+use crate::git_log_indexer::GitLogIndexer;
+use crate::git_ref_manager::GitRefManager;
 use crate::vcslog::VcsLogProvider;
 
 /// Shared application state.
@@ -79,6 +83,14 @@ pub struct AppState {
     /// VFS notify 的 std::thread 中 swap(true) 非阻塞；tokio 任务结束 store(false)。
     /// 同一项目同时只有 1 个 refresh 任务在跑，其余事件被合并（由 60s 定期刷新兜底）。
     pub git_refresh_inflight: Arc<std::sync::atomic::AtomicBool>,
+    /// 3.4.2 Git Log 集成——GitRefManager（for-each-ref 加载 + ref 查询）
+    pub git_ref_manager: Arc<GitRefManager>,
+    /// 3.4.2 Git Log 集成——GitLogIndexer（全量 hash 流式加载 + 内存缓存，D4 决策）
+    pub git_log_indexer: Arc<GitLogIndexer>,
+    /// 3.4.2 Git Log 集成——GitLogDiffHandler（复用 DiffManager 生成 commit Diff，D7+D8 决策）
+    pub git_log_diff_handler: Arc<GitLogDiffHandler>,
+    /// 3.4.2 Git Log 集成——GitCommitSignatureLoader（异步加载 GPG 签名状态，D5 决策）
+    pub git_commit_signature_loader: Arc<GitCommitSignatureLoader>,
 }
 
 /// 60s 定期刷新任务的句柄槽位（N-7：shutdown 钩子 abort）。
@@ -120,18 +132,40 @@ impl AppState {
         // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
         let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
         let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
+        // 3.3.4-a VcsLog 数据层：TopCommitsCache 单实例共享给 Filterer（P0-2 修复：
+        // 数据层注入 AppState，6 个端点不再直接绕过数据层调 provider）。
+        // 提前构造，供 GitLogIndexer + VcsLogFilterer 共享同一实例。
+        let vcslog_top_commits_cache = Arc::new(crate::vcslog::TopCommitsCache::new());
         // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）。
         // GitLogProvider 实现 VcsLogProvider trait，调用 log_stream 流式读取 git log，
         // 通过 GitRepositoryManager::find_repo_by_id 获取 GitRepository（current_head/current_branch）。
+        // 3.4.2 Git Log 集成：注入 5 个子组件（GitLogParser/GitRefManager/GitLogIndexer/GitLogDiffHandler/GitCommitSignatureLoader）
+        let git_ref_manager = Arc::new(crate::git_ref_manager::GitRefManager::new(
+            git_executor.clone(),
+        ));
+        let git_log_indexer = Arc::new(crate::git_log_indexer::GitLogIndexer::new(
+            git_executor.clone(),
+            vcslog_top_commits_cache.clone(),
+        ));
+        let git_log_diff_handler = Arc::new(crate::git_log_diff_handler::GitLogDiffHandler::new(
+            diff_manager.clone(),
+            git_executor.clone(),
+        ));
+        let git_commit_signature_loader = Arc::new(
+            crate::git_commit_signature_loader::GitCommitSignatureLoader::new(
+                git_executor.clone(),
+            ),
+        );
         let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::new(
             crate::git_log_provider::GitLogProvider::new(
                 git_repo_manager.clone(),
                 git_executor.clone(),
+                git_ref_manager.clone(),
+                git_log_indexer.clone(),
+                git_log_diff_handler.clone(),
+                git_commit_signature_loader.clone(),
             ),
         );
-        // 3.3.4-a VcsLog 数据层：TopCommitsCache 单实例共享给 Filterer（P0-2 修复：
-        // 数据层注入 AppState，6 个端点不再直接绕过数据层调 provider）。
-        let vcslog_top_commits_cache = Arc::new(crate::vcslog::TopCommitsCache::new());
         let vcslog_filterer = Arc::new(crate::vcslog::VcsLogFilterer::new_shared(
             vcslog_top_commits_cache.clone(),
         ));
@@ -217,6 +251,11 @@ impl AppState {
             refresh_task,
             // R4-1：AtomicBool 轻量门闩（替代 D-R3-6 的 std Mutex，避免跨线程死锁）
             git_refresh_inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            // 3.4.2 Git Log 集成：5 个子组件
+            git_ref_manager,
+            git_log_indexer,
+            git_log_diff_handler,
+            git_commit_signature_loader,
         })
     }
 
@@ -379,9 +418,22 @@ mod tests {
             change_list_manager: Arc::new(git_changes::ChangeListManager::new()),
             git_stage_tracker: Arc::new(git_changes::GitStageTracker::new()),
             // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）
+            // 3.4.2 Git Log 集成：注入 5 个子组件
             vcslog_provider: Arc::new(crate::git_log_provider::GitLogProvider::new(
                 Arc::new(git_repo::GitRepositoryManager::new()),
                 git_executor.clone(),
+                Arc::new(crate::git_ref_manager::GitRefManager::new(git_executor.clone())),
+                Arc::new(crate::git_log_indexer::GitLogIndexer::new(
+                    git_executor.clone(),
+                    vcslog_top_commits_cache.clone(),
+                )),
+                Arc::new(crate::git_log_diff_handler::GitLogDiffHandler::new(
+                    Arc::new(crate::diff::DiffManager::new(git_executor.clone())),
+                    git_executor.clone(),
+                )),
+                Arc::new(crate::git_commit_signature_loader::GitCommitSignatureLoader::new(
+                    git_executor.clone(),
+                )),
             )),
             vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogDataStore::new())),
             vcslog_top_commits_cache,
@@ -398,6 +450,19 @@ mod tests {
             refresh_task: Arc::new(std::sync::Mutex::new(None)),
             // R4-1：与 new_with_config 同步构造 AtomicBool 门闩
             git_refresh_inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            // 3.4.2 Git Log 集成：5 个子组件（测试 fixture 用独立实例）
+            git_ref_manager: Arc::new(crate::git_ref_manager::GitRefManager::new(git_executor.clone())),
+            git_log_indexer: Arc::new(crate::git_log_indexer::GitLogIndexer::new(
+                git_executor.clone(),
+                Arc::new(crate::vcslog::TopCommitsCache::new()),
+            )),
+            git_log_diff_handler: Arc::new(crate::git_log_diff_handler::GitLogDiffHandler::new(
+                Arc::new(crate::diff::DiffManager::new(git_executor.clone())),
+                git_executor.clone(),
+            )),
+            git_commit_signature_loader: Arc::new(
+                crate::git_commit_signature_loader::GitCommitSignatureLoader::new(git_executor.clone()),
+            ),
         })
     }
 
