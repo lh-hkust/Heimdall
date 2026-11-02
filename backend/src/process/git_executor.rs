@@ -212,6 +212,69 @@ impl GitExecutor {
         })
     }
 
+    /// Like `run_raw` but with caller-supplied extra env vars (byte-exact stdout).
+    ///
+    /// **P1-1 兑现**：`run_raw` 不接受 caller env，无法注入 `GIT_OPTIONAL_LOCKS=0`。
+    /// 此方法在 `run_raw` 基础上追加 caller env（caller env 优先级最高，覆盖静态
+    /// `GIT_ENV_SETS`），保持 byte-exact stdout（不做 UTF-8 转换），用于
+    /// `git status --porcelain=v1 -z` 等 NUL 分隔字节流场景。
+    pub async fn run_raw_with_env(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        budget: Duration,
+        extra_envs: &[(&str, String)],
+    ) -> AppResult<GitRawOutput> {
+        let _permit = self.acquire_permit().await?;
+
+        let mut full_args: Vec<&str> = vec!["git"];
+        full_args.extend_from_slice(args);
+
+        // T0: 3.1.5 凭证存储——注入 GIT_ASKPASS 环境变量。
+        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
+            .ok()
+            .map(|exe| {
+                let exe_str = exe.to_string_lossy().into_owned();
+                let quoted = format!("\"{}\"", exe_str);
+                vec![
+                    ("GIT_ASKPASS".to_string(), quoted),
+                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                ]
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+
+        // Merge git env hardening + ASKPASS + caller-provided envs.
+        // Caller envs take precedence (set after GIT_ENV_SETS + ASKPASS).
+        let mut all_envs: Vec<(&str, &str)> = GIT_ENV_SETS.to_vec();
+        for (k, v) in &askpass_envs {
+            all_envs.push((k.as_str(), v.as_str()));
+        }
+        for (k, v) in extra_envs {
+            all_envs.push((k, v.as_str()));
+        }
+
+        let config = ProcessConfig {
+            working_dir: repo_root,
+            args: &full_args,
+            stdin_data,
+            timeout: budget,
+            envs: &all_envs,
+            env_removes: GIT_ENV_REMOVES,
+        };
+
+        let out = self.executor.execute(&config).await?;
+
+        Ok(GitRawOutput {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            exit_code: out.exit_code,
+            success: out.success,
+        })
+    }
+
     /// Run a git command with `-c` prefix (UTF-8 paths + LF-safe byte-exact
     /// semantics). Pinning `core.autocrlf=false` keeps write commands such as
     /// `git restore` byte-exact: on machines with system/global

@@ -164,13 +164,21 @@ impl git_repo::GitCommandRunner for GitExecutor {
     ///
     /// 3.3.2 git-change-track：复用既有 `GitExecutor::run_raw`，返回 NUL 分隔的原始字节，
     /// 供 `git_changes::parse_status` 解析。沿用 `SIMPLE_OP_TIMEOUT`（15s）。
+    ///
+    /// P1-1 修复：注入 `GIT_OPTIONAL_LOCKS=0`，避免与测试侧 `git add` 竞争 index.lock
+    /// 导致 A2 flaky。`run_raw` 内部已合并 `GIT_ENV_SETS` + ASKPASS，此处通过
+    /// `run_raw_with_env` 追加 caller env（优先级最高），并保持 byte-exact stdout。
     async fn status_porcelain_z(&self, cwd: &Path) -> Result<Vec<u8>, String> {
+        // GIT_OPTIONAL_LOCKS=0 让 `git status` 不获取 index.lock，避免与并发 `git add`
+        // 竞争（P1-1：A2 flaky index.lock 竞争）。
+        let envs: [(&str, String); 1] = [("GIT_OPTIONAL_LOCKS", "0".to_string())];
         let out = self
-            .run_raw(
+            .run_raw_with_env(
                 cwd,
                 &["status", "--porcelain=v1", "-z", "-M", "--untracked-files=all"],
                 None,
                 crate::process::SIMPLE_OP_TIMEOUT,
+                &envs,
             )
             .await
             .map_err(|e| e.message().to_string())?;
