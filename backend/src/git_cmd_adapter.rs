@@ -150,50 +150,63 @@ pub(crate) fn parse_log_stream(
     let stream = async_stream::stream! {
         // 跨行缓冲区：累积行直到遇到 RS（commit 边界）
         let mut buffer: Vec<String> = Vec::new();
-        while let Some(line) = lines.next_line().await.transpose() {
-            match line {
-                Ok(line) => {
-                    // 每行 yield 让出 reactor（避免大仓库阻塞）
-                    tokio::task::yield_now().await;
-
-                    // 检查行是否含 RS（commit 边界）——RS 可能在行末或行中
-                    // 因 %B 可能含换行，RS 总在 commit 末尾（git 格式串 %x1e 在最后）
-                    if line.contains(RS_SEP) {
-                        // RS 在行中：分割为当前 commit 末尾 + 下一个 commit 开头
-                        // 实际 %x1e 总是单独追加在 %D 之后，行末出现 RS
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        // 取 RS 之前的内容作为当前 commit 的最后一行
-                        let before_rs = trimmed.split(RS_SEP).next().unwrap_or("");
-                        if !before_rs.is_empty() {
-                            buffer.push(before_rs.to_string());
-                        }
-                        // 聚合 buffer 为完整 commit 记录并解析
-                        if !buffer.is_empty() {
-                            let record = buffer.join("\n");
-                            buffer.clear();
-                            match parse_log_record(&record) {
-                                Ok(entry) => yield Ok(entry),
-                                Err(e) => yield Err(e),
-                            }
-                        }
-                        // RS 之后的内容（若有）作为下一个 commit 的开头
-                        let after_rs = trimmed.split(RS_SEP).nth(1).unwrap_or("");
-                        if !after_rs.is_empty() {
-                            buffer.push(after_rs.to_string());
-                        }
-                    } else {
-                        // 普通行：累积到 buffer
-                        let trimmed = line.trim_end_matches('\r');
-                        buffer.push(trimmed.to_string());
-                    }
-                }
-                Err(e) => {
+        // P0 约束：log_stream 30s 超时——用 tokio::time::timeout 包裹 next_line，
+        // 超时后 yield error 并终止流（避免大仓库长期占用 reactor）。
+        // spawn_log_stream 不经 run_utf8（独立 spawn 路径），故 SIMPLE_OP_TIMEOUT 不覆盖。
+        loop {
+            let line_opt = match tokio::time::timeout(
+                LOG_STREAM_TIMEOUT,
+                lines.next_line(),
+            ).await {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => break, // EOF
+                Ok(Err(e)) => {
                     yield Err(format!("git log 读取失败: {e}"));
                     break;
                 }
+                Err(_) => {
+                    yield Err(format!(
+                        "git log 流式读取超时（{}s），可能仓库过大或 git 进程 hang",
+                        LOG_STREAM_TIMEOUT.as_secs()
+                    ));
+                    break;
+                }
+            };
+            // 每行 yield 让出 reactor（避免大仓库阻塞）
+            tokio::task::yield_now().await;
+
+            // 检查行是否含 RS（commit 边界）——RS 可能在行末或行中
+            // 因 %B 可能含换行，RS 总在 commit 末尾（git 格式串 %x1e 在最后）
+            if line_opt.contains(RS_SEP) {
+                // RS 在行中：分割为当前 commit 末尾 + 下一个 commit 开头
+                // 实际 %x1e 总是单独追加在 %D 之后，行末出现 RS
+                let trimmed = line_opt.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                // 取 RS 之前的内容作为当前 commit 的最后一行
+                let before_rs = trimmed.split(RS_SEP).next().unwrap_or("");
+                if !before_rs.is_empty() {
+                    buffer.push(before_rs.to_string());
+                }
+                // 聚合 buffer 为完整 commit 记录并解析
+                if !buffer.is_empty() {
+                    let record = buffer.join("\n");
+                    buffer.clear();
+                    match parse_log_record(&record) {
+                        Ok(entry) => yield Ok(entry),
+                        Err(e) => yield Err(e),
+                    }
+                }
+                // RS 之后的内容（若有）作为下一个 commit 的开头
+                let after_rs = trimmed.split(RS_SEP).nth(1).unwrap_or("");
+                if !after_rs.is_empty() {
+                    buffer.push(after_rs.to_string());
+                }
+            } else {
+                // 普通行：累积到 buffer
+                let trimmed = line_opt.trim_end_matches('\r');
+                buffer.push(trimmed.to_string());
             }
         }
         // 处理最后一个 commit（无 RS 结尾的边界场景）

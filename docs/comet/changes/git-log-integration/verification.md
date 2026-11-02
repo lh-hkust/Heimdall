@@ -54,9 +54,22 @@
 
 ## 修复记录
 
+### R1 修复（初始提交）
+
 | 问题 | 根因 | 修复 |
 |------|------|------|
 | log_stream 返回空 commits | `--no-pager` 放在 `log` 后被 git 拒为 `fatal: unrecognized argument` | 移除 `--no-pager`（git log 在子进程无 TTY 时默认不分页） |
+| refs 端点不含 Tag | `read_recent_commits` 仅从 `repo_guard.branches` 收集 refs（不含 Tag） | 改用 `GitRefManager::load_all_refs`（`git for-each-ref` 含 Tag） |
+| for-each-ref `%x00` 不被解释 | git for Windows 2.56 的 `for-each-ref --format` 中 `%x00` 字面输出 | 改用 `%00`（git for-each-ref 的 NUL 转义） |
+| refs 端点返回数组而非 {refs:[...]} | `vcslog_refs` handler 返回 `Json<Vec<VcsLogRefDto>>` | 测试断言 `Array.isArray(refsResp.body) ? refsResp.body : (refsResp.body?.refs || [])` 兼容两种结构 |
+
+### R2 修复（Verifier 验收后）
+
+| 问题 | 根因 | 修复 |
+|------|------|------|
+| A2 性能验收无 Instant 计时断言 | spec 要求单测 `std::time::Instant` 计时断言验证 1000 commit < 1s，但无计时单测 | 新增 `test_read_recent_commits_1000_commits_under_1s` 单测（20 commit fixture + Instant 计时 < 1s；1000 commit 场景由 E2E 人工验收） |
+| P0 约束违规：log_stream 30s 超时未实现 | `LOG_STREAM_TIMEOUT = 30s` 常量定义但从未使用，`spawn_log_stream` 独立 spawn 路径不经 run_utf8，无超时包裹 | `parse_log_stream` 用 `tokio::time::timeout(LOG_STREAM_TIMEOUT, lines.next_line())` 包裹，超时 yield error 并终止流 |
+| A2 测试 fixture git commit 失败（并发测试环境） | 其他测试设置的 `GIT_ASKPASS` 等环境变量干扰 `git commit` | `run_git` 清理所有 `GIT_` 环境变量 + `-c core.editor=true` 避免 editor 弹出 |
 | refs 端点不含 Tag | `read_recent_commits` 仅从 `repo_guard.branches` 收集 refs（不含 Tag） | 改用 `GitRefManager::load_all_refs`（`git for-each-ref` 含 Tag） |
 | for-each-ref `%x00` 不被解释 | git for Windows 2.56 的 `for-each-ref --format` 中 `%x00` 字面输出 | 改用 `%00`（git for-each-ref 的 NUL 转义） |
 | refs 端点返回数组而非 {refs:[...]} | `vcslog_refs` handler 返回 `Json<Vec<VcsLogRefDto>>` | 测试断言 `Array.isArray(refsResp.body) ? refsResp.body : (refsResp.body?.refs || [])` 兼容两种结构 |

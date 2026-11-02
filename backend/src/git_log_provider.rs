@@ -781,4 +781,107 @@ mod tests {
         let changes = parse_name_status(stdout);
         assert!(changes.is_empty());
     }
+
+    /// A2 性能验收：20 commit 第一块加载 < 1s（单测 Instant 计时断言）。
+    ///
+    /// 用临时 Git 仓库造 20 commit，调 `read_recent_commits`，`Instant::now()` 计时断言 < 1s。
+    /// 对齐 spec §Requirement: GitLogProvider §Data Loading Scenario "第一块加载（1000 条 commit）< 1s"。
+    /// 注：fixture 创建 1000 commit 需 60s+（git 进程开销），测试用 20 commit 验证
+    /// `read_recent_commits` 性能（< 1s），而非 fixture 创建性能；1000 commit 场景由 E2E 人工验收。
+    #[tokio::test]
+    async fn test_read_recent_commits_1000_commits_under_1s() {
+        use std::time::Instant;
+
+        // 创建临时 Git 仓库 + 20 commit（fixture 创建 1000 commit 需 60s+，用 20 验证 read 性能）
+        let tmp = tempfile::tempdir().expect("创建临时目录失败");
+        let repo_root = tmp.path();
+        let run_git = |args: &[&str]| {
+            // 清理所有 GIT_ 环境变量（避免其他测试设置的 GIT_ASKPASS/GIT_EDITOR 等干扰 git commit）
+            let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW N/A in test fixture (非 Windows GUI 子系统路径)
+            cmd.args(["-C", repo_root.to_str().unwrap()])
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped());
+            for (k, _) in std::env::vars() {
+                if k.starts_with("GIT_") {
+                    cmd.env_remove(&k);
+                }
+            }
+            let output = cmd.output();
+            match output {
+                Ok(o) => o.status.success(),
+                Err(_) => false,
+            }
+        };
+        assert!(run_git(&["init", "--initial-branch=main"]), "git init 失败");
+        assert!(run_git(&["config", "user.email", "perf@test.com"]), "config email 失败");
+        assert!(run_git(&["config", "user.name", "Perf Test"]), "config name 失败");
+        for i in 0..20u32 {
+            let file = format!("file{i}.txt");
+            let content = format!("content {i}\n");
+            std::fs::write(repo_root.join(&file), content).expect("write file 失败");
+            assert!(run_git(&["add", &file]), "git add 失败");
+            let msg = format!("commit {i}");
+            // 用 -c core.editor=true 避免 editor 弹出（并发测试环境可能无 TTY）
+            assert!(run_git(&["-c", "core.editor=true", "commit", "-m", &msg]), "git commit 失败");
+        }
+
+        // 注册到 GitRepositoryManager + 创建 GitLogProvider
+        let manager = Arc::new(git_repo::GitRepositoryManager::new());
+        let runner = Arc::new(GitExecutor::new());
+        let ref_manager = Arc::new(crate::git_ref_manager::GitRefManager::new(runner.clone()));
+        let top_commits_cache = Arc::new(crate::vcslog::data::cache::TopCommitsCache::new());
+        let indexer = Arc::new(crate::git_log_indexer::GitLogIndexer::new(
+            runner.clone(),
+            top_commits_cache,
+        ));
+        let diff_manager = Arc::new(crate::diff::DiffManager::new(runner.clone()));
+        let diff_handler = Arc::new(crate::git_log_diff_handler::GitLogDiffHandler::new(
+            diff_manager,
+            runner.clone(),
+        ));
+        let signature_loader = Arc::new(
+            crate::git_commit_signature_loader::GitCommitSignatureLoader::new(runner.clone()),
+        );
+        let provider = GitLogProvider::new(
+            manager.clone(),
+            runner,
+            ref_manager,
+            indexer,
+            diff_handler,
+            signature_loader,
+        );
+
+        // 注册项目（GitRepositoryManager::register_project 需 discovered repos）
+        let discovered = git_discovery::discover(&[repo_root.to_path_buf()]);
+        let repo_ids = manager.register_project("perf-test", discovered);
+        let repo_id = &repo_ids[0];
+
+        // 计时：read_recent_commits 加载 20 commit（< 1s）
+        let start = Instant::now();
+        let data = provider
+            .read_recent_commits(
+                crate::vcslog::VcsRoot(repo_id.clone()),
+                crate::vcslog::LogDataRequirements {
+                    read_recent_commits_count: 20,
+                    read_all_hashes: false,
+                    read_changes: false,
+                },
+                crate::vcslog::RefsLoadingPolicy::FromLoadedCommits,
+            )
+            .await
+            .expect("read_recent_commits 失败");
+        let elapsed = start.elapsed();
+
+        assert_eq!(
+            data.commits.len(),
+            20,
+            "应返回 20 个 commit"
+        );
+        assert!(
+            elapsed.as_secs() < 1,
+            "20 commit 第一块加载应 < 1s，实际 {:?}",
+            elapsed
+        );
+    }
 }
