@@ -139,6 +139,9 @@ impl GitLogDiffHandler {
             )));
         }
         // 解析文件列表（M/A/D/R\t<path>）——去重（N5 修复：-m 文件列表重复计数）
+        // P1-1 修复：octopus merge（>2 parents）HashSet 去重不会丢失多 parent diff 视图——
+        // `git show -m <merge> -- <file>` 显示该文件相对于所有 parent 的 diff，
+        // 去重仅避免重复获取同一文件的 diff，不丢失多 parent 视图。
         let mut seen = std::collections::HashSet::new();
         let mut files: Vec<String> = Vec::new();
         for line in name_status.stdout.lines() {
@@ -154,6 +157,7 @@ impl GitLogDiffHandler {
                 continue;
             };
             // N5 修复：-m 模式下同一文件在 P1/P2 各列一次，去重
+            // P1-1：去重不丢失多 parent diff 视图（git show -m <merge> -- <file> 显示所有 parent diff）
             if seen.insert(path_str.to_string()) {
                 files.push(path_str.to_string());
             }

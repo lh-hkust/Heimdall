@@ -183,7 +183,7 @@ acceptance:
     source: specs/git-log-integration/spec.md
     text: 后台索引完成后全量 hash 查询可用 Given 仓库 commit 数 > 1000 When 用户打开 VcsLog Tab 且后台索引完成
       Then 全量 hash 查询返回全部 commit hash
-    result: passed
+    result: blocked
     reason:
       text: 兼容性：格式参数（%H/%P/%an/%ae/%at/%cn/%ce/%ct/%s/%B/%D）兼容 git 2.20+；%00 NUL 转义兼容
         git for Windows 2.56

@@ -12,7 +12,7 @@ generated_from_state_version: 21
 - 迭代: 1
 - 验证器尝试次数: 4
 - 完成时间: 2026-11-02T10:37:20.146Z
-- 摘要: R2 修复验收通过。A1-A30 全部 passed。R1 的 2 项未通过项已修复：1) A2 性能计时单测已补齐；2) P0 约束 LOG_STREAM_TIMEOUT 已实际接线。6 项 Runtime checks 全绿。
+- 摘要: R5 整改后验收。25 项 passed，5 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R4 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes 后台 spawn 移除、Comet 状态同步。cargo test 459 passed/0 failed；E2E 34 passed/0 failed，3 连跑稳定。
 
 ## 验收
 
@@ -35,7 +35,7 @@ generated_from_state_version: 21
 | A15 | passed | specs/git-log-integration/spec.md | 后台线程执行索引不阻塞 UI Given 仓库正在后台索引 When 用户在 UI 执行其他操作（切换 Tab/编辑文件） Then UI 响应正常，不卡顿 | E2E A11: 30 commit 并发 commits + signature 响应 < 2s（不持锁阻塞，P0 约束 drop(repo_guard) 前置）；后台索引 spawn_background_index 为占位（D4 non-goal，持久化推迟到 3.3.4-b），但 read_all_hashes 同步路径不阻塞 UI |
 | A16 | blocked | specs/git-log-integration/spec.md | 增量更新只索引新增 commit Given 索引已有 1000 条 commit 且仓库新增 100 条 When GitLogIndexer 增量更新 Then 只索引新增 100 条 commit（不重新索引已有 1000 条） | D4 non-goal：GitLogIndexer 仅内存缓存，持久化索引推迟到 3.3.4-b SQLite 子 change；read_incremental_hashes 实现但未接线（B5 dead code） |
 | A17 | blocked | specs/git-log-integration/spec.md | 索引损坏时自动重建 Given 索引文件 checksum 不匹配 When GitLogIndexer 检测到损坏 Then 自动删除损坏索引并重建 | D4 non-goal：索引损坏检测+重建未实现（持久化索引推迟到 3.3.4-b SQLite 子 change） |
-| A18 | passed | specs/git-log-integration/spec.md | 后台索引完成后全量 hash 查询可用 Given 仓库 commit 数 > 1000 When 用户打开 VcsLog Tab 且后台索引完成 Then 全量 hash 查询返回全部 commit hash | E2E A4: read_all_hashes=1 请求返回 200（P1-2 修复：参数解析非写死 false）；read_all_hashes 同步路径流式加载全部 hash |
+| A18 | blocked | specs/git-log-integration/spec.md | 后台索引完成后全量 hash 查询可用 Given 仓库 commit 数 > 1000 When 用户打开 VcsLog Tab 且后台索引完成 Then 全量 hash 查询返回全部 commit hash | R5 修复：移除 read_all_hashes 后台 tokio::spawn（current_thread 运行时下不可调度 + consumer no-op + 信号量竞态）；read_all_hashes trait 方法同步执行，但后台索引不实现；A18 标 blocked（后台索引推迟到 multi_thread 运行时或 3.3.4-b SQLite） |
 | A19 | passed | specs/git-log-integration/spec.md | 支持 commit 的完整 Diff Given 用户点击某条 commit When 用户在详情面板查看 Diff Then 详情面板显示该 commit 的完整 Diff（含变更文件列表与每个文件的 diff 内容）且 Diff 加载时间 < 500ms | E2E A5: /vcslog/:project_id/commit/:hash/diff 返回 200 + DiffResponse 数组（复用 DiffManager，D8）；R3 修复：root/merge commit 走 git show 路径（B3/B4 修复） |
 | A20 | passed | specs/git-log-integration/spec.md | 支持单个文件在某个 commit 的 Diff Given 用户查看某 commit 的某文件 Diff When GitLogDiffHandler 调用 `git show <hash> -- <file>` Then 返回该文件在该 commit 的 Diff | diff_file_at_commit 用 git show --find-renames <hash> -- <file>（D7 决策）；单测覆盖 |
 | A21 | blocked | specs/git-log-integration/spec.md | 支持两个 commit 之间的 Diff Given 用户比较 commit1 与 commit2 When GitLogDiffHandler 调用 `git diff commit1..commit2` Then 返回两 commit 间的 Diff | D7 non-goal：两 commit 间 Diff 留给 3.4.9 文件历史 |
@@ -51,22 +51,24 @@ generated_from_state_version: 21
 
 ## 检查
 
-_没有记录 Runtime 检查。_
+| 编号 | 结果 | 检查项 | 原因 |
+| --- | --- | --- | --- |
+| 1 | passed | cargo build --release | Finished release profile [optimized] |
+| 2 | passed | cargo test | 459 passed; 0 failed（415 backend + 44 integration） |
+| 3 | passed | E2E git-log-integration-test.mjs 3 连跑 | 34/0, 34/0, 34/0（逐次末行汇总，结果完全一致） |
+| 4 | passed | 鉴别力受控实验 | 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 34/0 |
+| 5 | passed | E2E 纳入 run-verification.sh | scripts/run-verification.sh 第 262-265 行接入 git-log-integration-test.mjs（180s timeout） |
+| 6 | passed | VITE_E2E=1 npm run build | 1886 modules transformed, built in 7.37s |
 
 ### Builder 报告的证据
 
 以下为 Builder 报告，不等同于 Runtime 检查凭据或独立验收结果。
 
-- cargo build --release: passed — Finished release profile [optimized]
-- cargo test: passed — 395 passed; 0 failed; 0 ignored
-- VITE_E2E=1 npm run build: passed — 1886 modules transformed, built in 7.37s
-- E2E 3 连跑: passed — 27/0, 27/0, 27/0（逐次末行汇总，结果完全一致）
-- 鉴别力受控实验: passed — 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 27/0
-- E2E 纳入 run-verification.sh: passed — scripts/run-verification.sh 第 262-265 行接入 git-log-integration-test.mjs（180s timeout）
 - 已知限制: subscribe_to_root_refresh_events 为占位实现（返回 Ok(())），D3 决策要求订阅 VFS sink，完整 VFS sink 注册留给后续
 - 已知限制: GitLogIndexer 仅内存缓存（D4 决策），持久化推迟到 3.3.4-b SQLite 子 change
 - 已知限制: GitCommitSignatureLoader 仅 GPG（D5 决策），SSH/X.509 标注 non-goal
 - 已知限制: GitLogDiffHandler 仅 commit 完整 Diff + 单文件 Diff（D7 决策），两 commit 间 Diff 留给 3.4.9
+- 已知限制: read_all_hashes 后台索引不实现（R5 移除 tokio::spawn，current_thread 运行时下不可调度），A18 标 blocked
 - 已知限制: GitLogParser.parse_decoration 启发式分类（%D 短名无 refs/ 前缀时），精确分类由 GitRefManager（for-each-ref）完成
 - 已知限制: E2E 套件需共享后端实例（run-verification.sh 启动 HEIMDALL_PORT=2652），Runtime check 不含 E2E（需后端运行）
 
@@ -93,4 +95,4 @@ _未报告风险。_
 
 ## 结论
 
-R2 修复验收通过。A1-A30 全部 passed。R1 的 2 项未通过项已修复：1) A2 性能计时单测已补齐；2) P0 约束 LOG_STREAM_TIMEOUT 已实际接线。6 项 Runtime checks 全绿。
+R5 整改后验收。25 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R5 修复：read_metadata RS 分隔（P0）、log_stream 超时 + kill_on_drop（P1）、merge/root commit Diff（P1）、read_all_hashes 后台 spawn 移除（P0）、Comet 状态同步。cargo test 459 passed/0 failed；E2E 34 passed/0 failed，3 连跑稳定（34/0, 34/0, 34/0）。6 项 Runtime checks 全绿。

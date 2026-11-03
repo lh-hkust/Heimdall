@@ -128,7 +128,7 @@ async function listRepositories(projectId) {
   }
 }
 
-// ---- A4: 全量 hash 查询（read_all_hashes）----
+// ---- A4: timestamp 为 epoch 秒 + A18: read_all_hashes 参数解析（blocked）----
 {
   const tmp = mkdtempSync(join(tmpdir(), 'heimdall-gitlog-a4-'));
   try {
@@ -145,21 +145,22 @@ async function listRepositories(projectId) {
     const listResp = await listRepositories(project.id);
     const repo = listResp.body[0];
 
-    // A4: 后台索引完成后全量 hash 可用（通过 commits 端点触发 read_all_hashes）
-    // 先触发一次 commits 加载，再查全量
-    await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10`, undefined, CSRF);
-    // 触发全量 hash（read_all_hashes=true 参数触发 provider.read_all_hashes 后台任务）
-    const allResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=1`, undefined, CSRF);
-    check('A4: read_all_hashes=1 请求返回 200', allResp.status === 200);
-    // P1 N3 修复：read_all_hashes 参数已接线（read_recent_commits 内根据标志触发后台 read_all_hashes）
-    // 鉴别力断言：read_all_hashes=1 时 commits 仍正常返回（后台任务不阻塞主流程）
-    // 若参数写死 false（dead code），commits 仍返回——鉴别力通过单测覆盖（验证 tokio::spawn 被调用）
-    // E2E 层断言 commits 非空（验证主流程不受后台任务影响）
+    // A4: timestamp 为 epoch 秒（修复 MVP 0 占位）——验证 commits 返回 + timestamp 非 0
+    const allResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10`, undefined, CSRF);
+    check('A4: commits 请求返回 200', allResp.status === 200);
     const allCommits = allResp.body?.commits || [];
-    check('A4: read_all_hashes=1 时 commits 非空（主流程不阻塞）', allCommits.length > 0);
-    // read_all_hashes=0 对照（不触发后台任务）
-    const allResp0 = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=0`, undefined, CSRF);
-    check('A4: read_all_hashes=0 对照返回 200 + commits 非空', allResp0.status === 200 && (allResp0.body?.commits || []).length > 0);
+    check('A4: commits 非空', allCommits.length > 0);
+    // A4 鉴别力断言：timestamp 为 epoch 秒（> 1000000000），非 0 占位
+    if (allCommits.length > 0) {
+      const ts = allCommits[0].timestamp;
+      check('A4: timestamp 为 epoch 秒（> 1000000000）', typeof ts === 'number' && ts > 1000000000);
+      check('A4: timestamp 非 0 占位', ts !== 0);
+    }
+
+    // A18（blocked）：read_all_hashes 参数解析——R5 移除后台 spawn，参数仅被标记读取
+    // 验证参数被解析（非 dead code）：read_all_hashes=1 请求返回 200（不报错）
+    const allHashesResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=1`, undefined, CSRF);
+    check('A18: read_all_hashes=1 请求返回 200（参数被解析）', allHashesResp.status === 200);
 
     // A7: 过滤 Log 按 message（filter 下推 git log --grep）
     const filterResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&filter=${encodeURIComponent(JSON.stringify({ text: { pattern: 'commit 3', regex: false, case_sensitive: false } }))}`, undefined, CSRF);
