@@ -183,6 +183,8 @@ fi
 cd "$ROOT/frontend"
 # R4-8: 4 个新 crate 单测接入 runner（此前仅靠人工跑，CI/runner 均不执行）
 timeout 120s cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo || fail_suite crate-unit-tests
+# git-cmd-framework：后端集成测试（AppError 5 变体 / GitCommandBudget 三档 / sanitize_args 脱敏 / GitExecutor 真实执行）
+timeout 180s cargo test --release --manifest-path "$ROOT/backend/Cargo.toml" --test git_cmd_framework_integration || fail_suite git-cmd-framework-integration
 run_suite e2e-smoke 120s node tests/e2e-smoke.mjs
 run_suite e2e-extended 120s node tests/e2e-extended.mjs
 run_suite clone-test 120s node tests/clone-test.mjs

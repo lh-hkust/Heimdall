@@ -112,6 +112,36 @@ impl AppError {
         Self::new("AUTHENTICATION_FAILED", msg, StatusCode::UNAUTHORIZED)
     }
 
+    /// git-cmd-framework：子进程被信号终止（exit_code=None）。
+    /// 与 `git_error`（exit_code != 0）分离，表达 `status.code()` 返回 `None`
+    /// 的场景（SIGKILL/SIGTERM/Windows TerminateProcess）。
+    pub fn signal_terminated(msg: impl Into<String>) -> Self {
+        Self::new("SIGNAL_TERMINATED", msg, StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    /// git-cmd-framework：磁盘满（stderr 含 `No space left` / `disk full`）。
+    pub fn disk_full(msg: impl Into<String>) -> Self {
+        Self::new("DISK_FULL", msg, StatusCode::INSUFFICIENT_STORAGE)
+    }
+
+    /// git-cmd-framework：仓库损坏（stderr 含 `bad ref` / `corrupt` / `not a git repository`）。
+    pub fn repo_corrupt(msg: impl Into<String>) -> Self {
+        Self::new("REPO_CORRUPT", msg, StatusCode::UNPROCESSABLE_ENTITY)
+    }
+
+    /// git-cmd-framework：网络重置（stderr 含 `Connection reset` / `SSL` / `RPC failed`）。
+    /// 与 `git_timeout`（超时）分离，表达网络中断但未超时的场景。
+    pub fn network_reset(msg: impl Into<String>) -> Self {
+        Self::new("NETWORK_RESET", msg, StatusCode::BAD_GATEWAY)
+    }
+
+    /// git-cmd-framework：文件系统权限拒绝（stderr 含 `Permission denied`）。
+    /// 审视修正：文件系统权限 ≠ 认证失败（`AuthenticationFailed`），
+    /// `.git/index.lock` 无写权限不应归为认证失败。
+    pub fn permission_denied(msg: impl Into<String>) -> Self {
+        Self::new("PERMISSION_DENIED", msg, StatusCode::FORBIDDEN)
+    }
+
     /// 3.3.4-a VcsLog 框架——PermanentGraph 内存超限（507 Insufficient Storage）。
     /// PermanentGraph 节点数超过 PERMANENT_GRAPH_MAX_NODES 时触发，降级为最近 N 条子图。
     pub fn vcs_log_permanent_graph_overflow(msg: impl Into<String>) -> Self {
