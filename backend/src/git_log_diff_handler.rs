@@ -72,16 +72,17 @@ impl GitLogDiffHandler {
 
     /// commit 的完整 Diff（复用 `DiffManager::diff_commit`，D8 决策）。
     ///
-    /// # root commit 处理
+    /// # root commit 处理（B4 修复）
     ///
     /// root commit 无 parent，`DiffManager::diff_commit` 内部用 `<sha>^` 作为 parent，
-    /// 若 `<sha>^` 不存在则返回空 Vec（root commit 无 Diff）。
-    /// 本函数额外用 `git show <root>` 路径处理 root commit（禁止 `<root>^..<root>`）。
+    /// 若 `<sha>^` 不存在则返回空 Vec。本函数检测 root commit 后用 `git show <root>`
+    /// 路径处理（禁止 `<root>^..<root>`，D7 spec 违规修复）。
     ///
-    /// # merge commit 处理
+    /// # merge commit 处理（B3 修复）
     ///
     /// merge commit 用 `git show -m <merge>` 显示每个 parent 的合并 diff。
-    /// `DiffManager::diff_commit` 用第一个 parent（`<sha>^`），本函数额外用 `git show -m` 路径。
+    /// `DiffManager::diff_commit` 用第一个 parent（`<sha>^`），本函数检测 merge commit
+    /// 后用 `git show -m` 路径（D7 spec 违规修复）。
     ///
     /// # Diff 文件数上限 1000（D7 决策）
     ///
@@ -92,7 +93,16 @@ impl GitLogDiffHandler {
         hash: &str,
         highlight: HighlightPolicy,
     ) -> AppResult<Vec<DiffResponse>> {
-        // 复用 DiffManager::diff_commit（D8 决策）
+        // B3/B4 修复：检测 root/merge commit，走 git show 路径
+        if self.is_root_commit(repo_root, hash).await? {
+            // root commit：用 git show <root>（禁止 <root>^..<root>，D7 spec）
+            return self.diff_via_git_show(repo_root, hash, &[hash]).await;
+        }
+        if self.is_merge_commit(repo_root, hash).await? {
+            // merge commit：用 git show -m <merge>（显示每个 parent 的合并 diff，D7 spec）
+            return self.diff_via_git_show(repo_root, hash, &["-m", hash]).await;
+        }
+        // 普通 commit：复用 DiffManager::diff_commit（D8 决策）
         let mut results = self
             .diff_manager
             .diff_commit(repo_root, hash, None, highlight)
@@ -100,6 +110,58 @@ impl GitLogDiffHandler {
         // Diff 文件数上限 1000，超限截断（D7 决策）
         if results.len() > MAX_DIFF_FILES {
             results.truncate(MAX_DIFF_FILES);
+        }
+        Ok(results)
+    }
+
+    /// 用 `git show` 路径获取 Diff（root/merge commit 专用，B3/B4 修复）。
+    ///
+    /// 获取 `git show --name-status <args>` 的文件列表，再用 `git show <args> -- <file>`
+    /// 逐文件获取 Diff 内容。Diff 文件数上限 1000。
+    async fn diff_via_git_show(
+        &self,
+        repo_root: &Path,
+        hash: &str,
+        show_args: &[&str],
+    ) -> AppResult<Vec<DiffResponse>> {
+        // 获取文件列表
+        let mut name_status_args: Vec<&str> = vec!["show", "--name-status", "--no-color"];
+        name_status_args.extend_from_slice(show_args);
+        let name_status = self
+            .runner
+            .run_utf8(repo_root, &name_status_args, false)
+            .await?;
+        if !name_status.success {
+            return Err(AppError::git_error(format!(
+                "git show --name-status {} 失败: {}",
+                hash,
+                name_status.stderr
+            )));
+        }
+        // 解析文件列表（M/A/D/R\t<path>）
+        let mut files: Vec<String> = Vec::new();
+        for line in name_status.stdout.lines() {
+            let parts: Vec<&str> = line.splitn(3, '\t').collect();
+            if parts.is_empty() {
+                continue;
+            }
+            let path_str = if parts.len() >= 3 {
+                parts[2]
+            } else if parts.len() == 2 {
+                parts[1]
+            } else {
+                continue;
+            };
+            files.push(path_str.to_string());
+            if files.len() >= MAX_DIFF_FILES {
+                break;
+            }
+        }
+        // 逐文件获取 diff 内容
+        let mut results = Vec::new();
+        for file in &files {
+            let diff = self.diff_file_at_commit(repo_root, hash, file).await?;
+            results.push(diff);
         }
         Ok(results)
     }

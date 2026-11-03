@@ -220,9 +220,10 @@ impl VcsLogProvider for GitLogProvider {
         drop(repo_guard);
 
         // 构造 git log --no-walk --format=... 命令
-        // 格式：%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D
-        // （与 log_stream 格式一致，但不加 %x1e RS 分隔——no-walk 每条 commit 单独输出）
-        let format_str = "--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D";
+        // 格式：%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e
+        // 与 log_stream 格式一致，含 %x1e RS 分隔 commit——修复 P0 B1：
+        // 原 --no-walk 无 RS 分隔，decoration 非空时 commit N+1 hash 被吞入 commit N decoration
+        let format_str = "--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e";
         let mut args: Vec<String> = vec![
             "log".to_string(),
             "--no-walk".to_string(),
@@ -252,35 +253,36 @@ impl VcsLogProvider for GitLogProvider {
             )));
         }
 
-        // 解析输出：按 commit 分隔（no-walk 模式下每条 commit 用换行分隔，但因 %B 含换行，需按 NUL 分隔字段）
-        // no-walk 模式下 git log 输出多条 commit，每条 commit 末尾有换行（无 RS 分隔）
-        // 按空行（连续两个换行）分隔 commit
+        // 解析输出：按 RS（\x1e）分隔 commit 块，每块按 NUL（\x00）分隔 11 字段
+        // 修复 P0 B1：原按 NUL 切分后每 11 字段为一个 commit，decoration 非空时吞入下一个 commit hash
         let stdout = &out.stdout;
         let mut metadata_list = Vec::new();
-        // 按 NUL 分隔字段，但多条 commit 之间无明确分隔符——用 hash 字段（40/64 位 hex）作为 commit 边界启发式
-        // 简化：按 NUL 切分所有字段，每 11 个字段为一个 commit
-        let parts: Vec<&str> = stdout.split('\x00').collect();
-        let mut idx = 0;
-        while idx + 11 <= parts.len() {
-            let hash = parts[idx].trim().to_string();
-            if hash.is_empty() {
-                idx += 11;
+        for record in stdout.split('\x1e') {
+            let record = record.trim();
+            if record.is_empty() {
                 continue;
             }
-            let parents: Vec<String> = parts[idx + 1]
+            let parts: Vec<&str> = record.split('\x00').collect();
+            if parts.len() < 11 {
+                continue;
+            }
+            let hash = parts[0].trim().to_string();
+            if hash.is_empty() {
+                continue;
+            }
+            let parents: Vec<String> = parts[1]
                 .split_whitespace()
                 .map(|s| s.to_string())
                 .collect();
-            let author = parts[idx + 2].to_string();
-            let author_email = parts[idx + 3].to_string();
-            let author_time: i64 = parts[idx + 4].parse().unwrap_or(0);
-            let committer = parts[idx + 5].to_string();
-            let committer_email = parts[idx + 6].to_string();
-            let commit_time: i64 = parts[idx + 7].parse().unwrap_or(0);
-            let subject = parts[idx + 8].to_string();
-            // body 字段可能含换行（%B），取到下一个 NUL 前
-            let body = parts[idx + 9].to_string();
-            let _decoration = parts[idx + 10].to_string();
+            let author = parts[2].to_string();
+            let author_email = parts[3].to_string();
+            let author_time: i64 = parts[4].parse().unwrap_or(0);
+            let committer = parts[5].to_string();
+            let committer_email = parts[6].to_string();
+            let commit_time: i64 = parts[7].parse().unwrap_or(0);
+            let subject = parts[8].to_string();
+            let body = parts[9].to_string();
+            let _decoration = parts[10].to_string();
 
             let timed = TimedVcsCommit::new(
                 CommitHash(hash),
@@ -309,7 +311,6 @@ impl VcsLogProvider for GitLogProvider {
                 short,
                 full_message: body,
             });
-            idx += 11;
         }
 
         Ok(metadata_list)
@@ -541,8 +542,9 @@ impl VcsLogProvider for GitLogProvider {
     }
 
     async fn is_full_hash(&self, _repo_id: VcsRoot, hash: &str) -> AppResult<bool> {
-        // SHA-1 40 位或 SHA-256 64 位
-        Ok(matches!(hash.len(), 40 | 64))
+        // B9 修复：SHA-1 40 位或 SHA-256 64 位，且全部为 hex 字符
+        // 原仅检查长度，短 hash 或非 hex 字符串（如 40 个 'x'）误判为完整 hash
+        Ok(matches!(hash.len(), 40 | 64) && hash.chars().all(|c| c.is_ascii_hexdigit()))
     }
 
     async fn subscribe_to_root_refresh_events(

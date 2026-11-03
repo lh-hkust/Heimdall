@@ -200,10 +200,16 @@ async fn vcslog_commits(
         None => crate::vcslog::VcsLogFilter::default(),
     };
     let filter_active = !is_vcslog_filter_empty(&filter);
+    // P1-2 修复：解析 read_all_hashes query 参数（原写死 false，A4 E2E 零鉴别力）
+    let read_all_hashes = params
+        .read_all_hashes
+        .as_deref()
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     let requirements = crate::vcslog::LogDataRequirements {
         // 多读一页用于判断 has_more（不额外多读则无法区分"刚好满页"与"还有更多"）
         read_recent_commits_count: per_page.saturating_mul(page).saturating_add(1),
-        read_all_hashes: false,
+        read_all_hashes,
         read_changes: false,
     };
     let refs_policy = crate::vcslog::RefsLoadingPolicy::FromLoadedCommits;
@@ -641,6 +647,9 @@ async fn vcslog_commit_diff(
     let highlight = parse_highlight_policy(params.get("highlight"));
     let guard = state.locks.guard(&project_id).await;
     let _read = guard.rw_lock.read().await;
+    // P2-5 修复：持读锁 await git 子进程会阻塞其他写操作——drop 读锁后再调 diff_commit
+    drop(_read);
+    drop(guard);
     // D8 决策：复用 DiffManager::diff_commit（既有 /repos/:id/diff/commit/:sha 逻辑）
     let results = state
         .git_log_diff_handler
@@ -720,6 +729,9 @@ struct VcsLogCommitsParams {
     pub per_page: Option<u32>,
     /// 过滤条件（JSON 编码的 `VcsLogFilter`；缺失时用空 filter，非法 JSON 返回 400）
     pub filter: Option<String>,
+    /// 是否触发全量 hash 加载（P1-2 修复：原写死 false，A4 E2E 零鉴别力）
+    #[serde(default)]
+    pub read_all_hashes: Option<String>,
 }
 
 /// VcsLog commits 响应。
