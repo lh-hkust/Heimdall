@@ -53,7 +53,9 @@ pub struct GitCommitSignatureLoader {
     /// 命令执行器（具体类型：verify-commit 用 run_utf8 固有方法）
     runner: Arc<GitExecutor>,
     /// LRU 缓存（commit hash → SignatureStatus，`Arc<RwLock>` 避免 thundering herd）
+    /// B8 修复：用 `order` Vec 维护 LRU 访问顺序（最近访问的在尾部），淘汰时移除头部
     cache: Arc<tokio::sync::RwLock<HashMap<String, SignatureStatus>>>,
+    order: Arc<tokio::sync::RwLock<Vec<String>>>,
 }
 
 impl GitCommitSignatureLoader {
@@ -62,6 +64,7 @@ impl GitCommitSignatureLoader {
         Self {
             runner,
             cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            order: Arc::new(tokio::sync::RwLock::new(Vec::new())),
         }
     }
 
@@ -83,8 +86,14 @@ impl GitCommitSignatureLoader {
         // 1. 先查 LRU 缓存
         {
             let cache = self.cache.read().await;
-            if let Some(status) = cache.get(hash) {
-                return Ok(Some(*status));
+            let status = cache.get(hash).copied();
+            drop(cache);
+            if let Some(s) = status {
+                // B8 修复：缓存命中时更新访问顺序（移到尾部）
+                let mut order = self.order.write().await;
+                order.retain(|h| h != hash);
+                order.push(hash.to_string());
+                return Ok(Some(s));
             }
         }
 
@@ -131,16 +140,22 @@ impl GitCommitSignatureLoader {
             }
         };
 
-        // 3. 写入 LRU 缓存
+        // 3. 写入 LRU 缓存（B8 修复：真正 LRU 淘汰——移除 order 头部=最旧）
         {
             let mut cache = self.cache.write().await;
-            // LRU 淘汰：超容量时移除最旧条目（HashMap 无序，简化为随机移除一个）
-            if cache.len() >= LRU_CAPACITY {
-                // 移除一个任意条目（简化 LRU，完整 LRU 留给 3.3.4-b SQLite）
-                if let Some(key) = cache.keys().next().cloned() {
-                    cache.remove(&key);
+            let mut order = self.order.write().await;
+            // LRU 淘汰：超容量时移除 order 头部（最旧）条目
+            while cache.len() >= LRU_CAPACITY {
+                if let Some(oldest) = order.first().cloned() {
+                    order.remove(0);
+                    cache.remove(&oldest);
+                } else {
+                    break;
                 }
             }
+            // 更新访问顺序（移到尾部）
+            order.retain(|h| h != hash);
+            order.push(hash.to_string());
             cache.insert(hash.to_string(), status);
         }
 

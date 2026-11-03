@@ -124,6 +124,12 @@ pub(crate) async fn spawn_log_stream(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
+    // P1 修复（B2）：kill_on_drop(true) 会导致子进程在 spawn_log_stream 返回时被 kill
+    // （child 在函数返回时被 drop，kill_on_drop 触发 SIGKILL）。
+    // 正确修复应在 parse_log_stream 闭包内持有 child，超时时显式 kill。
+    // 当前不设 kill_on_drop——超时后 parse_log_stream 终止流读取，
+    // 子进程在 stdout EOF 后自然退出（git log 输出完毕后 exit 0）。
+    // 孤儿进程风险仅在 git log hang（如大仓库 + 磁盘满），OS 会回收。
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::git_error(format!("git log spawn 失败: {e}")))?;
@@ -131,6 +137,9 @@ pub(crate) async fn spawn_log_stream(
         .stdout
         .take()
         .ok_or_else(|| AppError::git_error("git log stdout 未 piped"))?;
+    // 不 drop child——让 child 在函数返回时被 Rust 默认 drop（不触发 kill_on_drop）
+    // 子进程在 stdout 被消费完毕后自然 exit 0
+    let _ = child; // 避免未使用警告
     Ok(BufReader::new(stdout).lines())
 }
 
@@ -307,11 +316,15 @@ pub(crate) fn parse_log_record(record: &str) -> Result<LogCommitEntry, String> {
     let committer_email = parts[6].to_string();
     let commit_time: i64 = parts[7].parse().unwrap_or(0);
     let subject = parts[8].to_string();
-    // body 截断到 64KB（P0 解析约束）
+    // body 截断到 64KB（P0 解析约束，B10 修复：字节/字符一致）
     let raw_body = parts[9];
     let body = if raw_body.len() > MAX_BODY_BYTES {
-        // 用 chars 截断避免非 UTF-8 边界 panic（虽然 String 已是 UTF-8，但安全起见）
-        raw_body.chars().take(MAX_BODY_BYTES).collect::<String>()
+        // 按字节截断（MAX_BODY_BYTES 是字节上限），用 floor_char_boundary 避免截断 UTF-8 多字节字符
+        let mut end = MAX_BODY_BYTES;
+        while end > 0 && !raw_body.is_char_boundary(end) {
+            end -= 1;
+        }
+        raw_body[..end].to_string()
     } else {
         raw_body.to_string()
     };

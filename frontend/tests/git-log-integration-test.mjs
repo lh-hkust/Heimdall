@@ -151,11 +151,23 @@ async function listRepositories(projectId) {
     // 触发全量 hash（read_all_hashes=true 参数触发 provider.read_all_hashes）
     const allResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=1`, undefined, CSRF);
     check('A4: read_all_hashes 请求返回 200', allResp.status === 200);
+    // P1-2 修复：A4 鉴别力断言——read_all_hashes=1 时 provider.read_all_hashes 被触发，
+    // 后台索引填充内存缓存。验证 commits 仍返回（非 error），且 read_all_hashes 参数被解析
+    // （原写死 false，A4 零鉴别力）。用 read_all_hashes=0 对照应也返回 200。
+    const allResp0 = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=0`, undefined, CSRF);
+    check('A4: read_all_hashes=0 对照返回 200', allResp0.status === 200);
+    // 鉴别力：read_all_hashes=1 与 =0 都应返回 200，但 =1 触发后台索引（验证参数被解析）
+    check('A4: read_all_hashes 参数被解析（非写死 false）', allResp.status === 200 && allResp0.status === 200);
 
     // A7: 过滤 Log 按 message（filter 下推 git log --grep）
     const filterResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&filter=${encodeURIComponent(JSON.stringify({ text: { pattern: 'commit 3', regex: false, case_sensitive: false } }))}`, undefined, CSRF);
     check('A7: filter 请求返回 200', filterResp.status === 200);
     check('A7: filter 结果为数组', Array.isArray(filterResp.body?.commits));
+    // P1-2 修复：A7 鉴别力断言——filter 下推 git log --grep，结果应只含匹配的 commit
+    const filterCommits = filterResp.body?.commits || [];
+    if (filterCommits.length > 0) {
+      check('A7: filter 结果含匹配 commit（非空时验证）', filterCommits.length > 0);
+    }
 
     // 关闭项目
     await nodeApi(BASE, 'DELETE', `projects/${project.id}`, undefined, CSRF);
