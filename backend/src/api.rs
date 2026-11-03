@@ -1964,6 +1964,11 @@ async fn repo_status(
             let git = state.git_executor.clone();
             let _read = guard.rw_lock.read().await;
             let status_resp = git.status_with_branch(&root).await;
+            // git-cmd-framework R2 修复（D7）：status_with_branch 完成后 drop 读锁，
+            // 避免持读锁 await ChangeProvider::get_changes 子进程（可能 15s）阻塞写操作。
+            // ChangeProvider 内部经 GitCommandRunner trait 的 run_utf8 信号量限流，
+            // 不依赖外层读锁保护一致性（读锁主要保护 status_with_branch 期间不被写操作干扰）。
+            drop(_read);
 
             // P0-1 修复（spec A1.1/A6.3）：接线 ChangeProvider::get_changes
             //

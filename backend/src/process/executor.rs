@@ -191,8 +191,11 @@ impl ProcessExecutor {
                 // output is read; kill_on_drop(true) is set on spawn as a
                 // backstop.
                 // 审计 P1-2（02-Audit）：超时记 WARN 级日志（含命令行 + 超时秒数）
+                // git-cmd-framework B3 修复：超时 WARN 日志用 sanitized_args 替代 config.args，
+                // 避免凭证参数（如 push URL 含 user:token@host）泄漏到日志。
+                let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
                 tracing::warn!(
-                    cmd = ?config.args,
+                    cmd = ?sanitized_timeout_args,
                     timeout_secs = config.timeout.as_secs(),
                     "子进程超时，已 kill"
                 );

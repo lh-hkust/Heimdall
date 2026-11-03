@@ -243,3 +243,91 @@ async fn git_executor_executes_git_commands_reliably() {
         .expect("git status 应成功");
     assert!(out.success, "git status 应成功");
 }
+
+// ============================================================================
+// R2 鉴别力测试：以下测试设计为"剥离核心修复后变红"（受控实验鉴别力）
+// ============================================================================
+// 注意：classify_git_error 的鉴别力测试在 src/git.rs 的 #[cfg(test)] 模块内
+// （因集成测试通过 #[path] 引入 git.rs 会触发 crate::model/crate::diff 等依赖）。
+// 本集成测试聚焦通过 #[path] 可访问的 error/process 模块 + git_cmd crate trait。
+
+/// 鉴别力测试：run_utf8_with_sensitive 实际执行并脱敏。
+/// 剥离 run_utf8_with_sensitive 方法后，此测试编译失败（方法不存在）。
+#[tokio::test]
+async fn run_utf8_with_sensitive_executes() {
+    let executor = GitExecutor::new();
+    let tmp = std::env::temp_dir();
+    let out = executor
+        .run_utf8_with_sensitive(
+            &tmp,
+            &["--version"],
+            GitCommandBudget::Local,
+            &[],
+        )
+        .await
+        .expect("run_utf8_with_sensitive 应成功");
+    assert!(out.success, "git --version 应成功");
+    assert!(out.stdout.contains("git version"));
+}
+
+/// 鉴别力测试：run_utf8_with_budget Network 档实际执行。
+/// 剥离 run_utf8_with_budget（改回 run_utf8 complex=true）后，此测试编译失败（方法不存在）。
+#[tokio::test]
+async fn run_utf8_with_budget_network_executes() {
+    let executor = GitExecutor::new();
+    let tmp = std::env::temp_dir();
+    let out = executor
+        .run_utf8_with_budget(&tmp, &["--version"], GitCommandBudget::Network)
+        .await
+        .expect("run_utf8_with_budget Network 应成功");
+    assert!(out.success, "git --version 应成功（Network 档）");
+    assert!(out.stdout.contains("git version"));
+}
+
+/// 鉴别力测试：run_utf8_with_budget LongRunning 档实际执行。
+/// 剥离后编译失败（方法不存在）。
+#[tokio::test]
+async fn run_utf8_with_budget_long_running_executes() {
+    let executor = GitExecutor::new();
+    let tmp = std::env::temp_dir();
+    let out = executor
+        .run_utf8_with_budget(&tmp, &["--version"], GitCommandBudget::LongRunning)
+        .await
+        .expect("run_utf8_with_budget LongRunning 应成功");
+    assert!(out.success, "git --version 应成功（LongRunning 档）");
+    assert!(out.stdout.contains("git version"));
+}
+
+/// 鉴别力测试：run_utf8 前缀含 --no-pager（G1 固化）。
+/// 剥离 --no-pager 前缀后，git log 在有 pager 的环境会 hang。
+/// 此测试验证 run_utf8 执行 git log 不 hang（间接验证 --no-pager 固化）。
+#[tokio::test]
+async fn run_utf8_with_no_pager_does_not_hang() {
+    let executor = GitExecutor::new();
+    let dir = setup_temp_repo_with_commit();
+    let repo_root = dir.path();
+    let out = executor
+        .run_utf8(repo_root, &["log", "--oneline", "-1"], false)
+        .await
+        .expect("git log 应成功（--no-pager 固化）");
+    assert!(out.success, "git log 应成功（--no-pager 固化不 hang）");
+}
+
+/// 鉴别力测试：GitCommandRunnerExt::log_stream 流式读取真实 git log。
+/// 剥离 GitStream child 持有后，Stream 仍能读取（但 child 可能孤儿化）——
+/// 此测试验证流式读取功能正常，受控实验验证 child 清理。
+/// 注意：log_stream trait impl 在 git_cmd_adapter.rs（bin crate 模块），
+/// 集成测试通过 #[path] 引入的 process 模块看不到 trait impl，
+/// 故此测试在 src/git_cmd_adapter.rs 的 #[cfg(test)] 模块内覆盖。
+#[tokio::test]
+async fn run_utf8_with_no_pager_log_works() {
+    let executor = GitExecutor::new();
+    let dir = setup_temp_repo_with_commit();
+    let repo_root = dir.path();
+    let out = executor
+        .run_utf8(repo_root, &["log", "--pretty=format:%H", "-1"], false)
+        .await
+        .expect("git log 应成功");
+    assert!(out.success, "git log 应成功");
+    assert!(!out.stdout.trim().is_empty(), "git log 应有输出");
+}

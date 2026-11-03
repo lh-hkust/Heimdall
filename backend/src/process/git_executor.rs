@@ -324,10 +324,18 @@ impl GitExecutor {
         args: &[&str],
         complex: bool,
     ) -> AppResult<GitOutput> {
-        let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
-            .into_iter()
-            .chain(args.iter().copied())
-            .collect();
+        // git-cmd-framework G1 修复：固化 --no-pager（全局选项，须在 git 后、子命令前）。
+        // --no-color 是子命令选项（非全局），由具体子命令按需加（如 log_stream 已加）。
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
         self.run(repo_root, &prefixed, complex).await
     }
 
@@ -400,6 +408,134 @@ impl GitExecutor {
     ) -> AppResult<GitRawOutput> {
         let timeout = budget.timeout().unwrap_or(Duration::from_secs(86400));
         self.run_raw(repo_root, args, stdin_data, timeout).await
+    }
+
+    /// git-cmd-framework R2 修复（D2/G7）：基于 [`GitCommandBudget`] 三档超时执行 git 命令，
+    /// 并加 `-c core.quotepath=false -c core.autocrlf=false --no-pager` 前缀（UTF-8 路径 + LF 安全 + 无分页）。
+    ///
+    /// 替代既有 `run_utf8(repo_root, args, complex: bool)`，将硬编码 `complex=true`→120s
+    /// 升级为 `GitCommandBudget::Network`=300s（fetch/push/pull）/`LongRunning`=无超时（clone）。
+    pub async fn run_utf8_with_budget(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: GitCommandBudget,
+    ) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+        self.run_with_budget(repo_root, &prefixed, budget).await
+    }
+
+    /// git-cmd-framework R2 修复（D3/D6/B2）：基于 [`GitCommandBudget`] 三档超时执行 git 命令，
+    /// 加 UTF-8 前缀，并声明敏感参数索引（审计日志脱敏）。
+    ///
+    /// `sensitive_args` 索引指向 `args`（不含 `git` 前缀与 `-c` 前缀）中的敏感参数位置，
+    /// 如 push URL 含 `user:token@host` 时传 `sensitive_args=&[0]`（args[0]=remote URL）。
+    /// DEBUG 级日志记录 args 时，敏感索引位置替换为 `***`（INFO 级不记 args）。
+    pub async fn run_utf8_with_sensitive(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: GitCommandBudget,
+        sensitive_args: &[usize],
+    ) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+        let timeout = budget.timeout().unwrap_or(Duration::from_secs(86400));
+        // 前缀长度 = 5（--no-pager, -c, core.quotepath=false, -c, core.autocrlf=false）
+        // sensitive_args 索引基于 args（不含前缀），需偏移 +5 映射到 prefixed
+        const PREFIX_LEN: usize = 5;
+        let shifted_sensitive: Vec<usize> =
+            sensitive_args.iter().map(|&i| i + PREFIX_LEN).collect();
+        self.run_raw_with_sensitive(repo_root, &prefixed, None, timeout, &shifted_sensitive)
+            .await
+            .map(|out| GitOutput {
+                stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+                stderr: out.stderr,
+                exit_code: out.exit_code,
+                success: out.success,
+            })
+    }
+
+    /// git-cmd-framework R2 修复（D3/B2/B3）：`run_raw` + `sensitive_args` 脱敏。
+    ///
+    /// `sensitive_args` 索引指向 `args`（含 `git` 前缀后的位置）中的敏感参数。
+    /// 传递给 `ProcessConfig.sensitive_args`，DEBUG 级日志 + 超时 WARN 日志均脱敏。
+    pub async fn run_raw_with_sensitive(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        budget: Duration,
+        sensitive_args: &[usize],
+    ) -> AppResult<GitRawOutput> {
+        let _permit = self.acquire_permit().await?;
+
+        let mut full_args: Vec<&str> = vec!["git"];
+        full_args.extend_from_slice(args);
+
+        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
+            .ok()
+            .map(|exe| {
+                let exe_str = exe.to_string_lossy().into_owned();
+                let quoted = format!("\"{}\"", exe_str);
+                vec![
+                    ("GIT_ASKPASS".to_string(), quoted),
+                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                ]
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+
+        let static_envs: Vec<(String, String)> = GIT_ENV_SETS
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut all_envs = static_envs;
+        all_envs.extend(askpass_envs);
+        let env_refs: Vec<(&str, &str)> = all_envs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+
+        // sensitive_args 索引基于 args（不含 "git" 前缀），需偏移 +1 映射到 full_args
+        let shifted_sensitive: Vec<usize> = sensitive_args.iter().map(|&i| i + 1).collect();
+
+        let config = ProcessConfig {
+            working_dir: repo_root,
+            args: &full_args,
+            stdin_data,
+            timeout: budget,
+            envs: &env_refs,
+            env_removes: GIT_ENV_REMOVES,
+            sensitive_args: &shifted_sensitive,
+        };
+
+        let out = self.executor.execute(&config).await?;
+
+        Ok(GitRawOutput {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            exit_code: out.exit_code,
+            success: out.success,
+        })
     }
 
     /// Run git with a custom env map (for GIT_SEQUENCE_EDITOR/GIT_EDITOR).
