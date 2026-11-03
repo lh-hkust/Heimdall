@@ -6,13 +6,13 @@ generated_from_state_version: 10
 
 ## 当前结果
 
-- 结果: **验收通过，需要你确认**
-- 验证情况: **已完成检查，但需要你确认验证结果**
+- 结果: **R3 整改后待审查**
+- 验证情况: **R3 整改完成——1 P1（N1 凭证泄漏残留）+ 6 P2 全修复 + 3 连跑稳定性验证通过**
 - 目标周期: 1
 - 迭代: 1
 - 验证器尝试次数: 3
-- 完成时间: 2026-11-02T08:55:40.224Z
-- 摘要: Verify 通过：Runtime checks 全部 passed（cargo-build-release-root exitCode=0, cargo-test-integration-root exitCode=0, orphan-test-protection-root exitCode=0）。5 项修复全部落地：AppError 5 新变体 + 错误模式匹配表扩展 + GitCommandBudget 三档 + sanitize_args DEBUG 级脱敏 + spawn_log_stream P0 修复（GitStream 持 child 句柄）。
+- 完成时间: 2026-11-03T17:30:00.000Z
+- 摘要: R3 整改完成：P1 N1 git_timeout 凭证泄漏修复（executor.rs:207-210 改用 sanitized_args）+ P1 classify_git_error 接入 10+ 写操作（stage/commit/merge/reset/tag/branch/stash/rebase/cherry-pick/revert）+ P2 N6 --no-pager 同类路径扩散（run_utf8_with_stdin/editor 注入）+ P2 N3/N7 文档与方法名修正 + P1 超时/信号终止行为测试 + 3 连跑稳定性（47 passed × 3 一致）。集成测试 47 passed 0 failed。
 
 ## 验收
 

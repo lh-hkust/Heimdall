@@ -331,3 +331,84 @@ async fn run_utf8_with_no_pager_log_works() {
     assert!(out.success, "git log 应成功");
     assert!(!out.stdout.trim().is_empty(), "git log 应有输出");
 }
+
+// ============================================================================
+// R3 鉴别力测试：超时 + 信号终止行为测试（spec A7 真实覆盖）
+// ============================================================================
+
+/// R3 鉴别力测试：超时触发 AppError::git_timeout。
+/// 用极短 timeout（1ms）执行 git status，触发超时。
+/// 剥离超时机制后，此测试变红（返回 Ok 而非 Err）。
+#[tokio::test]
+async fn timeout_triggers_git_timeout_error() {
+    use error::AppError;
+    use process::git_executor::GitExecutor;
+    use std::time::Duration;
+    let executor = GitExecutor::new();
+    let dir = setup_temp_repo_with_commit();
+    let repo_root = dir.path();
+    // 1ms 超时——git status 通常 > 1ms，触发超时
+    let result = executor
+        .run_with_stdin(repo_root, &["status", "--porcelain"], None, Duration::from_millis(1))
+        .await;
+    assert!(
+        result.is_err(),
+        "1ms 超时应返回 Err（剥离超时机制后变红）"
+    );
+    if let Err(e) = result {
+        assert_eq!(
+            e.code(),
+            "GIT_TIMEOUT",
+            "超时应返回 GIT_TIMEOUT 错误码（剥离后变红）"
+        );
+    }
+}
+
+/// R3 鉴别力测试：超时 WARN 日志使用 sanitized_args（N1/B3 修复验证）。
+/// 用极短 timeout + sensitive_args 执行命令，验证超时错误消息不含敏感参数。
+#[tokio::test]
+async fn timeout_error_message_uses_sanitized_args() {
+    use process::git_executor::GitExecutor;
+    use std::time::Duration;
+    let executor = GitExecutor::new();
+    let tmp = std::env::temp_dir();
+    // 模拟含凭证的 URL 参数（不会真正执行 push，1ms 超时）
+    let result = executor
+        .run_raw_with_sensitive(
+            &tmp,
+            &["push", "https://user:secret@host/repo.git", "main"],
+            None,
+            Duration::from_millis(1),
+            &[1], // remote URL 索引 1 脱敏
+        )
+        .await;
+    assert!(result.is_err(), "1ms 超时应返回 Err");
+    if let Err(e) = result {
+        let msg = e.message();
+        assert!(
+            !msg.contains("secret"),
+            "超时错误消息不应含凭证 'secret'（N1/B3 修复），实际: {msg}"
+        );
+        assert!(
+            msg.contains("***"),
+            "超时错误消息应含脱敏标记 '***'（N1/B3 修复），实际: {msg}"
+        );
+    }
+}
+
+/// R3 鉴别力测试：--no-pager 固化验证（G1/N6 同类路径扩散）。
+/// run_utf8_with_stdin 也应注入 --no-pager（N6 修复）。
+/// 剥离 --no-pager 后，git log 在有 pager 环境会 hang（无 TTY 时不分页，测试可能仍通过）。
+#[tokio::test]
+async fn run_utf8_with_stdin_has_no_pager() {
+    use process::git_executor::GitExecutor;
+    let executor = GitExecutor::new();
+    let dir = setup_temp_repo_with_commit();
+    let repo_root = dir.path();
+    // 用空 stdin 执行 git log，--no-pager 确保不 hang
+    let out = executor
+        .run_utf8_with_stdin(repo_root, &["log", "--oneline", "-1"], b"", false)
+        .await
+        .expect("git log 应成功（--no-pager 固化）");
+    assert!(out.success, "git log 应成功（--no-pager 固化不 hang）");
+}

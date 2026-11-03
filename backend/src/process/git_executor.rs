@@ -347,10 +347,17 @@ impl GitExecutor {
         stdin_data: &[u8],
         complex: bool,
     ) -> AppResult<GitOutput> {
-        let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
-            .into_iter()
-            .chain(args.iter().copied())
-            .collect();
+        // git-cmd-framework R3 修复（N6/G1 同类路径扩散）：注入 --no-pager
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
         let budget = if complex {
             COMPLEX_OP_TIMEOUT
         } else {
@@ -368,7 +375,9 @@ impl GitExecutor {
         args: &[&str],
         complex: bool,
     ) -> AppResult<GitOutput> {
+        // git-cmd-framework R3 修复（N6/G1 同类路径扩散）：注入 --no-pager
         let prefixed: Vec<&str> = [
+            "--no-pager",
             "-c",
             "core.quotepath=false",
             "-c",
@@ -437,8 +446,9 @@ impl GitExecutor {
     /// git-cmd-framework R2 修复（D3/D6/B2）：基于 [`GitCommandBudget`] 三档超时执行 git 命令，
     /// 加 UTF-8 前缀，并声明敏感参数索引（审计日志脱敏）。
     ///
-    /// `sensitive_args` 索引指向 `args`（不含 `git` 前缀与 `-c` 前缀）中的敏感参数位置，
-    /// 如 push URL 含 `user:token@host` 时传 `sensitive_args=&[0]`（args[0]=remote URL）。
+    /// `sensitive_args` 索引指向 `args`（不含 `git` 前缀与 `-c`/`--no-pager` 前缀）中的敏感参数位置。
+    /// 例如 push 命令 `args=["push", remote_url, branch]`，remote_url 在索引 1，传 `sensitive_args=&[1]`；
+    /// clone 命令 `args=["clone", url, path]`，url 在索引 1，传 `sensitive_args=&[1]`。
     /// DEBUG 级日志记录 args 时，敏感索引位置替换为 `***`（INFO 级不记 args）。
     pub async fn run_utf8_with_sensitive(
         &self,

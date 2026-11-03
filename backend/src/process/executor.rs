@@ -204,9 +204,12 @@ impl ProcessExecutor {
                 // current_thread runtime（审查 P1 §2.1.1）。用 3s 二次超时
                 // 确保 reap 不冻结整个后端。
                 let _ = timeout(Duration::from_secs(3), child.wait()).await;
+                // git-cmd-framework R3 修复（N1/B3 同类路径遗漏）：
+                // git_timeout 错误消息改用 sanitized_args，避免 push 超时时凭证经 504 响应泄漏。
+                let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
                 return Err(AppError::git_timeout(format!(
                     "命令超时: {:?}",
-                    config.args
+                    sanitized_timeout_args
                 )));
             }
         };

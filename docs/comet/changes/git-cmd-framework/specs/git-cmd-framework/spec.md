@@ -242,8 +242,9 @@ And 无需脱敏（INFO 级已不记 args）
 
 ### Scenario: A4.3 GitExecutor::run 接受 sensitive_args
 
-When 检查 `GitExecutor::run` 签名
-Then 新增 `run_with_sensitive(&self, repo_root, args, budget, sensitive_args: &[usize])` 方法
+When 检查 `GitExecutor` 签名
+Then 新增 `run_utf8_with_sensitive(&self, repo_root, args, budget: GitCommandBudget, sensitive_args: &[usize])` 方法
+And 新增 `run_raw_with_sensitive(&self, repo_root, args, stdin_data, budget: Duration, sensitive_args: &[usize])` 方法
 And 既有 `run(repo_root, args, complex)` 默认 `sensitive_args = &[]`（向后兼容）
 And `sensitive_args` 传递给 `ProcessExecutor::execute` 的 `ProcessConfig.sensitive_args` 字段
 
@@ -283,7 +284,7 @@ And 既有 `GitCommandRunnerExt` trait（`crates/git-cmd/src/lib.rs`）定义不
 And 既有 `LogCommitEntry` struct 定义不变
 And 既有 `GitLogProvider` 调用方不受破坏
 And 既有 `GitCommandRunnerExt::log_stream` 实现签名不变（仅 backend 侧 `spawn_log_stream` 内部修复）
-And 既有 `GitExecutor::run`/`run_utf8` 签名兼容（新增 `run_with_budget`/`run_with_sensitive` 方法，既有方法保留）
+And 既有 `GitExecutor::run`/`run_utf8` 签名兼容（新增 `run_with_budget`/`run_utf8_with_budget`/`run_utf8_with_sensitive`/`run_raw_with_sensitive` 方法，既有方法保留）
 And 既有 `AppError` 变体保留（新增 5 个变体，不删除既有变体）
 
 ### Scenario: A6.1 既有 E2E 套件全绿
@@ -317,7 +318,7 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 
 - Rebased 原仓库 `plugins/git4idea/backend/src/commands/GitHandler.java` — 命令执行参考（审视后不直接复用，仅参考错误模式识别思路）
 - Heimdall `backend/src/process/executor.rs` — 既有 `ProcessExecutor`（本 change 复用，新增 cancel 钩子 + DEBUG 脱敏）
-- Heimdall `backend/src/process/git_executor.rs` — 既有 `GitExecutor`（本 change 新增 `GitCommandBudget` + `run_with_budget`/`run_with_sensitive`）
+- Heimdall `backend/src/process/git_executor.rs` — 既有 `GitExecutor`（本 change 新增 `GitCommandBudget` + `run_with_budget`/`run_utf8_with_budget`/`run_utf8_with_sensitive`/`run_raw_with_sensitive`）
 - Heimdall `backend/src/git_cmd_adapter.rs` — 既有 `spawn_log_stream`（本 change P0 修复：持 child 句柄 + 委托 ProcessExecutor）
 - Heimdall `backend/src/error.rs` — 既有 `AppError`（本 change 新增 5 变体，不新建 GitError）
 - Heimdall `backend/src/git.rs` — 既有 `AUTH_FAILURE_SIGNALS`/`is_auth_failure`（本 change 扩展错误模式表）
@@ -399,7 +400,7 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 - `GitCommandBudget::Network::timeout()` = 300s
 - `GitCommandBudget::LongRunning::timeout()` = None
 - `run_with_budget` 传递 timeout 给 ProcessConfig
-- `run_with_sensitive` 传递 sensitive_args 给 ProcessConfig
+- `run_utf8_with_sensitive`/`run_raw_with_sensitive` 传递 sensitive_args 给 ProcessConfig
 - 既有 `run(repo_root, args, complex)` 向后兼容（complex→budget 映射）
 
 ### backend/src/process/executor.rs
@@ -438,7 +439,7 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 - 既有 `LogCommitEntry` struct 定义不变
 - 既有 `GitLogProvider` 调用方不受破坏
 - 既有 `GitCommandRunnerExt::log_stream` 实现签名不变（仅 backend 侧 `spawn_log_stream` 内部修复）
-- 既有 `GitExecutor::run`/`run_utf8` 签名兼容（新增 `run_with_budget`/`run_with_sensitive` 方法，既有方法保留）
+- 既有 `GitExecutor::run`/`run_utf8` 签名兼容（新增 `run_with_budget`/`run_utf8_with_budget`/`run_utf8_with_sensitive`/`run_raw_with_sensitive` 方法，既有方法保留）
 - 既有 `AppError` 变体保留（新增 5 个变体，不删除既有变体）
 - `run-verification.sh` 既有 E2E 套件全绿
 
