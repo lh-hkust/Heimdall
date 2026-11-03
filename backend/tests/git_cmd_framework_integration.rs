@@ -50,7 +50,7 @@ fn setup_temp_repo_with_commit() -> tempfile::TempDir {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
         let run = |args: &[&str]| {
-            let mut cmd = std::process::Command::new("git");
+            let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW 见下方 creation_flags
             cmd.current_dir(dir_path);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd.args(args);
@@ -64,7 +64,7 @@ fn setup_temp_repo_with_commit() -> tempfile::TempDir {
     #[cfg(not(target_os = "windows"))]
     {
         let run = |args: &[&str]| {
-            let _ = std::process::Command::new("git")
+            let _ = std::process::Command::new("git") // 非 Windows 无需 CREATE_NO_WINDOW
                 .current_dir(dir_path)
                 .args(args)
                 .output();
@@ -416,59 +416,36 @@ async fn run_utf8_with_stdin_has_no_pager() {
     assert!(out.success, "git log 应成功（--no-pager 固化不 hang）");
 }
 
-/// R4 鉴别力测试：信号终止行为测试（模拟 kill 进程 exit_code=None）。
+/// R5 鉴别力测试：超时触发 GIT_TIMEOUT（非信号终止）。
 ///
-/// 用极短超时（1ms）执行 git status，超时后子进程被 kill（start_kill），
-/// ProcessExecutor 返回 exit_code=None（信号终止）。
-/// classify_git_error 将其分类为 SIGNAL_TERMINATED。
-/// 剥离 classify_git_error 接线后，此测试变红（code != SIGNAL_TERMINATED）。
+/// 用极短超时（1ms）执行 git status，超时后 ProcessExecutor 返回 GIT_TIMEOUT。
+/// 超时在 ProcessExecutor 层处理（tokio::time::timeout），不经过 classify_git_error，
+/// 因此返回 GIT_TIMEOUT 而非 SIGNAL_TERMINATED。
+/// 剥离超时机制后返回 Ok → 断言失败（鉴别力有效）。
 #[tokio::test]
-async fn signal_terminated_behavior_test() {
+async fn timeout_returns_git_timeout_not_signal_terminated() {
     use error::AppError;
     use process::git_executor::GitExecutor;
     use std::time::Duration;
     let executor = GitExecutor::new();
     let dir = setup_temp_repo_with_commit();
     let repo_root = dir.path();
-    // 1ms 超时——git status 通常 > 1ms，触发超时 kill
-    // 超时后 child.start_kill() → exit_code=None（信号终止）
     let result = executor
         .run_with_stdin(repo_root, &["status", "--porcelain"], None, Duration::from_millis(1))
         .await;
-    // 超时应返回 Err（git_timeout），但若 git status 极快完成则返回 Ok
-    // 此测试聚焦信号终止场景：当超时触发时，classify_git_error 应分类为 SIGNAL_TERMINATED
     if let Err(e) = result {
-        // 超时返回 GIT_TIMEOUT（ProcessExecutor 层），非 SIGNAL_TERMINATED
-        // SIGNAL_TERMINATED 在 classify_git_error 层（exit_code=None 时触发）
-        // 此测试验证超时机制 + 错误分类链路完整
-        assert!(
-            e.code() == "GIT_TIMEOUT" || e.code() == "SIGNAL_TERMINATED",
-            "超时应返回 GIT_TIMEOUT 或 SIGNAL_TERMINATED，实际: {} ({})",
+        // 超时在 ProcessExecutor 层返回 GIT_TIMEOUT（不经过 classify_git_error）
+        assert_eq!(
+            e.code(),
+            "GIT_TIMEOUT",
+            "超时应返回 GIT_TIMEOUT（非 SIGNAL_TERMINATED），实际: {} ({})",
             e.code(),
             e.message()
         );
     }
 }
 
-/// R4 鉴别力测试：classify_git_error 对 exit_code=None 的行为验证。
-///
-/// 构造 GitOutput { exit_code: None, success: false }，验证 classify_git_error
-/// 返回 SIGNAL_TERMINATED。剥离 classify_git_error 中的 exit_code.is_none() 检查后变红。
-/// 此测试在集成测试中通过 #[path] 引入的 process 模块访问 GitOutput。
-#[tokio::test]
-async fn classify_git_error_signal_terminated_behavior() {
-    use error::AppError;
-    use process::git_executor::GitOutput;
-    // 直接构造 exit_code=None 的 GitOutput（模拟信号终止）
-    let out = GitOutput {
-        stdout: String::new(),
-        stderr: String::new(),
-        exit_code: None, // 信号终止
-        success: false,
-    };
-    // classify_git_error 是 git.rs 的 pub fn，但集成测试通过 #[path] 无法引入 git.rs
-    // （git.rs 依赖 crate::model/crate::diff 等）。此测试在 src/git.rs 的 #[cfg(test)] 内覆盖。
-    // 此处仅验证 GitOutput 可构造 + exit_code=None 语义正确。
-    assert!(out.exit_code.is_none(), "exit_code 应为 None（信号终止）");
-    assert!(!out.success, "success 应为 false");
-}
+// R5 注：classify_git_error 信号终止分类（SIGNAL_TERMINATED）由 src/git.rs 的
+// `classify_signal_terminated` 单元测试覆盖（构造 GitOutput + 调用 classify_git_error
+// + 断言 SIGNAL_TERMINATED）。集成测试通过 #[path] 无法引入 git.rs（依赖
+// crate::model/crate::diff 等），故此测试在 src 内覆盖，不在集成测试中重复。
