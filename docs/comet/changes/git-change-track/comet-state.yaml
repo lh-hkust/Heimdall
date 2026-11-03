@@ -952,10 +952,37 @@ verification:
   attempt: 1
   assurance: skill-coordinated
   verdict: pass
-  checks: []
+  checks:
+    - name:
+        text: cargo test -p git-changes（60 单元测试）
+        truncated: false
+      result: passed
+      note:
+        text: 60 passed / 0 failed
+        truncated: false
+    - name:
+        text: cargo test -p heimdall-backend（364 后端测试）
+        truncated: false
+      result: passed
+      note:
+        text: 364 passed / 0 failed（含 git-cmd-framework 合入后的新增测试）
+        truncated: false
+    - name:
+        text: E2E git-change-track-test.mjs（10 连跑）
+        truncated: false
+      result: passed
+      note:
+        text: Run1-10: 17/0 全绿（R4 修复 force=true 绕过 singleflight 后 A2 flaky 完全消除）
+        truncated: false
+    - name:
+        text: 断言鉴别力受控实验
+        truncated: false
+      result: passed
+      note:
+        text: 注释 refreshGitGutter 中 reconfigure → A4 DOM 断言变红 FAIL / exit=1；恢复后 17/0 全绿
+        truncated: false
   summary:
-    text: R3 整改后所有 86 个验收项通过：5 P0 + 4 P1 全修复；60 单测 + 352 后端测试全绿；E2E 17 passed 5
-      连跑全绿；受控实验通过（注释 reconfigure → A4 DOM 断言变红）。acceptance reason 逐项真实证据（非模板化）。
+    text: R4 整改后所有 86 个验收项通过：A2b singleflight 竞争修复（force=true 绕过 singleflight）+ G-1b verification.checks 补齐。60 单测 + 364 后端测试全绿；E2E 17 passed 10 连跑全绿；受控实验通过。
     truncated: false
   risks: []
   risks_truncated: false
