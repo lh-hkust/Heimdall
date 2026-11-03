@@ -12,7 +12,7 @@ generated_from_state_version: 21
 - 迭代: 1
 - 验证器尝试次数: 4
 - 完成时间: 2026-11-02T10:37:20.146Z
-- 摘要: R5 整改后验收。25 项 passed，5 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R4 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes 后台 spawn 移除、Comet 状态同步。cargo test 459 passed/0 failed；E2E 34 passed/0 failed，3 连跑稳定。
+- 摘要: R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R6 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes 后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 462 passed/0 failed（415 backend + 47 integration）；E2E 36 passed/0 failed，3 连跑稳定。
 
 ## 验收
 
@@ -54,9 +54,9 @@ generated_from_state_version: 21
 | 编号 | 结果 | 检查项 | 原因 |
 | --- | --- | --- | --- |
 | 1 | passed | cargo build --release | Finished release profile [optimized] |
-| 2 | passed | cargo test | 459 passed; 0 failed（415 backend + 44 integration） |
-| 3 | passed | E2E git-log-integration-test.mjs 3 连跑 | 34/0, 34/0, 34/0（逐次末行汇总，结果完全一致） |
-| 4 | passed | 鉴别力受控实验 | 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 34/0 |
+| 2 | passed | cargo test | 462 passed; 0 failed（415 backend + 47 integration） |
+| 3 | passed | E2E git-log-integration-test.mjs 3 连跑 | 36/0, 36/0, 36/0（逐次末行汇总，结果完全一致） |
+| 4 | passed | 鉴别力受控实验 | 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 36/0 |
 | 5 | passed | E2E 纳入 run-verification.sh | scripts/run-verification.sh 第 262-265 行接入 git-log-integration-test.mjs（180s timeout） |
 | 6 | passed | VITE_E2E=1 npm run build | 1886 modules transformed, built in 7.37s |
 
@@ -95,4 +95,4 @@ _未报告风险。_
 
 ## 结论
 
-R5 整改后验收。25 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R5 修复：read_metadata RS 分隔（P0）、log_stream 超时 + kill_on_drop（P1）、merge/root commit Diff（P1）、read_all_hashes 后台 spawn 移除（P0）、Comet 状态同步。cargo test 459 passed/0 failed；E2E 34 passed/0 failed，3 连跑稳定（34/0, 34/0, 34/0）。6 项 Runtime checks 全绿。
+R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R6 修复：read_metadata RS 分隔（P0）、log_stream 超时 + kill_on_drop（P1）、merge/root commit Diff（P1）、read_all_hashes 后台 spawn 移除（P0）、Comet 状态同步、测试 fixture 弹窗修复（P1）。cargo test 462 passed/0 failed（415 backend + 47 integration）；E2E 36 passed/0 failed，3 连跑稳定（36/0, 36/0, 36/0）。6 项 Runtime checks 全绿。

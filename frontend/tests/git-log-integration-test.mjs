@@ -150,10 +150,11 @@ async function listRepositories(projectId) {
     check('A4: commits 请求返回 200', allResp.status === 200);
     const allCommits = allResp.body?.commits || [];
     check('A4: commits 非空', allCommits.length > 0);
-    // A4 鉴别力断言：timestamp 为 epoch 秒（> 1000000000），非 0 占位
+    // A4 鉴别力断言：timestamp 为 epoch 秒（> 1700000000 = 2023-11-14），非 0 占位
+    // R6 修复：阈值从 > 1000000000（2001）提高到 > 1700000000（2023），更精确
     if (allCommits.length > 0) {
       const ts = allCommits[0].timestamp;
-      check('A4: timestamp 为 epoch 秒（> 1000000000）', typeof ts === 'number' && ts > 1000000000);
+      check('A4: timestamp 为 epoch 秒（> 1700000000）', typeof ts === 'number' && ts > 1700000000);
       check('A4: timestamp 非 0 占位', ts !== 0);
     }
 
@@ -166,11 +167,10 @@ async function listRepositories(projectId) {
     const filterResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&filter=${encodeURIComponent(JSON.stringify({ text: { pattern: 'commit 3', regex: false, case_sensitive: false } }))}`, undefined, CSRF);
     check('A7: filter 请求返回 200', filterResp.status === 200);
     check('A7: filter 结果为数组', Array.isArray(filterResp.body?.commits));
-    // A27 修复：A7 鉴别力断言——filter 下推 git log --grep，结果应只含匹配的 commit
-    // 原断言 if(length>0){check(length>0)} 恒真，改为无条件断言 filter 结果非空
-    // （5 个 commit 中含 "commit 3" 的应被过滤返回）
+    // R6 修复：A7 鉴别力断言——filter 下推 git log --grep，结果应只含匹配的 commit
+    // 5 个 commit 中含 "commit 3" 的应只有 1 条，断言 === 1（非 > 0）
     const filterCommits = filterResp.body?.commits || [];
-    check('A7: filter 结果非空（含匹配 commit）', filterCommits.length > 0);
+    check('A7: filter 结果只含匹配 commit（=== 1）', filterCommits.length === 1);
 
     // 关闭项目
     await nodeApi(BASE, 'DELETE', `projects/${project.id}`, undefined, CSRF);

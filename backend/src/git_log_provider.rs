@@ -158,11 +158,11 @@ impl VcsLogProvider for GitLogProvider {
 
         // P0 R5 修复：移除 read_all_hashes 后台 tokio::spawn——在 current_thread 运行时下
         // tokio::spawn 不可靠调度（N-D1 consumer no-op + N-D2 信号量竞态）。
-        // read_all_hashes trait 方法在被直接调用时同步执行（read_all_hashes 端点），
+        // read_all_hashes trait 方法在被直接调用时同步执行，
         // 不在 read_recent_commits 内后台触发。A18 标 blocked（后台索引不实现）。
         // requirements.read_all_hashes 参数仍被解析（api.rs:204-212），但 read_recent_commits
-        // 内不再消费——参数保留供未来 multi_thread 运行时使用。
-        let _ = requirements.read_all_hashes; // 标记参数已读取（非 dead code）
+        // 内当前不消费——参数保留供未来 multi_thread 运行时使用。
+        let _ = requirements.read_all_hashes;
 
         // 流式读取 git log，收集为 Vec<TimedVcsCommit>
         let mut commits: Vec<TimedVcsCommit> = Vec::new();
@@ -807,7 +807,7 @@ mod tests {
         let repo_root = tmp.path();
         let run_git = |args: &[&str]| {
             // 清理所有 GIT_ 环境变量（避免其他测试设置的 GIT_ASKPASS/GIT_EDITOR 等干扰 git commit）
-            let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW N/A in test fixture (非 Windows GUI 子系统路径)
+            let mut cmd = std::process::Command::new("git");
             cmd.args(["-C", repo_root.to_str().unwrap()])
                 .args(args)
                 .stdout(std::process::Stdio::null())
@@ -816,6 +816,15 @@ mod tests {
                 if k.starts_with("GIT_") {
                     cmd.env_remove(&k);
                 }
+            }
+            // Windows 控制台抑制（P1 N6 修复：测试 fixture 在 Windows GUI 子系统下运行，
+            // 同样需要 creation_flags(CREATE_NO_WINDOW) 避免 CMD 闪窗——与 git-cmd-framework
+            // integration test:50-55 对齐，同类路径扩散排查）
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
             }
             let output = cmd.output();
             match output {

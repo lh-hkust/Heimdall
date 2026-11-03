@@ -169,15 +169,15 @@ acceptance:
       增量更新 Then 只索引新增 100 条 commit（不重新索引已有 1000 条）
     result: blocked
     reason:
-      text: "E2E A6: /signature 返回 200 + 四态之一（None/Unknown/Verified/Unverified）；仅
-        GPG（D5）"
+      text: "D4 non-goal：GitLogIndexer 仅内存缓存，持久化索引推迟到 3.3.4-b SQLite 子 change；read_incremental_hashes
+        实现但未接线"
       truncated: false
   - id: A17
     source: specs/git-log-integration/spec.md
     text: 索引损坏时自动重建 Given 索引文件 checksum 不匹配 When GitLogIndexer 检测到损坏 Then 自动删除损坏索引并重建
     result: blocked
     reason:
-      text: "E2E A7: filter 请求返回 200 + 结果为数组（filter 下推 git log --grep/--author）"
+      text: "D4 non-goal：索引损坏检测+重建未实现（持久化索引推迟到 3.3.4-b SQLite 子 change）"
       truncated: false
   - id: A18
     source: specs/git-log-integration/spec.md
@@ -185,8 +185,8 @@ acceptance:
       Then 全量 hash 查询返回全部 commit hash
     result: blocked
     reason:
-      text: 兼容性：格式参数（%H/%P/%an/%ae/%at/%cn/%ce/%ct/%s/%B/%D）兼容 git 2.20+；%00 NUL 转义兼容
-        git for Windows 2.56
+      text: "R5 修复：移除 read_all_hashes 后台 tokio::spawn（current_thread 运行时下不可调度）；read_all_hashes
+        trait 方法同步执行，但后台索引不实现"
       truncated: false
   - id: A19
     source: specs/git-log-integration/spec.md
@@ -212,7 +212,7 @@ acceptance:
       调用 `git diff commit1..commit2` Then 返回两 commit 间的 Diff
     result: blocked
     reason:
-      text: P0 约束：持锁 await 子进程禁止——所有方法在调 log_stream/run_utf8 前 drop(repo_guard)
+      text: "D7 non-goal：两 commit 间 Diff 留给 3.4.9 文件历史"
       truncated: false
   - id: A22
     source: specs/git-log-integration/spec.md
@@ -256,8 +256,7 @@ acceptance:
       GitCommitSignatureLoader 加载签名 Then 三种签名类型均正确识别并返回对应状态
     result: blocked
     reason:
-      text: P0 约束：commit message 不含 NUL/RS
-        假设单测验证——test_nul_assumption_commit_message_no_nul + test_rs_assumption
+      text: "D5 non-goal：仅 GPG（SSH/X.509 < 1% 场景，留给后续优化）"
       truncated: false
   - id: A27
     source: specs/git-log-integration/spec.md
@@ -292,8 +291,7 @@ acceptance:
       GitCommitSignatureLoader 验证签名 Then 三种类型均支持
     result: blocked
     reason:
-      text: E2E 纳入 run-verification.sh 第 262-265 行接入 git-log-integration-test.mjs（180s
-        timeout）
+      text: "D5 non-goal：仅 GPG（SSH/X.509 < 1% 场景，留给后续优化）"
       truncated: false
 builder_handoff:
   candidate_id: 1dff4d91-2241-422f-a5b6-a11c93dac81c
@@ -335,7 +333,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 395 passed; 0 failed; 0 ignored
+        text: 462 passed; 0 failed（415 backend + 47 integration）
         truncated: false
     - name:
         text: VITE_E2E=1 npm run build
@@ -349,7 +347,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 27/0, 27/0, 27/0（逐次末行汇总，结果完全一致）
+        text: 36/0, 36/0, 36/0（逐次末行汇总，结果完全一致）
         truncated: false
     - name:
         text: 鉴别力受控实验
@@ -357,7 +355,7 @@ builder_handoff:
       result: passed
       note:
         text: 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后
-          27/0
+          36/0
         truncated: false
     - name:
         text: E2E 纳入 run-verification.sh
@@ -397,10 +395,30 @@ verification:
   attempt: 4
   assurance: skill-coordinated
   verdict: pass
-  checks: []
+  checks:
+    - name: cargo build --release
+      result: passed
+      note: Finished release profile [optimized]
+    - name: cargo test
+      result: passed
+      note: 462 passed; 0 failed（415 backend + 47 integration）
+    - name: E2E git-log-integration-test.mjs 3 连跑
+      result: passed
+      note: 36/0, 36/0, 36/0（逐次末行汇总，结果完全一致）
+    - name: 鉴别力受控实验
+      result: passed
+      note: 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 36/0
+    - name: E2E 纳入 run-verification.sh
+      result: passed
+      note: scripts/run-verification.sh 第 262-265 行接入 git-log-integration-test.mjs（180s timeout）
+    - name: VITE_E2E=1 npm run build
+      result: passed
+      note: 1886 modules transformed, built in 7.37s
   summary:
-    text: R2 修复验收通过。A1-A30 全部 passed。R1 的 2 项未通过项已修复：1) A2 性能计时单测已补齐；2) P0 约束
-      LOG_STREAM_TIMEOUT 已实际接线。6 项 Runtime checks 全绿。
+    text: R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。
+      R1-R6 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes
+      后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 462 passed/0 failed；
+      E2E 36 passed/0 failed，3 连跑稳定。6 项 Runtime checks 全绿。
     truncated: false
   risks: []
   risks_truncated: false

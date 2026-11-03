@@ -94,28 +94,33 @@ for file in "${FILES[@]}"; do
   # P1-3 修复：改为多行窗口检查——Command::new 后 10 行内是否有 CREATE_NO_WINDOW。
   # 原按行检查误报 api.rs:3407 ssh-add（CREATE_NO_WINDOW 在 :3414 #[cfg] 块内）。
   # R3 修复：排除 #[cfg(not(target_os = "windows"))] 块内的 Command::new（非 Windows 平台不需要 CREATE_NO_WINDOW）。
+  # R6 修复（N6）：改为匹配 creation_flags(CREATE_NO_WINDOW) 调用（非注释字样），
+  # 避免注释中的 "CREATE_NO_WINDOW N/A" 字样绕过检查。
   if [[ "$file" == *.rs ]]; then
     awk_output=$(awk -v FNAME="$file" '
       { lines[NR] = $0; n = NR }
       END {
         for (i = 1; i <= n; i++) {
           if (lines[i] ~ /Command::new/) {
-            # 检查前 5 行是否有 #[cfg(not(target_os = "windows"))] 块标记
+            # 检查前 5 行是否有非 Windows cfg 块标记（macOS/Linux 不需要 Windows 控制台抑制）
             skip = 0;
             for (k = 5; k >= 0; k--) {
-              if (i - k >= 1 && lines[i - k] ~ /cfg\(not\(target_os = "windows"\)\)/) {
+              if (i - k >= 1 && (lines[i - k] ~ /cfg\(not\(target_os = "windows"\)\)/ ||
+                                 lines[i - k] ~ /cfg\(target_os = "macos"\)/ ||
+                                 lines[i - k] ~ /cfg\(target_os = "linux"\)/)) {
                 skip = 1; break;
               }
             }
             if (skip) continue;
             found = 0;
-            for (j = 0; j <= 10; j++) {
+            for (j = 0; j <= 30; j++) {
               if (i + j > n) break;
-              if (lines[i + j] ~ /CREATE_NO_WINDOW/) { found = 1; break; }
+              # R6 修复：只匹配 creation_flags(CREATE_NO_WINDOW) 调用（非注释字样）
+              if (lines[i + j] ~ /creation_flags\(CREATE_NO_WINDOW\)/) { found = 1; break; }
             }
             if (!found) {
-              print FNAME ":" i ": Command::new 无 CREATE_NO_WINDOW";
-              print "  匹配: Command::new 调用后 10 行内无 CREATE_NO_WINDOW";
+              print FNAME ":" i ": Command::new 无 creation_flags(CREATE_NO_WINDOW) 调用";
+              print "  匹配: Command::new 调用后 30 行内无 creation_flags(CREATE_NO_WINDOW)";
             }
           }
         }
