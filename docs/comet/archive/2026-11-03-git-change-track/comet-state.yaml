@@ -1,8 +1,8 @@
 schema: comet.native.v4
 name: git-change-track
 language: zh-CN
-phase: verify
-status: await-user
+phase: archive
+status: done
 state_version: 20
 brief: brief.md
 document_constraints_version: 1
@@ -1072,5 +1072,5 @@ history_overflow:
     recovery: 0
 verification_result: pass
 verification_report: verification.md
-archived: false
+archived: true
 created_at: 2026-10-28T13:56:12.395Z
