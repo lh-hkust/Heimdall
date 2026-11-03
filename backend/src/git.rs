@@ -9,7 +9,10 @@ use crate::model::{
     StatusResponse,
 };
 // Re-export from process module for backward compatibility.
-pub use crate::process::git_executor::{GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT};
+pub use crate::process::git_executor::{
+    GitCommandBudget, GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT,
+    NETWORK_OP_TIMEOUT, SIMPLE_OP_TIMEOUT,
+};
 pub(crate) use crate::process::event::CONFLICT_SIGNALS;
 use crate::process::event::ConflictDetector;
 use crate::process::event::EventDetector;
@@ -27,6 +30,7 @@ use git_repo::{detect_state, GitRepositoryState};
 
 /// T0: 3.1.5 凭证存储——认证失败 stderr 模式（git 401/凭证过期）
 /// 注意：不含 "Host key verification failed"（known_hosts 问题，非凭证问题）。
+/// 注意：不含 "Permission denied"（文件系统权限，见 [`PERMISSION_DENIED_SIGNALS`]）。
 pub(crate) const AUTH_FAILURE_SIGNALS: &[&str] = &[
     "Authentication failed",
     "authentication failed",
@@ -39,6 +43,75 @@ pub(crate) const AUTH_FAILURE_SIGNALS: &[&str] = &[
 /// 检查 git stderr 是否包含认证失败模式。
 pub fn is_auth_failure(stderr: &str) -> bool {
     AUTH_FAILURE_SIGNALS.iter().any(|s| stderr.contains(s))
+}
+
+/// git-cmd-framework：磁盘满 stderr 模式。
+pub(crate) const DISK_FULL_SIGNALS: &[&str] = &[
+    "No space left",
+    "no space left",
+    "disk full",
+    "Disk full",
+];
+
+/// 检查 git stderr 是否包含磁盘满模式。
+pub fn is_disk_full(stderr: &str) -> bool {
+    DISK_FULL_SIGNALS.iter().any(|s| stderr.contains(s))
+}
+
+/// git-cmd-framework：仓库损坏 stderr 模式。
+pub(crate) const REPO_CORRUPT_SIGNALS: &[&str] = &[
+    "bad ref",
+    "bad ref HEAD",
+    "corrupt",
+    "not a git repository",
+    "not a git dir",
+    "fatal: bad object",
+    "loose object",
+    "missing object",
+];
+
+/// 检查 git stderr 是否包含仓库损坏模式。
+pub fn is_repo_corrupt(stderr: &str) -> bool {
+    REPO_CORRUPT_SIGNALS.iter().any(|s| stderr.contains(s))
+}
+
+/// git-cmd-framework：网络重置 stderr 模式（非超时的网络中断）。
+pub(crate) const NETWORK_RESET_SIGNALS: &[&str] = &[
+    "Connection reset",
+    "connection reset",
+    "Connection refused",
+    "SSL error",
+    "ssl error",
+    "RPC failed",
+    "rpc failed",
+    "Could not resolve host",
+    "Could not connect to host",
+    "Connection timed out",
+];
+
+/// 检查 git stderr 是否包含网络重置模式。
+pub fn is_network_reset(stderr: &str) -> bool {
+    NETWORK_RESET_SIGNALS.iter().any(|s| stderr.contains(s))
+}
+
+/// git-cmd-framework：文件系统权限拒绝 stderr 模式。
+/// 注意：不含 "Permission denied (publickey)"（属认证失败，见 [`AUTH_FAILURE_SIGNALS`]）。
+pub(crate) const PERMISSION_DENIED_SIGNALS: &[&str] = &[
+    "Permission denied",
+    "permission denied",
+    "Operation not permitted",
+    "Access denied",
+];
+
+/// 检查 git stderr 是否包含文件系统权限拒绝模式。
+/// 注意：与 [`is_auth_failure`] 互斥——"Permission denied (publickey)" 归认证失败，
+/// 纯 "Permission denied"（无 publickey 后缀）归文件系统权限。
+pub fn is_permission_denied(stderr: &str) -> bool {
+    // 先排除认证失败的 "Permission denied (publickey)"，再匹配文件系统权限
+    if is_auth_failure(stderr) {
+        return false;
+    }
+    PERMISSION_DENIED_SIGNALS.iter().any(|s| stderr.contains(s))
 }
 
 /// 提取 git 失败的可诊断细节（R3 P2）。
@@ -61,6 +134,48 @@ pub(crate) fn stderr_detail(out: &GitOutput) -> String {
         None => "exit_code=None(被信号终止)".to_string(),
     };
     format!("{code} (stderr 为空，可能子进程异常终止)")
+}
+
+/// git-cmd-framework P0 修复（D1/D5）：统一 git 错误分类。
+///
+/// 将 `GitOutput`（success=false）分类为对应的 `AppError` 变体：
+/// - `exit_code=None` → `SignalTerminated`（信号终止）
+/// - stderr 含认证失败模式 → `AuthenticationFailed`（既有接线，保留兼容）
+/// - stderr 含磁盘满模式 → `DiskFull`
+/// - stderr 含仓库损坏模式 → `RepoCorrupt`
+/// - stderr 含网络重置模式 → `NetworkReset`
+/// - stderr 含文件系统权限模式 → `PermissionDenied`
+/// - 其他 exit_code!=0 → `GitError`（笼统兜底）
+///
+/// 调用方在 `!out.success` 时调用此函数替代笼统 `AppError::git_error`，
+/// 实现错误分类体系接线（审查报告 D1/D5 P0 修复）。
+pub fn classify_git_error(out: &GitOutput) -> AppError {
+    // 信号终止（exit_code=None）：子进程被信号杀死，非正常退出
+    if out.exit_code.is_none() {
+        return AppError::signal_terminated(format!(
+            "git 进程被信号终止 (stderr: {})",
+            stderr_detail(out)
+        ));
+    }
+    let stderr = out.stderr.trim();
+    // 按特异性排序检查错误模式
+    if is_auth_failure(stderr) {
+        return AppError::authentication_failed(format!("git 认证失败: {stderr}"));
+    }
+    if is_disk_full(stderr) {
+        return AppError::disk_full(format!("git 磁盘满: {stderr}"));
+    }
+    if is_repo_corrupt(stderr) {
+        return AppError::repo_corrupt(format!("git 仓库损坏: {stderr}"));
+    }
+    if is_network_reset(stderr) {
+        return AppError::network_reset(format!("git 网络中断: {stderr}"));
+    }
+    if is_permission_denied(stderr) {
+        return AppError::permission_denied(format!("git 权限拒绝: {stderr}"));
+    }
+    // 兜底：笼统 git_error
+    AppError::git_error(format!("git 失败: {}", stderr_detail(out)))
 }
 
 #[cfg(test)]
@@ -116,6 +231,169 @@ mod auth_failure_tests {
                 "AUTH_FAILURE_SIGNALS 项未被识别: {signal}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod error_pattern_tests {
+    use super::*;
+
+    #[test]
+    fn detects_disk_full() {
+        assert!(is_disk_full("fatal: write error: No space left on device"));
+        assert!(is_disk_full("error: disk full"));
+        assert!(!is_disk_full("fatal: Authentication failed"));
+        assert!(!is_disk_full(""));
+    }
+
+    #[test]
+    fn detects_repo_corrupt() {
+        assert!(is_repo_corrupt("fatal: bad ref HEAD"));
+        assert!(is_repo_corrupt("fatal: not a git repository"));
+        assert!(is_repo_corrupt("error: corrupt loose object"));
+        assert!(is_repo_corrupt("fatal: bad object HEAD"));
+        assert!(!is_repo_corrupt("fatal: Authentication failed"));
+        assert!(!is_repo_corrupt(""));
+    }
+
+    #[test]
+    fn detects_network_reset() {
+        assert!(is_network_reset("fatal: unable to access: Connection reset by peer"));
+        assert!(is_network_reset("SSL error: certificate verify failed"));
+        assert!(is_network_reset("RPC failed; HTTP 503"));
+        assert!(is_network_reset("Could not resolve host"));
+        assert!(!is_network_reset("fatal: Authentication failed"));
+        assert!(!is_network_reset(""));
+    }
+
+    #[test]
+    fn detects_permission_denied() {
+        // 纯文件系统权限
+        assert!(is_permission_denied("fatal: Permission denied"));
+        assert!(is_permission_denied("error: cannot open '.git/index.lock': Permission denied"));
+        assert!(is_permission_denied("Operation not permitted"));
+        // 认证失败的 "Permission denied (publickey)" 不归文件系统权限
+        assert!(!is_permission_denied("Permission denied (publickey)"));
+        assert!(!is_permission_denied("fatal: Authentication failed"));
+        assert!(!is_permission_denied(""));
+    }
+
+    #[test]
+    fn error_pattern_signals_all_match() {
+        for signal in DISK_FULL_SIGNALS {
+            assert!(is_disk_full(signal), "DISK_FULL_SIGNALS 项未识别: {signal}");
+        }
+        for signal in REPO_CORRUPT_SIGNALS {
+            assert!(is_repo_corrupt(signal), "REPO_CORRUPT_SIGNALS 项未识别: {signal}");
+        }
+        for signal in NETWORK_RESET_SIGNALS {
+            assert!(is_network_reset(signal), "NETWORK_RESET_SIGNALS 项未识别: {signal}");
+        }
+        // PERMISSION_DENIED_SIGNALS 中 "Permission denied" 单独测试（需排除 publickey）
+        assert!(is_permission_denied("Permission denied"));
+        assert!(is_permission_denied("Operation not permitted"));
+        assert!(is_permission_denied("Access denied"));
+    }
+
+    #[test]
+    fn new_apperror_variants_codes() {
+        let err = crate::error::AppError::signal_terminated("被信号终止");
+        assert_eq!(err.code(), "SIGNAL_TERMINATED");
+        let err = crate::error::AppError::disk_full("磁盘满");
+        assert_eq!(err.code(), "DISK_FULL");
+        let err = crate::error::AppError::repo_corrupt("仓库损坏");
+        assert_eq!(err.code(), "REPO_CORRUPT");
+        let err = crate::error::AppError::network_reset("网络重置");
+        assert_eq!(err.code(), "NETWORK_RESET");
+        let err = crate::error::AppError::permission_denied("权限拒绝");
+        assert_eq!(err.code(), "PERMISSION_DENIED");
+    }
+
+    // R2 鉴别力测试：classify_git_error 对各错误模式的分类
+    // 剥离 classify_git_error 接线（改回笼统 git_error）后，以下测试变红
+
+    #[test]
+    fn classify_signal_terminated() {
+        let out = GitOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: None,
+            success: false,
+        };
+        let err = classify_git_error(&out);
+        assert_eq!(err.code(), "SIGNAL_TERMINATED");
+    }
+
+    #[test]
+    fn classify_disk_full() {
+        let out = GitOutput {
+            stdout: String::new(),
+            stderr: "fatal: No space left on device".to_string(),
+            exit_code: Some(1),
+            success: false,
+        };
+        let err = classify_git_error(&out);
+        assert_eq!(err.code(), "DISK_FULL");
+    }
+
+    #[test]
+    fn classify_repo_corrupt() {
+        let out = GitOutput {
+            stdout: String::new(),
+            stderr: "fatal: bad ref HEAD".to_string(),
+            exit_code: Some(128),
+            success: false,
+        };
+        let err = classify_git_error(&out);
+        assert_eq!(err.code(), "REPO_CORRUPT");
+    }
+
+    #[test]
+    fn classify_network_reset() {
+        let out = GitOutput {
+            stdout: String::new(),
+            stderr: "fatal: Connection reset by peer".to_string(),
+            exit_code: Some(1),
+            success: false,
+        };
+        let err = classify_git_error(&out);
+        assert_eq!(err.code(), "NETWORK_RESET");
+    }
+
+    #[test]
+    fn classify_permission_denied() {
+        let out = GitOutput {
+            stdout: String::new(),
+            stderr: "fatal: Permission denied".to_string(),
+            exit_code: Some(1),
+            success: false,
+        };
+        let err = classify_git_error(&out);
+        assert_eq!(err.code(), "PERMISSION_DENIED");
+    }
+
+    #[test]
+    fn classify_auth_failure() {
+        let out = GitOutput {
+            stdout: String::new(),
+            stderr: "fatal: Authentication failed".to_string(),
+            exit_code: Some(1),
+            success: false,
+        };
+        let err = classify_git_error(&out);
+        assert_eq!(err.code(), "AUTHENTICATION_FAILED");
+    }
+
+    #[test]
+    fn classify_fallback_git_error() {
+        let out = GitOutput {
+            stdout: String::new(),
+            stderr: "fatal: unknown error".to_string(),
+            exit_code: Some(1),
+            success: false,
+        };
+        let err = classify_git_error(&out);
+        assert_eq!(err.code(), "GIT_ERROR");
     }
 }
 
@@ -1515,15 +1793,15 @@ impl GitExecutor {
     // ---- fetch/pull/push ----
 
     pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
-        let out = self.run_utf8(repo_root, &["fetch", remote], true).await?;
+        // git-cmd-framework R2 修复（D2/G7）：fetch 用 Network 档 300s（替代 complex=true 120s）
+        let out = self
+            .run_utf8_with_budget(repo_root, &["fetch", remote], GitCommandBudget::Network)
+            .await?;
         if !out.success {
-            let stderr = stderr_detail(&out);
-            if is_auth_failure(&stderr) {
-                return Err(AppError::authentication_failed(format!(
-                    "认证失败，凭证可能已过期: {stderr}"
-                )));
-            }
-            return Err(AppError::git_error(format!("git fetch 失败: {stderr}")));
+            // git-cmd-framework P0 修复（D1/D5）：错误分类接线——
+            // classify_git_error 统一分类 signal_terminated/disk_full/repo_corrupt/
+            // network_reset/permission_denied/authentication_failed，替代笼统 git_error。
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1543,7 +1821,9 @@ impl GitExecutor {
         }
         args.push(remote);
         args.push(branch);
-        let out = self.run_utf8(repo_root, &args, true).await?;
+        let out = self
+            .run_utf8_with_budget(repo_root, &args, GitCommandBudget::Network)
+            .await?;
         if !out.success {
             let stderr = stderr_detail(&out);
             let combined = format!("{} {}", stderr, out.stdout.trim());
@@ -1552,12 +1832,8 @@ impl GitExecutor {
             if merge_in_progress || ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("pull 冲突: {stderr}")));
             }
-            if is_auth_failure(&combined) {
-                return Err(AppError::authentication_failed(format!(
-                    "认证失败，凭证可能已过期: {stderr}"
-                )));
-            }
-            return Err(AppError::git_error(format!("git pull 失败: {stderr}")));
+            // git-cmd-framework P0 修复（D1/D5）：错误分类接线（替代笼统 git_error）
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1593,7 +1869,17 @@ impl GitExecutor {
         if !has_upstream {
             args.push("--set-upstream");
         }
-        let out = self.run_utf8(repo_root, &args, true).await?;
+        // git-cmd-framework R2 修复（D2/D3/B2）：push 用 Network 档 300s + sensitive_args 脱敏 remote URL
+        // args 中 remote（索引 1 或 2，取决于 force 标志）可能含 user:token@host 凭证
+        let remote_idx = if force_with_lease || force { 2 } else { 1 };
+        let out = self
+            .run_utf8_with_sensitive(
+                repo_root,
+                &args,
+                GitCommandBudget::Network,
+                &[remote_idx],
+            )
+            .await?;
         if !out.success {
             let stderr = stderr_detail(&out);
             if stderr.contains("non-fast-forward") || stderr.contains("rejected") {
@@ -1601,12 +1887,8 @@ impl GitExecutor {
                     "推送被拒绝，远程有新提交，请先 pull",
                 ));
             }
-            if is_auth_failure(&stderr) {
-                return Err(AppError::authentication_failed(format!(
-                    "认证失败，凭证可能已过期: {stderr}"
-                )));
-            }
-            return Err(AppError::git_error(format!("git push 失败: {stderr}")));
+            // git-cmd-framework P0 修复（D1/D5）：错误分类接线（替代笼统 git_error）
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1686,21 +1968,19 @@ impl GitExecutor {
                 "仅允许 http://、https://、git@、file://、ssh:// 协议的克隆地址",
             ));
         }
+        // git-cmd-framework R2 修复（D2/D3/B2）：clone 用 LongRunning 档（无超时）+ sensitive_args 脱敏 URL
+        // args = ["clone", url, path]，url 索引 1 可能含 user:token@host 凭证
         let out = self
-            .run_utf8(
+            .run_utf8_with_sensitive(
                 Path::new("."),
                 &["clone", url, path.to_str().unwrap_or("")],
-                true,
+                GitCommandBudget::LongRunning,
+                &[1],
             )
             .await?;
         if !out.success {
-            let stderr = stderr_detail(&out);
-            if is_auth_failure(&stderr) {
-                return Err(AppError::authentication_failed(format!(
-                    "认证失败，凭证可能已过期: {stderr}"
-                )));
-            }
-            return Err(AppError::git_error(format!("git clone 失败: {stderr}")));
+            // git-cmd-framework P0 修复（D1/D5）：错误分类接线（替代笼统 git_error）
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }

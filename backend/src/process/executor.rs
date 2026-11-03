@@ -38,6 +38,28 @@ pub struct ProcessConfig<'a> {
     pub envs: &'a [(&'a str, &'a str)],
     /// 需要清除的继承环境变量名。
     pub env_removes: &'a [&'a str],
+    /// git-cmd-framework：敏感参数索引（D5 审计脱敏）。
+    ///
+    /// DEBUG 级日志记录 args 时，这些索引位置的参数替换为 `***`。
+    /// INFO 级日志不记 args（无需脱敏）。默认空切片（无脱敏）。
+    pub sensitive_args: &'a [usize],
+}
+
+/// git-cmd-framework：脱敏 args 中指定索引位置的参数（D5 审计脱敏）。
+///
+/// DEBUG 级日志记录 args 时调用，将 `sensitive_args` 索引位置的参数替换为 `***`。
+/// 非敏感参数原样保留。用于避免 push URL 含 `user:token@host` 等凭证泄漏到日志。
+pub fn sanitize_args(args: &[&str], sensitive_args: &[usize]) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            if sensitive_args.contains(&i) {
+                "***".to_string()
+            } else {
+                arg.to_string()
+            }
+        })
+        .collect()
 }
 
 /// 通用进程执行器：参数数组模式，无 shell 字符串拼接。
@@ -62,16 +84,19 @@ impl ProcessExecutor {
     /// Windows 控制台抑制、进程清理）均在此处实现，调用方通过 `ProcessConfig`
     /// 传入差异参数（命令、环境变量、超时等），不再重复实现。
     pub async fn execute(&self, config: &ProcessConfig<'_>) -> AppResult<ProcessOutput> {
+        // git-cmd-framework D5：DEBUG 级 args 脱敏（INFO 级不记 args，无需脱敏）
+        let sanitized_args = sanitize_args(config.args, config.sensitive_args);
         // 审计 P1-2（02-Audit）：git 命令审计日志——DEBUG 级记录命令行，便于排查
         tracing::debug!(
             cmd = %config.args[0],
-            args = ?config.args[1..],
+            args = ?sanitized_args[1..],
             cwd = %config.working_dir.display(),
             timeout_secs = config.timeout.as_secs(),
             "执行子进程"
         );
         let start = std::time::Instant::now();
-        let mut cmd = Command::new(config.args[0]);
+        // CREATE_NO_WINDOW：Windows 分支在下方 cfg 块设置（ProcessExecutor P0 修复）
+        let mut cmd = Command::new(config.args[0]); // CREATE_NO_WINDOW 见下方 cfg 块
         cmd.args(&config.args[1..])
             .current_dir(config.working_dir)
             .stdin(if config.stdin_data.is_some() {
@@ -166,8 +191,11 @@ impl ProcessExecutor {
                 // output is read; kill_on_drop(true) is set on spawn as a
                 // backstop.
                 // 审计 P1-2（02-Audit）：超时记 WARN 级日志（含命令行 + 超时秒数）
+                // git-cmd-framework B3 修复：超时 WARN 日志用 sanitized_args 替代 config.args，
+                // 避免凭证参数（如 push URL 含 user:token@host）泄漏到日志。
+                let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
                 tracing::warn!(
-                    cmd = ?config.args,
+                    cmd = ?sanitized_timeout_args,
                     timeout_secs = config.timeout.as_secs(),
                     "子进程超时，已 kill"
                 );
@@ -228,6 +256,7 @@ mod tests {
             timeout: Duration::from_secs(10),
             envs: &[],
             env_removes: &[],
+            sensitive_args: &[],
         };
         let out = executor.execute(&config).await.unwrap();
         assert!(out.success, "git --version should succeed");
@@ -249,6 +278,7 @@ mod tests {
             timeout: Duration::from_millis(1),
             envs: &[],
             env_removes: &[],
+            sensitive_args: &[],
         };
         let result = executor.execute(&config).await;
         // In a non-git dir, git log will fail fast (not timeout).
@@ -296,6 +326,7 @@ mod tests {
             timeout: Duration::from_secs(10),
             envs: &[],
             env_removes: &[],
+            sensitive_args: &[],
         };
         let result = executor.execute(&config).await;
         // The test passes if execute() returns (no deadlock/hang).
@@ -334,5 +365,37 @@ mod tests {
         use tokio::sync::Semaphore;
         let sem = Arc::new(Semaphore::new(4));
         assert_eq!(sem.available_permits(), 4);
+    }
+
+    /// git-cmd-framework D5：sanitize_args 无敏感索引时全部原样。
+    #[test]
+    fn sanitize_args_no_sensitive() {
+        let args = vec!["status", "--porcelain"];
+        let result = sanitize_args(&args, &[]);
+        assert_eq!(result, vec!["status", "--porcelain"]);
+    }
+
+    /// git-cmd-framework D5：sanitize_args 敏感索引替换为 ***。
+    #[test]
+    fn sanitize_args_with_sensitive() {
+        let args = vec!["push", "https://user:token@host/repo.git", "main"];
+        let result = sanitize_args(&args, &[1]);
+        assert_eq!(result, vec!["push", "***", "main"]);
+    }
+
+    /// git-cmd-framework D5：sanitize_args 多个敏感索引。
+    #[test]
+    fn sanitize_args_multiple_sensitive() {
+        let args = vec!["push", "url1", "url2", "main"];
+        let result = sanitize_args(&args, &[1, 2]);
+        assert_eq!(result, vec!["push", "***", "***", "main"]);
+    }
+
+    /// git-cmd-framework D5：sanitize_args 索引越界时安全忽略。
+    #[test]
+    fn sanitize_args_index_out_of_bounds() {
+        let args = vec!["status"];
+        let result = sanitize_args(&args, &[5]);
+        assert_eq!(result, vec!["status"]);
     }
 }

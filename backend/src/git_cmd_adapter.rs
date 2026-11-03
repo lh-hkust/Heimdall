@@ -46,11 +46,46 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024;
 /// `log_stream` 超时（30s），大仓库超时取消子进程并返回 error（P0 并发约束）。
 pub const LOG_STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// spawn `git log` 流式进程，返回 `Lines<BufReader<ChildStdout>>`（D6 流式改造核心 + D2 NUL 分隔改造）。
+/// git-cmd-framework P0 修复：持有 child 句柄的流式读取器。
+///
+/// 既有 `spawn_log_stream` 丢弃 `child` 句柄（只取 stdout），调用方 drop Stream 时
+/// git 子进程可能孤儿化（无 `child.wait()` reap）。`GitStream` 持有 `child`，
+/// `Drop` 时 `start_kill` + `try_wait` reap，避免孤儿进程。
+/// 同时设置 `kill_on_drop(true)` 作为兜底（即使 `Drop` 中 `try_wait` 未 reap 也 kill）。
+pub(crate) struct GitStream {
+    /// git 子进程句柄（持有，不丢弃）。
+    child: tokio::process::Child,
+    /// 逐行读取器（从 child.stdout 取出）。
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+}
+
+impl GitStream {
+    /// 读取下一行（异步，让出 reactor）。
+    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        self.lines.next_line().await
+    }
+}
+
+impl Drop for GitStream {
+    fn drop(&mut self) {
+        // P0 修复：drop 时显式 kill + reap，避免孤儿进程。
+        // kill_on_drop(true) 在 spawn 时已设，这里显式 kill + try_wait 确保清理。
+        // 注意：Drop 中不能 await（非 async），用 try_wait 非阻塞检查。
+        // kill_on_drop(true) 兜底确保子进程最终被清理。
+        let _ = self.child.start_kill();
+        let _ = self.child.try_wait();
+    }
+}
+
+/// spawn `git log` 流式进程，返回 `GitStream`（P0 修复：持 child 句柄）。
 ///
 /// 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` 流式读取，
 /// 避免大仓库（10000+ commit）一次性 `read_to_string` 阻塞 reactor（vcslog-framework D15 P0 风险）。
 /// 复用 `GIT_ENV_SETS`（`pub(crate)`）+ ASKPASS envs（与 `run_raw` 一致）环境加固。
+///
+/// git-cmd-framework P0 修复：返回 `GitStream` 持有 `child` 句柄，
+/// `Drop` 时 `start_kill` + `try_wait` reap，避免孤儿进程。
+/// 同时设置 `kill_on_drop(true)` 确保子进程在 GitStream drop 时被 kill。
 ///
 /// 命令格式（D2 决策）：
 /// `-c core.quotepath=false -c core.autocrlf=false log --pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e --no-color --skip <skip> --max-count <per_page>`
@@ -63,7 +98,7 @@ pub(crate) async fn spawn_log_stream(
     repo_root: &Path,
     page: u32,
     per_page: u32,
-) -> AppResult<tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>> {
+) -> AppResult<GitStream> {
     let skip = page.saturating_sub(1) * per_page;
     let skip_str = skip.to_string();
     let max_count_str = per_page.to_string();
@@ -114,6 +149,9 @@ pub(crate) async fn spawn_log_stream(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     cmd.stdin(std::process::Stdio::null());
+    // P0 修复（git-cmd-framework）：kill_on_drop(true) 确保子进程在 GitStream drop 时被 kill。
+    // 既有 spawn_log_stream 遗漏 kill_on_drop → 调用方 drop Stream 时 git 子进程可能孤儿化。
+    cmd.kill_on_drop(true);
     // P0 修复（R1 审查 §2 + R7 审计 §3 合并）：CREATE_NO_WINDOW 避免 Windows GUI 子系统下
     // CMD 窗口闪现。spawn_log_stream 遗漏 CREATE_NO_WINDOW → 每次
     // GET /api/vcslog/:id/commits + GET /api/repositories/:repo_id/log 触发 CMD 窗口闪现。
@@ -137,10 +175,8 @@ pub(crate) async fn spawn_log_stream(
         .stdout
         .take()
         .ok_or_else(|| AppError::git_error("git log stdout 未 piped"))?;
-    // 不 drop child——让 child 在函数返回时被 Rust 默认 drop（不触发 kill_on_drop）
-    // 子进程在 stdout 被消费完毕后自然 exit 0
-    let _ = child; // 避免未使用警告
-    Ok(BufReader::new(stdout).lines())
+    let lines = BufReader::new(stdout).lines();
+    Ok(GitStream { child, lines })
 }
 
 /// 将 `Lines<BufReader<ChildStdout>>` 包装为 `Stream<Item = Result<LogCommitEntry, String>>`。
@@ -154,7 +190,7 @@ pub(crate) async fn spawn_log_stream(
 /// 因 `%B`（body）可能含换行，单条 commit 输出可能跨多行——故须按 RS 分隔 commit 块，
 /// 而非按行分隔。本实现维护一个跨行缓冲区，遇到 RS 时 emit 一个 commit。
 pub(crate) fn parse_log_stream(
-    mut lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    mut stream: GitStream,
 ) -> Pin<Box<dyn Stream<Item = Result<LogCommitEntry, String>> + Send>> {
     let stream = async_stream::stream! {
         // 跨行缓冲区：累积行直到遇到 RS（commit 边界）
@@ -165,7 +201,7 @@ pub(crate) fn parse_log_stream(
         loop {
             let line_opt = match tokio::time::timeout(
                 LOG_STREAM_TIMEOUT,
-                lines.next_line(),
+                stream.next_line(),
             ).await {
                 Ok(Ok(Some(line))) => line,
                 Ok(Ok(None)) => break, // EOF
@@ -244,8 +280,9 @@ impl GitCommandRunnerExt for GitExecutor {
     ///
     /// 每行解析为 `LogCommitEntry`（11 字段 NUL 分隔，RS 分隔 commit）。
     ///
-    /// 实现：委托 `spawn_log_stream` 获取 `Lines<BufReader<ChildStdout>>`，
+    /// 实现：委托 `spawn_log_stream` 获取 `GitStream`（持 child 句柄，P0 修复），
     /// 再用 `parse_log_stream` 包装为 `Stream<Item = Result<LogCommitEntry, String>>`。
+    /// `GitStream` 随 Stream 生命周期 drop，`Drop` 时 `start_kill` + `try_wait` reap。
     fn log_stream(
         &self,
         repo_root: &Path,
@@ -254,14 +291,14 @@ impl GitCommandRunnerExt for GitExecutor {
     ) -> Pin<Box<dyn Stream<Item = Result<LogCommitEntry, String>> + Send + '_>> {
         let repo_root = repo_root.to_path_buf();
         let stream = async_stream::stream! {
-            let lines = match spawn_log_stream(&repo_root, page, per_page).await {
-                Ok(l) => l,
+            let git_stream = match spawn_log_stream(&repo_root, page, per_page).await {
+                Ok(s) => s,
                 Err(e) => {
                     yield Err(e.message().to_string());
                     return;
                 }
             };
-            let mut line_stream = parse_log_stream(lines);
+            let mut line_stream = parse_log_stream(git_stream);
             while let Some(item) = line_stream.next().await {
                 yield item;
             }

@@ -26,8 +26,44 @@ use crate::process::executor::{ProcessConfig, ProcessExecutor};
 pub const SIMPLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
 /// 复杂操作超时（fetch / push / pull / clone 等）。
 pub const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
+/// git-cmd-framework：网络操作超时（fetch / push / pull）。
+/// 审视修正：比 COMPLEX_OP_TIMEOUT=120s 更宽松，减少网络抖动误杀。
+pub const NETWORK_OP_TIMEOUT: Duration = Duration::from_secs(300);
 /// 二进制文件检测前缀长度（NUL 字节存在性嗅探）。
 pub const BINARY_SNIFF_SIZE: usize = 8192;
+
+/// git-cmd-framework：命令超时预算三档分类（D4）。
+///
+/// 审视修正：复用 `ProcessExecutor` 既有超时机制（`config.timeout`），
+/// 不在框架层再加 `tokio::select!` 包裹（避免双层超时竞态）。
+///
+/// - `Local`：本地命令，30s（commit/checkout/stage/status 等）
+/// - `Network`：网络命令，300s（fetch/push/pull）
+/// - `LongRunning`：长操作，无超时（clone，用户主动取消或应用退出时清理）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitCommandBudget {
+    /// 本地命令：30s 超时。
+    Local,
+    /// 网络命令：300s 超时（fetch/push/pull）。
+    Network,
+    /// 长操作：无超时（clone，靠 kill_on_drop + 应用退出清理）。
+    LongRunning,
+}
+
+impl GitCommandBudget {
+    /// 返回超时时长；`LongRunning` 返回 `None`（无超时）。
+    ///
+    /// - `Local`：复用既有 `SIMPLE_OP_TIMEOUT=15s`（向后兼容）
+    /// - `Network`：`NETWORK_OP_TIMEOUT=300s`
+    /// - `LongRunning`：`None`（clone，无超时）
+    pub fn timeout(self) -> Option<Duration> {
+        match self {
+            GitCommandBudget::Local => Some(SIMPLE_OP_TIMEOUT),
+            GitCommandBudget::Network => Some(NETWORK_OP_TIMEOUT),
+            GitCommandBudget::LongRunning => None,
+        }
+    }
+}
 
 /// 信号量获取超时：4 个 permit 全被长时间 git 进程占用时，第 5 个请求
 /// 不应无限等待（审查 P1 §2.1.4）。
@@ -200,6 +236,7 @@ impl GitExecutor {
             timeout: budget,
             envs: &env_refs,
             env_removes: GIT_ENV_REMOVES,
+            sensitive_args: &[],
         };
 
         let out = self.executor.execute(&config).await?;
@@ -263,6 +300,7 @@ impl GitExecutor {
             timeout: budget,
             envs: &all_envs,
             env_removes: GIT_ENV_REMOVES,
+            sensitive_args: &[],
         };
 
         let out = self.executor.execute(&config).await?;
@@ -286,10 +324,18 @@ impl GitExecutor {
         args: &[&str],
         complex: bool,
     ) -> AppResult<GitOutput> {
-        let prefixed: Vec<&str> = ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
-            .into_iter()
-            .chain(args.iter().copied())
-            .collect();
+        // git-cmd-framework G1 修复：固化 --no-pager（全局选项，须在 git 后、子命令前）。
+        // --no-color 是子命令选项（非全局），由具体子命令按需加（如 log_stream 已加）。
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
         self.run(repo_root, &prefixed, complex).await
     }
 
@@ -334,6 +380,162 @@ impl GitExecutor {
         .chain(args.iter().copied())
         .collect();
         self.run(repo_root, &prefixed, complex).await
+    }
+
+    /// git-cmd-framework：基于 [`GitCommandBudget`] 三档超时执行 git 命令（D4）。
+    ///
+    /// 审视修正：复用 `ProcessExecutor` 既有超时机制（`config.timeout`），
+    /// 不在框架层再加 `tokio::select!` 包裹（避免双层超时竞态）。
+    /// `LongRunning`（clone）用 24h 模拟无超时（`ProcessConfig.timeout` 是 `Duration` 非 `Option`）。
+    pub async fn run_with_budget(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: GitCommandBudget,
+    ) -> AppResult<GitOutput> {
+        let timeout = budget.timeout().unwrap_or(Duration::from_secs(86400));
+        self.run_with_stdin(repo_root, args, None, timeout).await
+    }
+
+    /// Like [`run_with_budget`](Self::run_with_budget) but keeps stdout as raw bytes
+    /// (byte-exact, no lossy UTF-8 conversion). Used by blob-reading endpoints.
+    pub async fn run_raw_with_budget(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        budget: GitCommandBudget,
+    ) -> AppResult<GitRawOutput> {
+        let timeout = budget.timeout().unwrap_or(Duration::from_secs(86400));
+        self.run_raw(repo_root, args, stdin_data, timeout).await
+    }
+
+    /// git-cmd-framework R2 修复（D2/G7）：基于 [`GitCommandBudget`] 三档超时执行 git 命令，
+    /// 并加 `-c core.quotepath=false -c core.autocrlf=false --no-pager` 前缀（UTF-8 路径 + LF 安全 + 无分页）。
+    ///
+    /// 替代既有 `run_utf8(repo_root, args, complex: bool)`，将硬编码 `complex=true`→120s
+    /// 升级为 `GitCommandBudget::Network`=300s（fetch/push/pull）/`LongRunning`=无超时（clone）。
+    pub async fn run_utf8_with_budget(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: GitCommandBudget,
+    ) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+        self.run_with_budget(repo_root, &prefixed, budget).await
+    }
+
+    /// git-cmd-framework R2 修复（D3/D6/B2）：基于 [`GitCommandBudget`] 三档超时执行 git 命令，
+    /// 加 UTF-8 前缀，并声明敏感参数索引（审计日志脱敏）。
+    ///
+    /// `sensitive_args` 索引指向 `args`（不含 `git` 前缀与 `-c` 前缀）中的敏感参数位置，
+    /// 如 push URL 含 `user:token@host` 时传 `sensitive_args=&[0]`（args[0]=remote URL）。
+    /// DEBUG 级日志记录 args 时，敏感索引位置替换为 `***`（INFO 级不记 args）。
+    pub async fn run_utf8_with_sensitive(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: GitCommandBudget,
+        sensitive_args: &[usize],
+    ) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+        let timeout = budget.timeout().unwrap_or(Duration::from_secs(86400));
+        // 前缀长度 = 5（--no-pager, -c, core.quotepath=false, -c, core.autocrlf=false）
+        // sensitive_args 索引基于 args（不含前缀），需偏移 +5 映射到 prefixed
+        const PREFIX_LEN: usize = 5;
+        let shifted_sensitive: Vec<usize> =
+            sensitive_args.iter().map(|&i| i + PREFIX_LEN).collect();
+        self.run_raw_with_sensitive(repo_root, &prefixed, None, timeout, &shifted_sensitive)
+            .await
+            .map(|out| GitOutput {
+                stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+                stderr: out.stderr,
+                exit_code: out.exit_code,
+                success: out.success,
+            })
+    }
+
+    /// git-cmd-framework R2 修复（D3/B2/B3）：`run_raw` + `sensitive_args` 脱敏。
+    ///
+    /// `sensitive_args` 索引指向 `args`（含 `git` 前缀后的位置）中的敏感参数。
+    /// 传递给 `ProcessConfig.sensitive_args`，DEBUG 级日志 + 超时 WARN 日志均脱敏。
+    pub async fn run_raw_with_sensitive(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        budget: Duration,
+        sensitive_args: &[usize],
+    ) -> AppResult<GitRawOutput> {
+        let _permit = self.acquire_permit().await?;
+
+        let mut full_args: Vec<&str> = vec!["git"];
+        full_args.extend_from_slice(args);
+
+        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
+            .ok()
+            .map(|exe| {
+                let exe_str = exe.to_string_lossy().into_owned();
+                let quoted = format!("\"{}\"", exe_str);
+                vec![
+                    ("GIT_ASKPASS".to_string(), quoted),
+                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                ]
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+
+        let static_envs: Vec<(String, String)> = GIT_ENV_SETS
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut all_envs = static_envs;
+        all_envs.extend(askpass_envs);
+        let env_refs: Vec<(&str, &str)> = all_envs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+
+        // sensitive_args 索引基于 args（不含 "git" 前缀），需偏移 +1 映射到 full_args
+        let shifted_sensitive: Vec<usize> = sensitive_args.iter().map(|&i| i + 1).collect();
+
+        let config = ProcessConfig {
+            working_dir: repo_root,
+            args: &full_args,
+            stdin_data,
+            timeout: budget,
+            envs: &env_refs,
+            env_removes: GIT_ENV_REMOVES,
+            sensitive_args: &shifted_sensitive,
+        };
+
+        let out = self.executor.execute(&config).await?;
+
+        Ok(GitRawOutput {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            exit_code: out.exit_code,
+            success: out.success,
+        })
     }
 
     /// Run git with a custom env map (for GIT_SEQUENCE_EDITOR/GIT_EDITOR).
@@ -384,6 +586,7 @@ impl GitExecutor {
             timeout: budget,
             envs: &all_envs,
             env_removes: GIT_ENV_REMOVES,
+            sensitive_args: &[],
         };
 
         let out = self.executor.execute(&config).await?;
@@ -402,13 +605,39 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// git-cmd-framework：GitCommandBudget 三档超时值（D4）。
+    #[test]
+    fn git_command_budget_timeout_values() {
+        assert_eq!(
+            GitCommandBudget::Local.timeout(),
+            Some(SIMPLE_OP_TIMEOUT),
+            "Local 复用 SIMPLE_OP_TIMEOUT（向后兼容）"
+        );
+        assert_eq!(
+            GitCommandBudget::Network.timeout(),
+            Some(NETWORK_OP_TIMEOUT),
+            "Network = NETWORK_OP_TIMEOUT=300s"
+        );
+        assert_eq!(
+            GitCommandBudget::LongRunning.timeout(),
+            None,
+            "LongRunning 无超时（clone）"
+        );
+    }
+
+    /// git-cmd-framework：NETWORK_OP_TIMEOUT = 300s。
+    #[test]
+    fn network_op_timeout_is_300s() {
+        assert_eq!(NETWORK_OP_TIMEOUT, Duration::from_secs(300));
+    }
+
     /// 测试用 git 命令构造器：统一加 `CREATE_NO_WINDOW` 抑制无控制台父进程
     /// （CI / 无窗口测试会话）下 spawn console 程序 git 弹出的可见控制台窗口，
     /// 避免测试弹窗干扰前台任务 + 规避 MSYS2 孙进程 0x800700e8 ERROR_NO_DATA。
     #[cfg(target_os = "windows")]
     fn git_cmd(dir: &Path) -> std::process::Command {
         use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW 见下方 const
         cmd.current_dir(dir);
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -417,7 +646,8 @@ mod tests {
 
     #[cfg(not(target_os = "windows"))]
     fn git_cmd(dir: &Path) -> std::process::Command {
-        let mut cmd = std::process::Command::new("git");
+        // 非 Windows 平台无需 CREATE_NO_WINDOW（无 GUI 子系统控制台问题）
+        let mut cmd = std::process::Command::new("git"); // 非 Windows 无需 CREATE_NO_WINDOW
         cmd.current_dir(dir);
         cmd
     }
