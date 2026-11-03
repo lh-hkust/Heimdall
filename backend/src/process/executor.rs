@@ -214,8 +214,10 @@ impl ProcessExecutor {
             }
         };
 
+        // git-cmd-framework R4 修复（N3）：child.wait() IO 失败是进程级错误（非 git 命令失败），
+        // 用 internal error 更准确（git_error 暗示 git 命令返回非 0，但此处是 wait 系统调用失败）。
         let status =
-            status_res.map_err(|e| AppError::git_error(format!("输出读取失败: {e}")))?;
+            status_res.map_err(|e| AppError::internal(format!("子进程 wait 失败: {e}")))?;
 
         // 审计 P1-2（02-Audit）：命令完成记 INFO 级日志（含 exit_code + elapsed_ms）
         let elapsed = start.elapsed();

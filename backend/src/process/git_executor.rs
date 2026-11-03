@@ -37,12 +37,12 @@ pub const BINARY_SNIFF_SIZE: usize = 8192;
 /// 审视修正：复用 `ProcessExecutor` 既有超时机制（`config.timeout`），
 /// 不在框架层再加 `tokio::select!` 包裹（避免双层超时竞态）。
 ///
-/// - `Local`：本地命令，30s（commit/checkout/stage/status 等）
-/// - `Network`：网络命令，300s（fetch/push/pull）
+/// - `Local`：本地命令，15s（= SIMPLE_OP_TIMEOUT，commit/checkout/stage/status 等）
+/// - `Network`：网络命令，300s（= NETWORK_OP_TIMEOUT，fetch/push/pull）
 /// - `LongRunning`：长操作，无超时（clone，用户主动取消或应用退出时清理）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitCommandBudget {
-    /// 本地命令：30s 超时。
+    /// 本地命令：15s 超时（= SIMPLE_OP_TIMEOUT）。
     Local,
     /// 网络命令：300s 超时（fetch/push/pull）。
     Network,

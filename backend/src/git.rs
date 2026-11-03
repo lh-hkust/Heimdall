@@ -632,10 +632,7 @@ impl GitExecutor {
         args.extend(files.iter().map(|s| s.as_str()));
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git restore 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -743,10 +740,7 @@ impl GitExecutor {
             if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("行级操作冲突: {stderr}")));
             }
-            return Err(AppError::git_error(format!(
-                "行级操作失败 ({}): {}",
-                action, stderr
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1334,10 +1328,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["add", "--", path], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git add 标记解决失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1360,10 +1351,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["rm", "--cached", "--force", "--", path], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git rm 标记删除失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1720,10 +1708,7 @@ impl GitExecutor {
         args.push(branch);
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git checkout 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1743,10 +1728,7 @@ impl GitExecutor {
             }
             let out = self.run_utf8(repo_root, &args, false).await?;
             if !out.success {
-                return Err(AppError::git_error(format!(
-                    "git checkout -b 失败: {}",
-                    stderr_detail(&out)
-                )));
+                return Err(classify_git_error(&out));
             }
         } else {
             // `git branch <name> [start]` creates without switching.
@@ -1756,10 +1738,7 @@ impl GitExecutor {
             }
             let out = self.run_utf8(repo_root, &args, false).await?;
             if !out.success {
-                return Err(AppError::git_error(format!(
-                    "git branch 失败: {}",
-                    stderr_detail(&out)
-                )));
+                return Err(classify_git_error(&out));
             }
         }
         Ok(())
@@ -1920,10 +1899,7 @@ impl GitExecutor {
     pub async fn init(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["init"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git init 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
