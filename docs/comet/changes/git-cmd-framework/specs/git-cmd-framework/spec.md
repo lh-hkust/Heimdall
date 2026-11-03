@@ -7,7 +7,7 @@
 本 change 收缩为补齐审视发现的**真实缺口**：
 1. **流式执行修复（P0）**：`spawn_log_stream` 丢弃 child 句柄 + 无 `kill_on_drop`，绕过 `ProcessExecutor` 导致 `CREATE_NO_WINDOW` 曾遗漏——改为委托 `ProcessExecutor`（或等价路径）+ 持有 child 句柄（`struct GitStream { child, lines }`）+ drop 时 `start_kill` + reap
 2. **错误模式扩展**：`AppError` 新增 `signal_terminated`/`disk_full`/`repo_corrupt`/`network_reset`/`permission_denied` 变体，覆盖信号终止/磁盘满/仓库损坏/网络重置/文件系统权限（≠认证失败）等遗漏异常
-3. **超时三档**：`GitCommandBudget` 三档（本地 30s/网络 300s/clone 无超时），复用 `ProcessExecutor` 既有超时机制（不双层包裹，避免竞态）
+3. **超时三档**：`GitCommandBudget` 三档（本地 15s/网络 300s/clone 无超时），复用 `ProcessExecutor` 既有超时机制（不双层包裹，避免竞态）
 4. **审计 DEBUG 级脱敏**：`sanitize_args(args, &sensitive_args)` 在 DEBUG 级 args 记录时将敏感索引位置参数替换为 `***`（INFO 级已不记 args）
 5. **后端集成测试**：新增 `backend/tests/git_cmd_framework_integration.rs` 替代 E2E（框架层无新 HTTP 端点）
 
@@ -41,7 +41,7 @@
 - **D1 不新建 trait 层**：审视发现 135 处调用直接用 `GitExecutor` 固有方法，新增 `GitHandler::run` 与 `GitExecutor::run` 签名重叠且无新能力。复用既有 `GitExecutor` 60+ 固有方法。
 - **D2 不新建 GitError 体系**：`AppError` 已有 30+ git 变体，直接在 AppError 扩展，避免双错误体系并存复杂度。
 - **D3 不引入 CancellationToken**：前端零取消 UI，无真实消费者。若未来交付前端取消 UI 可再引入。
-- **D4 三档超时复用 ProcessExecutor budget**：本地 30s、网络 300s、clone 无超时；通过 `GitCommandBudget` 传递给 `ProcessExecutor::execute` 的 `config.timeout`，不在框架层再加 `tokio::select!` 包裹（避免双层超时竞态）。
+- **D4 三档超时复用 ProcessExecutor budget**：本地 15s、网络 300s、clone 无超时；通过 `GitCommandBudget` 传递给 `ProcessExecutor::execute` 的 `config.timeout`，不在框架层再加 `tokio::select!` 包裹（避免双层超时竞态）。
 - **D5 审计脱敏仅在 DEBUG 级**：`sanitize_args` 在 DEBUG 级 args 记录时生效（INFO 级已不记 args）。
 - **D6 修复 spawn_log_stream 技术债**：改委托 `ProcessExecutor::execute`（或等价路径），持有 child 句柄（`struct GitStream { child, lines }`），drop 时 `start_kill` + reap，设置 `kill_on_drop(true)` + `CREATE_NO_WINDOW`。
 - **D7 exit_code: Option<i32> 对齐**：`AppError::signal_terminated` 表达 exit_code=None（信号终止）。
@@ -53,7 +53,7 @@
 
 ```text
 GitCommandBudget (backend/src/process/git_executor.rs)
-  ├── Local: timeout = Some(30s)
+  ├── Local: timeout = Some(15s)
   ├── Network: timeout = Some(300s)   # fetch/push/pull
   └── LongRunning: timeout = None     # clone，用户主动取消或应用退出清理
 
@@ -182,7 +182,7 @@ And `GitExecutor::run` 在 exit_code 非 0 时按顺序检查：`is_auth_failure
 
 When 检查 `backend/src/process/git_executor.rs`
 Then `GitCommandBudget` enum 定义存在，含变体：
-- `Local`：`timeout() -> Duration` 返回 `Duration::from_secs(30)`
+- `Local`：`timeout() -> Duration` 返回 `Duration::from_secs(15)`
 - `Network`：`timeout() -> Duration` 返回 `Duration::from_secs(300)`（fetch/push/pull）
 - `LongRunning`：`timeout() -> Option<Duration>` 返回 `None`（clone，无超时）
 
@@ -192,9 +192,9 @@ And `GitExecutor::run(repo_root, args, budget: GitCommandBudget)` 接受 `GitCom
 
 ### Scenario: A3.1 超时复用 ProcessExecutor 不双层包裹
 
-Given 一个 `GitCommandBudget::Local`（timeout=30s）的命令
+Given 一个 `GitCommandBudget::Local`（timeout=15s）的命令
 When `GitExecutor::run` 调用 `ProcessExecutor::execute`
-Then `ProcessConfig.timeout` = `Some(30s)`（传递给 ProcessExecutor）
+Then `ProcessConfig.timeout` = `Some(15s)`（传递给 ProcessExecutor）
 And `ProcessExecutor::execute` 内部 `tokio::time::timeout(config.timeout, drain_and_wait)`（既有，`executor.rs:160`）处理超时
 And `GitExecutor::run` **不**在外层再加 `tokio::select!` 或 `tokio::time::timeout` 包裹（避免双层竞态）
 And 超时后 `ProcessExecutor` 既有 `start_kill` + 3s reap（`executor.rs:174-178`）清理子进程
@@ -304,7 +304,7 @@ When 执行 `cargo test --test git_cmd_framework_integration --manifest-path bac
 Then 测试覆盖：
 - `GitExecutor::run` 真实执行 `git --version` 返回 stdout
 - `git nonsense` 返回 `AppError::git_error`（exit_code != 0）
-- 超时触发 `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 30s 本地超时）
+- 超时触发 `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 15s 本地超时）
 - 信号终止触发 `AppError::SignalTerminated`（模拟杀进程，exit_code=None）
 - `spawn_log_stream` 逐行解析 `git status --porcelain`
 - `sanitize_args` 脱敏（敏感索引→`***`）
@@ -337,7 +337,7 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 
 - 新建 `GitHandler`/`GitLineHandler`/`GitCompoundHandler` trait 层（审视：135 处调用直接用 GitExecutor 固有方法，无真实消费者）
 - 新建 `GitError` 错误体系（审视：AppError 已有 30+ git 变体，新建构成双错误体系并存复杂度）
-- 引入 `CancellationToken` 协作取消（审视：前端零取消 UI，无真实场景）
+- 引入 `CancellationToken` 协作取消（**后置**：审视发现前端零取消 UI，无真实场景；提案 §3.3.4 + §5.1 的 CancelledError 需求待前端取消 UI 交付后再引入，本 change 仅预留 `signal_terminated` 覆盖信号终止场景）
 - 新建 `GitCompoundHandler` 批处理（审视：stage_files 已用单条批量，无真实消费者）
 - 新建 `GitCommandResult`/`GitCompoundResult`/`GitLineOutput` 数据结构（审视：既有 `GitOutput`/`GitRawOutput` 已覆盖）
 - 重写或替换 `ProcessExecutor`/`GitExecutor` 底层执行器（已归档 `process-exec` 交付）
@@ -396,7 +396,7 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 - 错误模式匹配顺序（is_auth_failure → is_disk_full → ... → git_error）
 
 ### backend/src/process/git_executor.rs
-- `GitCommandBudget::Local::timeout()` = 30s
+- `GitCommandBudget::Local::timeout()` = 15s (= SIMPLE_OP_TIMEOUT)
 - `GitCommandBudget::Network::timeout()` = 300s
 - `GitCommandBudget::LongRunning::timeout()` = None
 - `run_with_budget` 传递 timeout 给 ProcessConfig
@@ -420,7 +420,7 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 ### backend/tests/git_cmd_framework_integration.rs
 - `GitExecutor::run` 执行 `git --version` 返回 stdout
 - `git nonsense` 返回 `AppError::git_error`（exit_code != 0）
-- 超时触发 `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 30s 本地超时）
+- 超时触发 `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 15s 本地超时）
 - 信号终止触发 `AppError::SignalTerminated`（模拟杀进程，exit_code=None）
 - `spawn_log_stream` 逐行解析 `git status --porcelain`
 - `sanitize_args` 脱敏（敏感索引→`***`）

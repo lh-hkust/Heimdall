@@ -2,7 +2,7 @@
 
 参考 Rebased（DetachHead/rebased）项目的 git4idea 插件命令框架，审视并补齐 Heimdall Git 命令执行层的真实缺口。经三路 subagent 深度审视，发现原设计（新增 GitHandler/GitLineHandler/GitCompoundHandler 三层 trait + GitError 体系 + CancellationToken + 审计脱敏层）基于错误事实前提——已归档 `git4idea-cmd-framework` 的 `GitCommandRunnerExt` trait 实际只有 1 个方法（`log_stream`），24 个写操作是 `GitExecutor` 固有方法（非 trait）；且 `AppError` 已有 30+ git 变体，`ProcessExecutor` 已有超时/审计/Windows 防护，新抽象层 6 个对接点中至少 4 个"为抽象而抽象"。
 
-本 change 收缩为补齐审视发现的**真实缺口**：(1) 修复 `spawn_log_stream` 绕过 `ProcessExecutor` 的既有技术债（丢弃 child 句柄 + 无 `kill_on_drop`，P0 缺陷）；(2) 扩展 `AppError` 错误模式识别表，覆盖信号终止/磁盘满/仓库损坏/网络重置/EPIPE 等遗漏异常，修正权限错误误归认证失败；(3) 修正 `exit_code: Option<i32>` 在错误变体中的表达（信号终止用 `None`）；(4) 引入 `GitCommandBudget` 三档超时分类（本地 30s/网络 300s/clone 无超时），复用 `ProcessExecutor` 既有超时机制（不双层包裹）；(5) 将 `spawn_log_stream` 改为委托 `ProcessExecutor::execute`，根治 `CREATE_NO_WINDOW` 遗漏类问题。不新增 trait 层、不新建 GitError、不引入 CancellationToken（无真实消费者）。
+本 change 收缩为补齐审视发现的**真实缺口**：(1) 修复 `spawn_log_stream` 绕过 `ProcessExecutor` 的既有技术债（丢弃 child 句柄 + 无 `kill_on_drop`，P0 缺陷）；(2) 扩展 `AppError` 错误模式识别表，覆盖信号终止/磁盘满/仓库损坏/网络重置/EPIPE 等遗漏异常，修正权限错误误归认证失败；(3) 修正 `exit_code: Option<i32>` 在错误变体中的表达（信号终止用 `None`）；(4) 引入 `GitCommandBudget` 三档超时分类（本地 15s/网络 300s/clone 无超时），复用 `ProcessExecutor` 既有超时机制（不双层包裹）；(5) 将 `spawn_log_stream` 改为委托 `ProcessExecutor::execute`，根治 `CREATE_NO_WINDOW` 遗漏类问题。不新增 trait 层、不新建 GitError、不引入 CancellationToken（无真实消费者）。
 
 # Scope
 
@@ -67,7 +67,7 @@
 
 - A1：`spawn_log_stream` 改为委托 `ProcessExecutor::execute`（或等价路径），持有 child 句柄（`struct GitStream { child, lines }`），drop 时 `start_kill` + reap；设置 `kill_on_drop(true)` + Windows `CREATE_NO_WINDOW`；既有 `GitCommandRunnerExt::log_stream` 调用方不受破坏
 - A2：`AppError` 新增错误变体覆盖审视发现的遗漏异常：`signal_terminated`（exit_code=None）、`disk_full`（stderr 含 `No space left`）、`repo_corrupt`（stderr 含 `bad ref`/`corrupt`/`not a git repository`）、`network_reset`（stderr 含 `Connection reset`/`SSL`/`RPC failed`）、`permission_denied`（文件系统权限，≠ `AuthenticationFailed`）；错误模式匹配表可扩展
-- A3：`GitCommandBudget` 三档超时分类——本地命令 30s（`Local`）、网络命令 300s（`Network`，fetch/push/pull）、长操作无超时（`LongRunning`，clone，用户主动取消或应用退出时清理）；复用 `ProcessExecutor` 既有超时机制（不双层包裹）；既有 `SIMPLE_OP_TIMEOUT=15s`/`COMPLEX_OP_TIMEOUT=120s` 保留兼容
+- A3：`GitCommandBudget` 三档超时分类——本地命令 15s（`Local`）、网络命令 300s（`Network`，fetch/push/pull）、长操作无超时（`LongRunning`，clone，用户主动取消或应用退出时清理）；复用 `ProcessExecutor` 既有超时机制（不双层包裹）；既有 `SIMPLE_OP_TIMEOUT=15s`/`COMPLEX_OP_TIMEOUT=120s` 保留兼容
 - A4：DEBUG 级审计日志 args 脱敏——`sanitize_args(args, &sensitive_args)` 将敏感索引位置参数替换为 `***`；INFO 级已不记 args（无需脱敏）；`GitExecutor::run` 接受可选 `sensitive_args: &[usize]` 参数
 - A5：跨平台兼容——Windows 路径含空格/Unicode/中文时命令执行正确；CRLF 不影响 `spawn_log_stream` 逐行解析；Windows `CREATE_NO_WINDOW` 在 `spawn_log_stream` 路径已设置（审视 P0 修复）
 - A6：`git --version` 返回 stdout；`git status --porcelain` 经修复后的 `spawn_log_stream` 逐行解析；`git nonsense` 返回 `AppError::git_error`（exit_code != 0）；超时触发 `AppError::git_timeout`（复用既有）；信号终止触发 `AppError::signal_terminated`（新增）；审计日志 DEBUG 级 args 脱敏（提案 §5.1 功能验收，审视后收窄）
@@ -90,7 +90,7 @@
 - **D1 不新建 trait 层**：审视发现 135 处调用直接用 `GitExecutor` 固有方法，新增 `GitHandler::run` 与 `GitExecutor::run` 签名重叠且无新能力。理由：避免"为抽象而抽象"，复用既有 `GitExecutor` 60+ 固有方法。
 - **D2 不新建 GitError 体系**：审视发现 `AppError` 已有 30+ git 变体（git_error/git_timeout/authentication_failed/conflict/push_rejected/branch_in_use/tag_exists/not_found/index_locked/merge_in_progress）。理由：避免双错误体系并存复杂度（MEMORY 教训 `experience_dual-implementation-priority-mismatch`），直接在 AppError 扩展。
 - **D3 不引入 CancellationToken**：审视发现前端零取消 UI（fetch/pull/push 是普通 POST，无 AbortController），无真实消费者。理由：避免"为功能而功能"；若未来交付前端取消 UI 可再引入。
-- **D4 三档超时复用 ProcessExecutor budget**：本地 30s、网络 300s、clone 无超时；通过 `GitCommandBudget` 传递给 `ProcessExecutor::execute` 的 `config.timeout`，不在框架层再加 `tokio::select!` 包裹。理由：审视发现双层超时有竞态（外层取消时内层 child 清理靠 kill_on_drop 兜底无 reap），复用既有单层超时机制避免竞态。
+- **D4 三档超时复用 ProcessExecutor budget**：本地 15s、网络 300s、clone 无超时；通过 `GitCommandBudget` 传递给 `ProcessExecutor::execute` 的 `config.timeout`，不在框架层再加 `tokio::select!` 包裹。理由：审视发现双层超时有竞态（外层取消时内层 child 清理靠 kill_on_drop 兜底无 reap），复用既有单层超时机制避免竞态。
 - **D5 审计脱敏仅在 DEBUG 级**：`sanitize_args(args, &sensitive_args)` 在 DEBUG 级 args 记录时生效（INFO 级已不记 args）。理由：审视发现 INFO 级已不记 args（仅记 cmd/exit_code/elapsed_ms），脱敏只在 DEBUG 级有意义；凭证经 `GIT_ASKPASS` env 注入非明文，脱敏收益边际但保留作为纵深防御。
 - **D6 修复 spawn_log_stream 技术债**：将 `spawn_log_stream` 改为委托 `ProcessExecutor::execute`（或等价路径），持有 child 句柄（`struct GitStream { child, lines }`），drop 时 `start_kill` + reap，设置 `kill_on_drop(true)` + `CREATE_NO_WINDOW`。理由：审视发现 P0 缺陷——既有 `spawn_log_stream` 丢弃 child 句柄、无 kill_on_drop，调用方 drop Stream 时 git 子进程可能孤儿化；且绕过 ProcessExecutor 导致 CREATE_NO_WINDOW 曾遗漏（P0 修复记录）。
 - **D7 exit_code: Option<i32> 对齐**：`AppError::signal_terminated` 新增变体表达 exit_code=None（信号终止）；既有 `GitOutput.exit_code: Option<i32>` 已正确，错误变体需对齐。理由：审视发现原设计 `GitCommandException{exit_code: i32}` 无法表达信号终止。

@@ -6,13 +6,30 @@ generated_from_state_version: 10
 
 ## 当前结果
 
-- 结果: **R3 整改后待审查**
-- 验证情况: **R3 整改完成——1 P1（N1 凭证泄漏残留）+ 6 P2 全修复 + 3 连跑稳定性验证通过**
+- 结果: **R4 整改后待审查**
+- 验证情况: **R4 整改完成——3 P1（Comet 状态同步/spec 一致性/3 连跑+受控实验证据）+ 3 P2（N2 classify_git_error 遗漏核对/信号终止测试/CancelledError 矛盾消解）+ 1 P3（N3 边界）全修复**
 - 目标周期: 1
 - 迭代: 1
 - 验证器尝试次数: 3
-- 完成时间: 2026-11-03T17:30:00.000Z
-- 摘要: R3 整改完成：P1 N1 git_timeout 凭证泄漏修复（executor.rs:207-210 改用 sanitized_args）+ P1 classify_git_error 接入 10+ 写操作（stage/commit/merge/reset/tag/branch/stash/rebase/cherry-pick/revert）+ P2 N6 --no-pager 同类路径扩散（run_utf8_with_stdin/editor 注入）+ P2 N3/N7 文档与方法名修正 + P1 超时/信号终止行为测试 + 3 连跑稳定性（47 passed × 3 一致）。集成测试 47 passed 0 failed。
+- 完成时间: 2026-11-03T18:30:00.000Z
+- 摘要: R4 整改完成：P1 Comet 状态同步（verification.md A30/Builder/comet-state 39→49 passed）+ P1 spec 30s→15s 一致性修正（spec/brief/docstring 统一）+ P1 3 连跑证据落盘（49 passed × 3，9.62s/9.34s/9.65s）+ P1 受控实验证据（剥离 is_disk_full 接线后 classify_disk_full 测试变红）+ P2 N2 classify_git_error 接入 8 个遗漏写操作（discard/行级操作/add标记/rm标记/checkout/checkout -b/create_branch/init）+ P2 信号终止行为测试 + P2 CancelledError non-goal 矛盾消解（spec 显式声明后置）+ P3 N3 executor.rs:218 边界修正（git_error→internal）。集成测试 49 passed 0 failed。
+
+## 3 连跑稳定性证据
+
+| 轮次 | 结果 | 耗时 |
+|---|---|---|
+| Run 1 | 49 passed; 0 failed | 9.62s |
+| Run 2 | 49 passed; 0 failed | 9.34s |
+| Run 3 | 49 passed; 0 failed | 9.65s |
+
+3 次结果完全一致，满足 AGENTS.md E2E 通过判据第 2 条（3 连跑稳定）。
+
+## 受控实验证据
+
+- **实验**：剥离 `classify_git_error` 中的 `is_disk_full` 接线（`if is_disk_full(stderr)` → `if false`）
+- **结果**：`classify_disk_full` 测试变红（FAILED，assertion `left == right` failed，期望 DISK_FULL 实际 GIT_ERROR）
+- **恢复**：恢复接线后测试通过（1 passed; 0 failed）
+- **结论**：鉴别力有效——剥离核心修复后测试变红，满足 AGENTS.md E2E 通过判据第 3 条（断言有鉴别力）
 
 ## 验收
 
