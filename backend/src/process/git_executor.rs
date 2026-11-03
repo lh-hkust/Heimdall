@@ -300,6 +300,7 @@ impl GitExecutor {
             timeout: budget,
             envs: &all_envs,
             env_removes: GIT_ENV_REMOVES,
+            sensitive_args: &[],
         };
 
         let out = self.executor.execute(&config).await?;
