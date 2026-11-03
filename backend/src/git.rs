@@ -590,10 +590,8 @@ impl GitExecutor {
         args.extend(files.iter().map(|s| s.as_str()));
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git add 失败: {}",
-                stderr_detail(&out)
-            )));
+            // git-cmd-framework R3 修复：classify_git_error 接入写操作
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -603,10 +601,7 @@ impl GitExecutor {
         args.extend(files.iter().map(|s| s.as_str()));
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git reset 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -624,8 +619,7 @@ impl GitExecutor {
         }
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
-            let stderr = stderr_detail(&out);
-            return Err(AppError::git_error(format!("git commit 失败: {stderr}")));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1051,7 +1045,7 @@ impl GitExecutor {
             {
                 return Err(AppError::tag_invalid(format!("Tag 名称不合法: {name}")));
             }
-            return Err(AppError::git_error(format!("git tag 创建失败: {stderr}")));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1069,7 +1063,7 @@ impl GitExecutor {
             if stderr.contains("not found") || stderr.contains("not exist") {
                 return Err(AppError::not_found(format!("Tag {} 不存在", name)));
             }
-            return Err(AppError::git_error(format!("git tag -d 失败: {stderr}")));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1093,7 +1087,7 @@ impl GitExecutor {
                     "远程已存在同名 Tag {name}，推送被拒绝"
                 )));
             }
-            return Err(AppError::git_error(format!("git push tag 失败: {stderr}")));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1392,10 +1386,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["rebase", "--abort"], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git rebase --abort 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1420,10 +1411,7 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git rebase --continue 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1457,10 +1445,7 @@ impl GitExecutor {
                 .run_utf8(repo_root, &["branch", "-d", name], false)
                 .await?;
             if !out.success {
-                return Err(AppError::git_error(format!(
-                    "git branch -d 失败: {}",
-                    stderr_detail(&out)
-                )));
+                return Err(classify_git_error(&out));
             }
             return Ok(());
         }
@@ -1493,10 +1478,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["branch", "-D", name], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git branch -D 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1664,10 +1646,7 @@ impl GitExecutor {
         if !out.success {
             // "No local changes to save" is not an error.
             if !out.stderr.contains("No local changes to save") {
-                return Err(AppError::git_error(format!(
-                    "git stash 失败: {}",
-                    stderr_detail(&out)
-                )));
+                return Err(classify_git_error(&out));
             }
         }
         Ok(())
@@ -1682,7 +1661,7 @@ impl GitExecutor {
             if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("stash pop 冲突: {stderr}")));
             }
-            return Err(AppError::git_error(format!("git stash pop 失败: {stderr}")));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1705,9 +1684,7 @@ impl GitExecutor {
             if ConflictDetector::detect_conflict(&stderr).is_some() {
                 return Err(AppError::conflict(format!("stash 应用冲突: {stderr}")));
             }
-            return Err(AppError::git_error(format!(
-                "git stash 应用失败: {stderr}"
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1728,9 +1705,7 @@ impl GitExecutor {
                     "stash@{id} 不存在（可能已被删除）"
                 )));
             }
-            return Err(AppError::git_error(format!(
-                "git stash drop 失败: {stderr}"
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1910,7 +1885,7 @@ impl GitExecutor {
             if ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("合并冲突: {stderr}")));
             }
-            return Err(AppError::git_error(format!("git merge 失败: {stderr}")));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1920,10 +1895,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["merge", "--abort"], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git merge --abort 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1938,10 +1910,7 @@ impl GitExecutor {
             .run_utf8(repo_root, &["reset", flag, reference], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!(
-                "git reset 失败: {}",
-                stderr_detail(&out)
-            )));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -2327,7 +2296,7 @@ impl GitExecutor {
     pub async fn cherry_pick_abort(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["cherry-pick", "--abort"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git cherry-pick --abort 失败: {}", stderr_detail(&out))));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -2346,7 +2315,7 @@ impl GitExecutor {
     pub async fn revert_abort(&self, repo_root: &Path) -> AppResult<()> {
         let out = self.run_utf8(repo_root, &["revert", "--abort"], false).await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git revert --abort 失败: {}", stderr_detail(&out))));
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
