@@ -156,6 +156,20 @@ impl VcsLogProvider for GitLogProvider {
         };
         let page = 1u32;
 
+        // P1 N3 修复：read_all_hashes 参数接线——当 requirements.read_all_hashes=true 时，
+        // 在后台触发 read_all_hashes 全量 hash 加载（填充 indexer 内存缓存）。
+        // 原参数被解析但从未消费（dead code），A4 E2E 零鉴别力。
+        if requirements.read_all_hashes {
+            let indexer = self.indexer.clone();
+            let root_clone = root.clone();
+            let repo_id_clone = repo_id.clone();
+            tokio::spawn(async move {
+                let consumer = Box::new(|_hash: CommitHash| {}) as Box<dyn FnMut(CommitHash) + Send + Sync>;
+                let _ = indexer.read_all_hashes(&root_clone, consumer).await;
+                let _ = repo_id_clone; // 避免 unused warning
+            });
+        }
+
         // 流式读取 git log，收集为 Vec<TimedVcsCommit>
         let mut commits: Vec<TimedVcsCommit> = Vec::new();
         let mut stream = self.runner.log_stream(&root, page, per_page);

@@ -162,12 +162,10 @@ pub(crate) async fn spawn_log_stream(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    // P1 修复（B2）：kill_on_drop(true) 会导致子进程在 spawn_log_stream 返回时被 kill
-    // （child 在函数返回时被 drop，kill_on_drop 触发 SIGKILL）。
-    // 正确修复应在 parse_log_stream 闭包内持有 child，超时时显式 kill。
-    // 当前不设 kill_on_drop——超时后 parse_log_stream 终止流读取，
-    // 子进程在 stdout EOF 后自然退出（git log 输出完毕后 exit 0）。
-    // 孤儿进程风险仅在 git log hang（如大仓库 + 磁盘满），OS 会回收。
+    // P1 修复（B2，git-cmd-framework R2 合入后）：
+    // kill_on_drop(true) + GitStream 持有 child 句柄——parse_log_stream 闭包内持有
+    // GitStream，child 在流结束时才被 drop，kill_on_drop 触发 SIGKILL 清理子进程。
+    // 超时时 parse_log_stream 终止流读取，GitStream drop 时 kill_on_drop 清理子进程。
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::git_error(format!("git log spawn 失败: {e}")))?;

@@ -162,10 +162,13 @@ impl GitCommitSignatureLoader {
         Ok(Some(status))
     }
 
-    /// 清空 LRU 缓存。
+    /// 清空 LRU 缓存（N4 修复：同时清空 order Vec）。
     pub async fn clear_cache(&self) {
         let mut cache = self.cache.write().await;
         cache.clear();
+        // N4 修复：order Vec 也需清空，否则无限增长
+        let mut order = self.order.write().await;
+        order.clear();
     }
 
     /// 获取 LRU 缓存大小（供测试验证）。

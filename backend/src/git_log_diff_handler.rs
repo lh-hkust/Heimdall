@@ -138,7 +138,8 @@ impl GitLogDiffHandler {
                 name_status.stderr
             )));
         }
-        // 解析文件列表（M/A/D/R\t<path>）
+        // 解析文件列表（M/A/D/R\t<path>）——去重（N5 修复：-m 文件列表重复计数）
+        let mut seen = std::collections::HashSet::new();
         let mut files: Vec<String> = Vec::new();
         for line in name_status.stdout.lines() {
             let parts: Vec<&str> = line.splitn(3, '\t').collect();
@@ -152,18 +153,54 @@ impl GitLogDiffHandler {
             } else {
                 continue;
             };
-            files.push(path_str.to_string());
+            // N5 修复：-m 模式下同一文件在 P1/P2 各列一次，去重
+            if seen.insert(path_str.to_string()) {
+                files.push(path_str.to_string());
+            }
             if files.len() >= MAX_DIFF_FILES {
                 break;
             }
         }
-        // 逐文件获取 diff 内容
+        // 逐文件获取 diff 内容（N2 修复：merge commit 逐文件 diff 传 show_args 含 -m）
         let mut results = Vec::new();
         for file in &files {
-            let diff = self.diff_file_at_commit(repo_root, hash, file).await?;
+            let diff = self.diff_file_at_commit_with_args(repo_root, hash, file, show_args).await?;
             results.push(diff);
         }
         Ok(results)
+    }
+
+    /// 单文件在某 commit 的 Diff，支持额外 show_args（如 -m 用于 merge commit）。
+    ///
+    /// N2 修复：merge commit 逐文件 diff 需传 -m，与文件列表语义一致。
+    async fn diff_file_at_commit_with_args(
+        &self,
+        repo_root: &Path,
+        _hash: &str,
+        file_path: &str,
+        show_args: &[&str],
+    ) -> AppResult<DiffResponse> {
+        // 用 git show <show_args> -- <file> 获取单文件 diff
+        // 加 --find-renames 启用 rename 检测（D7 决策）
+        let mut args: Vec<&str> = vec!["show", "--find-renames", "--no-color"];
+        args.extend_from_slice(show_args);
+        args.push("--");
+        args.push(file_path);
+        let out = self
+            .runner
+            .run_utf8(repo_root, &args, false)
+            .await?;
+        // P0 约束：读 out.success 而非假设 exit 0
+        if !out.success {
+            return Err(AppError::git_error(format!(
+                "git show {:?} -- {} 失败: {}",
+                show_args,
+                file_path,
+                out.stderr
+            )));
+        }
+        // 解析 git show 输出为 DiffResponse
+        Ok(parse_show_diff(file_path, &out.stdout))
     }
 
     /// 单文件在某 commit 的 Diff（`git show <hash> -- <file>`，D7 决策）。

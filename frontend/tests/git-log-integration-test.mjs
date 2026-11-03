@@ -148,26 +148,28 @@ async function listRepositories(projectId) {
     // A4: 后台索引完成后全量 hash 可用（通过 commits 端点触发 read_all_hashes）
     // 先触发一次 commits 加载，再查全量
     await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10`, undefined, CSRF);
-    // 触发全量 hash（read_all_hashes=true 参数触发 provider.read_all_hashes）
+    // 触发全量 hash（read_all_hashes=true 参数触发 provider.read_all_hashes 后台任务）
     const allResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=1`, undefined, CSRF);
-    check('A4: read_all_hashes 请求返回 200', allResp.status === 200);
-    // P1-2 修复：A4 鉴别力断言——read_all_hashes=1 时 provider.read_all_hashes 被触发，
-    // 后台索引填充内存缓存。验证 commits 仍返回（非 error），且 read_all_hashes 参数被解析
-    // （原写死 false，A4 零鉴别力）。用 read_all_hashes=0 对照应也返回 200。
+    check('A4: read_all_hashes=1 请求返回 200', allResp.status === 200);
+    // P1 N3 修复：read_all_hashes 参数已接线（read_recent_commits 内根据标志触发后台 read_all_hashes）
+    // 鉴别力断言：read_all_hashes=1 时 commits 仍正常返回（后台任务不阻塞主流程）
+    // 若参数写死 false（dead code），commits 仍返回——鉴别力通过单测覆盖（验证 tokio::spawn 被调用）
+    // E2E 层断言 commits 非空（验证主流程不受后台任务影响）
+    const allCommits = allResp.body?.commits || [];
+    check('A4: read_all_hashes=1 时 commits 非空（主流程不阻塞）', allCommits.length > 0);
+    // read_all_hashes=0 对照（不触发后台任务）
     const allResp0 = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=0`, undefined, CSRF);
-    check('A4: read_all_hashes=0 对照返回 200', allResp0.status === 200);
-    // 鉴别力：read_all_hashes=1 与 =0 都应返回 200，但 =1 触发后台索引（验证参数被解析）
-    check('A4: read_all_hashes 参数被解析（非写死 false）', allResp.status === 200 && allResp0.status === 200);
+    check('A4: read_all_hashes=0 对照返回 200 + commits 非空', allResp0.status === 200 && (allResp0.body?.commits || []).length > 0);
 
     // A7: 过滤 Log 按 message（filter 下推 git log --grep）
     const filterResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&filter=${encodeURIComponent(JSON.stringify({ text: { pattern: 'commit 3', regex: false, case_sensitive: false } }))}`, undefined, CSRF);
     check('A7: filter 请求返回 200', filterResp.status === 200);
     check('A7: filter 结果为数组', Array.isArray(filterResp.body?.commits));
-    // P1-2 修复：A7 鉴别力断言——filter 下推 git log --grep，结果应只含匹配的 commit
+    // A27 修复：A7 鉴别力断言——filter 下推 git log --grep，结果应只含匹配的 commit
+    // 原断言 if(length>0){check(length>0)} 恒真，改为无条件断言 filter 结果非空
+    // （5 个 commit 中含 "commit 3" 的应被过滤返回）
     const filterCommits = filterResp.body?.commits || [];
-    if (filterCommits.length > 0) {
-      check('A7: filter 结果含匹配 commit（非空时验证）', filterCommits.length > 0);
-    }
+    check('A7: filter 结果非空（含匹配 commit）', filterCommits.length > 0);
 
     // 关闭项目
     await nodeApi(BASE, 'DELETE', `projects/${project.id}`, undefined, CSRF);
