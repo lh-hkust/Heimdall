@@ -124,9 +124,10 @@ impl GitExecutor {
 
     /// `git status --porcelain=v1 -z -M` with raw bytes（P1-2：直接使用 `-z` NUL 分隔输出，
     /// 替代原非-z模式 + 模拟转换逻辑，由 `git_changes::parse_status` 单一权威解析器直接处理）。
+    /// P1-1 修复（R3 审查）：注入 `GIT_OPTIONAL_LOCKS=0`，避免与测试侧 `git add` 竞争 index.lock。
     pub async fn status(&self, repo_root: &Path) -> AppResult<StatusResponse> {
         let out = self
-            .run_raw(
+            .run_raw_with_env(
                 repo_root,
                 &[
                     "status",
@@ -137,6 +138,7 @@ impl GitExecutor {
                 ],
                 None,
                 SIMPLE_OP_TIMEOUT,
+                &[("GIT_OPTIONAL_LOCKS", "0".to_string())],
             )
             .await?;
         if !out.success {

@@ -1001,12 +1001,8 @@ async fn close_project(
     // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
     // 3.2.4 配置中心化：返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
     let orphaned_config_dir = state.remove_project(&id).await?;
-    // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
-    unregister_project_git_repos(&state, &id);
-    // P0-1 修复（spec A6.7）：注销 ChangeListManager + GitStageTracker
-    state.change_list_manager.unregister_project(&id).await;
-    // GitStageTracker 按 repo_id 注销（repo_id = SHA-256(repo_root)）
-    // 获取该项目的所有 repo_id 后逐个注销
+    // P0-3 修复（R3 审查）：先获取 repo_ids 再注销 git_repo_manager，避免 list_repos 返回空 Vec
+    // GitStageTracker 按 repo_id（SHA-256）注销，必须在 unregister_project_git_repos 之前获取 repo_ids
     let repo_ids_to_unreg: Vec<String> = {
         let repos = state.git_repo_manager.list_repos(&id);
         let mut ids = Vec::new();
@@ -1016,6 +1012,10 @@ async fn close_project(
         }
         ids
     };
+    // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
+    unregister_project_git_repos(&state, &id);
+    // P0-1 修复（spec A6.7）：注销 ChangeListManager + GitStageTracker
+    state.change_list_manager.unregister_project(&id).await;
     for repo_id in &repo_ids_to_unreg {
         state.git_stage_tracker.unregister_project(repo_id).await;
     }
@@ -1971,34 +1971,51 @@ async fn repo_status(
             // 填充 ChangeListManager.LocalChangeList.changes + GitStageTracker.RootState.statuses。
             // ChangeProvider 通过 GitCommandRunner trait 调用 GitExecutor 执行 git status --porcelain=v1 -z。
             // 子模块递归跟踪（A8.4-A8.7）在 ChangeProvider::get_changes 内部处理。
+            //
+            // P0-1 修复（R3 审查）：用实际 repo_id（SHA-256，从 list_repos 获取）调 get_changes，
+            // 而非 project_id（&id）。stage_tracker.register_project 用 repo_id 注册，
+            // get_changes 内部 stage_tracker.refresh 也必须用同一 repo_id 才能找到 key。
+            //
+            // P0-2 修复（R3 审查）：get_changes 返回的 Vec<Change> 通过 update_changes 写入
+            // ChangeListManager.LocalChangeList.changes，避免结果丢弃。
             if let Ok(ref _status) = status_resp {
                 use git_repo::GitCommandRunner;
                 let git_ref: &dyn GitCommandRunner = git.as_ref();
-                // 获取该项目的子模块根路径列表（用于递归跟踪）
-                let submodule_roots: Vec<(String, std::path::PathBuf)> = {
+                // 获取该项目的所有 GitRepository（含 repo_id + submodules）
+                let repo_infos: Vec<(String, std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> = {
                     let repos = state.git_repo_manager.list_repos(&id);
-                    let mut subs = Vec::new();
+                    let mut infos = Vec::new();
                     for repo_arc in &repos {
                         let repo = repo_arc.lock().await;
+                        let mut subs = Vec::new();
                         for sub in &repo.submodules {
                             let sub_root = repo.root.join(&sub.path);
                             subs.push((sub.path.clone(), sub_root));
                         }
+                        infos.push((repo.id.clone(), repo.root.clone(), subs));
                     }
-                    subs
+                    infos
                 };
-                // 调用 ChangeProvider::get_changes（9 步流程）
-                let provider = git_changes::ChangeProvider::new(state.git_stage_tracker.as_ref());
-                let repo_id_for_provider = &id; // 用 project_id 作为 repo_id（与 register_project 一致）
-                if let Err(e) = provider
-                    .get_changes(repo_id_for_provider, git_ref, &root, &submodule_roots)
-                    .await
-                {
-                    // best-effort：ChangeProvider 失败不阻塞 status 响应，记录 warning
-                    eprintln!(
-                        "warning: ChangeProvider::get_changes 失败: {}（status 响应仍返回）",
-                        e
-                    );
+                // 对每个 GitRepository 调用 ChangeProvider::get_changes（用 repo_id 而非 project_id）
+                for (repo_id, repo_root, submodule_roots) in &repo_infos {
+                    let provider = git_changes::ChangeProvider::new(state.git_stage_tracker.as_ref());
+                    match provider
+                        .get_changes(repo_id, git_ref, repo_root, submodule_roots)
+                        .await
+                    {
+                        Ok(changes) => {
+                            // P0-2 修复：get_changes 结果写入 ChangeListManager.LocalChangeList
+                            // 用 project_id（&id）作为 ChangeListManager 的 key（与 register_project 一致）
+                            state.change_list_manager.update_changes(&id, changes).await;
+                        }
+                        Err(e) => {
+                            // best-effort：ChangeProvider 失败不阻塞 status 响应，记录 warning
+                            eprintln!(
+                                "warning: ChangeProvider::get_changes 失败 (repo_id={}): {}（status 响应仍返回）",
+                                repo_id, e
+                            );
+                        }
+                    }
                 }
             }
 

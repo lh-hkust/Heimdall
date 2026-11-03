@@ -32,11 +32,13 @@ else
 fi
 
 VIOLATIONS=0
-report_violation() {
-  local file="$1" line="$2" pattern="$3" desc="$4"
-  echo "✗ $file:$line  $desc"
-  echo "  匹配: $pattern"
-  VIOLATIONS=$((VIOLATIONS + 1))
+# 计数辅助：从 awk 输出（每个违规 2 行：✗ 行 + 匹配行）统计违规数并回传主 shell。
+# 用临时文件避免子 shell 变量丢失。
+count_awk_violations() {
+  local awk_output="$1"
+  local cnt
+  cnt=$(printf '%s\n' "$awk_output" | grep -c '匹配:' || true)
+  printf '%s' "$cnt"
 }
 
 for file in "${FILES[@]}"; do
@@ -51,44 +53,111 @@ for file in "${FILES[@]}"; do
   esac
 
   # 检查 1: spawnSync/spawn 缺 windowsHide（.mjs）
-  # 匹配 spawnSync/spawn 调用但同行无 windowsHide
+  # P1-3 修复：改为多行窗口检查——spawnSync/spawn 调用后 10 行内是否有 windowsHide。
+  # 原按行检查漏报跨行调用（spawnSync 在一行，windowsHide: true 在后续行）。
+  # 两遍 awk：第一遍把所有行存入 lines[]，第二遍（END）扫描违规并支持 lookahead。
   if [[ "$file" == *.mjs ]]; then
-    while IFS=: read -r lineno content; do
-      # 匹配 spawnSync( 或 spawn( 但不含 windowsHide
-      if echo "$content" | grep -qE '(spawnSync|spawn)\(' && ! echo "$content" | grep -q 'windowsHide'; then
-        # 排除注释行
-        trimmed=$(echo "$content" | sed 's/^[[:space:]]*//')
-        case "$trimmed" in
-          '//'\*|'#'\*) continue ;;
-        esac
-        # 排除 import 行和函数定义
-        if echo "$content" | grep -qE '(import|function\s)'; then continue; fi
-        report_violation "$file" "$lineno" "spawnSync/spawn 无 windowsHide" "禁止 spawnSync/spawn 不设 windowsHide: true（见 §1）"
-      fi
-    done < <(grep -nE '(spawnSync|spawn)\(' "$file" 2>/dev/null || true)
+    awk_output=$(awk -v FNAME="$file" '
+      function is_comment(line) {
+        trimmed = line; sub(/^[[:space:]]*/, "", trimmed);
+        return (trimmed ~ /^\/\// || trimmed ~ /^\/\*/ || trimmed ~ /^\*/);
+      }
+      function is_import_or_funcdef(line) {
+        return (line ~ /(^|[[:space:]])(import|function[[:space:]])/);
+      }
+      { lines[NR] = $0; n = NR }
+      END {
+        for (i = 1; i <= n; i++) {
+          line = lines[i];
+          if (line ~ /(spawnSync|spawn)\(/ && line !~ /windowsHide/) {
+            if (is_comment(line) || is_import_or_funcdef(line)) continue;
+            found = 0;
+            for (j = 0; j <= 10; j++) {
+              if (i + j > n) break;
+              if (lines[i + j] ~ /windowsHide/) { found = 1; break; }
+            }
+            if (!found) {
+              print FNAME ":" i ": spawnSync/spawn 无 windowsHide";
+              print "  匹配: spawnSync/spawn 调用后 10 行内无 windowsHide";
+            }
+          }
+        }
+      }
+    ' "$file" 2>/dev/null)
+    if [ -n "$awk_output" ]; then
+      printf '%s\n' "$awk_output"
+      VIOLATIONS=$((VIOLATIONS + $(count_awk_violations "$awk_output")))
+    fi
   fi
 
   # 检查 2: Command::new 缺 CREATE_NO_WINDOW（.rs）
+  # P1-3 修复：改为多行窗口检查——Command::new 后 10 行内是否有 CREATE_NO_WINDOW。
+  # 原按行检查误报 api.rs:3407 ssh-add（CREATE_NO_WINDOW 在 :3414 #[cfg] 块内）。
+  # R3 修复：排除 #[cfg(not(target_os = "windows"))] 块内的 Command::new（非 Windows 平台不需要 CREATE_NO_WINDOW）。
   if [[ "$file" == *.rs ]]; then
-    while IFS=: read -r lineno content; do
-      if echo "$content" | grep -q 'Command::new' && ! echo "$content" | grep -q 'CREATE_NO_WINDOW'; then
-        report_violation "$file" "$lineno" "Command::new 无 CREATE_NO_WINDOW" "禁止 Command::new 不加 CREATE_NO_WINDOW（见 §1）"
-      fi
-    done < <(grep -n 'Command::new' "$file" 2>/dev/null || true)
+    awk_output=$(awk -v FNAME="$file" '
+      { lines[NR] = $0; n = NR }
+      END {
+        for (i = 1; i <= n; i++) {
+          if (lines[i] ~ /Command::new/) {
+            # 检查前 5 行是否有 #[cfg(not(target_os = "windows"))] 块标记
+            skip = 0;
+            for (k = 5; k >= 0; k--) {
+              if (i - k >= 1 && lines[i - k] ~ /cfg\(not\(target_os = "windows"\)\)/) {
+                skip = 1; break;
+              }
+            }
+            if (skip) continue;
+            found = 0;
+            for (j = 0; j <= 10; j++) {
+              if (i + j > n) break;
+              if (lines[i + j] ~ /CREATE_NO_WINDOW/) { found = 1; break; }
+            }
+            if (!found) {
+              print FNAME ":" i ": Command::new 无 CREATE_NO_WINDOW";
+              print "  匹配: Command::new 调用后 10 行内无 CREATE_NO_WINDOW";
+            }
+          }
+        }
+      }
+    ' "$file" 2>/dev/null)
+    if [ -n "$awk_output" ]; then
+      printf '%s\n' "$awk_output"
+      VIOLATIONS=$((VIOLATIONS + $(count_awk_violations "$awk_output")))
+    fi
   fi
 
   # 检查 3: chromium.launch 缺 headless（.mjs）
+  # P1-3 修复：改为多行窗口检查——chromium.launch 后 5 行内是否有 headless。
   if [[ "$file" == *.mjs ]]; then
-    while IFS=: read -r lineno content; do
-      if echo "$content" | grep -q 'chromium.launch' && ! echo "$content" | grep -q 'headless'; then
-        # 排除注释和 withBrowser 内部
-        trimmed=$(echo "$content" | sed 's/^[[:space:]]*//')
-        case "$trimmed" in
-          '//'\*|'*'\*) continue ;;
-        esac
-        report_violation "$file" "$lineno" "chromium.launch 无 headless" "禁止 chromium.launch 不设 headless: true（见 §2）"
-      fi
-    done < <(grep -n 'chromium.launch' "$file" 2>/dev/null || true)
+    awk_output=$(awk -v FNAME="$file" '
+      function is_comment(line) {
+        trimmed = line; sub(/^[[:space:]]*/, "", trimmed);
+        return (trimmed ~ /^\/\// || trimmed ~ /^\/\*/ || trimmed ~ /^\*/);
+      }
+      { lines[NR] = $0; n = NR }
+      END {
+        for (i = 1; i <= n; i++) {
+          line = lines[i];
+          if (line ~ /chromium\.launch/ && line !~ /headless/) {
+            if (is_comment(line)) continue;
+            found = 0;
+            for (j = 0; j <= 5; j++) {
+              if (i + j > n) break;
+              if (lines[i + j] ~ /headless/) { found = 1; break; }
+            }
+            if (!found) {
+              print FNAME ":" i ": chromium.launch 无 headless";
+              print "  匹配: chromium.launch 调用后 5 行内无 headless";
+            }
+          }
+        }
+      }
+    ' "$file" 2>/dev/null)
+    if [ -n "$awk_output" ]; then
+      printf '%s\n' "$awk_output"
+      VIOLATIONS=$((VIOLATIONS + $(count_awk_violations "$awk_output")))
+    fi
   fi
 
   # 检查 4: 127.0.0.1 用于本地服务（.mjs）
@@ -103,7 +172,9 @@ for file in "${FILES[@]}"; do
         esac
         # 排除 NO_PROXY/no_proxy 环境变量设置行
         if echo "$content" | grep -qE '(NO_PROXY|no_proxy)'; then continue; fi
-        report_violation "$file" "$lineno" "http://127.0.0.1" "禁止访问本地服务用 127.0.0.1（必须用 localhost，见 §3）"
+        echo "✗ $file:$lineno  禁止访问本地服务用 127.0.0.1（必须用 localhost，见 §3）"
+        echo "  匹配: http://127.0.0.1"
+        VIOLATIONS=$((VIOLATIONS + 1))
       fi
     done < <(grep -n '127.0.0.1' "$file" 2>/dev/null || true)
   fi
@@ -116,7 +187,9 @@ for file in "${FILES[@]}"; do
         if echo "$content" | grep -qE 'taskkill.*(/IM|//IM)' && ! echo "$content" | grep -qE '(//|/\*).*taskkill'; then
           # 排除 helpers.mjs 的注释说明
           if echo "$content" | grep -qE '(killHeimdallByPort|按 PID|按端口|Why not)'; then continue; fi
-          report_violation "$file" "$lineno" "taskkill //IM" "禁止 taskkill //IM（必须按 PID/端口杀，见 §5）"
+          echo "✗ $file:$lineno  禁止 taskkill //IM（必须按 PID/端口杀，见 §5）"
+          echo "  匹配: taskkill //IM"
+          VIOLATIONS=$((VIOLATIONS + 1))
         fi
       done < <(grep -nE 'taskkill.*(/IM|//IM)' "$file" 2>/dev/null || true)
       ;;
