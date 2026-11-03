@@ -131,6 +131,23 @@ impl ChangeListManager {
         lists.get(project_id).cloned()
     }
 
+    /// P0-2 修复（R3 审查）：更新项目的 LocalChangeList.changes。
+    ///
+    /// ChangeProvider::get_changes 返回的 Vec<Change> 通过此方法写入 LocalChangeList，
+    /// 避免 get_changes 结果被丢弃导致 LocalChangeList 永不填充。
+    pub async fn update_changes(&self, project_id: &str, changes: Vec<Change>) -> bool {
+        let list_arc = {
+            let lists = self.local_change_lists.read().await;
+            match lists.get(project_id) {
+                Some(arc) => arc.clone(),
+                None => return false,
+            }
+        };
+        let mut list = list_arc.lock().await;
+        list.changes = changes;
+        true
+    }
+
     /// 获取指定文件路径的变更类型（未注册返回 None）。
     pub async fn get_status(&self, project_id: &str, file_path: &str) -> Option<ChangeType> {
         let list_arc = self.get_local_change_list(project_id).await?;

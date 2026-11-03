@@ -150,13 +150,13 @@ function baseExtensions() {
 // - staged 删除：灰色边框三角形（cm-git-staged-deleted-triangle）
 // - 同行 staged + unstaged：半圆角矩形（cm-git-both）
 const gitChangeMarkers = {
-  added: new (class extends GutterMarker { elementDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-added'; return e } }),
-  modified: new (class extends GutterMarker { elementDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-modified'; return e } }),
-  deleted: new (class extends GutterMarker { elementDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-deleted-triangle'; return e } }),
-  stagedAdded: new (class extends GutterMarker { elementDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-staged-added'; return e } }),
-  stagedModified: new (class extends GutterMarker { elementDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-staged-modified'; return e } }),
-  stagedDeleted: new (class extends GutterMarker { elementDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-staged-deleted-triangle'; return e } }),
-  both: new (class extends GutterMarker { elementDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-both'; return e } }),
+  added: new (class extends GutterMarker { toDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-added'; return e } eq() { return false } }),
+  modified: new (class extends GutterMarker { toDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-modified'; return e } eq() { return false } }),
+  deleted: new (class extends GutterMarker { toDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-deleted-triangle'; return e } eq() { return false } }),
+  stagedAdded: new (class extends GutterMarker { toDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-staged-added'; return e } eq() { return false } }),
+  stagedModified: new (class extends GutterMarker { toDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-staged-modified'; return e } eq() { return false } }),
+  stagedDeleted: new (class extends GutterMarker { toDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-staged-deleted-triangle'; return e } eq() { return false } }),
+  both: new (class extends GutterMarker { toDOM() { const e = document.createElement('div'); e.className = 'cm-git-gutter cm-git-both'; return e } eq() { return false } }),
 }
 
 /** 根据 StagedRange 选择对应 GutterMarker（三方投影规则） */
@@ -169,20 +169,25 @@ function pickMarker(range) {
 
 /** 构造 Git Change Gutter 扩展（基于 line-status API 返回的 staged_ranges） */
 function gitChangeGutterExtension(stagedRanges) {
-  const builder = new RangeSetBuilder()
-  // CodeMirror 行号从 1 开始；GutterMarker 按行号排序插入
-  const sorted = [...stagedRanges].sort((a, b) => a.start_line - b.start_line)
-  for (const r of sorted) {
-    for (let line = r.start_line; line <= r.end_line; line++) {
-      const marker = pickMarker(r)
-      if (marker) {
-        builder.add(line - 1, line - 1, marker) // GutterMarker 用行起始位置
-      }
+  // P0-4 修复（R3 审查）：用 lineMarker 回调（每行返回 marker），而非 markers RangeSet
+  // lineMarker 更简单且可靠——每行回调，返回 GutterMarker 或 null
+  var lineMap = new Map()
+  for (var i = 0; i < stagedRanges.length; i++) {
+    var r = stagedRanges[i]
+    for (var line = r.start_line; line <= r.end_line; line++) {
+      var marker = pickMarker(r)
+      if (marker) lineMap.set(line, marker)
     }
   }
   return gutter({
     class: 'cm-git-change-gutter',
-    markers: () => builder.finish(),
+    initialSpacer: function () {
+      return gitChangeMarkers.modified
+    },
+    lineMarker: function (view, line) {
+      var marker = lineMap.get(line.number)
+      return marker || null
+    },
   })
 }
 
@@ -198,7 +203,7 @@ async function refreshGitGutter() {
   if (!view) return
   try {
     const resp = await lineStatus(props.tab.repoId, props.tab.path)
-    const stagedRanges = resp?.data?.staged_ranges || []
+    const stagedRanges = (resp && resp.staged_ranges) ? resp.staged_ranges : []
     // 通过 Compartment.reconfigure 注入新 extension，触发 view 实际更新
     const ext = gitChangeGutterExtension(stagedRanges)
     view.dispatch({
