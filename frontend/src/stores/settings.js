@@ -63,6 +63,11 @@ export const useSettingsStore = defineStore('settings', {
       indexing: saved?.indexing ?? true,
       // 后端同步标记：避免重复请求（_ 前缀表示内部状态，不参与 UI 绑定）
       _backendLoaded: false,
+      // 后端型设置的最近一次已知值（用于 Cancel 回滚时**不**覆盖后端真值）
+      _backendValues: { showLogInEditor: null, indexing: null },
+      // 后端读取失败标记（供 UI 显示"已回退到本地副本"的可见降级提示）
+      _backendError: false,
+      _backendErrorDetail: '',
     }
   },
   actions: {
@@ -82,16 +87,31 @@ export const useSettingsStore = defineStore('settings', {
     },
     // 保存当前 settings state 的快照——SettingsDialog 打开时调用
     // 用于 Cancel 时回滚已修改但未 Apply 的设置项
+    //
+    // 注意：只快照**本地型**设置项。后端型设置（showLogInEditor / indexing）由
+    // 后端真值决定，Cancel 不能把后端刚加载的值回滚成对话框打开前的陈旧内存值
+    // ——这正是审计 §4.2 复现的"关掉设置后 VCS Log 工具窗口消失"的根因。
     snapshot() {
-      this._snapshot = JSON.parse(JSON.stringify(this.$state))
+      this._snapshot = JSON.parse(JSON.stringify({
+        theme: this.theme,
+        nonModalWelcome: this.nonModalWelcome,
+        fontSize: this.fontSize,
+        lineNumbers: this.lineNumbers,
+        softWrap: this.softWrap,
+        autoFetch: this.autoFetch,
+        maxCommitLength: this.maxCommitLength,
+      }))
     },
     // 从快照恢复 settings state——SettingsDialog Cancel 时调用
-    // 若无快照（如未调用过 snapshot）则不做任何操作
+    // 后端型设置恢复为"后端最近已知值"（若从未成功加载过后端，则保持当前值不动）
     restore() {
-      if (this._snapshot) {
-        this.$patch(this._snapshot)
-        this._snapshot = null
-      }
+      if (!this._snapshot) return
+      const backend = this._backendValues || {}
+      const patch = { ...this._snapshot }
+      if (typeof backend.showLogInEditor === 'boolean') patch.showLogInEditor = backend.showLogInEditor
+      if (typeof backend.indexing === 'boolean') patch.indexing = backend.indexing
+      this.$patch(patch)
+      this._snapshot = null
     },
     /**
      * 从后端加载通用设置（GET /api/settings/general）。
@@ -110,21 +130,32 @@ export const useSettingsStore = defineStore('settings', {
         const res = await getGeneralSettings()
         // 响应拦截器已解包 response.data，此处兼容未解包场景
         const data = res?.data ?? res
-        if (!data || typeof data !== 'object') return false
-        if (
-          typeof data.vcslog_show_in_editor === 'boolean' &&
-          this.showLogInEditor === beforeShow
-        ) {
-          this.showLogInEditor = data.vcslog_show_in_editor
+        if (!data || typeof data !== 'object') {
+          this._backendError = true
+          this._backendErrorDetail = '后端返回了非法设置数据'
+          return false
         }
-        if (typeof data.indexing === 'boolean' && this.indexing === beforeIndexing) {
-          this.indexing = data.indexing
+        if (typeof data.vcslog_show_in_editor === 'boolean') {
+          this._backendValues.showLogInEditor = data.vcslog_show_in_editor
+          if (this.showLogInEditor === beforeShow) {
+            this.showLogInEditor = data.vcslog_show_in_editor
+          }
         }
+        if (typeof data.indexing === 'boolean') {
+          this._backendValues.indexing = data.indexing
+          if (this.indexing === beforeIndexing) {
+            this.indexing = data.indexing
+          }
+        }
+        this._backendError = false
+        this._backendErrorDetail = ''
         // 后端值回写 localStorage：离线时仍能保持与在线一致
         this.persist()
         return true
-      } catch {
-        // 静默降级：localStorage 中的值已在 state() 初始化时载入
+      } catch (e) {
+        // 显式降级：记录失败原因（App.vue 在启动时给出可见提示），不抛异常
+        this._backendError = true
+        this._backendErrorDetail = e?.message || '无法连接后端设置接口'
         return false
       }
     },
@@ -141,7 +172,22 @@ export const useSettingsStore = defineStore('settings', {
         vcslog_show_in_editor: this.showLogInEditor,
         indexing: this.indexing,
       })
-      return res?.data ?? res
+      const data = res?.data ?? res
+      // 三处同步：后端已确认 → 更新"后端已知值"与 localStorage，保证 Cancel/重启后一致
+      if (data && typeof data === 'object') {
+        if (typeof data.vcslog_show_in_editor === 'boolean') {
+          this._backendValues.showLogInEditor = data.vcslog_show_in_editor
+          this.showLogInEditor = data.vcslog_show_in_editor
+        }
+        if (typeof data.indexing === 'boolean') {
+          this._backendValues.indexing = data.indexing
+          this.indexing = data.indexing
+        }
+      }
+      this._backendError = false
+      this._backendErrorDetail = ''
+      this.persist()
+      return data
     },
     /**
      * 初始化后端同步（幂等）——SettingsDialog 打开时调用。

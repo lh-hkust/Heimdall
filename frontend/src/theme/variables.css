@@ -52,20 +52,16 @@
   --ide-git-conflict: #d63b3b;
   --ide-git-untracked: #909090;
 
-  /* Diff 视图色（3.3.3） */
-  --ide-diff-add-bg: #1b3a26;
-  --ide-diff-add-strong: #2ea043;
-  --ide-diff-del-bg: #3d1d1d;
-  --ide-diff-del-strong: #da3633;
-  --ide-diff-context-bg: #1e1e1e;
-  --ide-diff-collapsed-bg: #252526;
-  --ide-diff-selected-bg: #3a3320;
-  --ide-diff-selected-border: #d4a72c;
-  --ide-diff-border: #3c3c3c;
-  --ide-diff-text: #d4d4d4;
-  --ide-diff-text-secondary: #9d9d9d;
-
-  /* Diff 视图色（3.3.3 Diff 框架；与 --el-* 解耦，对齐 ui-framework A17 主题体系） */
+  /* Diff 视图色（3.3.3 Diff 框架；与 --el-* 解耦，对齐 ui-framework A17 主题体系）
+   *
+   * R2 审计 P2「Diff 色板未按主题分档」修复：此前本块之前还有一套**深色值**的
+   * `--ide-diff-*` 声明（同样写在 `:root` 内），被本块同名声明覆盖成为死代码；
+   * 而 `[data-theme='dark']` 块内 `--ide-diff-*` 覆盖数为 0 → 暗色主题下
+   * Diff 仍是浅绿/浅粉/白底，第一套深色值从未生效。
+   *
+   * 现在色板按主题分档：`:root` 只保留亮色（GitHub light）值，
+   * 暗色值移入 `[data-theme='dark']`，github 主题在自身块内覆盖。
+   */
   --ide-diff-add-bg: #e6ffec;
   --ide-diff-add-strong: #abf2bc;
   --ide-diff-del-bg: #ffebe9;
@@ -229,6 +225,19 @@
   --ide-vcslog-branch-color-5: #4ab8b8;
   --ide-vcslog-branch-color-6: #9a86f8;
   --ide-vcslog-branch-color-7: #e06a9a;
+
+  /* Diff 视图色（暗色分档——R2 审计 P2：此前暗色块内零覆盖，Diff 恒亮） */
+  --ide-diff-add-bg: #1b3a26;
+  --ide-diff-add-strong: #2ea043;
+  --ide-diff-del-bg: #3d1d1d;
+  --ide-diff-del-strong: #da3633;
+  --ide-diff-context-bg: #1e1e1e;
+  --ide-diff-collapsed-bg: #252526;
+  --ide-diff-selected-bg: #3a3320;
+  --ide-diff-selected-border: #d4a72c;
+  --ide-diff-border: #3c3c3c;
+  --ide-diff-text: #d4d4d4;
+  --ide-diff-text-secondary: #9d9d9d;
 }
 
 [data-theme='github'] {
@@ -315,4 +324,40 @@
   --ide-vcslog-branch-color-5: #00a3a3;
   --ide-vcslog-branch-color-6: #7a5af8;
   --ide-vcslog-branch-color-7: #c2185b;
+}
+
+/* ===== Element Plus 暗色桥接（R2 审计 P1） =====
+ *
+ * `theme-chalk/dark/css-vars.css` 的暗色变量挂在 `html.dark` 下；主题 store 的
+ * `apply()` 现已同步 `class="dark"`（见 stores/theme.js）。这里再做一层**令牌映射**：
+ * 把 Element Plus 的关键 `--el-*` 变量指向本项目的 `--ide-*`，使 Element Plus
+ * 组件与自研外壳共用同一套色板（避免"外壳暗、弹窗灰"的两套暗色）。
+ *
+ * 选择器用 `html[data-theme='dark']`（0,1,1）而非 `[data-theme]`（0,1,0）：
+ * 保证无论第三方样式表加载顺序如何，本映射都覆盖 `.dark` 的默认值。
+ * 只映射外观类变量，不动尺寸/字体，避免破坏 Element Plus 布局。
+ */
+html[data-theme='dark'] {
+  --el-bg-color: var(--ide-bg-panel);
+  --el-bg-color-page: var(--ide-bg);
+  --el-bg-color-overlay: var(--ide-bg-menu);
+  --el-fill-color: var(--ide-bg-toolbar);
+  --el-fill-color-light: var(--ide-bg-stripe-hover);
+  --el-fill-color-lighter: var(--ide-bg-panel);
+  --el-fill-color-blank: var(--ide-bg-input);
+  --el-fill-color-dark: var(--ide-bg-stripe);
+  --el-text-color-primary: var(--ide-fg);
+  --el-text-color-regular: var(--ide-fg);
+  --el-text-color-secondary: var(--ide-fg-secondary);
+  --el-text-color-placeholder: var(--ide-fg-secondary);
+  --el-text-color-disabled: var(--ide-fg-secondary);
+  --el-border-color: var(--ide-border);
+  --el-border-color-light: var(--ide-border-light);
+  --el-border-color-lighter: var(--ide-border-light);
+  --el-border-color-extra-light: var(--ide-border-light);
+  --el-border-color-dark: var(--ide-border);
+  --el-border-color-darker: var(--ide-border);
+  --el-color-primary: var(--ide-accent);
+  --el-mask-color: rgba(0, 0, 0, 0.6);
+  --el-box-shadow-light: var(--ide-shadow-menu);
 }

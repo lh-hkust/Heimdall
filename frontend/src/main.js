@@ -6,6 +6,13 @@ import 'element-plus/dist/index.css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import { ArrowDown, Plus, Delete } from '@element-plus/icons-vue'
 import App from './App.vue'
+import { bootstrapTheme } from './stores/theme'
+
+// R2 审计 P1：Element Plus 暗色依赖 `html.dark`，而主题 store 只写 `data-theme`，
+// 两者从不重叠 → 暗色下所有 Element Plus 组件仍是亮色。
+// 在创建应用**之前**把持久化主题同步到 <html>（data-theme + class="dark"），
+// 保证首帧即正确主题（否则暗色用户会先看到一帧亮色）。
+bootstrapTheme()
 
 const app = createApp(App)
 const pinia = createPinia()
