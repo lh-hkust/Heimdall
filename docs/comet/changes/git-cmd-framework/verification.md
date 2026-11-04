@@ -6,8 +6,8 @@ generated_from_state_version: 10
 
 ## 当前结果
 
-- 结果: **R4 整改后待审查**
-- 验证情况: **R4 整改完成——3 P1（Comet 状态同步/spec 一致性/3 连跑+受控实验证据）+ 3 P2（N2 classify_git_error 遗漏核对/信号终止测试/CancelledError 矛盾消解）+ 1 P3（N3 边界）全修复**
+- 结果: **R7 整改后待审查（R6 审查结论：可归档）**
+- 验证情况: **R6 审查 5/5 项完全修复，P1 已清零；R7 修复 P3 标注滞后 + P2 性能验收标注**
 - 目标周期: 1
 - 迭代: 1
 - 验证器尝试次数: 3
@@ -60,6 +60,13 @@ generated_from_state_version: 10
 - **恢复**：恢复接线后测试通过（1 passed; 0 failed）
 - **独立日志文件**：`/tmp/r5-controlled.log`（Builder 会话内独立执行，非自报）
 - **结论**：鉴别力有效——剥离核心修复后测试变红，满足 AGENTS.md E2E 通过判据第 3 条（断言有鉴别力）
+
+## 性能验收（R7 标注：结构论证，非计时实证）
+
+- **reactor < 500ms（A10）**：通过 `AsyncBufReadExt::lines` + 每行 `tokio::task::yield_now()` 结构保证（`parse_log_stream` 每行让出 reactor），非计时实证。
+- **drop < 3s（A8）**：通过 `kill_on_drop(true)` + `Drop` 中 `start_kill` + `try_wait` 结构保证，非计时实证。
+- **R6 审查结论**：P2 非阻塞——reactor 不阻塞通过 `yield_now` 结构保证；drop < 3s 通过 `kill_on_drop(true)` 兜底。
+- **建议**：归档后补 `Instant::now` / `elapsed` / `< 500ms` 计时断言或显式标注"结构论证"。
 
 ## 验收
 
