@@ -2,7 +2,7 @@
   <div class="repo-view" v-loading="repo.loading">
     <el-header class="topbar">
       <div class="left">
-        <el-button text @click="leaveRepo">← 返回</el-button>
+        <el-button text data-testid="repo-back" @click="leaveRepo">{{ t('repo.back') }}</el-button>
         <span class="repo-name">{{ repo.status?.branch || repo.id }}</span>
         <el-tag :type="statusTagType" size="small">{{ statusLabel }}</el-tag>
         <el-tag
@@ -10,12 +10,13 @@
           :type="opTagType"
           size="small"
           class="op-tag"
+          data-testid="repo-op-tag"
         >
-          操作中：{{ opLabel }}
+          {{ t('repo.opInProgress', { label: opLabel }) }}
         </el-tag>
       </div>
       <div class="right">
-        <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="bottom">
+        <el-tooltip :disabled="!opInProgress" :content="t('repo.opInProgressHint')" placement="bottom">
           <span style="display: inline-block;">
             <BranchSelector
               :branches="repo.branches"
@@ -29,50 +30,52 @@
           </span>
         </el-tooltip>
         <el-dropdown trigger="click" size="small" @command="onRepoMgmt">
-          <el-button size="small">
-            仓库管理
+          <el-button size="small" data-testid="repo-manage">
+            {{ t('repo.repoManage') }}
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="worktree">Worktree</el-dropdown-item>
-              <el-dropdown-item command="submodule">子模块</el-dropdown-item>
+              <el-dropdown-item command="worktree" data-testid="repo-manage-worktree">Worktree</el-dropdown-item>
+              <el-dropdown-item command="submodule" data-testid="repo-manage-submodule">{{ t('repo.submodule') }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="bottom">
+        <el-tooltip :disabled="!opInProgress" :content="t('repo.opInProgressHint')" placement="bottom">
           <span style="display: inline-block;">
-            <el-button size="small" text :disabled="!!opInProgress" @click="stashVisible = true">
-              <el-icon><Coin /></el-icon>&nbsp;Stash ({{ repo.stash.length }})
+            <el-button size="small" text data-testid="repo-stash-open" :disabled="!!opInProgress" @click="stashVisible = true">
+              <el-icon><Coin /></el-icon>&nbsp;{{ t('repo.stashCount', { count: repo.stash.length }) }}
             </el-button>
           </span>
         </el-tooltip>
-        <el-button size="small" text @click="tagVisible = true">
-          <el-icon><PriceTag /></el-icon>&nbsp;Tags ({{ repo.tags.length }})
+        <el-button size="small" text data-testid="repo-tags-open" @click="tagVisible = true">
+          <el-icon><PriceTag /></el-icon>&nbsp;{{ t('repo.tagsCount', { count: repo.tags.length }) }}
         </el-button>
-        <el-button size="small" @click="refresh">
-          <el-icon><Refresh /></el-icon>&nbsp;刷新
+        <el-button size="small" data-testid="repo-refresh" @click="refresh">
+          <el-icon><Refresh /></el-icon>&nbsp;{{ t('repo.refresh') }}
         </el-button>
       </div>
     </el-header>
 
     <el-alert
       v-if="showNonGitBanner"
-      title="非 Git 目录"
+      data-testid="repo-non-git-banner"
+      :title="t('repo.nonGit.title')"
       type="warning"
       show-icon
       :closable="false"
       class="non-git-banner"
     >
       <template #default>
-        <span>当前目录不是 Git 仓库，Git 功能不可用。</span>
+        <span>{{ t('repo.nonGit.description') }}</span>
         <el-button
           size="small"
           type="primary"
+          data-testid="repo-init"
           :loading="initLoading"
           style="margin-left: 12px;"
           @click="initCurrentProject"
         >
-          初始化 Git 仓库
+          {{ t('repo.nonGit.init') }}
         </el-button>
       </template>
     </el-alert>
@@ -80,7 +83,7 @@
     <el-container v-if="!showNonGitBanner" class="body">
       <el-aside width="300px" class="sidebar">
         <el-tabs v-model="leftTab" @tab-click="onLeftTabChange">
-          <el-tab-pane label="变更" name="changes">
+          <el-tab-pane :label="t('repo.changes')" name="changes" data-testid="repo-tab-changes">
             <OperationBanner
               :op="opInProgress"
               :conflicted-count="(repo.status?.conflicted || []).length"
@@ -102,24 +105,25 @@
               @ignore="handleIgnoreFile"
             />
             <div class="ops">
-              <el-button size="small" :disabled="!selectedFiles.length" @click="stageSelected">暂存选中</el-button>
-              <el-button size="small" :disabled="!selectedFiles.length" @click="unstageSelected">取消暂存</el-button>
-              <el-tooltip :disabled="!hasSelectedStaged" content="已暂存文件请先取消暂存" placement="top">
+              <el-button size="small" data-testid="repo-stage-selected" :disabled="!selectedFiles.length" @click="stageSelected">{{ t('repo.stageSelected') }}</el-button>
+              <el-button size="small" data-testid="repo-unstage-selected" :disabled="!selectedFiles.length" @click="unstageSelected">{{ t('repo.unstageSelected') }}</el-button>
+              <el-tooltip :disabled="!hasSelectedStaged" :content="t('repo.stagedHint')" placement="top">
                 <span style="display: inline-block;">
                   <el-button
                     size="small"
                     type="danger"
+                    data-testid="repo-discard-selected"
                     :disabled="!selectedFiles.length || hasSelectedStaged"
                     @click="discardSelected"
-                  >回滚选中</el-button>
+                  >{{ t('repo.discardSelected') }}</el-button>
                 </span>
               </el-tooltip>
-              <el-button size="small" text @click="gitignoreVisible = true">
+              <el-button size="small" text data-testid="repo-gitignore-open" @click="gitignoreVisible = true">
                 .gitignore
               </el-button>
             </div>
           </el-tab-pane>
-          <el-tab-pane label="提交" name="commits">
+          <el-tab-pane :label="t('repo.commit')" name="commits" data-testid="repo-tab-commits">
             <CommitEditor
               :staged-count="repo.status?.staged?.length || 0"
               :can-commit="canCommit"
@@ -129,17 +133,18 @@
             />
             <el-divider />
             <div class="history-head">
-              <span>提交历史</span>
+              <span>{{ t('repo.commits.history') }}</span>
               <el-button
                 size="small"
                 text
+                data-testid="repo-rebase-open"
                 :disabled="repo.head?.detached || !!opInProgress"
                 @click="rebaseVisible = true"
               >
-                <el-icon><EditPen /></el-icon>&nbsp;交互式 Rebase
+                <el-icon><EditPen /></el-icon>&nbsp;{{ t('repo.commits.rebaseInteractive') }}
               </el-button>
-              <el-button size="small" text @click="showGraph">
-                <el-icon><MapLocation /></el-icon>&nbsp;日志图
+              <el-button size="small" text data-testid="repo-log-graph" @click="showGraph">
+                <el-icon><MapLocation /></el-icon>&nbsp;{{ t('repo.commits.logGraph') }}
               </el-button>
             </div>
             <CommitHistory
@@ -152,7 +157,7 @@
               @select="handleCommitSelect"
             />
           </el-tab-pane>
-          <el-tab-pane label="远程" name="remote">
+          <el-tab-pane :label="t('repo.remote')" name="remote" data-testid="repo-tab-remote">
             <RemotePanel
               :remotes="repo.remotes"
               :credentials="remote.credentials"
@@ -163,24 +168,25 @@
               @manage="remoteManageVisible = true"
             />
             <el-divider />
-            <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="top">
+            <el-tooltip :disabled="!opInProgress" :content="t('repo.opInProgressHint')" placement="top">
               <span style="display: inline-block;">
-                <el-button size="small" :disabled="!!opInProgress" @click="mergeVisible = true">合并分支...</el-button>
+                <el-button size="small" data-testid="repo-merge-open" :disabled="!!opInProgress" @click="mergeVisible = true">{{ t('repo.remotePanel.merge') }}</el-button>
               </span>
             </el-tooltip>
-            <el-button size="small" type="danger" v-if="opInProgress === 'merge'" @click="handleOpAbort">中止合并</el-button>
+            <el-button size="small" type="danger" v-if="opInProgress === 'merge'" data-testid="repo-merge-abort" @click="handleOpAbort">{{ t('repo.merge.abortMerge') }}</el-button>
             <el-divider />
-            <el-tooltip :disabled="!opInProgress" content="Cherry-pick/Revert/Rebase 进行中" placement="top">
+            <el-tooltip :disabled="!opInProgress" :content="t('repo.opInProgressHint')" placement="top">
               <span style="display: inline-block;">
-                <el-button size="small" type="danger" :disabled="!!opInProgress" @click="resetVisible = true">Reset...</el-button>
+                <el-button size="small" type="danger" data-testid="repo-reset-open" :disabled="!!opInProgress" @click="resetVisible = true">Reset...</el-button>
               </span>
             </el-tooltip>
           </el-tab-pane>
-          <el-tab-pane label="搜索" name="search">
+          <el-tab-pane :label="t('repo.search')" name="search" data-testid="repo-tab-search">
             <div class="search-panel">
               <el-input
                 v-model="searchQuery"
-                placeholder="搜索文件名..."
+                data-testid="repo-search-input"
+                :placeholder="t('repo.searchPanel.placeholder')"
                 size="small"
                 clearable
                 :maxlength="256"
@@ -189,18 +195,18 @@
               >
                 <template #prepend>
                   <el-select v-model="searchMode" style="width: 90px">
-                    <el-option label="文件名" value="filename" />
-                    <el-option label="全文" value="content" />
+                    <el-option :label="t('repo.searchPanel.modeFilename')" value="filename" data-testid="repo-search-mode-filename" />
+                    <el-option :label="t('repo.searchPanel.modeContent')" value="content" data-testid="repo-search-mode-content" />
                   </el-select>
                 </template>
               </el-input>
               <div v-if="searchLoading" class="search-loading">
-                <el-icon class="is-loading"><Loading /></el-icon>&nbsp;搜索中...
+                <el-icon class="is-loading"><Loading /></el-icon>&nbsp;{{ t('repo.searchPanel.searching') }}
               </div>
-              <div v-else-if="searchResults.length === 0 && searchQuery" class="search-empty">
-                无匹配结果
+              <div v-else-if="searchResults.length === 0 && searchQuery" class="search-empty" data-testid="repo-search-no-match">
+                {{ t('repo.searchPanel.noMatch') }}
               </div>
-              <div v-else class="search-results">
+              <div v-else class="search-results" data-testid="repo-search-results">
                 <div
                   v-for="(item, idx) in searchResults"
                   :key="idx"
@@ -235,7 +241,7 @@
             :log-project-id="repo.id"
             :log-filter="graphLogFilter"
           />
-          <div v-else class="graph-empty">正在打开日志图...</div>
+          <div v-else class="graph-empty" data-testid="repo-graph-empty">{{ t('repo.graph.opening') }}</div>
         </template>
         <template v-else-if="mainView === 'editor'">
           <!-- 3.3.4-a VcsLog 框架：EditorArea 是 openTabs 的唯一渲染入口（D21 决策） -->
@@ -274,33 +280,36 @@
                 data-test="highlight-select"
                 @change="reloadDiffWithHighlight"
               >
-                <el-option label="整行高亮" value="by_line" />
-                <el-option label="词级高亮" value="by_word" />
-                <el-option label="字符高亮" value="by_char" />
-                <el-option label="不高亮" value="none" />
+                <el-option :label="t('repo.diff.highlightByLine')" value="by_line" />
+                <el-option :label="t('repo.diff.highlightByWord')" value="by_word" />
+                <el-option :label="t('repo.diff.highlightByChar')" value="by_char" />
+                <el-option :label="t('repo.diff.highlightNone')" value="none" />
               </el-select>
               <el-button
                 v-if="diffStore.mode === 'unstaged'"
                 size="small"
+                data-testid="repo-line-stage"
                 :disabled="!selectedLines.length || !lineOpsEnabled"
                 @click="doLineStage('stage')"
-              >暂存选中行</el-button>
+              >{{ t('repo.diff.stageLineSelected') }}</el-button>
               <el-button
                 v-if="diffStore.mode === 'staged'"
                 size="small"
+                data-testid="repo-line-unstage"
                 :disabled="!selectedLines.length || !lineOpsEnabled"
                 @click="doLineStage('unstage')"
-              >取消暂存选中行</el-button>
+              >{{ t('repo.diff.unstageLineSelected') }}</el-button>
               <el-button
                 v-if="diffStore.mode === 'unstaged'"
                 size="small"
                 type="danger"
+                data-testid="repo-line-revert"
                 :disabled="!selectedLines.length || !lineOpsEnabled"
                 @click="doLineStage('revert')"
-              >回滚选中行</el-button>
+              >{{ t('repo.diff.revertLineSelected') }}</el-button>
             </template>
           </MainAreaHeader>
-          <div v-if="diffMultiHint" class="diff-hint">{{ diffMultiHint }}</div>
+          <div v-if="diffMultiHint" class="diff-hint" data-testid="repo-diff-multi-hint">{{ diffMultiHint }}</div>
           <!-- A15：多文件 DiffRequestChain 浏览（上一/下一文件切换 + A19 懒加载预取） -->
           <DiffChainNavigator
             v-if="diffStore.mode === 'chain'"
@@ -385,7 +394,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
-import { handleError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
+import { reportError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
+// N2-06 迁移：错误「归一化但不提示」的场景（先判断再决定提示方式）直接用 error.js 原语，
+// 避免继续依赖 deprecated 的 handleError 兼容层。
+import { normalizeError, isCancelled } from '../api/error.js'
+import { t } from '../i18n/index.js'
 import { useRepoStore } from '../stores/repo'
 import { useDiffStore } from '../stores/diff'
 import { useRemoteStore } from '../stores/remote'
@@ -554,10 +567,10 @@ const hasChanges = computed(() => {
 })
 
 const statusLabel = computed(() => {
-  if (!repo.status) return '加载中...'
-  if (repo.status.conflicted.length) return '有冲突'
-  if (repo.status.clean) return '干净'
-  return '有变更'
+  if (!repo.status) return t('repo.status.loading')
+  if (repo.status.conflicted.length) return t('repo.status.conflicted')
+  if (repo.status.clean) return t('repo.status.clean')
+  return t('repo.status.changed')
 })
 
 const statusTagType = computed(() => {
@@ -575,7 +588,7 @@ const canCommit = computed(() => {
 // Phase 3: unified operation-in-progress discriminator.
 const opInProgress = computed(() => repo.status?.op_in_progress || repo.head?.op_in_progress || null)
 const OP_LABELS = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert' }
-const opLabel = computed(() => OP_LABELS[opInProgress.value] || '操作')
+const opLabel = computed(() => OP_LABELS[opInProgress.value] || t('repo.opLabelFallback'))
 const opTagType = computed(() => {
   if (opInProgress.value === 'merge' || opInProgress.value === 'rebase') return 'warning'
   return 'danger'
@@ -591,13 +604,13 @@ async function handleOpAbort() {
   opActionLoading.value = true
   try {
     const op = opInProgress.value
-    if (op === 'cherry-pick') { await repo.doCherryPickAbort(); ElMessage.success('已中止 Cherry-pick') }
-    else if (op === 'revert') { await repo.doRevertAbort(); ElMessage.success('已中止 Revert') }
-    else if (op === 'rebase') { await repo.rebaseAbort(); ElMessage.success('已中止变基') }
-    else if (op === 'merge') { await repo.mergeAbort(); ElMessage.success('已中止合并') }
+    if (op === 'cherry-pick') { await repo.doCherryPickAbort(); ElMessage.success(t('repo.ops.abortedCherryPick')) }
+    else if (op === 'revert') { await repo.doRevertAbort(); ElMessage.success(t('repo.ops.abortedRevert')) }
+    else if (op === 'rebase') { await repo.rebaseAbort(); ElMessage.success(t('repo.rebase.aborted')) }
+    else if (op === 'merge') { await repo.mergeAbort(); ElMessage.success(t('repo.merge.aborted')) }
     await repo.refreshStatus(true)
   } catch (e) {
-    ElMessage.error(handleError(e, '中止失败'))
+    reportError(e, t('repo.ops.abortFailed'))
   } finally {
     opActionLoading.value = false
   }
@@ -607,23 +620,23 @@ async function handleOpContinue() {
   opActionLoading.value = true
   try {
     const op = opInProgress.value
-    if (op === 'cherry-pick') { await repo.doCherryPickContinue(); ElMessage.success('Cherry-pick 已继续') }
-    else if (op === 'revert') { await repo.doRevertContinue(); ElMessage.success('Revert 已继续') }
-    else if (op === 'rebase') { await repo.rebaseContinue(); ElMessage.success('变基已继续') }
+    if (op === 'cherry-pick') { await repo.doCherryPickContinue(); ElMessage.success(t('repo.ops.continuedCherryPick')) }
+    else if (op === 'revert') { await repo.doRevertContinue(); ElMessage.success(t('repo.ops.continuedRevert')) }
+    else if (op === 'rebase') { await repo.rebaseContinue(); ElMessage.success(t('repo.ops.continuedRebase')) }
     await repo.refreshStatus(true)
   } catch (e) {
     const code = e?.response?.data?.error?.code
     if (code === 'EMPTY_COMMIT') {
-      ElMessageBox.confirm('操作产生空提交，是否跳过？', '空提交', {
+      ElMessageBox.confirm(t('repo.emptyCommit.confirm'), t('repo.emptyCommit.title'), {
         type: 'warning',
-        confirmButtonText: '跳过',
-        cancelButtonText: '取消',
+        confirmButtonText: t('repo.emptyCommit.skip'),
+        cancelButtonText: t('common.cancel'),
       }).then(async () => {
         await handleOpSkip()
       }).catch(() => {})
       return
     }
-    ElMessage.error(handleError(e, '继续失败'))
+    reportError(e, t('repo.ops.continueFailed'))
   } finally {
     opActionLoading.value = false
   }
@@ -633,11 +646,11 @@ async function handleOpSkip() {
   opActionLoading.value = true
   try {
     const op = opInProgress.value
-    if (op === 'cherry-pick') { await repo.doCherryPickSkip(); ElMessage.success('已跳过') }
-    else if (op === 'revert') { await repo.doRevertSkip(); ElMessage.success('已跳过') }
+    if (op === 'cherry-pick') { await repo.doCherryPickSkip(); ElMessage.success(t('repo.ops.skipped')) }
+    else if (op === 'revert') { await repo.doRevertSkip(); ElMessage.success(t('repo.ops.skipped')) }
     await repo.refreshStatus(true)
   } catch (e) {
-    ElMessage.error(handleError(e, '跳过失败'))
+    reportError(e, t('repo.ops.skipFailed'))
   } finally {
     opActionLoading.value = false
   }
@@ -648,55 +661,55 @@ async function afterOp() {
 }
 
 async function handleCommitCherryPick(commit) {
-  if (opInProgress.value) { ElMessage.warning('有其他操作进行中'); return }
+  if (opInProgress.value) { ElMessage.warning(t('repo.ops.otherInProgress')); return }
   try {
     await repo.doCherryPick([commit.hash])
-    ElMessage.success('Cherry-pick 完成')
+    ElMessage.success(t('repo.cherryPick.done'))
   } catch (e) {
     const code = e?.response?.data?.error?.code
     if (code === 'CONFLICT') {
-      ElMessageBox.alert('Cherry-pick 产生冲突，请在变更面板处理', '冲突', { type: 'warning' })
+      ElMessageBox.alert(t('repo.cherryPick.conflict'), t('repo.conflictTitle'), { type: 'warning' })
       leftTab.value = 'changes'
       await repo.refreshStatus(true)
     } else if (code === 'EMPTY_COMMIT') {
-      ElMessageBox.confirm('该提交为空，是否跳过？', '空提交', {
+      ElMessageBox.confirm(t('repo.emptyCommit.confirmCommit'), t('repo.emptyCommit.title'), {
         type: 'warning',
-        confirmButtonText: '跳过',
-        cancelButtonText: '中止',
+        confirmButtonText: t('repo.emptyCommit.skip'),
+        cancelButtonText: t('repo.emptyCommit.abort'),
       }).then(async () => {
         await handleOpSkip()
       }).catch(async () => {
         await handleOpAbort()
       })
     } else {
-      ElMessage.error(handleError(e, 'Cherry-pick 失败'))
+      reportError(e, t('repo.cherryPick.failed'))
     }
   }
 }
 
 async function handleCommitRevert(commit) {
-  if (opInProgress.value) { ElMessage.warning('有其他操作进行中'); return }
+  if (opInProgress.value) { ElMessage.warning(t('repo.ops.otherInProgress')); return }
   try {
     await repo.doRevert([commit.hash])
-    ElMessage.success('Revert 完成')
+    ElMessage.success(t('repo.revert.done'))
   } catch (e) {
     const code = e?.response?.data?.error?.code
     if (code === 'CONFLICT') {
-      ElMessageBox.alert('Revert 产生冲突，请在变更面板处理', '冲突', { type: 'warning' })
+      ElMessageBox.alert(t('repo.revert.conflict'), t('repo.conflictTitle'), { type: 'warning' })
       leftTab.value = 'changes'
       await repo.refreshStatus(true)
     } else if (code === 'EMPTY_COMMIT') {
-      ElMessageBox.confirm('该提交为空，是否跳过？', '空提交', {
+      ElMessageBox.confirm(t('repo.emptyCommit.confirmCommit'), t('repo.emptyCommit.title'), {
         type: 'warning',
-        confirmButtonText: '跳过',
-        cancelButtonText: '中止',
+        confirmButtonText: t('repo.emptyCommit.skip'),
+        cancelButtonText: t('repo.emptyCommit.abort'),
       }).then(async () => {
         await handleOpSkip()
       }).catch(async () => {
         await handleOpAbort()
       })
     } else {
-      ElMessage.error(handleError(e, 'Revert 失败'))
+      reportError(e, t('repo.revert.failed'))
     }
   }
 }
@@ -711,9 +724,9 @@ function handleCommitSelect(commit) {
 async function handleIgnoreFile(filePath) {
   try {
     await repo.doAddGitignoreRules([filePath])
-    ElMessage.success(`${filePath} 已加入 .gitignore`)
+    ElMessage.success(t('repo.gitignore.added', { path: filePath }))
   } catch (e) {
-    ElMessage.error(handleError(e, '添加 .gitignore 失败'))
+    reportError(e, t('repo.gitignore.addFailed'))
   }
 }
 
@@ -739,17 +752,17 @@ const headerMode = computed(() => {
 
 // F-02: Diff 空态文案——区分"无选择"、"未跟踪文件"
 const diffEmptyText = computed(() => {
-  if (diffStore.mode === 'untracked') return '新文件（未跟踪），尚未纳入版本控制'
-  return '选择一个变更文件查看 Diff'
+  if (diffStore.mode === 'untracked') return t('repo.diff.emptyUntracked')
+  return t('repo.diff.emptyPick')
 })
 
 // A15/A19: 链式浏览空态——区分"懒加载中"与"加载失败"
 // （已加载但无变更的文件由 SimpleDiffViewer 自身的 no-change 空态呈现）
 const chainEmptyText = computed(() => {
   const idx = diffStore.chainIndex
-  if (diffStore.chainFailed[idx]) return '该文件 Diff 加载失败（不影响浏览其他文件）'
-  if (diffStore.chainLoaded[idx]) return '该文件无变更内容'
-  return '正在加载该文件 Diff...'
+  if (diffStore.chainFailed[idx]) return t('repo.diff.chainFailed')
+  if (diffStore.chainLoaded[idx]) return t('repo.diff.chainNoChange')
+  return t('repo.diff.chainLoading')
 })
 
 // A15: 多选时提示已切换为链式浏览（单文件仍走原有单文件 Diff 路径）
@@ -758,8 +771,8 @@ const diffMultiHint = computed(() => {
   if (diffStore.mode !== 'chain' || chainLen <= 1) return ''
   const total = new Set(selectedFiles.value).size
   const extra = total - chainLen
-  const suffix = extra > 0 ? `（未跟踪文件 ${extra} 个不在链中）` : ''
-  return `已选 ${total} 个文件，正在以链式模式浏览（可切换上一/下一文件）${suffix}`
+  const suffix = extra > 0 ? t('repo.diff.multiHintSuffix', { count: extra }) : ''
+  return t('repo.diff.multiHint', { total, suffix })
 })
 
 // ---- Phase 2: line staging support ----
@@ -797,8 +810,8 @@ const blameDisabledReason = computed(() => {
   if (!diffStore.currentPath) return ''
   const s = repo.status
   const untracked = (s?.untracked || []).some((f) => f.path === diffStore.currentPath)
-  if (untracked) return '文件尚未提交，无法 Blame'
-  if (activeDiff.value?.binary) return '二进制文件无法 Blame'
+  if (untracked) return t('repo.blame.untracked')
+  if (activeDiff.value?.binary) return t('repo.blame.binary')
   return ''
 })
 
@@ -826,7 +839,7 @@ const selectedLines = computed(() => {
   return out
 })
 
-const selectedLineCount = computed(() => (selectedLineKeys.value.length ? `已选 ${selectedLineKeys.value.length} 行` : ''))
+const selectedLineCount = computed(() => (selectedLineKeys.value.length ? t('repo.diff.selectedLines', { count: selectedLineKeys.value.length }) : ''))
 const selectedKeys = computed(() => selectedLineKeys.value)
 
 function onLineSelect({ key, mode, anchor }) {
@@ -876,12 +889,12 @@ function rangeBetween(a, b) {
 
 async function doLineStage(action) {
   if (!selectedLines.value.length) {
-    ElMessage.warning('请先选择变更行')
+    ElMessage.warning(t('repo.lineOps.selectFirst'))
     return
   }
   try {
     await repo.stageLines(diffStore.currentPath, action, selectedLines.value)
-    ElMessage.success(action === 'stage' ? '行级暂存成功' : action === 'unstage' ? '行级取消暂存成功' : '行级回滚成功')
+    ElMessage.success(action === 'stage' ? t('repo.lineOps.staged') : action === 'unstage' ? t('repo.lineOps.unstaged') : t('repo.lineOps.reverted'))
     selectedLineKeys.value = []
     // Reload the diff for the current mode（3.3.3：传入 HighlightPolicy）
     if (diffStore.mode === 'staged') {
@@ -890,7 +903,7 @@ async function doLineStage(action) {
       await diffStore.loadUnstaged(repo.id, diffStore.currentPath, diffHighlight.value)
     }
   } catch (e) {
-    ElMessage.error(handleError(e, '行级操作失败'))
+    reportError(e, t('repo.lineOps.failed'))
   }
 }
 
@@ -905,7 +918,7 @@ async function openFile(path, mode) {
       diffStore.currentPath = path
       await repo.loadConflict(path)
     } catch (e) {
-      ElMessage.error(handleError(e, '加载冲突失败'))
+      reportError(e, t('repo.conflict.loadFailed'))
     }
     return
   }
@@ -945,7 +958,7 @@ async function loadSingleDiff({ path, mode }) {
   } catch (e) {
     // A25（R3 独立验收）：413 DIFF_TOO_BIG 等错误在此捕获并展示，
     // 避免 unhandled rejection；文案沿用后端 payload.message（含 50000 阈值）。
-    ElMessage.error(handleError(e, '加载 Diff 失败'))
+    reportError(e, t('repo.diff.loadFailed'))
     diffStore.setUntracked(path) // 清空视图，避免残留上一个文件内容
   }
 }
@@ -1008,7 +1021,7 @@ async function syncChainWithSelection() {
     // 预取下一个文件（A19），失败不阻塞当前浏览。
     void diffStore.ensureChainDiff(diffStore.chainIndex + 1)
   } catch (e) {
-    ElMessage.error(handleError(e, '加载多文件 Diff 失败'))
+    reportError(e, t('repo.diff.loadChainFailed'))
   }
 }
 
@@ -1026,7 +1039,7 @@ function onChainLoadMore(idx) {
 async function handleConflictSave(payload) {
   const conflictPath = repo.conflict?.path || diffStore.currentPath
   if (!conflictPath) {
-    ElMessage.error('未找到冲突文件路径')
+    ElMessage.error(t('repo.conflict.pathMissing'))
     return
   }
   try {
@@ -1036,46 +1049,46 @@ async function handleConflictSave(payload) {
     } else if (payload && payload.choice) {
       await repo.resolveConflict(conflictPath, { choices: [{ choice: payload.choice }] })
     } else {
-      ElMessage.error('缺少冲突解决选择')
+      ElMessage.error(t('repo.conflict.choiceMissing'))
       return
     }
-    ElMessage.success('冲突已解决并标记')
+    ElMessage.success(t('repo.conflict.resolvedMarked'))
     mainView.value = 'diff'
   } catch (e) {
-    ElMessage.error(handleError(e, '保存冲突解决失败'))
+    reportError(e, t('repo.conflict.saveFailed'))
   }
 }
 
 async function handleResolveBinary(side) {
   const conflictPath = repo.conflict?.path || diffStore.currentPath
   if (!conflictPath) {
-    ElMessage.error('未找到冲突文件路径')
+    ElMessage.error(t('repo.conflict.pathMissing'))
     return
   }
   try {
     await repo.resolveConflict(conflictPath, { choices: [{ choice: side }] })
-    ElMessage.success('冲突已解决')
+    ElMessage.success(t('repo.conflict.resolved'))
     mainView.value = 'diff'
   } catch (e) {
-    ElMessage.error(handleError(e, '解决失败'))
+    reportError(e, t('repo.conflict.resolveFailed'))
   }
 }
 
 async function handleRebaseAbort() {
   try {
     await repo.rebaseAbort()
-    ElMessage.success('已中止变基')
+    ElMessage.success(t('repo.rebase.aborted'))
   } catch (e) {
-    ElMessage.error(handleError(e, '中止变基失败'))
+    reportError(e, t('repo.rebase.abortFailed'))
   }
 }
 
 async function handleRebaseContinue() {
   try {
     await repo.rebaseContinue()
-    ElMessage.success('变基继续完成')
+    ElMessage.success(t('repo.rebase.continued'))
   } catch (e) {
-    ElMessage.error(handleError(e, '继续变基失败'))
+    reportError(e, t('repo.rebase.continueFailed'))
   }
 }
 
@@ -1134,7 +1147,7 @@ async function loadMoreBlame() {
       repo.blameHasMore = lines.length >= 500
     }
   } catch (e) {
-    ElMessage.error(handleError(e, '加载 Blame 失败'))
+    reportError(e, t('repo.blame.loadFailed'))
   } finally {
     blameLoading.value = false
   }
@@ -1149,45 +1162,45 @@ async function handleCreateStash({ message, include_untracked }) {
 async function handleApplyStash({ stashId, drop }) {
   try {
     await repo.applyStash(stashId, drop)
-    ElMessage.success('Stash 应用成功')
+    ElMessage.success(t('repo.stash.applied'))
   } catch (e) {
-    ElMessage.error(handleError(e, '应用 Stash 失败'))
+    reportError(e, t('repo.stash.applyFailed'))
   }
 }
 
 async function handleDropStash({ stashId }) {
   try {
     await repo.dropStash(stashId)
-    ElMessage.success('Stash 已删除')
+    ElMessage.success(t('repo.stash.dropped'))
   } catch (e) {
-    ElMessage.error(handleError(e, '删除 Stash 失败'))
+    reportError(e, t('repo.stash.dropFailed'))
   }
 }
 
 async function handleCreateTag({ name, ref }) {
   try {
     await repo.createTag(name, ref)
-    ElMessage.success(`Tag ${name} 创建成功`)
+    ElMessage.success(t('repo.tag.created', { name }))
   } catch (e) {
-    ElMessage.error(handleError(e, 'Tag 创建失败'))
+    reportError(e, t('repo.tag.createFailed'))
   }
 }
 
 async function handlePushTag(tag) {
   try {
     await repo.pushTag(tag.name)
-    ElMessage.success(`Tag ${tag.name} 推送成功`)
+    ElMessage.success(t('repo.tag.pushed', { name: tag.name }))
   } catch (e) {
-    ElMessage.error(handleError(e, 'Tag 推送失败'))
+    reportError(e, t('repo.tag.pushFailed'))
   }
 }
 
 async function handleDeleteTag(tag) {
   try {
     await repo.deleteTag(tag.name)
-    ElMessage.success(`Tag ${tag.name} 已删除`)
+    ElMessage.success(t('repo.tag.deleted', { name: tag.name }))
   } catch (e) {
-    ElMessage.error(handleError(e, 'Tag 删除失败'))
+    reportError(e, t('repo.tag.deleteFailed'))
   }
 }
 
@@ -1197,26 +1210,29 @@ async function handleDeleteRemoteTag(tag) {
   try {
     await repo.doDeleteRemoteTag(tag.name, 'origin')
     await repo.deleteTag(tag.name)
-    ElMessage.success(`Tag ${tag.name} 本地与远程已删除`)
+    ElMessage.success(t('repo.tag.deletedRemote', { name: tag.name }))
   } catch (e) {
-    ElMessage.error(handleError(e, '远程 Tag 删除失败'))
+    reportError(e, t('repo.tag.deleteRemoteFailed'))
   }
 }
 
 async function handleDeleteBranch(name, force = false) {
   try {
     await repo.deleteBranch(name, force)
-    ElMessage.success(`分支 ${name} 已删除`)
+    ElMessage.success(t('repo.branch.deleted', { name }))
   } catch (e) {
-    const msg = handleError(e, '删除分支失败')
-    if (msg.includes('未合并') && !force) {
+    // 归一化但不提示：先判断是否「分支未合并」以决定弹强确认还是报错，
+    // 保证同一错误只提示一次（N2-06：此处不是「调用方自己 toast」模式）。
+    if (isCancelled(e)) return
+    const msg = normalizeError(e, t('repo.branch.deleteFailed')).message
+    if (msg.includes(t('repo.branch.unmergedMarker')) && !force) {
       ElMessageBox.confirm(
-        `${msg}\n\n强制删除将丢失这些提交，此操作不可恢复！`,
-        '强制删除分支',
-        { confirmButtonText: '强制删除', cancelButtonText: '取消', type: 'warning' }
+        t('repo.branch.forceDeleteMessage', { msg }),
+        t('repo.branch.forceDeleteTitle'),
+        { confirmButtonText: t('repo.branch.forceDelete'), cancelButtonText: t('common.cancel'), type: 'warning' }
       ).then(async () => {
         await repo.deleteBranch(name, true)
-        ElMessage.success(`分支 ${name} 已强制删除`)
+        ElMessage.success(t('repo.branch.deletedForce', { name }))
       }).catch(() => {})
     } else {
       ElMessage.error(msg)
@@ -1288,12 +1304,12 @@ async function initCurrentProject() {
   initLoading.value = true
   try {
     await initRepo(projectPath.value)
-    ElMessage.success('Git 仓库初始化完成')
+    ElMessage.success(t('repo.init.completed'))
     isNonGitProject.value = false
     await repo.loadAll(projectId.value)
     await repo.loadLog(1, 50)
   } catch (e) {
-    ElMessage.error(handleError(e, '初始化失败'))
+    reportError(e, t('repo.init.failed'))
   } finally {
     initLoading.value = false
   }
@@ -1393,18 +1409,18 @@ const hasSelectedStaged = computed(() => selectedStaged.value.length > 0)
 async function stageSelected() {
   try {
     await repo.stage(selectedFiles.value)
-    ElMessage.success('暂存成功')
+    ElMessage.success(t('repo.stage.success'))
   } catch (e) {
-    ElMessage.error(handleError(e, '暂存失败'))
+    reportError(e, t('repo.stage.failed'))
   }
 }
 
 async function unstageSelected() {
   try {
     await repo.unstage(selectedFiles.value)
-    ElMessage.success('取消暂存成功')
+    ElMessage.success(t('repo.unstage.success'))
   } catch (e) {
-    ElMessage.error(handleError(e, '取消暂存失败'))
+    reportError(e, t('repo.unstage.failed'))
   }
 }
 
@@ -1412,9 +1428,9 @@ async function stageAll() {
   const files = [...(repo.status?.unstaged || []), ...(repo.status?.untracked || [])].map((f) => f.path)
   try {
     await repo.stage(files)
-    ElMessage.success('全部暂存成功')
+    ElMessage.success(t('repo.stage.allSuccess'))
   } catch (e) {
-    ElMessage.error(handleError(e, '暂存失败'))
+    reportError(e, t('repo.stage.failed'))
   }
 }
 
@@ -1422,21 +1438,21 @@ async function unstageAll() {
   const files = (repo.status?.staged || []).map((f) => f.path)
   try {
     await repo.unstage(files)
-    ElMessage.success('全部取消暂存成功')
+    ElMessage.success(t('repo.unstage.allSuccess'))
   } catch (e) {
-    ElMessage.error(handleError(e, '取消暂存失败'))
+    reportError(e, t('repo.unstage.failed'))
   }
 }
 
 async function discardSelected() {
   // A40: 已暂存文件必须"请先取消暂存"，不参与回滚。
   if (selectedStaged.value.length > 0) {
-    ElMessage.warning('已暂存文件请先取消暂存')
+    ElMessage.warning(t('repo.stagedHint'))
     return
   }
   const targets = [...selectedUnstaged.value, ...selectedUntracked.value]
   if (targets.length === 0) {
-    ElMessage.warning('没有可回滚的文件（未暂存/未跟踪）')
+    ElMessage.warning(t('repo.discard.noTargets'))
     return
   }
   try {
@@ -1445,37 +1461,39 @@ async function discardSelected() {
       // A41: 未跟踪文件回滚属于删除操作，需要强确认。
       // B-1: 混合选择时，将已修改文件一并写入强确认文案，避免其在同一确认下被静默回滚。
       const message = selectedUnstaged.value.length > 0
-        ? `将删除未跟踪文件：${selectedUntracked.value.join(', ')}\n并将以下已修改文件回滚到 HEAD：${selectedUnstaged.value.join(', ')}\n此操作不可恢复！`
-        : `将删除未跟踪文件 ${selectedUntracked.value.join(', ')}，此操作不可恢复！`
+        ? t('repo.discard.untrackedMixedMessage', {
+            untracked: selectedUntracked.value.join(', '),
+            unstaged: selectedUnstaged.value.join(', '),
+          })
+        : t('repo.discard.untrackedMessage', { untracked: selectedUntracked.value.join(', ') })
       await ElMessageBox.confirm(
         message,
-        '警告',
-        { type: 'warning', confirmButtonText: '删除文件', cancelButtonText: '取消' }
+        t('common.warning'),
+        { type: 'warning', confirmButtonText: t('repo.discard.deleteFile'), cancelButtonText: t('common.cancel') }
       )
     }
     const confirm = hasUntracked // 已通过强确认对话框（删除文件）
     if (selectedUnstaged.value.length > 0 && !hasUntracked) {
       await ElMessageBox.confirm(
-        `确定要回滚以下文件？\n${selectedUnstaged.value.join('\n')}`,
-        '回滚变更',
-        { type: 'warning', confirmButtonText: '回滚', cancelButtonText: '取消' }
+        t('repo.discard.confirmMessage', { files: selectedUnstaged.value.join('\n') }),
+        t('repo.discard.confirmTitle'),
+        { type: 'warning', confirmButtonText: t('repo.discard.confirm'), cancelButtonText: t('common.cancel') }
       )
     }
     await repo.discard(targets, confirm)
-    ElMessage.success('回滚成功')
+    ElMessage.success(t('repo.discard.success'))
   } catch (e) {
-    if (e !== 'cancel' && e !== 'close') {
-      ElMessage.error(handleError(e, '回滚失败'))
-    }
+    // reportError 内部已对 cancel/close 返回 null 且不提示（用户取消不弹错误）
+    reportError(e, t('repo.discard.failed'))
   }
 }
 
 async function handleCommit({ message, description }) {
   try {
     await repo.commitChanges(message, description)
-    ElMessage.success('提交成功')
+    ElMessage.success(t('repo.commitAction.success'))
   } catch (e) {
-    ElMessage.error(handleError(e, '提交失败'))
+    reportError(e, t('repo.commitAction.failed'))
   }
 }
 
@@ -1483,21 +1501,21 @@ async function handleCheckout({ branch, strategy }) {
   try {
     const result = await repo.checkout(branch, strategy)
     if (result.final_state === 'kept_stashed') {
-      ElMessage.warning('切换成功，但变更恢复产生冲突，已保留在 stash 中，可通过 Stash 面板恢复')
+      ElMessage.warning(t('repo.checkout.keptStashed'))
     } else {
-      ElMessage.success(`已切换到 ${branch}`)
+      ElMessage.success(t('repo.checkout.switched', { branch }))
     }
   } catch (e) {
-    ElMessage.error(handleError(e, '切换失败'))
+    reportError(e, t('repo.checkout.failed'))
   }
 }
 
 async function handleCreateBranch({ name, checkout }) {
   try {
     await repo.createBranchAndCheckout(name)
-    ElMessage.success(`已创建分支 ${name}`)
+    ElMessage.success(t('repo.branch.created', { name }))
   } catch (e) {
-    ElMessage.error(handleError(e, '创建分支失败'))
+    reportError(e, t('repo.branch.createFailed'))
   }
 }
 
@@ -1510,10 +1528,10 @@ async function loadMoreLog() {
 async function handleFetch({ remote: name }) {
   try {
     await remote.fetchRemote(repo.id, name)
-    ElMessage.success('Fetch 完成')
+    ElMessage.success(t('repo.remotePanel.fetchDone'))
   } catch (e) {
     if (handleAuthError(e)) return
-    ElMessage.error(handleError(e, 'Fetch 失败'))
+    reportError(e, t('repo.remotePanel.fetchFailed'))
   }
 }
 
@@ -1521,31 +1539,37 @@ async function handlePull({ remote: name, strategy }) {
   try {
     await remote.pull(repo.id, name, 'HEAD', strategy)
     await repo.loadAll(repo.id)
-    ElMessage.success('Pull 完成')
+    ElMessage.success(t('repo.remotePanel.pullDone'))
   } catch (e) {
     if (handleAuthError(e)) return
-    ElMessage.error(handleError(e, 'Pull 失败'))
+    reportError(e, t('repo.remotePanel.pullFailed'))
   }
 }
 
 async function handlePush({ remote: name, force, force_with_lease }) {
   try {
     await remote.push(repo.id, name, repo.current, force, force_with_lease)
-    ElMessage.success('Push 完成')
+    ElMessage.success(t('repo.remotePanel.pushDone'))
   } catch (e) {
     if (handleAuthError(e)) return
-    ElMessage.error(handleError(e, 'Push 失败'))
+    reportError(e, t('repo.remotePanel.pushFailed'))
   }
 }
 
 // T0: 3.1.5 凭证存储——认证失败检测（A11）
 function handleAuthError(e) {
-  const msg = handleError(e, '')
-  if (msg.includes('认证失败') || msg.includes('凭证可能已过期') || msg.includes('AUTHENTICATION_FAILED')) {
+  // 归一化但不提示（本函数只负责判定是否需要引导用户去补凭证）
+  if (isCancelled(e)) return false
+  const msg = normalizeError(e, '').message
+  if (
+    msg.includes(t('repo.auth.markerFailed')) ||
+    msg.includes(t('repo.auth.markerExpired')) ||
+    msg.includes('AUTHENTICATION_FAILED')
+  ) {
     ElMessageBox.confirm(
-      '认证失败，凭证可能已过期或未配置。是否前往凭证管理重新输入？',
-      '认证失败',
-      { confirmButtonText: '前往设置', cancelButtonText: '取消', type: 'warning' },
+      t('repo.auth.message'),
+      t('repo.auth.title'),
+      { confirmButtonText: t('repo.auth.goSettings'), cancelButtonText: t('common.cancel'), type: 'warning' },
     ).then(() => {
       emit('open-settings')
     }).catch(() => {})
@@ -1558,17 +1582,19 @@ async function handleMerge({ branch, mode }) {
   try {
     await repo.merge(branch, mode)
     mergeVisible.value = false // F-03: 合并成功后才关闭对话框（emit 是同步的，不能 await）
-    ElMessage.success('合并成功')
+    ElMessage.success(t('repo.merge.success'))
   } catch (e) {
-    const msg = handleError(e, '合并失败')
-    if (msg.includes('冲突')) {
-      ElMessageBox.confirm('合并产生冲突，是否中止合并？', '合并冲突', {
-        confirmButtonText: '中止合并',
-        cancelButtonText: '保留冲突状态',
+    // 归一化但不提示：先判断是否冲突以决定弹「是否中止」还是直接报错
+    if (isCancelled(e)) return
+    const msg = normalizeError(e, t('repo.merge.failed')).message
+    if (msg.includes(t('repo.merge.conflictMarker'))) {
+      ElMessageBox.confirm(t('repo.merge.conflictMessage'), t('repo.merge.conflictTitle'), {
+        confirmButtonText: t('repo.merge.abortMerge'),
+        cancelButtonText: t('repo.merge.keepConflict'),
         type: 'warning',
       }).then(async () => {
         await repo.mergeAbort()
-        ElMessage.success('已中止合并')
+        ElMessage.success(t('repo.merge.aborted'))
       }).catch(() => {})
     } else {
       ElMessage.error(msg)
@@ -1579,25 +1605,25 @@ async function handleMerge({ branch, mode }) {
 async function handleMergeAbort() {
   try {
     await repo.mergeAbort()
-    ElMessage.success('已中止合并')
+    ElMessage.success(t('repo.merge.aborted'))
   } catch (e) {
-    ElMessage.error(handleError(e, '中止合并失败'))
+    reportError(e, t('repo.merge.abortFailed'))
   }
 }
 
 async function handleReset({ mode, ref }) {
   try {
     await ElMessageBox.confirm(
-      `确认执行 git reset --${mode} ${ref}？\n这是破坏性操作，会移动当前分支指针。`,
-      'Reset 确认',
-      { type: 'warning', confirmButtonText: '确认 Reset', cancelButtonText: '取消' }
+      t('repo.reset.confirmMessage', { mode, ref }),
+      t('repo.reset.confirmTitle'),
+      { type: 'warning', confirmButtonText: t('repo.reset.confirm'), cancelButtonText: t('common.cancel') }
     )
     await repo.reset(mode, ref)
     resetVisible.value = false
-    ElMessage.success(`Reset --${mode} 成功`)
+    ElMessage.success(t('repo.reset.success', { mode }))
   } catch (e) {
-    if (e === 'cancel' || e === 'close') return
-    ElMessage.error(handleError(e, 'Reset 失败'))
+    // reportError 内部对 cancel/close 返回 null 且不提示（用户取消不弹错误）
+    reportError(e, t('repo.reset.failed'))
   }
 }
 

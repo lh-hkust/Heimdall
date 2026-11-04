@@ -13,16 +13,16 @@
   - merge commit 禁用 Cherry-pick/Revert（git 会报错）
 -->
 <template>
-  <div v-if="visible" class="vcslog-ctx-menu" :style="{ left: x + 'px', top: y + 'px' }">
-    <div class="vcslog-ctx-item" @click="onAction('copy-sha')">Copy SHA</div>
-    <div class="vcslog-ctx-item" @click="onAction('compare')">Compare</div>
-    <div class="vcslog-ctx-item" @click="onAction('show-diff')">Show Diff with Local</div>
-    <div class="vcslog-ctx-item" @click="onAction('goto-parent')">GoTo Parent</div>
-    <div class="vcslog-ctx-item" @click="onAction('goto-child')">GoTo Child</div>
-    <div class="vcslog-ctx-item" :class="{ 'vcslog-ctx-disabled': isDisabled('cherry-pick') }" @click="onAction('cherry-pick')">Cherry-pick</div>
-    <div class="vcslog-ctx-item" :class="{ 'vcslog-ctx-disabled': isDisabled('revert') }" @click="onAction('revert')">Revert</div>
-    <div class="vcslog-ctx-item" :class="{ 'vcslog-ctx-disabled': isDisabled('reset') }" @click="onAction('reset')">Reset</div>
-    <div class="vcslog-ctx-item" @click="onAction('create-branch')">Create Branch From Here</div>
+  <div v-if="visible" class="vcslog-ctx-menu" data-testid="vcslog-ctx-menu" :style="{ left: x + 'px', top: y + 'px' }">
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-copy-sha" @click="onAction('copy-sha')">Copy SHA</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-compare" @click="onAction('compare')">Compare</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-show-diff" @click="onAction('show-diff')">Show Diff with Local</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-goto-parent" @click="onAction('goto-parent')">GoTo Parent</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-goto-child" @click="onAction('goto-child')">GoTo Child</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-cherry-pick" :class="{ 'vcslog-ctx-disabled': isDisabled('cherry-pick') }" @click="onAction('cherry-pick')">Cherry-pick</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-revert" :class="{ 'vcslog-ctx-disabled': isDisabled('revert') }" @click="onAction('revert')">Revert</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-reset" :class="{ 'vcslog-ctx-disabled': isDisabled('reset') }" @click="onAction('reset')">Reset</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-create-branch" @click="onAction('create-branch')">Create Branch From Here</div>
   </div>
 </template>
 

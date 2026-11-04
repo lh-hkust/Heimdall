@@ -15,21 +15,22 @@
   vcsLog store 的 activeLogId 渲染同一个 VcsLogPanel（单一数据路径，对齐 D13）。
 -->
 <template>
-  <div class="vcslog-toolwindow">
+  <div class="vcslog-toolwindow" data-testid="vcslog-toolwindow">
     <VcsLogPanel
       v-if="activeLog"
       :log-id="activeLog.logId"
       :log-project-id="activeLog.projectKey"
       :log-filter="activeLog.filter"
     />
-    <div v-else class="vcslog-tw-empty">
-      按 Alt+G 打开日志
+    <div v-else class="vcslog-tw-empty" data-testid="vcslog-toolwindow-hint">
+      {{ t('vcsLog.toolwindow.hint') }}
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
+import { t } from '../../i18n/index.js'
 import { useVcsLogStore } from '../../stores/vcsLog'
 import VcsLogPanel from './VcsLogPanel.vue'
 

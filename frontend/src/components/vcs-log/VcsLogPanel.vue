@@ -24,15 +24,16 @@
   驱动 VcsLogContextMenu（右键）与 VcsLogTooltip（hover 500ms 延迟显示）。
 -->
 <template>
-  <div class="vcslog-panel">
+  <div class="vcslog-panel" data-testid="vcslog-panel">
     <!-- 工具栏（R3 P2-12：清除缓存，消费 clearAllCaches 返回的 staleLogIds） -->
     <div class="vcslog-toolbar">
       <button
         class="vcslog-toolbar-btn"
+        data-testid="vcslog-clear-cache"
         :disabled="isClearingCache"
         @click="onClearCaches"
       >
-        {{ isClearingCache ? '清除中...' : '清除缓存' }}
+        {{ isClearingCache ? t('vcsLog.panel.clearing') : t('vcsLog.panel.clearCache') }}
       </button>
     </div>
 
@@ -45,7 +46,7 @@
     <!-- 主内容区：图表 + 详情面板 -->
     <div class="vcslog-content">
       <!-- 图表区 -->
-      <div class="vcslog-graph-area">
+      <div class="vcslog-graph-area" data-testid="vcslog-graph-area">
         <VcsLogGraphTable
           :log-id="logId"
           :visible-graph="visibleGraph"
@@ -60,7 +61,7 @@
       </div>
 
       <!-- 详情面板 -->
-      <div class="vcslog-detail-area">
+      <div class="vcslog-detail-area" data-testid="vcslog-detail-area">
         <VcsLogDetailPanel
           :commit-hash="selectedCommitHash"
           :project-id="logProjectId"
@@ -100,6 +101,7 @@ import { useEditorStore } from '../../stores/editor'
 // R2 接线：Panel 主动拉取 commits（含 VisibleGraph）+ refs
 // R3 P2-12：vcslogCacheInvalidate 用于「清除缓存」同时清空后端三层缓存
 import { vcslogCommits, vcslogRefs, vcslogCacheInvalidate } from '../../api'
+import { t } from '../../i18n/index.js'
 import VcsLogGraphTable from './VcsLogGraphTable.vue'
 import VcsLogFilterBar from './VcsLogFilterBar.vue'
 import VcsLogDetailPanel from './VcsLogDetailPanel.vue'
@@ -349,7 +351,7 @@ async function loadLogData({ reset = false } = {}) {
     }
   } catch (e) {
     if (seq !== requestSeq) return
-    vcsLogStore.setLoadError(props.logId, e?.message || '加载 VCS Log 失败')
+    vcsLogStore.setLoadError(props.logId, e?.message || t('vcsLog.panel.loadFailed'))
   } finally {
     if (seq === requestSeq) vcsLogStore.setLoading(props.logId, false)
   }
@@ -422,7 +424,7 @@ async function onClearCaches() {
         // 单个 Tab 关闭失败不影响其余清理
       }
     }
-    ElMessage.success(`缓存已清除（${staleLogIds.length} 个 Log Tab 已关闭）`)
+    ElMessage.success(t('vcsLog.panel.cacheCleared', { count: staleLogIds.length }))
   } finally {
     isClearingCache.value = false
   }

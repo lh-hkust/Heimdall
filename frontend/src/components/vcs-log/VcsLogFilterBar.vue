@@ -11,26 +11,27 @@
   自定义组件（不用 el-*），对齐 IntelliJ 经典 UI 风格（A17）。
 -->
 <template>
-  <div class="vcslog-filter-bar">
+  <div class="vcslog-filter-bar" data-testid="vcslog-filter-bar">
     <!-- 文本搜索 -->
     <input
       v-model="localFilter.text"
       type="text"
       class="vcslog-filter-input"
-      placeholder="搜索 commit message..."
+      data-testid="vcslog-filter-text"
+      :placeholder="t('vcsLog.filter.textPlaceholder')"
       @input="onFilterChange"
     />
 
     <!-- 正则切换 -->
     <label class="vcslog-filter-checkbox">
-      <input v-model="localFilter.regex" type="checkbox" @change="onFilterChange" />
-      正则
+      <input v-model="localFilter.regex" type="checkbox" data-testid="vcslog-filter-regex" @change="onFilterChange" />
+      {{ t('vcsLog.filter.regex') }}
     </label>
 
     <!-- 大小写切换 -->
     <label class="vcslog-filter-checkbox">
-      <input v-model="localFilter.caseSensitive" type="checkbox" @change="onFilterChange" />
-      区分大小写
+      <input v-model="localFilter.caseSensitive" type="checkbox" data-testid="vcslog-filter-case" @change="onFilterChange" />
+      {{ t('vcsLog.filter.caseSensitive') }}
     </label>
 
     <!-- Hash 过滤 -->
@@ -38,7 +39,8 @@
       v-model="localFilter.hash"
       type="text"
       class="vcslog-filter-input vcslog-filter-hash"
-      placeholder="hash 前缀..."
+      data-testid="vcslog-filter-hash"
+      :placeholder="t('vcsLog.filter.hashPlaceholder')"
       @input="onFilterChange"
     />
   </div>
@@ -46,6 +48,7 @@
 
 <script setup>
 import { reactive, watch } from 'vue'
+import { t } from '../../i18n/index.js'
 
 const props = defineProps({
   filter: {
