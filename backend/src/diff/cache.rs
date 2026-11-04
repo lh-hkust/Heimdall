@@ -13,11 +13,12 @@ use sha2::{Digest, Sha256};
 
 
 
-/// 缓存子目录名（相对用户配置目录 `~/.heimdall/`，**不再写入用户工作区**）。
+/// 缓存子目录名（相对状态根目录 `<config_dir>/`，**不再写入用户工作区**）。
 ///
 /// P1-C 修复：原实现写入 `<repo>/.heimdall/diff-cache` 会污染 git status /
-/// 文件树 / 索引，且缓存内容含用户源码。改为 `~/.heimdall/diff-cache/<repo-id>/`。
-pub const DIFF_CACHE_DIR: &str = "diff-cache";
+/// 文件树 / 索引，且缓存内容含用户源码。改为 `<config_dir>/diff-cache/<repo-id>/`
+/// （默认 `~/.heimdall/...`，尊重 `HEIMDALL_CONFIG_PATH`——审计 R7）。
+pub const DIFF_CACHE_DIR: &str = crate::config::DIFF_CACHE_DIR_NAME;
 
 /// 磁盘缓存总容量上限（字节）。P1-D：超出后按最旧文件淘汰。
 pub const DIFF_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
@@ -281,11 +282,13 @@ impl ContentRevisionCache {
         enforce_disk_limit_at(&self.cache_root(), DIFF_CACHE_MAX_BYTES);
     }
 
-    /// 缓存根目录：`~/.heimdall/diff-cache/<repo-id>/`（P1-C：不写入用户工作区）。
+    /// 缓存根目录：`<config_dir>/diff-cache/<repo-id>/`（P1-C：不写入用户工作区）。
+    ///
+    /// 审计 R7：根目录随 `AppConfig::dirs()` 派生（尊重 `HEIMDALL_CONFIG_PATH`），
+    /// 不再硬编码 `~/.heimdall`——测试与多实例缓存互不串用。
     fn cache_root(&self) -> PathBuf {
         let repo_id = crate::fsutil::project_id(&self.repo_root);
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        home.join(".heimdall").join(DIFF_CACHE_DIR).join(repo_id)
+        crate::config::AppConfig::diff_cache_dir().join(repo_id)
     }
 
     fn disk_path(&self, sha: &str) -> PathBuf {
