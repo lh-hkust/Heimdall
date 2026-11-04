@@ -162,8 +162,12 @@ function messageExists(key) {
 function classifyRawGitMessage(message) {
   if (typeof message !== 'string') return null
   const lower = message.toLowerCase()
+  // 仅识别 git stderr 特征（fatal:/error:，或 git 命令前缀 + 失败）；避免把
+  // 应用层中文摘要（如「读取 .gitignore 失败: ...」）误判为 git stderr。
   const looksRaw =
-    lower.includes('fatal:') || lower.includes('error:') || lower.includes('失败:') || lower.includes('失败：')
+    lower.includes('fatal:') ||
+    lower.includes('error:') ||
+    (lower.includes('git ') && (lower.includes('失败:') || lower.includes('失败：')))
   if (!looksRaw) return null
   if (
     lower.includes('authentication failed') ||
