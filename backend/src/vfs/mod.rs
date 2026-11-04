@@ -559,17 +559,22 @@ impl WatcherKind {
 
 /// VFS 变更事件（审计 R6：`GET /api/events` SSE 的事件负载）。
 ///
-/// 契约字段：`seq`（全局单调递增，供轮询降级与去重）、`project_id`、`kind`、
-/// `path`（相对项目根，`/` 归一化）。
+/// 契约字段（前端待接点）：
+/// - `seq`：全局单调递增序号（从 1 开始），供轮询降级与去重；
+/// - `project_key`：VFS 分区键，由 `config::project_key(project_root)` 路径派生
+///   （**不是** `GET /api/projects` 的 hash id）；单项目打开场景前端可忽略；
+/// - `kind`：`create` | `modify` | `remove` | `rename`；
+/// - `path`：相对项目根的 `/` 归一化路径；目录级事件（如项目根变化）可能为空串，
+///   前端应忽略空 path 或据此做整树刷新。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ChangeEvent {
     /// 全局变更序号（从 1 开始，单调递增；溢出前不会回绕）。
     pub seq: u64,
-    /// 项目 ID（VFS 的 project_key，与 `GET /api/projects/:id` 的 id 一致）。
-    pub project_id: String,
+    /// VFS 分区键（`config::project_key(project_root)` 路径派生值）。
+    pub project_key: String,
     /// 事件类型：`create` | `modify` | `remove` | `rename`。
     pub kind: &'static str,
-    /// 相对项目根路径（统一 `/` 分隔）。
+    /// 相对项目根路径（统一 `/` 分隔；目录级事件可能为空串）。
     pub path: String,
 }
 

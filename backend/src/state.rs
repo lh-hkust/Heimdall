@@ -143,14 +143,14 @@ pub fn install_vfs_event_bus(
 pub fn publish_change(
     tx: &Arc<tokio::sync::broadcast::Sender<crate::vfs::ChangeEvent>>,
     seq: &Arc<AtomicU64>,
-    project_id: &str,
+    project_key: &str,
     path: &std::path::Path,
     kind: crate::vfs::VfsEventKind,
 ) {
     let next = seq.fetch_add(1, Ordering::SeqCst) + 1;
     let event = crate::vfs::ChangeEvent {
         seq: next,
-        project_id: project_id.to_string(),
+        project_key: project_key.to_string(),
         kind: kind.as_str(),
         path: path.to_string_lossy().replace('\\', "/"),
     };
@@ -730,7 +730,7 @@ mod tests {
         );
         let ev = rx.recv().await.expect("应收到第一条事件");
         assert_eq!(ev.seq, 1, "序号从 1 开始");
-        assert_eq!(ev.project_id, "proj-1");
+        assert_eq!(ev.project_key, "proj-1");
         assert_eq!(ev.kind, "modify");
         assert_eq!(ev.path, "src/a.rs", "路径分隔符应归一化为 /");
 

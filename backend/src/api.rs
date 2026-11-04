@@ -1785,8 +1785,10 @@ async fn save_window_bounds(
 /// `GET /api/events`——VFS 变更事件 SSE 流。
 ///
 /// 契约（前端待接点，见报告）：`event: change` + JSON
-/// `{seq, project_id, kind, path}`；`kind ∈ create|modify|remove|rename`，
-/// `path` 为相对项目根的 `/` 归一化路径。
+/// `{seq, project_key, kind, path}`；`kind ∈ create|modify|remove|rename`，
+/// `path` 为相对项目根的 `/` 归一化路径（目录级事件可能为空串，前端忽略或整树刷新），
+/// `project_key` 为 VFS 分区键（`config::project_key(project_root)` 路径派生，
+/// 不是 `/api/projects` 的 hash id；单项目打开场景可忽略）。
 ///
 /// 设计要点：
 /// - **心跳**：`KeepAlive` 每 15s 发送注释行（`: heartbeat`），代理/浏览器不会因空闲断流；
