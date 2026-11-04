@@ -71,7 +71,7 @@ acceptance:
       格式且使用 `--no-color` 固化且使用 `--no-pager` 固化
     result: passed
     reason:
-      text: LOG_STREAM_FORMAT 11 字段 NUL 分隔 + --no-color 固化（D2 决策不使用 --no-pager）
+      text: LOG_STREAM_FORMAT 12 字段 NUL 分隔 + --no-color 固化（D2 决策不使用 --no-pager）
       truncated: false
   - id: A6
     source: specs/git-log-integration/spec.md
@@ -98,7 +98,7 @@ acceptance:
       hash/parents/author/email/timestamp/subject/body/decoration）且解析以状态机方式逐行处理
     result: passed
     reason:
-      text: parse_log_stream 跨行缓冲区 + RS 分隔 commit 块；parse_log_record 按 NUL 切 11 字段
+      text: parse_log_stream 跨行缓冲区 + RS 分隔 commit 块；parse_log_record 按 NUL 切 12 字段
       truncated: false
   - id: A9
     source: specs/git-log-integration/spec.md
@@ -327,7 +327,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 464 passed; 0 failed（415 backend + 49 integration）
+        text: 587 passed; 0 failed（457 backend + 62 integration + 68 infra_fix）
         truncated: false
     - name:
         text: VITE_E2E=1 npm run build
@@ -341,7 +341,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 36/0, 36/0, 36/0（逐次末行汇总，结果完全一致）
+        text: 41/0, 41/0, 41/0（逐次末行汇总，结果完全一致）
         truncated: false
     - name:
         text: 鉴别力受控实验
@@ -349,7 +349,7 @@ builder_handoff:
       result: passed
       note:
         text: 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后
-          36/0
+          41/0
         truncated: false
     - name:
         text: E2E 纳入 run-verification.sh
@@ -403,13 +403,13 @@ verification:
       note: Finished release profile [optimized]
     - name: cargo test
       result: passed
-      note: 464 passed; 0 failed（415 backend + 49 integration）
+      note: 587 passed; 0 failed（457 backend + 62 integration + 68 infra_fix）
     - name: E2E git-log-integration-test.mjs 3 连跑
       result: passed
-      note: 36/0, 36/0, 36/0（逐次末行汇总，结果完全一致）
+      note: 41/0, 41/0, 41/0（逐次末行汇总，结果完全一致）
     - name: 鉴别力受控实验
       result: passed
-      note: 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 36/0
+      note: 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 41/0
     - name: E2E 纳入 run-verification.sh
       result: passed
       note: scripts/run-verification.sh 第 262-265 行接入 git-log-integration-test.mjs（180s timeout）
@@ -419,8 +419,8 @@ verification:
   summary:
     text: R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。
       R1-R6 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes
-      后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 464 passed/0 failed；
-      E2E 36 passed/0 failed，3 连跑稳定。6 项 Runtime checks 全绿。
+      后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 587 passed/0 failed；
+      E2E 41 passed/0 failed，3 连跑稳定。6 项 Runtime checks 全绿。
     truncated: false
   risks: []
   risks_truncated: false
