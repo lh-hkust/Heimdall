@@ -4,31 +4,31 @@
       <el-header class="header">
         <h1><el-icon><Lock /></el-icon> Heimdall</h1>
         <div class="header-actions">
-          <el-button type="primary" @click="pickerVisible = true">打开项目</el-button>
-          <el-button @click="cloneVisible = true">克隆仓库</el-button>
-          <el-button @click="$router.push('/settings')">设置</el-button>
+          <el-button type="primary" @click="pickerVisible = true">{{ t('projectList.openProject') }}</el-button>
+          <el-button @click="cloneVisible = true">{{ t('projectList.cloneRepo') }}</el-button>
+          <el-button @click="$router.push('/settings')">{{ t('projectList.settings') }}</el-button>
         </div>
       </el-header>
       <el-main>
         <el-card v-if="projects.length" class="recent">
-          <template #header><span>最近项目</span></template>
+          <template #header><span>{{ t('projectList.recentProjects') }}</span></template>
           <el-table :data="projects" @row-click="openRecent" style="cursor: pointer">
-            <el-table-column prop="name" label="名称" />
-            <el-table-column prop="path" label="路径" show-overflow-tooltip />
-            <el-table-column prop="branch" label="分支" width="120">
+            <el-table-column prop="name" :label="t('projectList.name')" />
+            <el-table-column prop="path" :label="t('projectList.path')" show-overflow-tooltip />
+            <el-table-column prop="branch" :label="t('projectList.branch')" width="120">
               <template #default="{ row }">
                 <el-tag v-if="row.branch" size="small">{{ row.branch }}</el-tag>
-                <el-tag v-else size="small" type="info">无分支</el-tag>
+                <el-tag v-else size="small" type="info">{{ t('projectList.noBranch') }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="100">
+            <el-table-column :label="t('projectList.actions')" width="100">
               <template #default="{ row }">
-                <el-button size="small" type="danger" text @click.stop="handleRemove(row)">移除</el-button>
+                <el-button size="small" type="danger" text @click.stop="handleRemove(row)">{{ t('projectList.remove') }}</el-button>
               </template>
             </el-table-column>
           </el-table>
         </el-card>
-        <el-empty v-else description="还没有打开过项目，点击「打开项目」开始" />
+        <el-empty v-else :description="t('projectList.empty')" />
       </el-main>
     </el-container>
 
@@ -44,7 +44,8 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Lock } from '@element-plus/icons-vue'
 import { useProjectStore } from '../stores/project'
-import { initRepo, handleError } from '../api'
+import { initRepo, reportError } from '../api'
+import { t } from '../i18n/index.js'
 import FolderPickerModal from '../components/FolderPickerModal.vue'
 import CloneDialog from '../components/CloneDialog.vue'
 
@@ -70,28 +71,31 @@ async function handleOpen(path) {
     if (project.is_git_repo === false) {
       try {
         await ElMessageBox.confirm(
-          `「${path}」不是 Git 仓库，是否初始化 Git 仓库？`,
-          '初始化提示',
-          { confirmButtonText: '初始化 Git 仓库', cancelButtonText: '重新选择', type: 'warning' }
+          t('projectList.gitInitMessage', { path }),
+          t('projectList.gitInitTitle'),
+          {
+            confirmButtonText: t('projectList.gitInitConfirm'),
+            cancelButtonText: t('projectList.gitInitCancel'),
+            type: 'warning',
+          }
         )
         await initRepo(path)
-        ElMessage.success('Git 仓库初始化完成')
+        ElMessage.success(t('projectList.gitInitDone'))
         const reopened = await projectStore.open(path)
         router.push(`/repo/${reopened.id}`)
       } catch (confirmErr) {
         if (confirmErr === 'cancel' || confirmErr === 'close') {
           pickerVisible.value = true // re-open picker
         } else {
-          ElMessage.error(confirmErr?.response?.data?.error?.message || '初始化失败')
+          reportError(confirmErr, t('errors.initialiseFailed'))
         }
       }
     } else {
-      ElMessage.success(`已打开 ${project.name}`)
+      ElMessage.success(t('projectList.openDone', { name: project.name }))
       router.push(`/repo/${project.id}`)
     }
   } catch (e) {
-    const msg = handleError(e, '打开失败')
-    ElMessage.error(msg)
+    reportError(e, t('errors.openFailed'))
   }
 }
 
@@ -102,23 +106,27 @@ function openRecent(row) {
 async function handleRemove(row) {
   try {
     await ElMessageBox.confirm(
-      `确认从最近列表移除「${row.name}」？`,
-      '移除项目',
-      { confirmButtonText: '移除', cancelButtonText: '取消', type: 'warning' }
+      t('projectList.removeConfirm', { name: row.name }),
+      t('projectList.removeTitle'),
+      {
+        confirmButtonText: t('projectList.removeConfirmButton'),
+        cancelButtonText: t('common.cancel'),
+        type: 'warning',
+      }
     )
     await projectStore.closeWithCleanupPrompt(row.id, async (orphanedConfigDir) => {
       await ElMessageBox.confirm(
-        `是否清理全局配置目录 ${orphanedConfigDir}？`,
-        '清理配置目录',
+        t('projectList.cleanupMessage', { path: orphanedConfigDir }),
+        t('projectList.cleanupTitle'),
         {
-          confirmButtonText: '清理',
-          cancelButtonText: '保留',
+          confirmButtonText: t('projectList.cleanupConfirm'),
+          cancelButtonText: t('projectList.cleanupCancel'),
           type: 'warning',
           customClass: 'cleanup-config-dialog',
         }
       )
     })
-    ElMessage.success('项目已移除')
+    ElMessage.success(t('projectList.removed'))
   } catch (e) {
     // R4 audit-sweep 模式 L 修复：区分用户取消与真实错误——
     // ElMessageBox.confirm 用户取消 reject 'cancel'/'close'，预期行为静默；
@@ -126,7 +134,7 @@ async function handleRemove(row) {
     // 真实错误（如 DELETE 500）补 ElMessage.error 提示，不静默吞。
     const userCancelled = e === 'cancel' || e === 'close'
     if (!userCancelled) {
-      ElMessage.error(`移除项目失败：${e?.response?.data?.error?.message || e?.message || e}`)
+      reportError(e, t('projectList.removeFailed'))
     }
   }
 }

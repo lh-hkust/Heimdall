@@ -1,17 +1,17 @@
 <template>
   <div class="settings-page">
-    <h3>Version Control — VCS Settings</h3>
+    <h3>{{ t('settings.vcs.title') }}</h3>
     <div class="settings-row">
-      <label>Show VCS Log in editor</label>
+      <label>{{ t('settings.vcs.showLogInEditor') }}</label>
       <input type="checkbox" v-model="showLogInEditor" />
-      <span class="settings-rebased-hint">Rebased setting</span>
+      <span class="settings-rebased-hint">{{ t('settings.vcs.rebasedHint') }}</span>
     </div>
     <div class="settings-row">
-      <label>Auto-fetch on project open</label>
+      <label>{{ t('settings.vcs.autoFetch') }}</label>
       <input type="checkbox" v-model="autoFetch" />
     </div>
     <div class="settings-row">
-      <label>Commit message max length</label>
+      <label>{{ t('settings.vcs.maxCommitLength') }}</label>
       <input type="number" v-model="maxCommitLength" min="10" max="500" />
     </div>
   </div>
@@ -20,6 +20,7 @@
 <script setup>
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
+import { t } from '../../i18n/index.js'
 
 const settings = useSettingsStore()
 // 字段映射说明（R3 P1-A）：

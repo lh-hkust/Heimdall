@@ -1,18 +1,18 @@
 <template>
   <div class="settings-page">
-    <h3>Appearance</h3>
+    <h3>{{ t('settings.appearance.title') }}</h3>
     <div class="settings-row">
-      <label>Theme</label>
+      <label>{{ t('settings.appearance.theme') }}</label>
       <select v-model="settings.theme">
-        <option v-for="t in theme.themes" :key="t" :value="t">
-          {{ t === 'light' ? '经典亮色' : t === 'dark' ? 'Darcula' : 'GitHub' }}
+        <option v-for="themeName in theme.themes" :key="themeName" :value="themeName">
+          {{ themeLabel(themeName) }}
         </option>
       </select>
     </div>
     <div class="settings-row">
-      <label>Use non-modal welcome screen</label>
+      <label>{{ t('settings.appearance.nonModalWelcome') }}</label>
       <input type="checkbox" v-model="settings.nonModalWelcome" disabled />
-      <span class="settings-rebased-hint">Rebased setting</span>
+      <span class="settings-rebased-hint">{{ t('settings.appearance.rebasedHint') }}</span>
     </div>
   </div>
 </template>
@@ -20,6 +20,7 @@
 <script setup>
 import { useThemeStore } from '../../stores/theme'
 import { useSettingsStore } from '../../stores/settings'
+import { t } from '../../i18n/index.js'
 
 // theme store 仅用于读取可选主题列表；设置项的 theme 值由 settings store 管理。
 // 编辑期间不立即同步到 theme store，避免 Cancel 时 settings.restore() 回滚
@@ -27,6 +28,13 @@ import { useSettingsStore } from '../../stores/settings'
 // 主题统一在 SettingsDialog 的 Apply/OK 时应用（见 SettingsDialog.vue）。
 const theme = useThemeStore()
 const settings = useSettingsStore()
+
+/** 主题显示名（保持迁移前逐字一致的「经典亮色 / Darcula / GitHub」）。 */
+function themeLabel(name) {
+  if (name === 'light') return t('welcome.themeLight')
+  if (name === 'dark') return t('welcome.themeDark')
+  return t('welcome.themeGithub')
+}
 </script>
 
 <style scoped>

@@ -1,4 +1,4 @@
-import client, { handleError } from './client'
+import client, { handleError, reportError } from './client'
 
 // ---- projects ----
 export const listProjects = () => client.get('/projects')
@@ -16,7 +16,7 @@ export const getWindowBounds = () => client.get('/ui/window-bounds')
 export const saveWindowBounds = (bounds) => client.put('/ui/window-bounds', bounds)
 
 // ---- error helpers ----
-export { handleError }
+export { handleError, reportError }
 
 // ---- fs ----
 export const browseDir = (path, files = false) => client.get('/fs/browse', { params: { path, files: files ? '1' : '0' } })

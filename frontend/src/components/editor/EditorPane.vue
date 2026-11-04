@@ -11,8 +11,8 @@
       <div class="empty-icon">
         <el-icon><DocumentAdd /></el-icon>
       </div>
-      <div class="empty-text">未打开文件</div>
-      <div class="empty-hint">从左侧文件列表选择文件打开</div>
+      <div class="empty-text">{{ t('editor.empty') }}</div>
+      <div class="empty-hint">{{ t('editor.emptyHint') }}</div>
     </div>
 
     <!-- 3.3.4-a VcsLog 框架——VcsLog Tab 分支（早于 detectFileType 调用，对齐 D5 决策） -->
@@ -23,6 +23,7 @@
       :log-filter="tab.logFilter"
       @close="$emit('close', tab.path)"
       @activate="$emit('activate', tab.path)"
+      @context-action="onVcsLogContextAction"
     />
 
     <template v-else>
@@ -36,10 +37,10 @@
         <div class="error-icon">
           <el-icon><WarningFilled /></el-icon>
         </div>
-        <div class="error-title">无法打开文件</div>
+        <div class="error-title">{{ t('editor.openFailed') }}</div>
         <div class="error-path">{{ tab.path }}</div>
         <div class="error-message">{{ tab.error }}</div>
-        <el-button size="small" type="primary" @click="$emit('reload', tab.path)">重试</el-button>
+        <el-button size="small" type="primary" @click="$emit('reload', tab.path)">{{ t('editor.retry') }}</el-button>
       </div>
 
       <!-- 大文件占位 -->
@@ -47,7 +48,7 @@
         <div class="placeholder-icon">
           <el-icon><Files /></el-icon>
         </div>
-        <div class="placeholder-text">{{ tab.error || '文件过大，请使用外部编辑器打开' }}</div>
+        <div class="placeholder-text">{{ tab.error || t('editor.largeFile') }}</div>
       </div>
 
       <!-- 二进制文件占位 -->
@@ -55,7 +56,7 @@
         <div class="placeholder-icon">
           <el-icon><Picture /></el-icon>
         </div>
-        <div class="placeholder-text">二进制文件，无法渲染</div>
+        <div class="placeholder-text">{{ t('editor.binary') }}</div>
       </div>
 
       <!-- CodeMirror 编辑器实例（v-show 保持 DOM，避免 view 销毁） -->
@@ -80,10 +81,15 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { WarningFilled, Files, Picture, DocumentAdd } from '@element-plus/icons-vue'
 
 import { useEditorStore } from '../../stores/editor'
+import { useSettingsStore } from '../../stores/settings'
+import { useThemeStore } from '../../stores/theme'
+import { useRepoStore } from '../../stores/repo'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { preloadGrammar, getScopeName } from '../../editor/textmate'
 import { createTextMateExtension } from '../../editor/textmateHighlight'
 import { createTextMateHighlighting } from '../../editor/theme'
-import { lineStatus } from '../../api'
+import { lineStatus, cherryPick, revertCommits, resetRepo, createBranch, reportError } from '../../api'
+import { t } from '../../i18n/index.js'
 // 3.3.4-a VcsLog 框架——VcsLogPanel 组件（tabType==='vcs-log' 时渲染，对齐 D5 决策）
 import VcsLogPanel from '../vcs-log/VcsLogPanel.vue'
 
@@ -94,6 +100,9 @@ const props = defineProps({
 const emit = defineEmits(['change', 'save', 'reload', 'close', 'activate'])
 
 const store = useEditorStore()
+const settings = useSettingsStore()
+const themeStore = useThemeStore()
+const repoStore = useRepoStore()
 const editorHost = ref(null)
 
 /** CodeMirror EditorView 实例 */
@@ -105,6 +114,116 @@ let stateDocLineCount = 0
 /** 本实例的 TextMate 扩展（实例级状态，避免分屏共享） */
 let textMateExt = null
 
+/**
+ * 编辑器设置 Compartment 化（02-Audit P1「编辑器设置不生效」）。
+ * 设置页改动后通过 `view.dispatch({ effects: compartment.reconfigure(...) })`
+ * 即时生效，无需销毁重建 CodeMirror，也不丢失光标/滚动位置。
+ */
+const fontSizeCompartment = new Compartment()
+const lineNumbersCompartment = new Compartment()
+const lineWrappingCompartment = new Compartment()
+const themeCompartment = new Compartment()
+
+/** 字号扩展（`&` 指向 `.cm-editor` 根节点，E2E 可断言 computed fontSize）。 */
+function fontSizeExtension(px = settings.fontSize) {
+  return EditorView.theme({
+    '&': { fontSize: `${px}px` },
+    '.cm-content': { fontFamily: "'Cascadia Mono', Consolas, 'Courier New', monospace" },
+  })
+}
+
+/** 行号扩展（相对行号格式化逻辑与迁移前一致）。 */
+function lineNumbersExtension(enabled = settings.lineNumbers) {
+  if (!enabled) return []
+  return lineNumbers({
+    formatNumber: (n) => store.relativeLineNumbers
+      ? (n === stateDocLineCount ? '0' : String(Math.abs(n - stateDocLineCount)))
+      : String(n),
+  })
+}
+
+/** 软换行扩展。 */
+function lineWrappingExtension(enabled = settings.softWrap) {
+  return enabled ? EditorView.lineWrapping : []
+}
+
+/** 深色/浅色编辑器主题（跟随已应用的 UI 主题，github 视作亮色）。 */
+function editorThemeExtension() {
+  const dark = themeStore.theme === 'dark'
+  const palette = dark
+    ? {
+        background: '#1e1e1e',
+        foreground: '#d4d4d4',
+        gutterBg: '#1e1e1e',
+        gutterFg: '#858585',
+        gutterBorder: '#333',
+        activeLine: 'rgba(255,255,255,0.06)',
+        selection: '#264f78',
+        tm: {
+          comment: '#6a9955', keyword: '#569cd6', string: '#ce9178', number: '#b5cea8',
+          constant: '#b5cea8', type: '#4ec9b0', function: '#dcdcaa', variable: '#9cdcfe',
+          namespace: '#4ec9b0', tag: '#569cd6', meta: '#d4d4d4', punctuation: '#d4d4d4',
+          heading: '#569cd6', link: '#569cd6', invalid: '#f48771',
+        },
+      }
+    : {
+        background: '#ffffff',
+        foreground: '#1f1f1f',
+        gutterBg: '#f7f7f7',
+        gutterFg: '#6e7681',
+        gutterBorder: '#e5e5e5',
+        activeLine: 'rgba(0,0,0,0.05)',
+        selection: '#add6ff',
+        tm: {
+          comment: '#008000', keyword: '#0000ff', string: '#a31515', number: '#098658',
+          constant: '#098658', type: '#267f99', function: '#795e26', variable: '#001080',
+          namespace: '#267f99', tag: '#800000', meta: '#333333', punctuation: '#333333',
+          heading: '#0000ff', link: '#0000ff', invalid: '#cd3131',
+        },
+      }
+  const tm = palette.tm
+  return [
+    EditorView.theme({
+      '&': {
+        height: '100%',
+        backgroundColor: palette.background,
+        color: palette.foreground,
+      },
+      '.cm-content': {
+        fontFamily: "'Cascadia Mono', Consolas, 'Courier New', monospace",
+      },
+      '.cm-gutters': {
+        backgroundColor: palette.gutterBg,
+        color: palette.gutterFg,
+        borderRight: `1px solid ${palette.gutterBorder}`,
+      },
+      '.cm-activeLine': { backgroundColor: palette.activeLine },
+      '.cm-activeLineGutter': { backgroundColor: palette.activeLine, color: palette.foreground },
+      '.cm-selectionBackground': { backgroundColor: palette.selection },
+      // TextMate 语法高亮颜色（深色对齐 VSCode Dark+；浅色对齐 Light+）
+      '.cm-tm-comment': { color: tm.comment, fontStyle: 'italic' },
+      '.cm-tm-keyword': { color: tm.keyword },
+      '.cm-tm-string': { color: tm.string },
+      '.cm-tm-number': { color: tm.number },
+      '.cm-tm-constant': { color: tm.constant },
+      '.cm-tm-type': { color: tm.type },
+      '.cm-tm-function': { color: tm.function },
+      '.cm-tm-variable': { color: tm.variable },
+      '.cm-tm-namespace': { color: tm.namespace },
+      '.cm-tm-tag': { color: tm.tag },
+      '.cm-tm-meta': { color: tm.meta },
+      '.cm-tm-punctuation': { color: tm.punctuation },
+      '.cm-tm-heading': { color: tm.heading, fontWeight: 'bold' },
+      '.cm-tm-bold': { fontWeight: 'bold' },
+      '.cm-tm-italic': { fontStyle: 'italic' },
+      '.cm-tm-link': { color: tm.link, textDecoration: 'underline' },
+      '.cm-tm-mono': { fontFamily: 'monospace' },
+      '.cm-tm-invalid': { color: tm.invalid },
+    }),
+    createTextMateHighlighting(dark ? 'dark' : 'light'),
+  ]
+}
+
 /** 骨架行宽度（模拟文本缩进） */
 function skeletonWidth(i) {
   const widths = ['60%', '80%', '45%', '90%', '70%', '55%', '85%', '40%']
@@ -114,11 +233,11 @@ function skeletonWidth(i) {
 /** 基础 CodeMirror 扩展（与文件无关的通用能力） */
 function baseExtensions() {
   return [
-    lineNumbers({
-      formatNumber: (n) => store.relativeLineNumbers
-        ? (n === stateDocLineCount ? '0' : String(Math.abs(n - stateDocLineCount)))
-        : String(n),
-    }),
+    // 行号/软换行/主题/字号均为 Compartment——设置页改动后动态 reconfigure
+    lineNumbersCompartment.of(lineNumbersExtension()),
+    lineWrappingCompartment.of(lineWrappingExtension()),
+    fontSizeCompartment.of(fontSizeExtension()),
+    themeCompartment.of(editorThemeExtension()),
     highlightActiveLine(),
     drawSelection(),
     rectangularSelection(),
@@ -214,6 +333,66 @@ async function refreshGitGutter() {
   }
 }
 
+/**
+ * VcsLog 右键菜单动作消费者（F2-18：此前 9 个 `context-action` 零消费者）。
+ *
+ * 最小可用接线：复制 SHA / Cherry-pick / Revert / Reset / Create Branch 复用
+ * RepoView 既有 API；Compare / Show Diff / GoTo Parent / GoTo Child 暂无直接
+ * 后端支持，给可见“尚未实现”反馈（禁止静默无响应）。
+ */
+async function onVcsLogContextAction(action, hash) {
+  const projectId = props.tab?.logProjectId || repoStore.id
+  if (!hash || !projectId) return
+  try {
+    if (action === 'copy-sha') {
+      await navigator.clipboard.writeText(hash)
+      ElMessage.success(t('vcsLog.copiedSha'))
+      return
+    }
+    if (action === 'cherry-pick') {
+      await cherryPick(projectId, [hash])
+      ElMessage.success(t('vcsLog.cherryPickDone'))
+      await repoStore.loadAll(projectId, true)
+      return
+    }
+    if (action === 'revert') {
+      await revertCommits(projectId, [hash])
+      ElMessage.success(t('vcsLog.revertDone'))
+      await repoStore.loadAll(projectId, true)
+      return
+    }
+    if (action === 'reset') {
+      const { value } = await ElMessageBox.prompt(
+        t('vcsLog.resetPromptMessage'),
+        t('vcsLog.resetPromptTitle'),
+        { inputValue: hash, confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel') },
+      )
+      if (!value) return
+      await resetRepo(projectId, 'hard', value)
+      ElMessage.success(t('vcsLog.resetDone'))
+      await repoStore.loadAll(projectId, true)
+      return
+    }
+    if (action === 'create-branch') {
+      const { value } = await ElMessageBox.prompt(
+        t('vcsLog.branchPromptMessage'),
+        t('vcsLog.branchPromptTitle'),
+        { inputValue: '', confirmButtonText: t('common.create'), cancelButtonText: t('common.cancel') },
+      )
+      if (!value) return
+      await createBranch(projectId, value, hash, true)
+      ElMessage.success(t('vcsLog.branchCreated', { name: value }))
+      await repoStore.loadAll(projectId, true)
+      return
+    }
+    // compare / show-diff / goto-parent / goto-child：无现成后端接口
+    ElMessage.info(t('vcsLog.actionUnavailable'))
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') return
+    reportError(e, t('vcsLog.actionFailed'))
+  }
+}
+
 /** 创建 CodeMirror 编辑器 */
 async function createEditor() {
   if (!props.tab || !editorHost.value) return
@@ -241,48 +420,8 @@ async function createEditor() {
           emit('change', props.tab.path, content)
         }
       }),
-      EditorView.theme({
-        '&': {
-          height: '100%',
-          fontSize: `${store.fontSize}px`,
-          backgroundColor: '#1e1e1e',
-          color: '#d4d4d4',
-        },
-        '.cm-content': {
-          fontFamily: "'Cascadia Mono', Consolas, 'Courier New', monospace",
-        },
-        '.cm-gutters': {
-          backgroundColor: '#1e1e1e',
-          color: '#858585',
-          borderRight: '1px solid #333',
-        },
-        '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,0.06)' },
-        '.cm-activeLineGutter': { backgroundColor: 'rgba(255,255,255,0.06)', color: '#fff' },
-        '.cm-selectionBackground': { backgroundColor: '#264f78' },
-        // TextMate 语法高亮颜色（对齐 VSCode Dark+ 主题）
-        '.cm-tm-comment': { color: '#6a9955', fontStyle: 'italic' },
-        '.cm-tm-keyword': { color: '#569cd6' },
-        '.cm-tm-string': { color: '#ce9178' },
-        '.cm-tm-number': { color: '#b5cea8' },
-        '.cm-tm-constant': { color: '#b5cea8' },
-        '.cm-tm-type': { color: '#4ec9b0' },
-        '.cm-tm-function': { color: '#dcdcaa' },
-        '.cm-tm-variable': { color: '#9cdcfe' },
-        '.cm-tm-namespace': { color: '#4ec9b0' },
-        '.cm-tm-tag': { color: '#569cd6' },
-        '.cm-tm-meta': { color: '#d4d4d4' },
-        '.cm-tm-punctuation': { color: '#d4d4d4' },
-        '.cm-tm-heading': { color: '#569cd6', fontWeight: 'bold' },
-        '.cm-tm-bold': { fontWeight: 'bold' },
-        '.cm-tm-italic': { fontStyle: 'italic' },
-        '.cm-tm-link': { color: '#569cd6', textDecoration: 'underline' },
-        '.cm-tm-mono': { fontFamily: 'monospace' },
-        '.cm-tm-invalid': { color: '#f48771' },
-      }),
-      createTextMateHighlighting(),
       ...textMateExt.extension,
       EditorState.tabSize.of(2),
-      EditorView.lineWrapping,
     ]
 
     const state = EditorState.create({
@@ -300,7 +439,7 @@ async function createEditor() {
   } catch (e) {
     // 编辑器初始化失败——标记错误状态，确保 loading 置 false 避免永久骨架
     if (props.tab) {
-      props.tab.error = '编辑器初始化失败'
+      props.tab.error = t('editor.initFailed')
       props.tab.loading = false
     }
   }
@@ -356,6 +495,35 @@ watch(
     if (view) return
     await nextTick()
     await createEditor()
+  },
+)
+
+/** 编辑器设置变化 → 通过 Compartment 即时重配（无需重建 EditorView，保留光标/滚动）。 */
+watch(
+  () => settings.fontSize,
+  (size) => {
+    if (view) view.dispatch({ effects: fontSizeCompartment.reconfigure(fontSizeExtension(size)) })
+  },
+)
+
+watch(
+  () => settings.lineNumbers,
+  (enabled) => {
+    if (view) view.dispatch({ effects: lineNumbersCompartment.reconfigure(lineNumbersExtension(enabled)) })
+  },
+)
+
+watch(
+  () => settings.softWrap,
+  (enabled) => {
+    if (view) view.dispatch({ effects: lineWrappingCompartment.reconfigure(lineWrappingExtension(enabled)) })
+  },
+)
+
+watch(
+  () => themeStore.theme,
+  () => {
+    if (view) view.dispatch({ effects: themeCompartment.reconfigure(editorThemeExtension()) })
   },
 )
 

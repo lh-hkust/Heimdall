@@ -1,9 +1,9 @@
 <template>
   <div class="settings-page">
-    <h3>System Settings</h3>
+    <h3>{{ t('settings.system.title') }}</h3>
     <div class="settings-row">
       <label for="store-project-settings-in-project-root">
-        Store project settings in the project root directory
+        {{ t('settings.system.storeInProjectRoot') }}
       </label>
       <input
         id="store-project-settings-in-project-root"
@@ -11,16 +11,15 @@
         type="checkbox"
         data-test="store-project-settings-in-project-root"
       />
-      <span class="settings-rebased-hint">Rebased setting</span>
-      <span class="settings-reload-hint">Requires reload</span>
+      <span class="settings-rebased-hint">{{ t('settings.system.rebasedHint') }}</span>
+      <span class="settings-reload-hint">{{ t('settings.system.reloadHint') }}</span>
       <span
         class="settings-help"
-        title="禁用此选项后，项目配置将存储到全局配置目录而非项目根目录的 .idea/"
+        :title="t('settings.system.helpTitle')"
       >?</span>
     </div>
     <div class="settings-note">
-      禁用此选项后，项目配置将存储到全局配置目录（&lt;config_dir&gt;/.idea/&lt;project_key&gt;/）
-      而非项目根目录的 .idea/
+      {{ t('settings.system.note') }}
     </div>
   </div>
 </template>
@@ -28,6 +27,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { getGeneralSettings } from '../../api'
+import { t } from '../../i18n/index.js'
 
 // 配置中心化开关（3.2.4）——后端权威端点为 /settings/general，读取失败回退默认 true。
 // 切换只改本地状态，由 SettingsDialog 的 Apply（调用本组件的 commit）统一提交后端。
