@@ -92,7 +92,10 @@ export default {
   settings: {
     title: 'Settings',
     searchPlaceholder: 'Search...',
-    cancel: '取消',
+    // 迁移约定：逐字保留迁移前文案（原实现为英文 Cancel/Apply/OK，三处一致）。
+    // 02-Audit M-01 的“中英混排”属后续整体化改造，须先在 E2E 改用 data-testid，
+    // 否则改文案会同时打红 3 个既有套件（phase2-ui-test / ui-framework-test）。
+    cancel: 'Cancel',
     apply: 'Apply',
     ok: 'OK',
     empty: '选择左侧设置项',

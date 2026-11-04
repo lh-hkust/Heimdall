@@ -36,15 +36,23 @@ export const useProjectStore = defineStore('project', {
       }
       try {
         const source = new window.EventSource('/api/events')
-        source.onmessage = (event) => {
+        // 后端契约（infra 修复员）：具名事件 `change` / `lagged`，
+        // payload 形如 `{ seq, project_key, kind, path }` / `{ missed, seq }`。
+        // 不能只用 onmessage：具名事件不会触发 onmessage（SSE 规范）。
+        const onEvent = (event) => {
           try {
             const payload = JSON.parse(event.data)
+            if (typeof payload?.seq === 'number') this.changeSeq = payload.seq
             if (typeof payload?.change_seq === 'number') this.changeSeq = payload.change_seq
             if (payload?.projects && Array.isArray(payload.projects)) this.projects = payload.projects
           } catch {
             // 非 JSON 心跳/注释帧：忽略
           }
         }
+        source.addEventListener('change', onEvent)
+        source.addEventListener('lagged', onEvent)
+        // 兜底：未来若后端改为默认事件名也能工作
+        source.onmessage = onEvent
         source.onerror = () => {
           // SSE 不可用（后端未实现该端点 / 代理不支持流式）：关闭并回退轮询
           try { source.close() } catch { /* ignore */ }

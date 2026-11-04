@@ -48,7 +48,7 @@
  * 不修改 components/ 下的任何文件），数据源统一走 repo store，因此与编辑器区的
  * RepoView 变更面板是同一份数据（不产生第二套变更语义）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 import { useEditorStore } from '../stores/editor'
@@ -80,9 +80,15 @@ const canCommit = computed(() => staged.value.length > 0 && !opInProgress.value)
 async function load() {
   const id = props.projectId || repo.id
   if (!id) return
-  if (repo.id === id && repo.status) return
   try {
-    await repo.loadAll(id)
+    if (repo.id !== id) {
+      await repo.loadAll(id)
+      return
+    }
+    // 工具窗每次激活都强制刷新（force 绕过后端 2s 状态缓存）。
+    // 不在已加载时提前 return：否则展示的是项目打开时的陈旧快照——
+    // 审计 R6 / F2-07「变更不自动刷新」会让用户以为 Changes 面板坏了。
+    await repo.refreshStatus(true)
   } catch (e) {
     ElMessage.error(handleError(e, '加载变更失败'))
   }
@@ -203,8 +209,60 @@ function handleOpSkip() {
   ElMessage.info('跳过当前补丁：请在中止/继续入口中选择，或使用交互式 Rebase')
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  startChangeEvents()
+})
+onUnmounted(stopChangeEvents)
 watch(() => props.projectId, load)
+
+// ---- 变更自动刷新（审计 R6 / F4-02）--------------------------------------
+// 后端 `GET /api/events`（SSE）在 VFS 检测到改动后推送 `event: change`，
+// payload 为 `{ seq, project_key, kind, path }`。面板挂载期间订阅并**去抖**
+// 刷新状态；SSE 不可用（代理不支持流式/端点缺失）时回退 5s 轮询。
+// 这解决了“保存/外部改动后 Changes 不出现该文件”的最高频反馈。
+let changeSource = null
+let changeTimer = null
+let fallbackTimer = null
+
+function scheduleRefresh() {
+  if (changeTimer) clearTimeout(changeTimer)
+  // 去抖 400ms：编辑器保存会连续触发 modify/rename 多个事件
+  changeTimer = setTimeout(() => {
+    changeTimer = null
+    refresh().catch(() => { /* 下一轮事件/轮询重试 */ })
+  }, 400)
+}
+
+function startChangeEvents() {
+  if (typeof window === 'undefined' || typeof window.EventSource !== 'function') {
+    fallbackTimer = window.setInterval(scheduleRefresh, 5000)
+    return
+  }
+  try {
+    const source = new window.EventSource('/api/events')
+    source.addEventListener('change', scheduleRefresh)
+    source.addEventListener('lagged', scheduleRefresh)
+    source.onerror = () => {
+      // 关闭后改用轮询（不静默：轮询本身就是降级路径）
+      try { source.close() } catch { /* ignore */ }
+      if (changeSource === source) changeSource = null
+      if (!fallbackTimer) fallbackTimer = window.setInterval(scheduleRefresh, 5000)
+    }
+    changeSource = source
+  } catch {
+    fallbackTimer = window.setInterval(scheduleRefresh, 5000)
+  }
+}
+
+function stopChangeEvents() {
+  if (changeTimer) { clearTimeout(changeTimer); changeTimer = null }
+  if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null }
+  if (changeSource) {
+    try { changeSource.close() } catch { /* ignore */ }
+    changeSource = null
+  }
+}
 </script>
 
 <style scoped>

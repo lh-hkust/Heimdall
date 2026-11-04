@@ -335,14 +335,31 @@ try {
     // =================================================================
     console.log('\n[E] changes 工具窗内容')
     await page.locator('.ide-stripe-left .ide-stripe-btn[title*="Changes"]').first().click()
-    await page.waitForTimeout(1200)
     check('E1 changes 工具窗不再是空壳（有真实内容组件）',
-      (await page.locator('.ide-tw-content [data-test="changes-toolwindow"]').count()) > 0)
-    const changeListText = await page.locator('.ide-tw-content .change-list').innerText().catch(() => '')
+      (await page.locator('.ide-tw-content [data-test="changes-toolwindow"]').waitFor({ timeout: 8000 }).then(() => true).catch(() => false)))
+    // 变更列表由 `repo.loadAll()` 异步加载：用条件等待代替固定 1200ms，
+    // 避免后端首帧较慢时把“加载中”误判为空壳（旧空壳实现下这里必然超时 → 仍有鉴别力）。
+    const changeListText = await page
+      .locator('.ide-tw-content .change-list')
+      .filter({ hasText: 'file1.txt' })
+      .waitFor({ timeout: 8000 })
+      .then(() => page.locator('.ide-tw-content .change-list').innerText())
+      .catch(() => page.locator('.ide-tw-content .change-list').innerText().catch(() => ''))
     check('E2 changes 工具窗显示真实变更文件（file1.txt）',
       changeListText.includes('file1.txt'), `text="${changeListText.slice(0, 120)}"`)
     check('E3 changes 工具窗含提交编辑器（CommitEditor）',
       (await page.locator('.ide-tw-content .commit-editor').count()) > 0)
+
+    // E4：外部改动 → SSE `/api/events` 自动刷新（审计 R6 / F4-02）。
+    // 不点击“刷新”按钮、不重新打开项目，仅改磁盘文件；剥离 SSE 接线后必然超时。
+    writeFileSync(path.join(repoPath, 'file2.txt'), 'auto refresh via sse\n')
+    const autoRefreshed = await page
+      .locator('.ide-tw-content .change-list')
+      .filter({ hasText: 'file2.txt' })
+      .waitFor({ timeout: 8000 })
+      .then(() => true)
+      .catch(() => false)
+    check('E4 外部改动后 Changes 自动刷新（SSE 事件，无需手动刷新）', autoRefreshed)
 
     // =================================================================
     // F. View 菜单勾选态 + 开关生效（R3 P1）
