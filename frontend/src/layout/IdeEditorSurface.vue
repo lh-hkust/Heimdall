@@ -9,7 +9,7 @@
       <div class="ies-hint">
         在左侧 Project 工具窗口双击文件打开；
         <span class="ies-kbd">Alt+G</span> 新建日志 Tab；
-        <span class="ies-kbd">视图 → 兼容视图</span> 切换到旧版单页。
+        <span class="ies-kbd">视图 → 使用原生编辑器</span>（取消勾选可切回旧版单页）。
       </div>
     </div>
   </div>
@@ -23,7 +23,7 @@
  * 只负责编辑器 Tab 区（EditorArea），提交/变更走 `changes` 工具窗口，
  * 因此不会与 IDE 外壳出现"两套顶栏"。
  *
- * 目前由「视图 → 兼容视图」在两种模式间切换；默认仍是兼容视图以保证既有
+ * 目前由「视图 → 使用原生编辑器」在两种模式间切换（勾选=原生，取消=旧版单页）；默认仍是兼容视图以保证既有
  * E2E（对 `.repo-view`/`.topbar` 的断言）不变红，默认切换的后续动作见验收报告。
  */
 import { computed } from 'vue'

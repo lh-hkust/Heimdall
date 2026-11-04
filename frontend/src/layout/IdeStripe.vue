@@ -51,7 +51,7 @@
  * - 空栏提示：不再是无说明的空槽
  * - Alt+1..9 提示写进 title（与 IdeFrame 的全局快捷键一致）
  */
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useToolWindowStore } from '../stores/toolwindow'
 import IdeContextMenu from './IdeContextMenu.vue'
 import { buildToolWindowMenu, buildEmptyStripeMenu } from './toolwindowMenu'
@@ -61,7 +61,9 @@ const props = defineProps({
 })
 
 const tw = useToolWindowStore()
-const dragOver = reactive({ value: false })
+// 审计 N2-01：原为 reactive({value:false}) 对象——模板里 `dragOver` 恒真，
+// 三栏 drop-target 目标常亮。改成 ref 后模板自动解包为布尔值。
+const dragOver = ref(false)
 const menu = reactive({ visible: false, x: 0, y: 0, items: [] })
 
 const windows = computed(() => {

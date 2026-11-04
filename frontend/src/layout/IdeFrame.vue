@@ -19,6 +19,7 @@
           side="left"
           :project-id="projectId"
           :project-name="projectName"
+          :project-path="projectPath"
           @select-file="$emit('select-file', $event)"
           @delete-file="$emit('delete-file', $event)"
           @rename-file="$emit('rename-file', $event)"
@@ -44,7 +45,7 @@
       >
         <!-- R3 审计 P1：右栏此前没有 resizer，宽度无法拖动 -->
         <div class="ide-resizer-h ide-resizer-h-right" title="拖动调整宽度" @mousedown="startResizeRight"></div>
-        <IdeToolWindowPane side="right" :project-id="projectId" :project-name="projectName" />
+        <IdeToolWindowPane side="right" :project-id="projectId" :project-name="projectName" :project-path="projectPath" />
       </div>
 
       <div
@@ -52,7 +53,7 @@
         class="ide-bottom-pane"
         :style="{ height: tw.bottomHeight + 'px' }"
       >
-        <IdeToolWindowPane side="bottom" :project-id="projectId" :project-name="projectName" />
+        <IdeToolWindowPane side="bottom" :project-id="projectId" :project-name="projectName" :project-path="projectPath" />
         <div class="ide-resizer-v" title="拖动调整高度" @mousedown="startResizeBottom"></div>
       </div>
       <IdeStripe side="bottom" />
@@ -78,6 +79,7 @@
           :window-id="tw.floating.id"
           :project-id="projectId"
           :project-name="projectName"
+          :project-path="projectPath"
         />
       </div>
     </div>
@@ -129,6 +131,7 @@ import IdeToolWindowPane from './IdeToolWindowPane.vue'
 const props = defineProps({
   projectId: { type: String, default: '' },
   projectName: { type: String, default: '' },
+  projectPath: { type: String, default: '' },
   branch: { type: String, default: '' },
   gitStatus: { type: String, default: '' },
   opState: { type: String, default: '' },

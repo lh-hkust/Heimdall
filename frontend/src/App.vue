@@ -3,7 +3,10 @@
     <IdeFrame
       :project-id="currentProject?.id || ''"
       :project-name="currentProjectName"
+      :project-path="currentProject?.path || ''"
       :branch="currentBranch"
+      :ahead="repo.status?.ahead ?? null"
+      :behind="repo.status?.behind ?? null"
       :git-status="gitStatusSummary"
       :op-state="opInProgress"
       :detached="isDetached"
@@ -52,11 +55,11 @@
     </IdeFrame>
 
     <SettingsDialog v-model:visible="settingsVisible" />
-    <FolderPickerModal v-model="pickerVisible" @select="handleOpen" />
-    <CloneDialog v-model="cloneVisible" @done="handleCloneDone" />
+    <FolderPickerModal v-if="pickerVisible" v-model="pickerVisible" @select="handleOpen" />
+    <CloneDialog v-if="cloneVisible" v-model="cloneVisible" @done="handleCloneDone" />
 
     <!-- 关于对话框（懒挂载：未打开过时不进 DOM，避免启动即挂载 15 个 overlay 的问题） -->
-    <el-dialog v-model="aboutVisible" title="关于 Heimdall" width="420px" class="ide-about-dialog">
+    <el-dialog v-if="aboutVisible" v-model="aboutVisible" title="关于 Heimdall" width="420px" class="ide-about-dialog">
       <div class="about-body">
         <div class="about-name">Heimdall</div>
         <div class="about-desc">低内存 Web Git 管理工具 · IntelliJ 经典 UI 风格外壳</div>
@@ -193,6 +196,8 @@ function registerToolWindows() {
   // R4 P2-6（A33/A39）：`Show the log in the editor window` 关闭时，
   // Log 作为工具窗口注册（与编辑器 Tab 互斥，切换设置后不重启应用即可生效）。
   registerVcsLogToolWindow()
+  // 审计 R2-10：应用上次持久化的 side / 浮动窗口（必须在全部 register 之后）。
+  tw.restoreLayout()
 }
 
 /**
@@ -242,6 +247,7 @@ function onOpenProject() {
 function onOpenRecent(project) {
   currentProject.value = project
   registerToolWindows()
+  void maybeAutoFetch(project)
 }
 
 function onDropFolder(path) {
@@ -252,10 +258,60 @@ function onCloneRepo() {
   cloneVisible.value = true
 }
 
-function onLeaveRepo() {
-  // 返回 Welcome 屏：关闭当前项目，显示 Welcome Tab
-  currentProject.value = null
+/**
+ * 关闭当前项目（审计 R2-01 P1）。
+ *
+ * 原实现只清前端 `currentProject`，后端 watcher / git 仓库注册 / ChangeListManager /
+ * SSE 订阅全部残留，再次打开同一项目会重复注册。现在走 `DELETE /projects/:id`
+ * （`projectStore.closeWithCleanupPrompt`），保留 .idea 孤儿目录清理确认流程。
+ */
+async function closeProject() {
+  const proj = currentProject.value
+  if (!proj) return
+  try {
+    await projectStore.closeWithCleanupPrompt(proj.id, async (orphanedConfigDir) => {
+      await ElMessageBox.confirm(
+        `是否清理该项目的全局配置目录？
+${orphanedConfigDir}`,
+        '清理配置目录',
+        { confirmButtonText: '清理', cancelButtonText: '保留', type: 'warning' },
+      )
+    })
+    currentProject.value = null
+    try { repo.$reset?.() } catch { /* ignore */ }
+    ElMessage.success('已关闭项目')
+  } catch (e) {
+    // 用户取消清理：后端已关闭项目，前端也要回 Welcome（不弹错误）
+    if (e === 'cancel' || e === 'close') {
+      currentProject.value = null
+      return
+    }
+    // 真实错误：提示，并同步项目列表；若后端已无该项目则清 UI，避免操作已关闭项目
+    ElMessage.error(handleError(e, '关闭项目失败'))
+    try { await projectStore.loadProjects() } catch { /* ignore */ }
+    if (!projectStore.projects.some((p) => p.id === proj.id)) currentProject.value = null
+  }
 }
+
+function onLeaveRepo() {
+  // 返回 Welcome 屏：关闭当前项目（含后端资源释放），显示 Welcome Tab
+  return closeProject()
+}
+
+// 审计 R2-06：窗口标题从不更新。项目/文件变化时同步 document.title
+// （无项目 → 静态默认标题；有项目 → 项目名；打开文件 → 项目 — 文件）。
+const activeEditorFileName = computed(() => editorStore.activeTab?.name || '')
+watch(
+  [() => currentProject.value?.name || '', activeEditorFileName],
+  ([projectName, fileName]) => {
+    if (!projectName) {
+      document.title = 'Heimdall — Git 管理'
+      return
+    }
+    document.title = fileName ? `${projectName} — ${fileName} — Heimdall` : `${projectName} — Heimdall`
+  },
+  { immediate: true },
+)
 
 async function onRefresh() {
   if (!currentProject.value) return
@@ -326,6 +382,7 @@ async function handleOpen(path) {
         const reopened = await projectStore.open(path)
         currentProject.value = reopened
         registerToolWindows()
+        void maybeAutoFetch(reopened)
       } catch (confirmErr) {
         if (confirmErr === 'cancel' || confirmErr === 'close') {
           pickerVisible.value = true
@@ -335,15 +392,32 @@ async function handleOpen(path) {
       ElMessage.success(`已打开 ${project.name}`)
       currentProject.value = project
       registerToolWindows()
+      void maybeAutoFetch(project)
     }
   } catch (e) {
     ElMessage.error(handleError(e, '打开失败'))
   }
 }
 
+/**
+ * 审计 R2-05：`autoFetch` 设置此前无消费者（改了没效果）。
+ * 打开项目后若有远端则静默 fetch 一次；失败不影响打开流程。
+ */
+async function maybeAutoFetch(project) {
+  if (!settingsStore.autoFetch) return
+  if (!project?.is_git_repo) return
+  try {
+    await apiFetchRemote(project.id)
+  } catch (e) {
+    // 打开项目时的自动 fetch 属增强路径：失败只记录，不打扰用户
+    console.warn('auto-fetch 失败', e)
+  }
+}
+
 function handleCloneDone(project) {
   currentProject.value = project
   registerToolWindows()
+  void maybeAutoFetch(project)
 }
 
 // ---------------- 状态栏交互（R2 审计 P2：静态 span → 可点击） ----------------
@@ -527,10 +601,6 @@ async function reopenLastProject() {
   } catch (e) {
     ElMessage.error(handleError(e, '重新打开最近项目失败'))
   }
-}
-
-function closeProject() {
-  onLeaveRepo()
 }
 
 registerBuiltinActions()

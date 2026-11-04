@@ -1,6 +1,6 @@
 <template>
   <div v-if="visible" class="settings-dialog-overlay" @click.self="onClose">
-    <div class="settings-dialog">
+    <div ref="dialogEl" class="settings-dialog" role="dialog" aria-modal="true" tabindex="-1" @keydown.esc.stop.prevent="onClose">
       <div class="settings-header">
         <span class="settings-title">{{ t('settings.title') }}</span>
         <div class="settings-search">
@@ -64,7 +64,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { SearchIcon, CloseIcon } from '../icons'
 import { useSettingsStore } from '../stores/settings'
@@ -89,6 +89,20 @@ const emit = defineEmits(['update:visible', 'apply', 'ok'])
 const searchQuery = ref('')
 const selectedId = ref('appearance')
 
+// 审计 R2-07：自绘 overlay 无 Esc / 焦点管理——用户只能点遮罩或关闭按钮。
+const dialogEl = ref(null)
+
+function onDocKeydown(e) {
+  if (!props.visible) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    onClose()
+  }
+}
+
+onMounted(() => document.addEventListener('keydown', onDocKeydown))
+onBeforeUnmount(() => document.removeEventListener('keydown', onDocKeydown))
+
 // 打开对话框时保存 settings 快照——Cancel 时可回滚到打开前的状态
 // Apply/OK 已 persist 落盘，无需 restore
 watch(
@@ -96,6 +110,8 @@ watch(
   (val) => {
     if (val) {
       settings.snapshot()
+      // 打开后把焦点移入对话框，Esc/键盘操作才可达
+      nextTick(() => dialogEl.value?.focus?.())
       // R3 P1-A：首次打开时从后端拉取通用设置（vcslog_show_in_editor → showLogInEditor）。
       // 失败静默降级到 localStorage（loadFromBackend 内部已 catch），不阻塞 UI。
       settings.initFromBackend()
@@ -109,32 +125,38 @@ const settingsTree = [
     id: 'appearance',
     title: t('settings.groups.appearance'),
     pages: [
-      { id: 'appearance', title: t('settings.pages.appearance'), component: AppearanceSettings },
+      { id: 'appearance', title: t('settings.pages.appearance'), component: AppearanceSettings,
+        keywords: ['theme', '主题', '外观', 'dark', '亮色', 'darcula', 'github', 'appearance'] },
     ],
   },
   {
     id: 'editor',
     title: t('settings.groups.editor'),
     pages: [
-      { id: 'editor', title: t('settings.pages.editorGeneral'), component: EditorSettings },
+      { id: 'editor', title: t('settings.pages.editorGeneral'), component: EditorSettings,
+        keywords: ['font', 'font size', '字号', '字体', 'line numbers', '行号', 'soft wrap', '软换行', 'editor', '编辑器'] },
     ],
   },
   {
     id: 'vcs',
     title: t('settings.groups.vcs'),
     pages: [
-      { id: 'vcs', title: t('settings.pages.vcs'), component: VersionControlSettings, rebased: true },
+      { id: 'vcs', title: t('settings.pages.vcs'), component: VersionControlSettings, rebased: true,
+        keywords: ['vcs', 'git', 'log', '日志', 'show log', 'auto-fetch', 'fetch', 'commit', '提交', 'max', 'length', '长度', 'version control'] },
     ],
   },
   {
     id: 'system',
     title: t('settings.groups.system'),
     pages: [
-      { id: 'system', title: t('settings.pages.projectStorage'), component: SystemSettings, rebased: true },
+      { id: 'system', title: t('settings.pages.projectStorage'), component: SystemSettings, rebased: true,
+        keywords: ['system', '系统', 'config', '配置', 'storage', '存储', '项目根', 'idea', 'project storage'] },
       // F3-03 / F3-06：把不可达路由页（views/Settings.vue）的索引开关与凭证管理
       // 接入可达的 SettingsDialog，复用既有 store/API。
-      { id: 'indexing', title: t('settings.pages.indexing'), component: IndexingSettings },
-      { id: 'credentials', title: t('settings.pages.credentials'), component: CredentialsSettings },
+      { id: 'indexing', title: t('settings.pages.indexing'), component: IndexingSettings,
+        keywords: ['index', 'indexing', '索引', '文件索引', '搜索', 'file'] },
+      { id: 'credentials', title: t('settings.pages.credentials'), component: CredentialsSettings,
+        keywords: ['credential', 'credentials', '凭证', '密码', 'password', 'token', '账号', '认证', 'auth'] },
     ],
   },
 ]
@@ -158,7 +180,12 @@ const currentPage = computed(() => {
 })
 
 function matchesSearch(page) {
-  return page.title.toLowerCase().includes(searchQuery.value.toLowerCase())
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return true
+  // 审计 R2-05：原实现只匹配页面标题（搜 font/index/凭证 都搜不到）。
+  // 现在匹配标题 + 页面关键词（含中英文别名），关键词与页面设置项一一对应。
+  const haystack = [page.title, ...(page.keywords || [])].join(' ').toLowerCase()
+  return haystack.includes(q)
 }
 
 function selectGroup(id) {

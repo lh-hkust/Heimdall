@@ -65,8 +65,11 @@ export const useToolWindowStore = defineStore('toolwindow', {
       bottomHeight: saved?.bottomHeight || 200,
       // 双击标题最大化的栏（null = 无）
       maximizedSide: saved?.maximizedSide || null,
-      // 浮动窗口：{ id, side(原栏), x, y, width, height } | null（不持久化）
-      floating: null,
+      // 浮动窗口：{ id, side(原栏), x, y, width, height } | null
+      // 审计 R2-10：浮动与每个窗口的 side 现在持久化（见 persist / restoreLayout）。
+      floating: saved?.floating || null,
+      // 每个工具窗口最后所在的栏：{ [windowId]: 'left'|'right'|'bottom' }
+      savedSides: saved?.sides || {},
     }
   },
   getters: {
@@ -90,12 +93,32 @@ export const useToolWindowStore = defineStore('toolwindow', {
   },
   actions: {
     register(window) {
-      const exists = this.registered.find((w) => w.id === window.id)
+      // 审计 R2-10：注册时应用上次持久化的侧栏（默认 side 仅用于首次）。
+      const persistedSide = this.savedSides[window.id]
+      const win = { ...window }
+      if (persistedSide && SIDES.includes(persistedSide)) win.side = persistedSide
+      const exists = this.registered.find((w) => w.id === win.id)
       if (exists) {
-        Object.assign(exists, window)
+        Object.assign(exists, win)
       } else {
-        this.registered.push(window)
+        this.registered.push(win)
       }
+      this.savedSides[win.id] = win.side
+    },
+    /**
+     * 项目打开后调用（App 注册完全部工具窗口之后）：
+     * 应用持久化的 side，并恢复浮动窗口（若该窗口仍注册）。
+     */
+    restoreLayout() {
+      for (const win of this.registered) {
+        const persistedSide = this.savedSides[win.id]
+        if (persistedSide && SIDES.includes(persistedSide)) win.side = persistedSide
+      }
+      const f = this.floating
+      if (f && !this.registered.some((w) => w.id === f.id)) {
+        this.floating = null
+      }
+      this.persist()
     },
     unregister(id) {
       this.registered = this.registered.filter((w) => w.id !== id)
@@ -157,6 +180,7 @@ export const useToolWindowStore = defineStore('toolwindow', {
       if (!win) return
       if (this.floating?.id === id) this.floating = null
       win.side = side
+      this.savedSides[id] = side
       // 从旧栏清除激活态（避免旧栏仍显示一个已移动走的窗口）
       for (const s of SIDES) {
         if (s !== side && this[`active${cap(s)}`] === id) this[`${s}Expanded`] = false
@@ -176,6 +200,7 @@ export const useToolWindowStore = defineStore('toolwindow', {
         width: 440,
         height: 320,
       }
+      this.persist()
     },
     /** 浮动窗口落回停靠（回到浮动前的栏）。 */
     dockWindow() {
@@ -183,13 +208,17 @@ export const useToolWindowStore = defineStore('toolwindow', {
       if (!f) return
       this.floating = null
       const win = this.registered.find((w) => w.id === f.id)
-      if (win) win.side = f.side || 'left'
+      if (win) {
+        win.side = f.side || 'left'
+        this.savedSides[win.id] = win.side
+      }
       this.activate(f.id)
     },
     moveFloating(x, y) {
       if (!this.floating) return
       this.floating.x = Math.max(0, x)
       this.floating.y = Math.max(0, y)
+      this.persist()
     },
     /** 双击工具窗口标题：最大化该栏 / 还原。 */
     toggleMaximize(side) {
@@ -221,25 +250,11 @@ export const useToolWindowStore = defineStore('toolwindow', {
           rightWidth: this.rightWidth,
           bottomHeight: this.bottomHeight,
           maximizedSide: this.maximizedSide,
+          // 审计 R2-10：每个窗口的 side 与浮动窗口持久化
+          sides: this.savedSides,
+          floating: this.floating ? { ...this.floating } : null,
         })
       }, 500)
-    },
-    /** 只读布局快照（E2E 断言用，不写盘）。 */
-    snapshotLayout() {
-      return {
-        activeLeft: this.activeLeft,
-        activeRight: this.activeRight,
-        activeBottom: this.activeBottom,
-        leftExpanded: this.leftExpanded,
-        rightExpanded: this.rightExpanded,
-        bottomExpanded: this.bottomExpanded,
-        leftWidth: this.leftWidth,
-        rightWidth: this.rightWidth,
-        bottomHeight: this.bottomHeight,
-        maximizedSide: this.maximizedSide,
-        floating: this.floating ? { ...this.floating } : null,
-        registered: this.registered.map((w) => ({ id: w.id, title: w.title, side: w.side, order: w.order })),
-      }
     },
   },
 })

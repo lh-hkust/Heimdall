@@ -1,13 +1,17 @@
 <template>
-  <div class="ide-menubar" role="menubar" @keydown="onKeydown">
+  <div ref="barEl" class="ide-menubar" role="menubar" tabindex="-1">
     <div
       v-for="menu in menus"
       :key="menu.label"
       class="ide-menu-item"
       :class="{ active: openMenu === menu.label }"
       role="menuitem"
+      tabindex="0"
+      aria-haspopup="true"
       :aria-expanded="openMenu === menu.label"
       @click.stop="toggleMenu(menu.label)"
+      @keydown.enter.prevent.stop="toggleMenu(menu.label)"
+      @keydown.space.prevent.stop="toggleMenu(menu.label)"
       @mouseenter="onMouseEnter(menu.label)"
     >
       {{ menu.label }}
@@ -85,13 +89,14 @@
  * 3. 未实现动作不再静默：交给 `executeMenuItem()` 统一反馈（禁用原因 / 尚未实现）。
  * 4. 键盘：Esc 关闭、↑↓ 移动、Enter 执行（审计 §1.4 缺口）。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { executeMenuItem } from '../actions/registry'
 
 const props = defineProps({
   menus: { type: Array, default: () => [] },
 })
 
+const barEl = ref(null)
 const openMenu = ref(null)
 const openSubmenu = ref(null)
 const focusKey = ref(null)
@@ -110,6 +115,9 @@ function toggleMenu(label) {
   openMenu.value = label
   openSubmenu.value = null
   focusKey.value = null
+  // 审计 R2-02：焦点进入菜单容器，Esc/↑↓/Enter 才可达（原容器无 tabindex，
+  // activeElement 一直是 BODY，键盘处理函数永远收不到事件）。
+  nextTick(() => barEl.value?.focus?.())
 }
 
 function onMouseEnter(label) {
@@ -176,12 +184,55 @@ function onKeydown(e) {
   }
 }
 
+/** 输入控件内的按键不归菜单处理（避免劫持编辑器/搜索框）。 */
+function isEditableTarget(el) {
+  if (!el) return false
+  const tag = String(el.tagName || '').toLowerCase()
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true
+}
+
+/** 文档级键盘处理：菜单打开时无论是 BODY 还是输入框外都能响应。 */
+function onDocKeydown(e) {
+  if (openMenu.value === null) return
+  if (isEditableTarget(e.target)) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    closeAll()
+    barEl.value?.focus?.()
+    return
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    const labels = props.menus.map((m) => m.label)
+    if (labels.length === 0) return
+    const idx = labels.indexOf(openMenu.value)
+    const step = e.key === 'ArrowRight' ? 1 : -1
+    const next = (idx + step + labels.length) % labels.length
+    toggleMenu(labels[next])
+    return
+  }
+  if (e.key === 'ArrowDown' && focusKey.value === null) {
+    e.preventDefault()
+    const items = visibleItems()
+    if (items.length > 0) focusKey.value = items[0].key
+    return
+  }
+  // ↑↓ / Enter / Esc 与容器内逻辑共用同一实现（避免两套键盘状态机漂移）
+  onKeydown(e)
+}
+
 function onDocClick(e) {
   if (!e.target.closest('.ide-menubar')) closeAll()
 }
 
-onMounted(() => document.addEventListener('click', onDocClick))
-onUnmounted(() => document.removeEventListener('click', onDocClick))
+onMounted(() => {
+  document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onDocKeydown)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onDocKeydown)
+})
 </script>
 
 <style scoped>

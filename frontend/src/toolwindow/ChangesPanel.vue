@@ -52,6 +52,9 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 import { useEditorStore } from '../stores/editor'
+import { useProjectStore } from '../stores/project'
+import { useSettingsStore } from '../stores/settings'
+import { subscribeProjectEvents } from '../stores/events'
 import { handleError } from '../api'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
@@ -59,12 +62,15 @@ import OperationBanner from '../components/OperationBanner.vue'
 
 const props = defineProps({
   projectId: { type: String, default: '' },
-  // IdeToolWindowPane 会统一透传 projectName，这里接收但不需要
   projectName: { type: String, default: '' },
+  // R2 N2-03：用于按 project_key 过滤 SSE 事件（后端 payload 的 project_key 是仓库路径）
+  projectPath: { type: String, default: '' },
 })
 
 const repo = useRepoStore()
 const editorStore = useEditorStore()
+const projectStore = useProjectStore()
+const settingsStore = useSettingsStore()
 
 const selected = ref([])
 const opLoading = ref(false)
@@ -167,6 +173,13 @@ async function unstageAll() {
 
 async function handleCommit({ message, description }) {
   if (!repo.id) return
+  // 审计 R2-05：`maxCommitLength` 设置此前无消费者（改了没效果）。
+  const limit = Number(settingsStore.maxCommitLength) || 72
+  const firstLine = String(message || '').split('\n')[0]
+  if (firstLine.length > limit) {
+    ElMessage.warning(`提交消息首行超过 ${limit} 个字符（当前 ${firstLine.length}），请精简后再提交`)
+    return
+  }
   try {
     await repo.commitChanges(message, description)
     ElMessage.success('提交成功')
@@ -209,21 +222,8 @@ function handleOpSkip() {
   ElMessage.info('跳过当前补丁：请在中止/继续入口中选择，或使用交互式 Rebase')
 }
 
-onMounted(() => {
-  load()
-  startChangeEvents()
-})
-onUnmounted(stopChangeEvents)
-watch(() => props.projectId, load)
-
-// ---- 变更自动刷新（审计 R6 / F4-02）--------------------------------------
-// 后端 `GET /api/events`（SSE）在 VFS 检测到改动后推送 `event: change`，
-// payload 为 `{ seq, project_key, kind, path }`。面板挂载期间订阅并**去抖**
-// 刷新状态；SSE 不可用（代理不支持流式/端点缺失）时回退 5s 轮询。
-// 这解决了“保存/外部改动后 Changes 不出现该文件”的最高频反馈。
-let changeSource = null
 let changeTimer = null
-let fallbackTimer = null
+let unsubscribeEvents = null
 
 function scheduleRefresh() {
   if (changeTimer) clearTimeout(changeTimer)
@@ -234,35 +234,39 @@ function scheduleRefresh() {
   }, 400)
 }
 
-function startChangeEvents() {
-  if (typeof window === 'undefined' || typeof window.EventSource !== 'function') {
-    fallbackTimer = window.setInterval(scheduleRefresh, 5000)
-    return
-  }
-  try {
-    const source = new window.EventSource('/api/events')
-    source.addEventListener('change', scheduleRefresh)
-    source.addEventListener('lagged', scheduleRefresh)
-    source.onerror = () => {
-      // 关闭后改用轮询（不静默：轮询本身就是降级路径）
-      try { source.close() } catch { /* ignore */ }
-      if (changeSource === source) changeSource = null
-      if (!fallbackTimer) fallbackTimer = window.setInterval(scheduleRefresh, 5000)
-    }
-    changeSource = source
-  } catch {
-    fallbackTimer = window.setInterval(scheduleRefresh, 5000)
-  }
+/** 归一化仓库路径：分隔符统一 `/`、去掉尾部 `/`、Windows 大小写不敏感。 */
+function normalizePath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
-function stopChangeEvents() {
-  if (changeTimer) { clearTimeout(changeTimer); changeTimer = null }
-  if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null }
-  if (changeSource) {
-    try { changeSource.close() } catch { /* ignore */ }
-    changeSource = null
-  }
+/**
+ * 事件归属判断（审计 N2-03）：后端 `project_key` 为仓库路径；
+ * 仅本项目的改动才触发本面板刷新，避免多项目/多仓库互相打扰。
+ * - 轮询兜底事件（kind=poll）无法判断归属 → 保守刷新；
+ * - 任一侧路径缺失 → 保守刷新。
+ */
+function isRelevantEvent(payload) {
+  if (!payload || payload.kind === 'poll') return true
+  const key = normalizePath(payload.project_key)
+  const mine = normalizePath(props.projectPath || projectStore.current?.path || '')
+  if (!key || !mine) return true
+  return key === mine
 }
+
+onMounted(() => {
+  load()
+  // 审计 N2-03：使用全局单例订阅（不再每条面板各建一条 EventSource）
+  unsubscribeEvents = subscribeProjectEvents((payload) => {
+    if (isRelevantEvent(payload)) scheduleRefresh()
+  })
+})
+onUnmounted(() => {
+  if (changeTimer) { clearTimeout(changeTimer); changeTimer = null }
+  unsubscribeEvents?.()
+  unsubscribeEvents = null
+})
+watch(() => props.projectId, load)
+
 </script>
 
 <style scoped>

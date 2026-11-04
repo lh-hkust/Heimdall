@@ -28,6 +28,7 @@
           v-if="activeWindow.component"
           :project-id="projectId"
           :project-name="projectName"
+          :project-path="projectPath"
           @select-file="$emit('select-file', $event)"
           @delete-file="$emit('delete-file', $event)"
           @rename-file="$emit('rename-file', $event)"
@@ -75,6 +76,7 @@ const props = defineProps({
   side: { type: String, default: 'left' },
   projectId: { type: String, default: '' },
   projectName: { type: String, default: '' },
+  projectPath: { type: String, default: '' },
   windowId: { type: String, default: '' },
 })
 defineEmits(['select-file', 'delete-file', 'rename-file', 'create-file'])
