@@ -226,19 +226,3 @@ export function runAction(id) {
   }
   return executeMenuItem(toMenuItem(action))
 }
-
-/** 供诊断 / E2E 读取（不触发执行）。 */
-export function describeActions() {
-  return allActions().map((a) => {
-    const state = actionState(a.id)
-    return {
-      id: a.id,
-      title: a.title,
-      shortcut: a.shortcut,
-      places: a.place,
-      enabled: state.enabled,
-      checked: state.checked,
-      implemented: state.implemented,
-    }
-  })
-}

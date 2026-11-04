@@ -34,7 +34,7 @@ export function buildToolWindowMenu(tw, id) {
     { key: 'sep2', separator: true },
     {
       key: 'view',
-      title: visible ? '显示（View 菜单勾选）' : '显示（View 菜单勾选）',
+      title: visible ? '隐藏（View 菜单取消勾选）' : '显示（View 菜单勾选）',
       checked: visible,
       run: () => tw.toggle(id),
     },

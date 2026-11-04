@@ -121,7 +121,7 @@ export function registerBuiltinActions() {
     },
     {
       id: 'view.native-editor',
-      title: '原生编辑器（隐藏旧版单页 RepoView）',
+      title: '使用原生编辑器',
       place: 'main-menu:View',
       menuOrder: M.VIEW,
       order: 20,
