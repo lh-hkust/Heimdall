@@ -5,9 +5,14 @@
 //!
 //! # 职责
 //!
-//! - `read_all_hashes`：`git log --all --format=%H` 流式读取全部 hash，回调 consumer
-//! - 后台 `tokio::spawn` 执行，不阻塞 UI
+//! - `read_all_hashes`：`git log --all --format=%H` **非流式（后置）**读取全部 hash，回调 consumer
 //! - 增量基准点：比对已缓存 hash 集合，只处理新增
+//!
+//! # 实现现状（审计 L-13 修正）
+//!
+//! **当前实现是非流式的**：`run_utf8` 一次性 `read_to_end`，10 万 commit ≈ 4.1MB 单次字符串驻留。
+//! 文档历史上写"流式读取"与实现不符（A9 验收失真）。流式改造（复用 `spawn_log_stream` 的
+//! 字节流模式）随后台索引（D4 后置 / A18 blocked）一并推迟，不在本 change 范围内。
 //!
 //! # D4 决策
 //!
@@ -28,16 +33,15 @@ use std::sync::Arc;
 
 use crate::error::{AppError, AppResult};
 use crate::process::GitExecutor;
-use crate::vcslog::api::types::{CommitHash, VcsRoot};
+use crate::vcslog::api::types::CommitHash;
 use crate::vcslog::TopCommitsCache;
 
-/// GitLogIndexer：全量 hash 流式加载 + 内存缓存（D4 决策）。
+/// GitLogIndexer：全量 hash 加载 + 内存缓存（D4 决策）。
 ///
 /// # 设计
 ///
-/// - `read_all_hashes`：`git log --all --format=%H` 流式读取全部 hash，回调 consumer
+/// - `read_all_hashes`：`git log --all --format=%H` **非流式（后置）**读取全部 hash，回调 consumer
 /// - 内存缓存：复用 `TopCommitsCache`（环形缓冲 N=1000），不持久化
-/// - 后台 `tokio::spawn` 执行，不阻塞 UI
 /// - 增量基准点：比对已缓存 hash 集合，只处理新增
 pub struct GitLogIndexer {
     /// 命令执行器（具体类型：log --all --format=%H 用 run_utf8 固有方法）
@@ -107,8 +111,7 @@ impl GitLogIndexer {
     }
 }
 
-// PathBuf 用于 spawn_background_index 参数（避免在 signature 中直接用 std::path::PathBuf）
-use std::path::PathBuf;
+// 审计 L-13：删除死导入 `use std::path::PathBuf;`（原注释引用的 spawn_background_index 已删除）。
 
 #[cfg(test)]
 mod tests {
@@ -126,7 +129,7 @@ mod tests {
     #[test]
     fn test_cached_hashes_non_empty() {
         use crate::vcslog::api::types::{
-            TimedVcsCommit, VcsCommitMetadata, VcsShortCommitDetails, VcsUser,
+            TimedVcsCommit, VcsCommitMetadata, VcsRoot, VcsShortCommitDetails, VcsUser,
         };
         let runner = Arc::new(GitExecutor::new());
         let cache = Arc::new(TopCommitsCache::new());
@@ -152,20 +155,7 @@ mod tests {
         assert!(hashes.contains("abc123"));
     }
 
-    #[test]
-    fn test_incremental_hashes_filtering() {
-        // 验证增量比对逻辑（不实际执行 git 命令）
-        let cached: HashSet<String> = vec!["abc123".to_string(), "def456".to_string()]
-            .into_iter()
-            .collect();
-        let all_hashes = vec!["abc123", "def456", "ghi789", "jkl012"];
-        let new_hashes: Vec<String> = all_hashes
-            .into_iter()
-            .filter(|h| !cached.contains(*h))
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(new_hashes.len(), 2);
-        assert!(new_hashes.contains(&"ghi789".to_string()));
-        assert!(new_hashes.contains(&"jkl012".to_string()));
-    }
+    // 审计 L-12：原 `test_incremental_hashes_filtering` 在测试内手写过滤逻辑、
+    // 生产端没有对应函数，属恒真断言（剥离生产代码仍全绿），已删除。
+    // 增量索引随后台索引（A18 blocked / D4 后置）一并推迟，届时需抽生产函数再补测试。
 }

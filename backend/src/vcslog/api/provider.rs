@@ -140,7 +140,12 @@ pub enum RefsLoadingPolicy {
 /// Log 数据需求（控制返回字段深度）。
 #[derive(Debug, Clone, Default)]
 pub struct LogDataRequirements {
+    /// 本次请求的每页条数（provider 按其决定 `--max-count`）。
     pub read_recent_commits_count: usize,
+    /// 页码，从 1 开始（审计 L-01：provider 透传 `--skip=(page-1)*per_page`）。
+    ///
+    /// 默认 0 视为第 1 页，兼容既有 `LogDataRequirements::default()` 调用点。
+    pub page: usize,
     pub read_all_hashes: bool,
     pub read_changes: bool,
 }

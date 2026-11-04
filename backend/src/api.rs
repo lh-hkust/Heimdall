@@ -187,8 +187,10 @@ async fn vcslog_commits(
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
     // P0-3b：数据层按 repo_id 分片，串扰隔离（原全局单例）。
     let repo_key = repo_id.as_str().to_string();
-    // 分页：page 从 1 开始，per_page 默认 100，上限 1000（对齐 spec 端点契约）
-    let per_page = params.per_page.unwrap_or(100).clamp(1, 1000) as usize;
+    // 分页：page 从 1 开始，per_page 默认 100（审计 L-01：真·服务端分页 + 显式上限契约）
+    let requested_per_page = params.per_page.unwrap_or(100);
+    let truncated = requested_per_page as usize > crate::git_log_provider::MAX_PER_PAGE;
+    let per_page = requested_per_page.clamp(1, crate::git_log_provider::MAX_PER_PAGE as u32) as usize;
     let page = params.page.unwrap_or(1).max(1) as usize;
     // P1-E/P3 修复：`filter=<JSON>` 解析失败不再静默降级为空 filter（会伪装成"无过滤"），
     // 记 warning 并返回 400，让调用方感知参数错误。
@@ -207,8 +209,10 @@ async fn vcslog_commits(
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let requirements = crate::vcslog::LogDataRequirements {
-        // 多读一页用于判断 has_more（不额外多读则无法区分"刚好满页"与"还有更多"）
-        read_recent_commits_count: per_page.saturating_mul(page).saturating_add(1),
+        // 审计 L-01：per_page 即本页条数，page 真正透传给 provider（--skip=(page-1)*per_page）；
+        // provider 内部多取 1 条探测记录用于 has_more。
+        read_recent_commits_count: per_page,
+        page,
         read_all_hashes,
         read_changes: false,
     };
@@ -252,6 +256,8 @@ async fn vcslog_commits(
 
     // P0-2：填充 TopCommitsCache（Memory 阶段过滤数据源）
     let mut cache_filled_for_this_request = false;
+    // 审计 L-03：metadata 解析失败计数（provider warn + 计数，api 显式返回，不静默降级）
+    let mut metadata_parse_failures = 0usize;
     if !data.commits.is_empty() {
         let hashes: Vec<crate::vcslog::CommitHash> =
             data.commits.iter().map(|c| c.id.clone()).collect();
@@ -259,9 +265,13 @@ async fn vcslog_commits(
             .vcslog_provider
             .read_metadata(repo_id.clone(), &hashes)
             .await?;
+        metadata_parse_failures =
+            crate::git_log_provider::take_metadata_parse_failures(&repo_key);
         // 仅当本次请求的全部 commit 都拿到 metadata 且不超过缓存容量时，
-        // Memory 阶段结果才可安全使用（避免上次请求残留/本次 FIFO 淘汰导致 commit 被误过滤）
-        cache_filled_for_this_request = metadata.len() == data.commits.len()
+        // Memory 阶段结果才可安全使用（避免上次请求残留/本次 FIFO 淘汰导致 commit 被误过滤）。
+        // 有坏记录时本次不把 cache 视为完整（计数已可见，且不影响后续请求）。
+        cache_filled_for_this_request = metadata_parse_failures == 0
+            && metadata.len() == data.commits.len()
             && data.commits.len() <= state.vcslog_top_commits_cache.capacity();
         for m in metadata {
             state.vcslog_top_commits_cache.add(m);
@@ -375,12 +385,12 @@ async fn vcslog_commits(
     // 注意：过滤/排序作用于 provider 已加载的窗口（3.4.2 GitLogProvider 实现全量扫描后
     // 由 provider 下推，本提案 Mock 窗口即全部数据）。
     let commits = state.vcslog_sorter.sort_by_date_topo_order(commits);
-    let has_more = commits.len() > page.saturating_mul(per_page);
-    let start = (page - 1).saturating_mul(per_page);
-    let page_commits: Vec<_> = commits.iter().skip(start).take(per_page).cloned().collect();
-    // 累积窗口（不含 has_more 探测用的第 N+1 条）：可见节点覆盖「第 1 页到当前页」的
-    // 全部 commit，跨页分支线不断裂（P2-9）；探测 commit 不进入表格行。
-    let window_len = commits.len().min(page.saturating_mul(per_page));
+    // 审计 L-01：provider 只返回「当前页 + 1 条探测记录」，has_more 由取到数量正确计算，
+    // 不再用 page*per_page 前缀切片（那会导致 provider 忽略 page + 1000 条静默死路）。
+    let has_more = commits.len() > per_page;
+    let page_commits: Vec<_> = commits.iter().take(per_page).cloned().collect();
+    // 累积窗口（不含 has_more 探测用的第 N+1 条）
+    let window_len = commits.len().min(per_page);
 
     // D4/D38：构建 VisibleGraph 打印元素（供前端 VcsLogGraphTable 渲染真实图表行）。
     // P2-9 修复：visible_nodes 基于过滤后的**全部** commits（而非仅当前页），
@@ -441,13 +451,22 @@ async fn vcslog_commits(
     );
     let (node_elements, edge_elements) = (visible.node_elements, visible.edge_elements);
 
+    // 审计 L-05：read_all_hashes 为显式 non-goal（A18 blocked）——参数被接收但明确返回
+    // not_implemented，不再让调用方误以为全量 hash 能力可用。
+    let read_all_hashes_status = read_all_hashes.then_some("not_implemented");
+
     Ok(Json(VcsLogCommitsResponse {
         commits: page_commits
             .into_iter()
-            .map(|c| VcsLogCommitSummary {
-                hash: c.id.0,
-                parents: c.parents.into_iter().map(|p| p.0).collect(),
-                timestamp: c.timestamp,
+            .map(|c| {
+                // 审计 L-10：行内签名状态来自 provider 的 %G? 快照（零额外子进程）
+                let signature = crate::git_log_provider::signature_for(&repo_key, &c.id.0);
+                VcsLogCommitSummary {
+                    hash: c.id.0,
+                    parents: c.parents.into_iter().map(|p| p.0).collect(),
+                    timestamp: c.timestamp,
+                    signature,
+                }
             })
             .collect(),
         refs: data
@@ -462,6 +481,12 @@ async fn vcslog_commits(
             .collect(),
         current_branch: data.current_branch,
         has_more,
+        // 审计 L-01：per_page 请求超过上限被截断时显式返回，避免静默截断
+        truncated,
+        // 审计 L-03：本次 read_metadata 解析失败条数（0 = 完整）
+        metadata_parse_failures,
+        /// 审计 L-05：read_all_hashes=1 时显式返回 not_implemented（A18 blocked，非静默）
+        read_all_hashes_status,
         cursor: None,
         node_elements,
         edge_elements,
@@ -537,6 +562,12 @@ async fn vcslog_commit_detail(
     headers: HeaderMap,
 ) -> Result<Json<crate::vcslog::VcsFullCommitDetails>, AppError> {
     check_host(&headers)?;
+    // 审计 L-09：四个 vcslog commit 端点统一 hash 形态校验（短 hash → 400 而非 500）
+    if !crate::git_cmd_adapter::validate_commit_ref(&hash) {
+        return Err(AppError::bad_request(format!(
+            "hash 必须为完整 commit hash（40/64 位十六进制）或 HEAD/refs/*: {hash}"
+        )));
+    }
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
     let commit_hash = crate::vcslog::CommitHash(hash);
     let commit_id = crate::vcslog::CommitId::new(commit_hash.clone(), repo_id.clone());
@@ -566,6 +597,12 @@ async fn vcslog_commit_changes(
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::vcslog::VcsChange>>, AppError> {
     check_host(&headers)?;
+    // 审计 L-09：统一 hash 形态校验
+    if !crate::git_cmd_adapter::validate_commit_ref(&hash) {
+        return Err(AppError::bad_request(format!(
+            "hash 必须为完整 commit hash（40/64 位十六进制）或 HEAD/refs/*: {hash}"
+        )));
+    }
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
     let commit_hash = crate::vcslog::CommitHash(hash);
     let commit_id = crate::vcslog::CommitId::new(commit_hash.clone(), repo_id.clone());
@@ -596,6 +633,12 @@ async fn vcslog_commit_signature(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     check_host(&headers)?;
+    // 审计 L-09：统一 hash 形态校验（短 hash → 400；避免任意 revision/选项注入）
+    if !crate::git_cmd_adapter::validate_commit_ref(&hash) {
+        return Err(AppError::bad_request(format!(
+            "hash 必须为完整 commit hash（40/64 位十六进制）或 HEAD/refs/*: {hash}"
+        )));
+    }
     let _repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
     let root = resolve_repo_root(&state, &project_id).await?;
     // 调用 GitCommitSignatureLoader 加载签名状态（5s 超时返回 Unknown）
@@ -628,11 +671,10 @@ async fn vcslog_commit_diff(
 ) -> Result<Json<Vec<DiffResponse>>, AppError> {
     check_host(&headers)?;
     let root = resolve_repo_root(&state, &project_id).await?;
-    // SHA 校验：必须完整 commit hash（40 字符 SHA-1 或 64 字符 SHA-256）
-    if !crate::diff::is_full_sha(&hash) {
+    // 审计 L-09：统一 hash 形态校验（40/64 hex 或 HEAD/refs/*）
+    if !crate::git_cmd_adapter::validate_commit_ref(&hash) {
         return Err(AppError::bad_request(format!(
-            "hash 必须为完整 commit hash（40 或 64 位十六进制）: {}",
-            hash
+            "hash 必须为完整 commit hash（40/64 位十六进制）或 HEAD/refs/*: {hash}"
         )));
     }
     let parent = params.get("parent").cloned();
@@ -741,6 +783,13 @@ struct VcsLogCommitsResponse {
     pub refs: Vec<VcsLogRefDto>,
     pub current_branch: Option<String>,
     pub has_more: bool,
+    /// 审计 L-01：per_page 超过上限（1000）被截断时显式告知（不再静默）。
+    pub truncated: bool,
+    /// 审计 L-03：本次 read_metadata 解析失败条数（0 = 完整；>0 时 Memory 过滤本次降级）。
+    pub metadata_parse_failures: usize,
+    /// 审计 L-05：`read_all_hashes=1` 显式返回 `"not_implemented"`（A18 blocked）；
+    /// 未请求该参数时为 null。
+    pub read_all_hashes_status: Option<&'static str>,
     pub cursor: Option<String>,
     /// VisibleGraph 打印元素（供前端 VcsLogGraphTable 渲染真实图表行，D4/D38）
     pub node_elements: Vec<crate::vcslog::NodePrintElement>,
@@ -753,6 +802,8 @@ struct VcsLogCommitSummary {
     pub hash: String,
     pub parents: Vec<String>,
     pub timestamp: i64,
+    /// 审计 L-10：行内签名状态（Verified / Unverified / Unknown；未签名为 None）。
+    pub signature: Option<String>,
 }
 
 /// VcsLog ref DTO。
@@ -798,22 +849,10 @@ fn is_vcslog_filter_empty(filter: &crate::vcslog::VcsLogFilter) -> bool {
 /// 相对时间（epoch 秒 → "刚刚"/"N 分钟前"/"N 小时前"/"N 天前"）。
 ///
 /// P1-I 修复：VcsLog 表格时间列原先恒为空串（`relative_date: String::new()`）。
-/// 与 `git.rs::relative_time` 保持同一中文文案格式。
+/// 审计 G-01：实现已抽到 `git_cmd::relative_time`（唯一实现），此处只做委托，
+/// 保证 API 与 adapter 的时间文案完全一致，避免再次分叉。
 fn relative_time(epoch_secs: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let diff = now.saturating_sub(epoch_secs);
-    if diff < 60 {
-        "刚刚".to_string()
-    } else if diff < 3600 {
-        format!("{} 分钟前", diff / 60)
-    } else if diff < 86400 {
-        format!("{} 小时前", diff / 3600)
-    } else {
-        format!("{} 天前", diff / 86400)
-    }
+    git_cmd::relative_time(epoch_secs)
 }
 
 // ---- helpers ----

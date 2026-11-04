@@ -1220,7 +1220,8 @@ impl GitExecutor {
             if stderr.contains("has only") && stderr.contains("line") {
                 return Ok(Vec::new());
             }
-            return Err(AppError::git_error(format!("git blame 失败: {stderr}")));
+            // 审计 G-08：读路径统一走 classify_git_error（信号终止/Auth/DiskFull 等不再笼统 500）
+            return Err(classify_git_error(&out));
         }
         parse_blame(&out.stdout)
     }
@@ -2063,20 +2064,8 @@ fn parse_blame(raw: &str) -> AppResult<Vec<crate::model::BlameLine>> {
 }
 
 fn relative_time(ts: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let diff = now - ts;
-    if diff < 60 {
-        "刚刚".to_string()
-    } else if diff < 3600 {
-        format!("{} 分钟前", diff / 60)
-    } else if diff < 86400 {
-        format!("{} 小时前", diff / 3600)
-    } else {
-        format!("{} 天前", diff / 86400)
-    }
+    // 审计 G-01：唯一实现已抽到 git_cmd（api/adapter 共用），此处委托避免文案分叉。
+    git_cmd::relative_time(ts)
 }
 
 /// True while a rebase operation is in progress.
@@ -2330,7 +2319,8 @@ impl GitExecutor {
             )
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git rev-list 失败: {}", stderr_detail(&out))));
+            // 审计 G-08：读路径统一错误分类
+            return Err(classify_git_error(&out));
         }
         let mut entries = Vec::new();
         // rev-list --pretty emits "commit <hash>" header lines interleaved with
@@ -2550,7 +2540,8 @@ impl GitExecutor {
             .run_utf8(repo_root, &["worktree", "list", "--porcelain"], false)
             .await?;
         if !out.success {
-            return Err(AppError::git_error(format!("git worktree list 失败: {}", stderr_detail(&out))));
+            // 审计 G-08：读路径统一错误分类
+            return Err(classify_git_error(&out));
         }
         let git_worktrees = git_worktree::parse_worktree_list_porcelain(&out.stdout);
         let mut entries: Vec<crate::model::WorktreeEntry> = git_worktrees
@@ -2751,10 +2742,16 @@ impl GitExecutor {
         // `protocol.file.allow=always`: git blocks file:// submodule clones by
         // default (CVE-2022-39253 hardening). The URL has already passed the
         // protocol whitelist; local file:// submodules are a valid workflow.
-        self.run_utf8(
+        //
+        // 审计 G-04：`url`（args 索引 4）可含 `https://user:token@host`，必须声明
+        // sensitive_args，避免 DEBUG/超时 WARN 日志把凭证写入磁盘。submodule add 内含
+        // clone（网络操作），预算用 Network（300s）而非 Local，避免比原 complex=true(120s)
+        // 更早误杀。
+        self.run_utf8_with_sensitive(
             repo_root,
             &["-c", "protocol.file.allow=always", "submodule", "add", url, path],
-            true,
+            GitCommandBudget::Network,
+            &[4],
         )
         .await
     }
@@ -2911,7 +2908,8 @@ impl GitExecutor {
             if msg.contains("unknown revision") {
                 return Err(AppError::not_found("提交不存在"));
             }
-            return Err(AppError::git_error(format!("git log 搜索失败: {msg}")));
+            // 审计 G-08：读路径统一错误分类（保留 ambiguous/unknown revision 的 404 语义）
+            return Err(classify_git_error(&out));
         }
         let mut results = Vec::new();
         for line in out.stdout.lines().filter(|l| !l.trim().is_empty()) {

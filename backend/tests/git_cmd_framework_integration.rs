@@ -46,11 +46,11 @@ fn setup_temp_repo_with_commit() -> tempfile::TempDir {
 
     #[cfg(target_os = "windows")]
     {
+        use process::spawn::CREATE_NO_WINDOW;
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
 
         let run = |args: &[&str]| {
-            let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW 见下方 creation_flags
+            let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW 统一常量见 process::spawn
             cmd.current_dir(dir_path);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd.args(args);

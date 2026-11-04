@@ -138,6 +138,19 @@ async function getRepository(repoId) {
     check('A3: log 返回 5 个 commit', (logResp.body?.commits || []).length === 5);
     check('A3: log 响应含 has_more 字段', 'has_more' in (logResp.body || {}));
 
+    // 审计 G-01 鉴别力断言：relative_date/date 必须是人类可读相对时间，绝不能是裸 epoch 数字。
+    // 修复前 adapter 把 author_time.to_string() 塞进 relative_date → 纯数字 → 本断言变红。
+    const logCommits = logResp.body?.commits || [];
+    if (logCommits.length > 0) {
+      for (const field of ['relative_date', 'date']) {
+        const value = String(logCommits[0][field] ?? '');
+        check(`G-01: ${field} 不是纯数字`, value.length > 0 && !/^\d+$/.test(value));
+        check(`G-01: ${field} 为人类可读相对时间`, /(刚刚|分钟前|小时前|天前)/.test(value));
+      }
+    } else {
+      check('G-01: commits 非空以校验时间列', false);
+    }
+
     // A3: 新路由 /api/repositories/:repo_id/head
     const headResp = await nodeApi(BASE, 'GET', `repositories/${repo.id}/head`, undefined, CSRF);
     check('A3: /api/repositories/:repo_id/head 返回 200', headResp.status === 200);

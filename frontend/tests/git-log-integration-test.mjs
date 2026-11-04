@@ -158,10 +158,23 @@ async function listRepositories(projectId) {
       check('A4: timestamp 非 0 占位', ts !== 0);
     }
 
-    // A18（blocked）：read_all_hashes 参数解析——R5 移除后台 spawn，参数仅被标记读取
-    // 验证参数被解析（非 dead code）：read_all_hashes=1 请求返回 200（不报错）
+    // L-01 分页鉴别力：page=2 必须返回与 page=1 不同的 commit。
+    // 旧实现 provider 把 page 写死 1（api 用 per_page*page+1 前缀切片），page=2 首条仍是同一 commit。
+    const page1Resp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=2`, undefined, CSRF);
+    const page2Resp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=2&per_page=2`, undefined, CSRF);
+    check('L-01: page=1 返回 2 条', (page1Resp.body?.commits || []).length === 2);
+    check('L-01: page=2 返回 2 条', (page2Resp.body?.commits || []).length === 2);
+    check('L-01: page=1 has_more=true', page1Resp.body?.has_more === true);
+    check('L-01: page=2 首条 hash 与 page=1 不同',
+      (page1Resp.body?.commits?.[0]?.hash || '') !== (page2Resp.body?.commits?.[0]?.hash || ''));
+
+    // A18（blocked / non-goal）：read_all_hashes 参数被接收，但能力未实现，必须显式返回
+    // not_implemented（审计 L-05：原断言名为"A18 可用"、内容只检查 200，属恒真断言）。
+    // 断言 response.read_all_hashes_status === 'not_implemented'——把该字段从响应移除后本断言变红。
     const allHashesResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=1`, undefined, CSRF);
-    check('A18: read_all_hashes=1 请求返回 200（参数被解析）', allHashesResp.status === 200);
+    check('A18: read_all_hashes=1 请求返回 200（参数被接收）', allHashesResp.status === 200);
+    check('A18: read_all_hashes 显式标记 not_implemented（A18 blocked，非静默可用）',
+      allHashesResp.body?.read_all_hashes_status === 'not_implemented');
 
     // A27: 过滤 Log 按 message（filter 下推 git log --grep）
     const filterResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&filter=${encodeURIComponent(JSON.stringify({ text: { pattern: 'commit 3', regex: false, case_sensitive: false } }))}`, undefined, CSRF);
