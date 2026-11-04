@@ -1,16 +1,16 @@
 <template>
   <div class="settings-page">
-    <h3>Editor — General</h3>
+    <h3>{{ t('settings.editor.title') }}</h3>
     <div class="settings-row">
-      <label>Font size</label>
+      <label>{{ t('settings.editor.fontSize') }}</label>
       <input type="number" v-model="fontSize" min="8" max="32" />
     </div>
     <div class="settings-row">
-      <label>Show line numbers</label>
+      <label>{{ t('settings.editor.lineNumbers') }}</label>
       <input type="checkbox" v-model="lineNumbers" />
     </div>
     <div class="settings-row">
-      <label>Soft wrap</label>
+      <label>{{ t('settings.editor.softWrap') }}</label>
       <input type="checkbox" v-model="softWrap" />
     </div>
   </div>
@@ -19,6 +19,7 @@
 <script setup>
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
+import { t } from '../../i18n/index.js'
 
 const settings = useSettingsStore()
 const { fontSize, lineNumbers, softWrap } = storeToRefs(settings)

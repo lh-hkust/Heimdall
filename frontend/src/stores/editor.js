@@ -12,9 +12,11 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { vfsFile, vfsSaveFile } from '../api'
+import { vfsFile, vfsSaveFile, handleError, reportError } from '../api'
 import { detectFileType, getFileName } from '../editor/fileTypes'
+import { t } from '../i18n/index.js'
 import { useVcsLogStore } from './vcsLog'
+import { useRepoStore } from './repo'
 import { useSettingsStore } from './settings'
 
 export const useEditorStore = defineStore('editor', () => {
@@ -24,8 +26,21 @@ export const useEditorStore = defineStore('editor', () => {
   const activeTab = ref(null)
   /** 分屏配置：null 单屏；'horizontal' 水平分屏；'vertical' 垂直分屏 */
   const splitMode = ref(null)
-  /** 编辑器字体大小（px） */
-  const fontSize = ref(14)
+  /**
+   * 编辑器字体大小（px）——真值源为 settings store（设置页写入同一字段）。
+   *
+   * 02-Audit P1「编辑器设置不生效」根因之一：editor store 自带 `fontSize=14`
+   * 与 settings store 的 `fontSize=13` 形成双真值源，EditorPane 读前者、
+   * 设置页改后者，导致字号设置永远不生效。此处改为只读代理，保留
+   * `setFontSize()` API 兼容既有调用方。
+   */
+  const settings = useSettingsStore()
+  const fontSize = computed({
+    get: () => settings.fontSize,
+    set: (value) => {
+      settings.fontSize = value
+    },
+  })
   /** 相对行号模式（true=相对行号） */
   const relativeLineNumbers = ref(false)
 
@@ -80,7 +95,7 @@ export const useEditorStore = defineStore('editor', () => {
       } else if (resp.encoding === 'gbk') {
         // 后端检测为 GBK 编码（中文编码）——无法编辑，显示占位
         reactiveTab.binary = true
-        reactiveTab.error = '文件为 GBK 编码（非 UTF-8），当前不支持编辑'
+        reactiveTab.error = t('editor.gbkUnsupported')
       } else {
         reactiveTab.content = resp.content || ''
       }
@@ -88,11 +103,11 @@ export const useEditorStore = defineStore('editor', () => {
       const status = e?.response?.status
       if (status === 400 || status === 413) {
         reactiveTab.largeFile = true
-        reactiveTab.error = '文件过大，请使用外部编辑器打开'
+        reactiveTab.error = t('editor.largeFile')
       } else if (status === 404) {
-        reactiveTab.error = '文件不存在'
+        reactiveTab.error = t('editor.notFound')
       } else {
-        reactiveTab.error = (e?.response?.data?.error?.message) || '加载失败'
+        reactiveTab.error = handleError(e, t('editor.loadFailed'))
       }
     } finally {
       reactiveTab.loading = false
@@ -110,9 +125,9 @@ export const useEditorStore = defineStore('editor', () => {
     if (tab.dirty) {
       try {
         await ElMessageBox.confirm(
-          `文件 ${tab.name} 有未保存的修改，确定关闭吗？`,
-          '未保存的修改',
-          { type: 'warning', confirmButtonText: '关闭', cancelButtonText: '取消' },
+          t('editor.discardConfirm', { name: tab.name }),
+          t('editor.discardTitle'),
+          { type: 'warning', confirmButtonText: t('common.close'), cancelButtonText: t('common.cancel') },
         )
       } catch {
         return // 用户取消
@@ -146,9 +161,9 @@ export const useEditorStore = defineStore('editor', () => {
     if (dirty.length > 0) {
       try {
         await ElMessageBox.confirm(
-          `${dirty.length} 个文件有未保存的修改，确定关闭其他 Tab 吗？`,
-          '未保存的修改',
-          { type: 'warning', confirmButtonText: '关闭', cancelButtonText: '取消' },
+          t('editor.discardOthersConfirm', { count: dirty.length }),
+          t('editor.discardTitle'),
+          { type: 'warning', confirmButtonText: t('common.close'), cancelButtonText: t('common.cancel') },
         )
       } catch {
         return // 用户取消
@@ -259,10 +274,19 @@ export const useEditorStore = defineStore('editor', () => {
       openTabs.value = openTabs.value.map((t) =>
         t.path === path ? { ...t, dirty: false, saving: false } : t,
       )
-      ElMessage.success(`已保存 ${tab.name}`)
+      ElMessage.success(t('editor.saved', { name: tab.name }))
+      // 02-Audit / 编辑器设置项：保存成功后主动刷新仓库状态（force 绕过后端 2s 缓存），
+      // 否则 RepoView 的 Changes 列表要等下一次轮询/手动刷新才出现刚保存的修改。
+      // 刷新失败不影响“保存成功”的语义（状态刷新属增强路径）。
+      try {
+        const repo = useRepoStore()
+        if (repo.id === projectId) await repo.refreshStatus(true)
+      } catch (e) {
+        // 静默：保存本身已成功，状态刷新失败由 RepoView 的下一次刷新兜底
+      }
       return true
     } catch (e) {
-      ElMessage.error((e?.response?.data?.error?.message) || '保存失败')
+      reportError(e, t('editor.saveFailed'))
       return false
     } finally {
       // saving 标志已在上面 map 中清除（新对象 saving: false）

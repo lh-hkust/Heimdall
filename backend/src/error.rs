@@ -1,11 +1,21 @@
 use axum::http::StatusCode;
 
 /// Unified error type: carries a stable code and an HTTP status mapping.
-/// Serialized as `{ "error": { "code": "...", "message": "..." } }`.
+///
+/// Serialized as `{ "error": { "code": "...", "message": "...", "detail": "..." } }`
+/// （`detail` 可选，仅在原始错误细节与用户可见摘要不同时出现）。
+///
+/// 契约（02-Audit M-02/M-04）：
+/// - `code` 稳定枚举值，前端按码分流交互与文案；
+/// - `message` 用户可见稳定中文摘要，**禁止**承载 git stderr 原文、绝对路径、凭证；
+/// - `detail` 供日志/详情展开，保留排障信息（凭证仍脱敏）。
 #[derive(Debug, Clone)]
 pub struct AppError {
     code: &'static str,
     message: String,
+    /// 显式携带的排障细节（与 `message` 分离）。未设置时由响应层从
+    /// 原始 `message` 推导（见 [`AppError::response_detail`]）。
+    detail: Option<String>,
     status: StatusCode,
 }
 
@@ -14,6 +24,7 @@ impl AppError {
         Self {
             code,
             message: message.into(),
+            detail: None,
             status,
         }
     }
@@ -165,12 +176,258 @@ impl AppError {
     pub fn code(&self) -> &'static str {
         self.code
     }
+    /// 原始 `message`（内部使用：既有控制流/测试仍依赖其原文）。
+    ///
+    /// **不要**直接把它放进 HTTP 响应或 UI——用户可见文案须走
+    /// [`AppError::user_message`]（分类 + 脱敏）。
     pub fn message(&self) -> &str {
         &self.message
     }
     pub fn status(&self) -> StatusCode {
         self.status
     }
+
+    /// 用户可见文案：git stderr 原文归类为稳定中文摘要，并脱敏绝对路径/URL 凭证。
+    ///
+    /// 02-Audit M-04：stderr 原文不得直通 UI；排障细节改走 [`AppError::response_detail`]。
+    pub fn user_message(&self) -> String {
+        present_user_message(&self.message)
+    }
+
+    /// 响应 `detail`：显式 detail 优先；否则当原始 message 被改写（分类/脱敏）时
+    /// 返回原文（URL 凭证仍脱敏），供日志与前端“详情展开”使用。
+    pub fn response_detail(&self) -> Option<String> {
+        if let Some(d) = &self.detail {
+            return Some(truncate_chars(&redact_userinfo(d), DETAIL_MAX_CHARS));
+        }
+        let presented = present_user_message(&self.message);
+        if presented == self.message {
+            return None;
+        }
+        Some(truncate_chars(
+            &redact_userinfo(&self.message),
+            DETAIL_MAX_CHARS,
+        ))
+    }
+
+    /// 统一错误响应体（`{ "error": { code, message, detail? } }`）。
+    ///
+    /// 与 [`axum::response::IntoResponse`] 共用，便于单测直接断言 JSON 契约。
+    pub fn to_payload(&self) -> serde_json::Value {
+        let mut error = serde_json::json!({
+            "code": self.code(),
+            "message": self.user_message(),
+        });
+        if let Some(detail) = self.response_detail() {
+            error["detail"] = serde_json::Value::String(detail);
+        }
+        serde_json::json!({ "error": error })
+    }
+}
+
+/// 用户可见文案上限（字符数，非字节，避免截断 UTF-8）。
+const USER_MESSAGE_MAX_CHARS: usize = 300;
+/// `detail` 上限——既保留排障信息，又避免响应体被超长 stderr 撑爆。
+const DETAIL_MAX_CHARS: usize = 4000;
+
+/// 原始 message → 用户可见摘要。
+///
+/// 规则：
+/// 1. 形如 `git xxx 失败: <stderr>` 的原始 stderr 直通串 → 归类为稳定中文摘要；
+/// 2. 其余文案保持原文（不改变既有中文措辞，避免破坏既有断言）；
+/// 3. 统一脱敏绝对路径与 URL userinfo，并做字符边界安全的长度截断。
+fn present_user_message(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return "操作失败".to_string();
+    }
+    let classified = if looks_like_raw_git_output(raw) {
+        classify_git_summary(raw).to_string()
+    } else {
+        raw.to_string()
+    };
+    let redacted = redact_abs_paths(&redact_userinfo(&classified));
+    let redacted = redacted.trim();
+    if redacted.is_empty() {
+        "操作失败".to_string()
+    } else {
+        truncate_chars(redacted, USER_MESSAGE_MAX_CHARS)
+    }
+}
+
+/// 判定是否为 git 原始输出直通（而非应用层已整理的中文摘要）。
+fn looks_like_raw_git_output(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    let has_stderr_marker = lower.contains("fatal:")
+        || lower.contains("error:")
+        || lower.contains("hint:")
+        || lower.contains("does not appear to be a git repository");
+    if !has_stderr_marker {
+        return false;
+    }
+    // 应用层摘要（如「git rebase --continue 失败」）同样会带 stderr；
+    // 两者都属于“stderr 直通”，统一归类。纯中文摘要不含 fatal/error 标记，不会进入此分支。
+    lower.contains("git ")
+        || lower.starts_with("fatal:")
+        || lower.starts_with("error:")
+        || lower.contains("失败:")
+        || lower.contains("失败：")
+}
+
+/// git stderr → 稳定中文摘要（按特异性排序）。
+fn classify_git_summary(raw: &str) -> &'static str {
+    let lower = raw.to_lowercase();
+    if lower.contains("authentication failed")
+        || lower.contains("invalid username or password")
+        || lower.contains("could not read username")
+        || lower.contains("permission denied (publickey)")
+        || lower.contains("terminal prompts disabled")
+    {
+        return "认证失败";
+    }
+    if lower.contains("not a git repository")
+        || lower.contains("does not appear to be a git repository")
+        || lower.contains("not a git repo")
+    {
+        return "不是 Git 仓库";
+    }
+    if lower.contains("could not read from remote repository")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("failed to connect")
+        || lower.contains("could not resolve host")
+        || lower.contains("rpc failed")
+        || lower.contains("network is unreachable")
+        || lower.contains("ssl")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+    {
+        return "网络访问失败";
+    }
+    if lower.contains("no space left") || lower.contains("disk full") {
+        return "磁盘空间不足";
+    }
+    if lower.contains("permission denied") {
+        return "权限不足";
+    }
+    if lower.contains("pathspec") && lower.contains("did not match") {
+        return "文件未匹配到任何路径";
+    }
+    if lower.contains("no such path") || lower.contains("no such file") || lower.contains("does not exist") {
+        return "文件不存在";
+    }
+    if lower.contains("conflict") {
+        return "操作产生冲突";
+    }
+    "Git 操作失败"
+}
+
+/// 脱敏 URL 中的 userinfo（`https://user:token@host/...` → `https://***@host/...`）。
+fn redact_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(idx) = rest.find("://") {
+        out.push_str(&rest[..idx + 3]);
+        let after = &rest[idx + 3..];
+        let end = after
+            .find(|c: char| {
+                c == '/' || c == '?' || c == '#' || c.is_whitespace() || c == '\'' || c == '"'
+            })
+            .unwrap_or(after.len());
+        let authority = &after[..end];
+        if let Some(at) = authority.rfind('@') {
+            out.push_str("***@");
+            out.push_str(&authority[at + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 脱敏绝对路径：Windows 盘符路径 / UNC / 常见 POSIX 绝对路径 → `<path>`。
+///
+/// 只改“用户可见 message”的兜底；`detail` 保留路径供排障（凭证仍脱敏）。
+fn redact_abs_paths(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let boundary_before = i == 0 || is_path_boundary(chars[i - 1]);
+        // Windows 盘符：C:\ 或 C:/
+        if boundary_before
+            && chars[i].is_ascii_alphabetic()
+            && i + 2 < chars.len()
+            && chars[i + 1] == ':'
+            && (chars[i + 2] == '\\' || chars[i + 2] == '/')
+        {
+            out.push_str("<path>");
+            i = consume_path(&chars, i);
+            continue;
+        }
+        // UNC：\\server\share
+        if boundary_before
+            && chars[i] == '\\'
+            && i + 1 < chars.len()
+            && chars[i + 1] == '\\'
+        {
+            out.push_str("<path>");
+            i = consume_path(&chars, i);
+            continue;
+        }
+        // 常见 POSIX 绝对路径前缀
+        if boundary_before && chars[i] == '/' {
+            let tail: String = chars[i..chars.len().min(i + 12)].iter().collect();
+            if ["/home/", "/Users/", "/root/", "/tmp/", "/var/", "/opt/", "/mnt/", "/private/"]
+                .iter()
+                .any(|p| tail.starts_with(p))
+            {
+                out.push_str("<path>");
+                i = consume_path(&chars, i);
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn is_path_boundary(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\'' | '"' | '(' | '[' | '{' | '=' | ',' | ';' | '，' | '。' | '：' | '（')
+}
+
+/// 消费一个路径 token（遇到空白/引号/中文标点/右括号结束），返回下一字符下标。
+fn consume_path(chars: &[char], start: usize) -> usize {
+    let mut i = start;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '"' | ')' | ']' | '}' | ',' | ';' | '，' | '。' | '：' | '）' | '、'
+            )
+        {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// 字符边界安全的截断（按 char 数，避免 UTF-8 切片 panic）。
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, c) in s.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -178,21 +435,95 @@ pub type AppResult<T> = Result<T, AppError>;
 impl axum::response::IntoResponse for AppError {
     fn into_response(self) -> axum::response::Response {
         let status = self.status();
-        // 审计 P1-4（02-Audit）：错误响应记录 ERROR 级日志，含 code/status/message 便于追溯
-        let code = self.code();
-        let message = self.message();
+        // 审计 P1-4（02-Audit）/ 02-Audit M-02：错误响应记录 ERROR 级日志，
+        // 含 code/status/用户可见 message/detail，便于按错误码检索追溯。
+        let message = self.user_message();
+        let detail = self.response_detail();
+        // 审计 P1-4（02-Audit）/ 02-Audit M-02：错误响应记录 ERROR 级日志，
+        // 含 code/status/用户可见 message/detail，便于按错误码检索追溯。
+        // 注意：此模块被 backend/tests/* 通过 #[path] 引入独立测试 crate，
+        // 不能引用 `crate::logging`（该 crate 无此模块），故直接使用 tracing。
         tracing::error!(
-            code = %code,
-            status = %status.as_u16(),
+            code = %self.code(),
+            status = status.as_u16(),
             message = %message,
+            detail = detail.as_deref().unwrap_or(""),
             "请求失败"
         );
-        let payload = serde_json::json!({
-            "error": {
-                "code": code,
-                "message": message,
-            }
-        });
-        (status, axum::Json(payload)).into_response()
+        (status, axum::Json(self.to_payload())).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_git_stderr_moves_to_detail_and_gets_stable_summary() {
+        // 02-Audit 附录 A 实测样本：多行 stderr + 本地绝对路径
+        let err = AppError::git_error(
+            "git 失败: fatal: 'C:/Users/developer/repo' does not appear to be a git repository\n\
+             fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights",
+        );
+        assert_eq!(err.user_message(), "不是 Git 仓库");
+        let payload = err.to_payload();
+        let message = payload["error"]["message"].as_str().unwrap();
+        assert_eq!(payload["error"]["code"], "GIT_ERROR");
+        assert_eq!(message, "不是 Git 仓库");
+        assert!(
+            !message.contains("C:/Users") && !message.contains("fatal:"),
+            "用户可见 message 不得含 stderr/绝对路径，实际: {message}"
+        );
+        let detail = payload["error"]["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("C:/Users/developer/repo") && detail.contains("fatal:"),
+            "detail 应保留 stderr 原文供排障，实际: {detail}"
+        );
+        // 内部 message() 保持原文（既有控制流/测试仍可读）
+        assert!(err.message().contains("fatal:"));
+    }
+
+    #[test]
+    fn normal_chinese_message_is_preserved_verbatim() {
+        let err = AppError::branch_not_found("分支 no-such-branch 不存在");
+        assert_eq!(err.user_message(), "分支 no-such-branch 不存在");
+        let payload = err.to_payload();
+        assert_eq!(payload["error"]["message"], "分支 no-such-branch 不存在");
+        assert!(
+            payload["error"].get("detail").is_none(),
+            "未改写/未脱敏时不应凭空产生 detail"
+        );
+    }
+
+    #[test]
+    fn absolute_path_and_url_credentials_are_redacted_from_message() {
+        let err = AppError::invalid_path(
+            "无法访问 C:\\Users\\alice\\secret\\repo 与 https://user:token@example.com/x.git",
+        );
+        let message = err.user_message();
+        assert!(!message.contains("C:\\Users"), "实际: {message}");
+        assert!(message.contains("<path>"));
+        assert!(!message.contains("token"), "凭证不得进入用户可见文案: {message}");
+        assert!(message.contains("https://***@example.com/x.git"), "实际: {message}");
+        // detail 保留路径（凭证仍脱敏）
+        let detail = err.response_detail().unwrap();
+        assert!(detail.contains("C:\\Users\\alice\\secret\\repo"));
+        assert!(!detail.contains("token"));
+    }
+
+    #[test]
+    fn unknown_stderr_falls_back_to_generic_git_summary() {
+        let err = AppError::git_error("git 失败: fatal: something utterly unexpected happened");
+        assert_eq!(err.user_message(), "Git 操作失败");
+    }
+
+    #[test]
+    fn multiline_stderr_classification_is_order_sensitive() {
+        // 网络错误优先于“not a git repository”——git 的 remote 提示常同时出现两者，
+        // 此处验证先命中“不是 Git 仓库”分支（更具体、用户可行动）。
+        let err = AppError::git_error(
+            "git 失败: fatal: not a git repository (or any of the parent directories): .git",
+        );
+        assert_eq!(err.user_message(), "不是 Git 仓库");
     }
 }

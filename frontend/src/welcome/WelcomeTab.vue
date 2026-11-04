@@ -9,7 +9,7 @@
     <div class="welcome-container">
       <!-- 左侧：最近项目列表 -->
       <div class="welcome-left">
-        <div class="welcome-section-title">Projects and Files</div>
+        <div class="welcome-section-title">{{ t('welcome.recentTitle') }}</div>
         <div v-if="projects.length" class="recent-projects">
           <div
             v-for="project in projects"
@@ -26,7 +26,7 @@
             <span v-if="project.branch" class="recent-project-branch">{{ project.branch }}</span>
           </div>
         </div>
-        <div v-else class="welcome-empty">没有最近项目</div>
+        <div v-else class="welcome-empty">{{ t('welcome.noRecent') }}</div>
       </div>
 
       <!-- 右侧：品牌 + 入口 + 切换器 -->
@@ -34,40 +34,40 @@
         <div class="welcome-brand">
           <HeimdallIcon :size="64" />
           <h1 class="welcome-product-name">Heimdall</h1>
-          <p class="welcome-motto">A git client based on the Intellij platform</p>
+          <p class="welcome-motto">{{ t('welcome.motto') }}</p>
         </div>
 
         <div class="welcome-actions">
           <button class="welcome-btn" @click="$emit('open-project')">
             <OpenProjectIcon :size="16" />
-            <span>Open Project</span>
+            <span>{{ t('welcome.openProject') }}</span>
           </button>
           <button class="welcome-btn" @click="$emit('clone-repo')">
             <CloneIcon :size="16" />
-            <span>Clone Repository</span>
+            <span>{{ t('welcome.cloneRepo') }}</span>
           </button>
         </div>
 
         <div class="welcome-switchers">
           <div class="welcome-switcher">
-            <label>Theme</label>
+            <label>{{ t('welcome.themeLabel') }}</label>
             <select v-model="themeModel" @change="onThemeChange">
-              <option v-for="t in theme.themes" :key="t" :value="t">
-                {{ t === 'light' ? '经典亮色' : t === 'dark' ? 'Darcula' : 'GitHub' }}
+              <option v-for="themeName in theme.themes" :key="themeName" :value="themeName">
+                {{ themeLabel(themeName) }}
               </option>
             </select>
           </div>
           <div class="welcome-switcher">
-            <label>Startup</label>
+            <label>{{ t('welcome.startupLabel') }}</label>
             <select v-model="startupMode">
-              <option value="welcome">Welcome screen</option>
-              <option value="reopen">Reopen last projects</option>
+              <option value="welcome">{{ t('welcome.startupWelcome') }}</option>
+              <option value="reopen">{{ t('welcome.startupReopen') }}</option>
             </select>
           </div>
         </div>
 
         <div v-if="dragActive" class="welcome-drop-hint">
-          释放以打开文件夹作为项目
+          {{ t('welcome.dragHint') }}
         </div>
       </div>
     </div>
@@ -79,6 +79,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useThemeStore } from '../stores/theme'
 import { HeimdallIcon, FolderIcon, GitBranchIcon, OpenProjectIcon, CloneIcon } from '../icons'
+import { t } from '../i18n/index.js'
 
 defineProps({
   projects: { type: Array, default: () => [] },
@@ -92,6 +93,13 @@ const dragActive = ref(false)
 
 function onThemeChange() {
   theme.set(themeModel.value)
+}
+
+/** 主题显示名（保持迁移前逐字一致的「经典亮色 / Darcula / GitHub」）。 */
+function themeLabel(name) {
+  if (name === 'light') return t('welcome.themeLight')
+  if (name === 'dark') return t('welcome.themeDark')
+  return t('welcome.themeGithub')
 }
 
 function onDragOver() {
@@ -133,7 +141,7 @@ function onDrop(e) {
     }
   }
   // 无可用路径时提示用户——浏览器安全限制下拖放打开需要桌面应用模式
-  ElMessage.info('浏览器安全限制：拖放打开需要桌面应用模式')
+  ElMessage.info(t('welcome.dropUnsupported'))
 }
 </script>
 

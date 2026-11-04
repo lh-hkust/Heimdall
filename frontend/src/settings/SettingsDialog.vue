@@ -2,13 +2,13 @@
   <div v-if="visible" class="settings-dialog-overlay" @click.self="onClose">
     <div class="settings-dialog">
       <div class="settings-header">
-        <span class="settings-title">Settings</span>
+        <span class="settings-title">{{ t('settings.title') }}</span>
         <div class="settings-search">
           <SearchIcon :size="14" />
           <input
             v-model="searchQuery"
             class="settings-search-input"
-            placeholder="Search..."
+            :placeholder="t('settings.searchPlaceholder')"
           />
         </div>
         <button class="settings-close" @click="onClose">
@@ -50,14 +50,14 @@
             <component :is="currentPage.component" v-if="currentPage.id !== 'system'" />
             <SystemSettings v-show="currentPage.id === 'system'" ref="systemPageRef" />
           </template>
-          <div v-else class="settings-empty">选择左侧设置项</div>
+          <div v-else class="settings-empty">{{ t('settings.empty') }}</div>
         </div>
       </div>
 
       <div class="settings-footer">
-        <button class="settings-btn" @click="onClose">Cancel</button>
-        <button class="settings-btn settings-btn-ok" @click="onApply">Apply</button>
-        <button class="settings-btn settings-btn-ok" @click="onOk">OK</button>
+        <button class="settings-btn" @click="onClose">{{ t('settings.cancel') }}</button>
+        <button class="settings-btn settings-btn-ok" @click="onApply">{{ t('settings.apply') }}</button>
+        <button class="settings-btn settings-btn-ok" @click="onOk">{{ t('settings.ok') }}</button>
       </div>
     </div>
   </div>
@@ -70,10 +70,13 @@ import { SearchIcon, CloseIcon } from '../icons'
 import { useSettingsStore } from '../stores/settings'
 import { useThemeStore } from '../stores/theme'
 import { updateGeneralSettings } from '../api'
+import { t } from '../i18n/index.js'
 import AppearanceSettings from './pages/AppearanceSettings.vue'
 import EditorSettings from './pages/EditorSettings.vue'
 import VersionControlSettings from './pages/VersionControlSettings.vue'
 import SystemSettings from './pages/SystemSettings.vue'
+import IndexingSettings from './pages/IndexingSettings.vue'
+import CredentialsSettings from './pages/CredentialsSettings.vue'
 
 const settings = useSettingsStore()
 const themeStore = useThemeStore()
@@ -104,30 +107,34 @@ watch(
 const settingsTree = [
   {
     id: 'appearance',
-    title: 'Appearance & Behavior',
+    title: t('settings.groups.appearance'),
     pages: [
-      { id: 'appearance', title: 'Appearance', component: AppearanceSettings },
+      { id: 'appearance', title: t('settings.pages.appearance'), component: AppearanceSettings },
     ],
   },
   {
     id: 'editor',
-    title: 'Editor',
+    title: t('settings.groups.editor'),
     pages: [
-      { id: 'editor', title: 'General', component: EditorSettings },
+      { id: 'editor', title: t('settings.pages.editorGeneral'), component: EditorSettings },
     ],
   },
   {
     id: 'vcs',
-    title: 'Version Control',
+    title: t('settings.groups.vcs'),
     pages: [
-      { id: 'vcs', title: 'VCS Settings', component: VersionControlSettings, rebased: true },
+      { id: 'vcs', title: t('settings.pages.vcs'), component: VersionControlSettings, rebased: true },
     ],
   },
   {
     id: 'system',
-    title: 'System Settings',
+    title: t('settings.groups.system'),
     pages: [
-      { id: 'system', title: 'Project Storage', component: SystemSettings, rebased: true },
+      { id: 'system', title: t('settings.pages.projectStorage'), component: SystemSettings, rebased: true },
+      // F3-03 / F3-06：把不可达路由页（views/Settings.vue）的索引开关与凭证管理
+      // 接入可达的 SettingsDialog，复用既有 store/API。
+      { id: 'indexing', title: t('settings.pages.indexing'), component: IndexingSettings },
+      { id: 'credentials', title: t('settings.pages.credentials'), component: CredentialsSettings },
     ],
   },
 ]
@@ -184,13 +191,13 @@ async function saveSystemSettings() {
   const result = await systemPageRef.value?.commit(updateGeneralSettings)
   if (!result) return
   if (!result.ok) {
-    ElMessage.error('更新设置失败')
+    ElMessage.error(t('settings.updateFailed'))
     return
   }
   if (result.changed) {
     ElMessage({
       type: 'info',
-      message: '已打开项目需重新加载以应用新配置',
+      message: t('settings.reloadRequired'),
       customClass: 'el-message--info',
     })
   }
@@ -211,7 +218,7 @@ async function syncToBackend() {
     await settings.saveToBackend()
   } catch {
     // 离线/后端不可用：仅提示，不阻塞（本地设置已生效）
-    ElMessage.warning('设置已保存到本地，但同步到服务器失败（离线可用）')
+    ElMessage.warning(t('settings.syncFailed'))
   }
 }
 
@@ -227,7 +234,7 @@ async function onApply() {
   settings.snapshot()
   // 异步同步到后端（失败不阻塞，见 syncToBackend）
   syncToBackend()
-  ElMessage.success('设置已应用')
+  ElMessage.success(t('settings.applied'))
   emit('apply')
 }
 
