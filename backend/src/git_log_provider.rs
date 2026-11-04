@@ -684,6 +684,12 @@ impl VcsLogProvider for GitLogProvider {
         let args = build_filter_args(&filter, max_count, &resolved_branches);
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         let out = self.runner.run_utf8(&root, &arg_refs, false).await?;
+        // 审计 R2-04：截断输出不能当完整 metadata 解析（会静默丢 commit）。
+        if out.stdout_truncated {
+            return Err(AppError::payload_too_large(
+                "git log --no-walk 输出超过 32MB 上限，已截断，无法可靠解析",
+            ));
+        }
         // P0 约束：空仓库返回空 Vec（非 error）
         if !out.success {
             if is_empty_or_missing(&out.stderr) {

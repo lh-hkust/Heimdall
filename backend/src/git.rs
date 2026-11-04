@@ -312,6 +312,44 @@ mod error_pattern_tests {
     // R2 鉴别力测试：classify_git_error 对各错误模式的分类
     // 剥离 classify_git_error 接线（改回笼统 git_error）后，以下测试变红
 
+    /// 审计 R2-08：porcelain v1 `--branch` 头解析（ahead/behind/upstream）。
+    #[test]
+    fn parse_status_branch_header_matrix() {
+        let i = parse_status_branch_header(Some("## main...origin/main [ahead 1, behind 2]"));
+        assert_eq!(i.ahead, Some(1));
+        assert_eq!(i.behind, Some(2));
+        assert_eq!(i.upstream.as_deref(), Some("origin/main"));
+        let i = parse_status_branch_header(Some("## main"));
+        assert_eq!(i, StatusBranchInfo::default());
+        let i = parse_status_branch_header(Some("## HEAD (no branch)"));
+        assert_eq!(i, StatusBranchInfo::default());
+        let i = parse_status_branch_header(Some("## No commits yet on main"));
+        assert_eq!(i, StatusBranchInfo::default());
+        let i = parse_status_branch_header(Some("## feat...origin/feat [ahead 3]"));
+        assert_eq!(i.ahead, Some(3));
+        assert_eq!(i.behind, None);
+        let i = parse_status_branch_header(Some("## main...origin/main [behind 5]"));
+        assert_eq!(i.ahead, None);
+        assert_eq!(i.behind, Some(5));
+        // 上游 `[gone]`
+        let i = parse_status_branch_header(Some("## main...origin/main [gone]"));
+        assert_eq!(i.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(i.ahead, None);
+    }
+
+    #[test]
+    fn split_status_branch_header_strips_nul_record() {
+        let raw = b"## main...origin/main [ahead 1] M  a.txt ";
+        let (header, body) = split_status_branch_header(raw);
+        assert_eq!(header.as_deref(), Some("## main...origin/main [ahead 1]"));
+        assert_eq!(body, b"M  a.txt ");
+        // 无 header：原样返回
+        let raw2 = b"M  a.txt ";
+        let (h2, b2) = split_status_branch_header(raw2);
+        assert!(h2.is_none());
+        assert_eq!(b2, raw2);
+    }
+
     #[test]
     fn classify_signal_terminated() {
         let out = GitOutput {
@@ -319,6 +357,8 @@ mod error_pattern_tests {
             stderr: String::new(),
             exit_code: None,
             success: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
         let err = classify_git_error(&out);
         assert_eq!(err.code(), "SIGNAL_TERMINATED");
@@ -331,6 +371,8 @@ mod error_pattern_tests {
             stderr: "fatal: No space left on device".to_string(),
             exit_code: Some(1),
             success: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
         let err = classify_git_error(&out);
         assert_eq!(err.code(), "DISK_FULL");
@@ -343,6 +385,8 @@ mod error_pattern_tests {
             stderr: "fatal: bad ref HEAD".to_string(),
             exit_code: Some(128),
             success: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
         let err = classify_git_error(&out);
         assert_eq!(err.code(), "REPO_CORRUPT");
@@ -355,6 +399,8 @@ mod error_pattern_tests {
             stderr: "fatal: Connection reset by peer".to_string(),
             exit_code: Some(1),
             success: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
         let err = classify_git_error(&out);
         assert_eq!(err.code(), "NETWORK_RESET");
@@ -367,6 +413,8 @@ mod error_pattern_tests {
             stderr: "fatal: Permission denied".to_string(),
             exit_code: Some(1),
             success: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
         let err = classify_git_error(&out);
         assert_eq!(err.code(), "PERMISSION_DENIED");
@@ -379,6 +427,8 @@ mod error_pattern_tests {
             stderr: "fatal: Authentication failed".to_string(),
             exit_code: Some(1),
             success: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
         let err = classify_git_error(&out);
         assert_eq!(err.code(), "AUTHENTICATION_FAILED");
@@ -391,6 +441,8 @@ mod error_pattern_tests {
             stderr: "fatal: unknown error".to_string(),
             exit_code: Some(1),
             success: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
         let err = classify_git_error(&out);
         assert_eq!(err.code(), "GIT_ERROR");
@@ -413,6 +465,9 @@ impl GitExecutor {
                     "-z",
                     "-M",
                     "--untracked-files=all",
+                    // 审计 R2-08：一次 status 同时拿 upstream/ahead/behind，
+                    // 避免额外 `git rev-list --left-right --count` 子进程。
+                    "--branch",
                 ],
                 None,
                 SIMPLE_OP_TIMEOUT,
@@ -425,7 +480,20 @@ impl GitExecutor {
                 out.stderr.trim()
             )));
         }
-        parse_status(&out.stdout, repo_root).await
+        // 审计 R2-04：截断的 porcelain 绝不能当完整结果解析（会丢文件/错分类）。
+        if out.stdout_truncated {
+            return Err(AppError::payload_too_large(
+                "git status 输出超过 32MB 上限，已截断，无法可靠解析",
+            ));
+        }
+        let (header, body) = split_status_branch_header(&out.stdout);
+        let info = parse_status_branch_header(header.as_deref());
+        let mut resp = parse_status(body, repo_root).await?;
+        resp.ahead = info.ahead;
+        resp.behind = info.behind;
+        resp.upstream = info.upstream;
+        resp.truncated = out.stdout_truncated || out.stderr_truncated;
+        Ok(resp)
     }
 
     /// `git status` with branch info (for merge/rebase in-progress detection).
@@ -2179,6 +2247,68 @@ pub(crate) fn is_rebase_in_progress(root: &Path) -> bool {
 ///
 /// P1-2：输入是 `git status --porcelain=v1 -z -M --untracked-files=all` 的 `-z` NUL 分隔字节流
 /// （`status()` 直接调用 `run_raw` 传 `-z`），无需模拟转换，直接传给 `git_changes::parse_status`。
+/// `git status --porcelain=v1 -z --branch` 的分支头信息（审计 R2-08）。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct StatusBranchInfo {
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+    pub upstream: Option<String>,
+}
+
+/// 从 `-z` 输出中剥离 `## ... ` 分支头（porcelain v1 在 `--branch` 时首条为 NUL 结尾）。
+///
+/// 返回 `(header, 剩余 porcelain 字节流)`；无 header 时原样返回。
+pub(crate) fn split_status_branch_header(raw: &[u8]) -> (Option<String>, &[u8]) {
+    if !raw.starts_with(b"## ") {
+        return (None, raw);
+    }
+    match raw.iter().position(|b| *b == 0) {
+        Some(pos) => (
+            Some(String::from_utf8_lossy(&raw[..pos]).into_owned()),
+            &raw[pos + 1..],
+        ),
+        None => (None, raw),
+    }
+}
+
+/// 解析 `## main...origin/main [ahead 1, behind 2]` / `## main` /
+/// `## HEAD (no branch)` / `## No commits yet on main`。
+pub(crate) fn parse_status_branch_header(header: Option<&str>) -> StatusBranchInfo {
+    let Some(header) = header else {
+        return StatusBranchInfo::default();
+    };
+    let text = header.strip_prefix("## ").unwrap_or(header).trim();
+    // detached / unborn：无 upstream、无 ahead/behind
+    if text.starts_with("HEAD (no branch)") || text.starts_with("No commits yet") {
+        return StatusBranchInfo::default();
+    }
+    let (main_part, bracket) = match text.find(" [") {
+        Some(i) => (&text[..i], Some(&text[i + 1..])),
+        None => (text, None),
+    };
+    let upstream = main_part
+        .split_once("...")
+        .map(|(_, u)| u.trim())
+        .filter(|u| !u.is_empty())
+        .map(|u| u.to_string());
+    let mut info = StatusBranchInfo {
+        upstream,
+        ..Default::default()
+    };
+    if let Some(bracket) = bracket {
+        let inner = bracket.trim().trim_start_matches('[').trim_end_matches(']');
+        for part in inner.split(',') {
+            let part = part.trim();
+            if let Some(v) = part.strip_prefix("ahead ") {
+                info.ahead = v.trim().parse().ok();
+            } else if let Some(v) = part.strip_prefix("behind ") {
+                info.behind = v.trim().parse().ok();
+            }
+        }
+    }
+    info
+}
+
 async fn parse_status(raw: &[u8], repo_root: &Path) -> AppResult<StatusResponse> {
     use git_changes::parse_status as parse_status_z;
 
@@ -2252,6 +2382,10 @@ async fn parse_status(raw: &[u8], repo_root: &Path) -> AppResult<StatusResponse>
         untracked,
         conflicted,
         clean: false,
+        ahead: None,
+        behind: None,
+        upstream: None,
+        truncated: false,
     })
 }
 
@@ -2618,6 +2752,8 @@ impl GitExecutor {
                 stderr: String::new(),
                 exit_code: Some(0),
                 success: true,
+                stdout_truncated: false,
+                stderr_truncated: false,
             })
         }
     }
