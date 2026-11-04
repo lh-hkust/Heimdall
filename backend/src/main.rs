@@ -597,7 +597,8 @@ fn open_browser(url: &str) {
         // （与 git.rs 的 CREATE_NO_WINDOW 同一教训——OS 不会为 GUI 子系统父进程
         // 隐式加 CREATE_NO_WINDOW，必须显式设置）。
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        // 审计 G-05 / R10：复用 process::executor 的单一常量，禁止再定义字面量副本。
+        use crate::process::executor::CREATE_NO_WINDOW;
         let mut cmd = std::process::Command::new("cmd"); // CREATE_NO_WINDOW set below
         cmd.args(["/C", "start", "", url]);
         cmd.creation_flags(CREATE_NO_WINDOW);

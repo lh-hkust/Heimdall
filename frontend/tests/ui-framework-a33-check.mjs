@@ -25,6 +25,9 @@ function check(name, cond) {
 // --- WelcomeTab.vue 拖放实现 ---
 const welcomePath = path.join(srcRoot, 'welcome', 'WelcomeTab.vue');
 const welcomeSrc = fs.readFileSync(welcomePath, 'utf8');
+// 文案已迁移到 i18n 目录（2026-11-04 审计 M-01）：静态检查需同时验证
+// 组件引用 key、目录保留原文，避免“文案被悄悄改掉”或“key 拼错”。
+const i18nSrc = fs.readFileSync(path.join(srcRoot, 'i18n', 'zh-CN.js'), 'utf8');
 
 console.log('[A33] Welcome 文件拖拽实现');
 check('WelcomeTab.vue 存在', fs.existsSync(welcomePath));
@@ -32,7 +35,7 @@ check('模板包含 @dragover.prevent 事件绑定', welcomeSrc.includes('@drago
 check('模板包含 @drop.prevent 事件绑定', welcomeSrc.includes('@drop.prevent'));
 check('模板包含 @dragleave.prevent 事件绑定', welcomeSrc.includes('@dragleave.prevent'));
 check('存在 dragActive 状态变量', welcomeSrc.includes('dragActive'));
-check('模板存在拖放提示文案', welcomeSrc.includes('释放以打开文件夹作为项目'));
+check('模板存在拖放提示文案（i18n 目录）', welcomeSrc.includes('welcome.dragHint') && i18nSrc.includes('释放以打开文件夹作为项目'));
 check('拖放区域有 drag-active 样式类绑定', welcomeSrc.includes("'drag-active'"));
 check('onDragOver/onDragLeave/onDrop 处理函数存在',
   welcomeSrc.includes('function onDragOver') &&
@@ -47,7 +50,7 @@ check('onDrop 非 drop-folder 死代码注释', !welcomeSrc.includes('// emit dr
 // --- 品牌显示 ---
 console.log('\n[A33] Welcome 品牌显示');
 check('模板包含产品名 Heimdall', welcomeSrc.includes('Heimdall'));
-check('模板包含 motto 文案', welcomeSrc.includes('A git client based on the Intellij platform'));
+check('模板包含 motto 文案（i18n 目录）', welcomeSrc.includes('welcome.motto') && i18nSrc.includes('A git client based on the Intellij platform'));
 check('模板包含 HeimdallIcon 组件引用', welcomeSrc.includes('HeimdallIcon'));
 
 // --- App.vue 处理 drop-folder / 打开项目 ---

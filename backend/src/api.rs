@@ -559,6 +559,29 @@ async fn vcslog_refs(
     ))
 }
 
+/// 未知 commit（形态合法但对象不存在）在 vcslog 读端点应返回 404。
+///
+/// 审计 L-09 边界：`validate_commit_ref` 只校验形态；全 40/64 位 hex 但对象不存在时
+/// git 返回 `fatal: bad object <hash>`，`classify_git_error` 会归为 `REPO_CORRUPT`（422），
+/// 对调用方是误导（仓库没坏，只是这个 commit 不存在）。此处按 stderr 关键字降级为 404。
+fn map_commit_read_error(e: AppError, hash: &str) -> AppError {
+    let msg = e.message();
+    let unknown_object = [
+        "bad object",
+        "unknown revision",
+        "not a valid object",
+        "invalid object name",
+        "ambiguous argument",
+    ]
+    .iter()
+    .any(|k| msg.contains(k));
+    if unknown_object {
+        AppError::not_found(format!("commit 不存在: {hash}"))
+    } else {
+        e
+    }
+}
+
 /// GET /api/vcslog/:project_id/commit/:hash
 async fn vcslog_commit_detail(
     State(state): State<Arc<AppState>>,
@@ -573,7 +596,7 @@ async fn vcslog_commit_detail(
         )));
     }
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
-    let commit_hash = crate::vcslog::CommitHash(hash);
+    let commit_hash = crate::vcslog::CommitHash(hash.clone());
     let commit_id = crate::vcslog::CommitId::new(commit_hash.clone(), repo_id.clone());
     // P0-2：先查 CommitDetailsGetter（LRU 100），命中直接返回
     if let Some(cached) = state.vcslog_commit_details_getter.get(&commit_id) {
@@ -583,7 +606,8 @@ async fn vcslog_commit_detail(
     let mut details = state
         .vcslog_provider
         .read_full_details(repo_id, &hashes)
-        .await?;
+        .await
+        .map_err(|e| map_commit_read_error(e, &hash))?;
     let detail = details
         .pop()
         .ok_or_else(|| AppError::not_found("commit not found"))?;
@@ -608,7 +632,7 @@ async fn vcslog_commit_changes(
         )));
     }
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
-    let commit_hash = crate::vcslog::CommitHash(hash);
+    let commit_hash = crate::vcslog::CommitHash(hash.clone());
     let commit_id = crate::vcslog::CommitId::new(commit_hash.clone(), repo_id.clone());
     // P0-2：CommitDetailsGetter 命中则复用（与 detail 端点共享缓存）
     if let Some(cached) = state.vcslog_commit_details_getter.get(&commit_id) {
@@ -618,7 +642,8 @@ async fn vcslog_commit_changes(
     let mut details = state
         .vcslog_provider
         .read_full_details(repo_id, &hashes)
-        .await?;
+        .await
+        .map_err(|e| map_commit_read_error(e, &hash))?;
     let detail = details
         .pop()
         .ok_or_else(|| AppError::not_found("commit not found"))?;
@@ -649,7 +674,8 @@ async fn vcslog_commit_signature(
     let status = state
         .git_commit_signature_loader
         .load_signature(&root, &hash)
-        .await?;
+        .await
+        .map_err(|e| map_commit_read_error(e, &hash))?;
     let status_str = match status {
         Some(crate::vcslog::SignatureStatus::Verified) => "Verified",
         Some(crate::vcslog::SignatureStatus::Unverified) => "Unverified",
@@ -700,7 +726,8 @@ async fn vcslog_commit_diff(
     let results = state
         .git_log_diff_handler
         .diff_commit(&root, &hash, highlight)
-        .await?;
+        .await
+        .map_err(|e| map_commit_read_error(e, &hash))?;
     Ok(Json(results))
 }
 
@@ -2178,6 +2205,15 @@ async fn repo_status(
     // `?force=true` bypasses the TTL cache so external file changes are
     // visible immediately; request merging (singleflight) is still applied.
     let force = params.get("force").map(|v| v == "true").unwrap_or(false);
+    // 审计 F2-08/F2-09 + A14 性能：ChangeListManager 的聚合结果目前**没有读消费者**
+    // （全仓只有 register/update/unregister），而 `collect_project_changes` 会再跑一轮
+    // `git status --porcelain -z` + 子模块递归——在状态热路径上是纯开销（A14 实测
+    // 929ms > 500ms 阈值的一部分）。因此改为**按需**：仅 `?include_changes=1` 时聚合，
+    // 默认跳过；聚合逻辑本身（多仓合并/去重/子模块分桶）保留并有单测覆盖。
+    let include_changes = params
+        .get("include_changes")
+        .map(|v| v == "true")
+        .unwrap_or(false);
     // singleflight status cache (fresh + not dirty => return cached).
     if !force {
         let cache = guard.cache.read().await;
@@ -2199,13 +2235,6 @@ async fn repo_status(
         let git = state.git_executor.clone();
         let _read = guard.rw_lock.read().await;
         let status_resp = git.status_with_branch(&root).await;
-        // P0-1 修复（spec A1.1/A6.3）：接线 ChangeProvider::get_changes（force=true 路径）
-        if let Ok(ref _status) = status_resp {
-            use git_repo::GitCommandRunner;
-            let git_ref: &dyn GitCommandRunner = git.as_ref();
-            // 审计 F2-08/F2-09：多仓库聚合成一次写入（不再逐仓覆盖）
-            collect_project_changes(state.as_ref(), &id, git_ref).await;
-        }
         status_resp
     } else {
         // Request merging: share one OnceCell across concurrent requests.
@@ -2232,31 +2261,21 @@ async fn repo_status(
             // 不依赖外层读锁保护一致性（读锁主要保护 status_with_branch 期间不被写操作干扰）。
             drop(_read);
 
-            // P0-1 修复（spec A1.1/A6.3）：接线 ChangeProvider::get_changes
-            //
-            // 在 git.status_with_branch 成功后，调用 ChangeProvider::get_changes
-            // 填充 ChangeListManager.LocalChangeList.changes + GitStageTracker.RootState.statuses。
-            // ChangeProvider 通过 GitCommandRunner trait 调用 GitExecutor 执行 git status --porcelain=v1 -z。
-            // 子模块递归跟踪（A8.4-A8.7）在 ChangeProvider::get_changes 内部处理。
-            //
-            // P0-1 修复（R3 审查）：用实际 repo_id（SHA-256，从 list_repos 获取）调 get_changes，
-            // 而非 project_id（&id）。stage_tracker.register_project 用 repo_id 注册，
-            // get_changes 内部 stage_tracker.refresh 也必须用同一 repo_id 才能找到 key。
-            //
-            // P0-2 修复（R3 审查）：get_changes 返回的 Vec<Change> 通过 update_changes 写入
-            // ChangeListManager.LocalChangeList.changes，避免结果丢弃。
-            if let Ok(ref _status) = status_resp {
-                use git_repo::GitCommandRunner;
-                let git_ref: &dyn GitCommandRunner = git.as_ref();
-                // 审计 F2-08/F2-09：多仓库聚合成一次写入（循环外聚合 + 单次 update_changes）
-                collect_project_changes(state.as_ref(), &id, git_ref).await;
-            }
-
             status_resp
         })
         .await
         .clone()
     };
+    // 审计 F2-08/F2-09：仅在显式请求时聚合（默认跳过，理由见上方
+    // `include_changes` 注释——热路径上重复 git status 是 A14 的主要耗时来源）。
+    if include_changes {
+        if result.is_ok() {
+            let git = state.git_executor.clone();
+            use git_repo::GitCommandRunner;
+            let git_ref: &dyn GitCommandRunner = git.as_ref();
+            collect_project_changes(state.as_ref(), &id, git_ref).await;
+        }
+    }
     // 两条路径（force=true 直跑 / force=false singleflight）都需要更新缓存 + 清理 inflight
     {
         let mut cache = guard.cache.write().await;
@@ -3737,7 +3756,8 @@ async fn credentials(
     {
         // tokio::process::Command inherits std's CommandExt on Windows;
         // creation_flags is available without an explicit trait import.
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        // 审计 G-05：复用 process::executor 的单一常量，不新增字面量副本。
+        use crate::process::executor::CREATE_NO_WINDOW;
         agent_cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let agent = agent_cmd

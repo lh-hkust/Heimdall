@@ -230,22 +230,27 @@ async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> 
         }
         Err(_) => parts.push("w:absent".to_string()),
     }
+    // 索引 blob sha（形如 `100644 <sha> 0\t<path>`）。
+    //
+    // **unstaged 也必须包含**：行级暂存/取消暂存只改 index，不改工作区文件
+    // 的 mtime/大小；若缓存 key 只看工作区指纹，暂存后再次请求会命中「暂存前」
+    // 的缓存，表现为“已暂存的行仍出现在未暂存 diff 里”（F2-12 回归，
+    // phase2-line-staging S1/S4/S6 实测）。
+    if let Ok(out) = self
+        .git
+        .run_utf8(repo_root, &["ls-files", "-s", "--", path], false)
+        .await
+    {
+        let sha = out
+            .stdout
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("no-index-entry")
+            .to_string();
+        parts.push(format!("i:{}", sha));
+    }
     if staged {
-        // 索引 blob sha（形如 `100644 <sha> 0\t<path>`）
-        if let Ok(out) = self
-            .git
-            .run_utf8(repo_root, &["ls-files", "-s", "--", path], false)
-            .await
-        {
-            let sha = out
-                .stdout
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("no-index-entry")
-                .to_string();
-            parts.push(format!("i:{}", sha));
-        }
-        // HEAD blob（用于 unstaged 与 HEAD 比较时不重复）
+        // HEAD blob（用于 staged diff 的缓存身份）
         if let Ok(out) = self
             .git
             .run_utf8(repo_root, &["rev-parse", "HEAD"], false)

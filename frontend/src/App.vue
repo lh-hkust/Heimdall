@@ -92,7 +92,7 @@ import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
 import {
   initRepo, handleError, getWindowBounds, saveWindowBounds,
-  deleteFile, renameFile, createFile, fetchRemote as apiFetchRemote,
+  deleteFile, renameFile, createFile, fetchRemote as apiFetchRemote, getProject,
 } from './api'
 import { useEditorStore } from './stores/editor'
 import { setActionContext, runAction } from './actions/registry'
@@ -641,6 +641,26 @@ function onKeydown(e) {
   }
 }
 
+// 深链：`#/repo/<project_id>`（router.js 的路径语义）。
+// App 未挂 vue-router，但既有 E2E（phase3-ui-smoke）与外部链接按该 hash 访问；
+// 此前只改 hash 不会打开项目 → `.repo-view` 永不出现。这里按 hash 打开项目。
+async function syncProjectFromHash() {
+  const m = (window.location.hash || '').match(/^#\/repo\/([0-9a-f]{16,64})$/i)
+  if (!m) return
+  const id = m[1]
+  if (currentProject.value?.id === id) return
+  try {
+    const p = await getProject(id)
+    if (p?.id) {
+      currentProject.value = p
+      registerToolWindows()
+      await repo.loadAll(p.id)
+    }
+  } catch {
+    // 项目未打开/已关闭：保持欢迎屏（失效深链的降级）
+  }
+}
+
 onMounted(async () => {
   themeStore.apply()
   // 单一真值源：主题的实际生效值回写设置副本，避免"设置页显示 light、实际是 dark"
@@ -665,6 +685,9 @@ onMounted(async () => {
   } catch {
     // backend not reachable
   }
+  // 深链恢复（#/repo/<id>）——放在项目列表加载之后，避免 getProject 早于注册。
+  window.addEventListener('hashchange', syncProjectFromHash)
+  await syncProjectFromHash()
 })
 
 window.addEventListener('beforeunload', persistBoundsForDiagnostics)
@@ -673,6 +696,7 @@ onBeforeUnmount(() => {
   persistBoundsForDiagnostics()
   window.removeEventListener('beforeunload', persistBoundsForDiagnostics)
   document.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('hashchange', syncProjectFromHash)
 })
 </script>
 

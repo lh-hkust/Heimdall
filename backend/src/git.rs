@@ -437,11 +437,23 @@ impl GitExecutor {
         // Unified op-in-progress discriminator（优先级 A3.7：rebase > merge > cherry-pick > revert > bisect），
         // 委托 crates/git-repo/src/state.rs::detect_state，详见 op_in_progress 文档。
         resp.op_in_progress = self.op_in_progress(repo_root).await;
-        // Current branch.
-        if let Ok(head) = self
+        // Current branch —— 直接读 `<gitdir>/HEAD`（纯文件 IO），不再额外 spawn
+        // `git symbolic-ref`。A14 刷新预算：status_with_branch 原先固定 3 个 git
+        // 子进程（status / rev-parse gitdir / symbolic-ref），实测 270ms；
+        // 分支与 gitdir 都可从文件系统零成本得到。
+        if let Some(branch) = read_head_branch(repo_root) {
+            match branch {
+                Some(name) => {
+                    resp.branch = Some(name);
+                    resp.detached = false;
+                }
+                None => resp.detached = true,
+            }
+        } else if let Ok(head) = self
             .run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false)
             .await
         {
+            // 兜底（非常规 gitdir 布局）：保持原行为
             let branch = head.stdout.trim();
             if !branch.is_empty() && branch != "HEAD" {
                 resp.branch = Some(branch.to_string());
@@ -474,12 +486,14 @@ impl GitExecutor {
     /// Uses `git rev-parse --git-path` so linked worktrees (where `.git` is a
     /// file pointing at the real gitdir) resolve the correct state files.
     pub async fn op_in_progress(&self, repo_root: &Path) -> Option<String> {
-        // Resolve the real git dir once (handles linked worktrees where `.git`
-        // is a file); state files live under it. This keeps the probe at ONE
-        // git invocation per status call (the status endpoint is on the hot
-        // path and must stay well under the 500ms refresh budget).
-        let gitdir = self.git_dir(repo_root).await?;
-        let gitdir = Path::new(&gitdir);
+        // 优先纯文件 IO 解析 gitdir（`<root>/.git` 目录或 `gitdir:` 文件），
+        // 避免状态热路径上再 spawn 一个 `git rev-parse`（A14 刷新预算）。
+        // 非常规布局才回退到 git。
+        let gitdir_buf = match worktree_gitdir(repo_root) {
+            Some(p) => p,
+            None => std::path::PathBuf::from(self.git_dir(repo_root).await?),
+        };
+        let gitdir = gitdir_buf.as_path();
         // 委托 detect_state，统一优先级为 Rebasing > Merging > CherryPicking > Reverting > Bisecting > Normal（A3.7）。
         let state = detect_state(gitdir);
         match state {
@@ -2004,10 +2018,47 @@ pub(crate) fn normalize_worktree_side_for_index(reference: &[u8], candidate: Vec
     out
 }
 
+/// 解析工作树的 gitdir（纯文件 IO，不 spawn git）：
+/// - 普通仓库：`<root>/.git` 是目录；
+/// - linked worktree / submodule：`<root>/.git` 是 `gitdir: <path>` 文件（路径可为相对）。
+pub(crate) fn worktree_gitdir(root: &Path) -> Option<std::path::PathBuf> {
+    let dot = root.join(".git");
+    let meta = std::fs::metadata(&dot).ok()?;
+    if meta.is_dir() {
+        return Some(dot);
+    }
+    let content = std::fs::read_to_string(&dot).ok()?;
+    let rest = content.trim().strip_prefix("gitdir:")?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let p = Path::new(rest);
+    Some(if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    })
+}
+
+/// 读 `<gitdir>/HEAD`，零子进程解析当前分支：
+/// `Some(Some(branch))` = 在分支上；`Some(None)` = detached HEAD；
+/// `None` = 无法解析（调用方回退到 `git symbolic-ref`）。
+pub(crate) fn read_head_branch(root: &Path) -> Option<Option<String>> {
+    let gitdir = worktree_gitdir(root)?;
+    let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(name) if !name.is_empty() => Some(Some(name.to_string())),
+        Some(_) => None,
+        None => Some(None),
+    }
+}
+
 /// True while a merge or rebase operation is in progress (detected via
 /// git's on-disk state markers under `.git`).
 pub(crate) fn is_merge_or_rebase_in_progress(root: &Path) -> bool {
-    root.join(".git").join("MERGE_HEAD").exists() || is_rebase_in_progress(root)
+    let gitdir = worktree_gitdir(root).unwrap_or_else(|| root.join(".git"));
+    gitdir.join("MERGE_HEAD").exists() || is_rebase_in_progress(root)
 }
 
 /// Strip the `git log --graph` ASCII prefix from a line, returning the part
@@ -2110,8 +2161,13 @@ fn relative_time(ts: i64) -> String {
 
 /// True while a rebase operation is in progress.
 pub(crate) fn is_rebase_in_progress(root: &Path) -> bool {
-    root.join(".git").join("rebase-merge").exists()
-        || root.join(".git").join("rebase-apply").exists()
+    // 审计 F2-06（部分）：linked worktree / submodule 的 `.git` 是文件，
+    // 状态目录在 gitdir 里；统一经 `worktree_gitdir` 解析（纯文件 IO）。
+    let gitdir = match worktree_gitdir(root) {
+        Some(p) => p,
+        None => root.join(".git"),
+    };
+    gitdir.join("rebase-merge").exists() || gitdir.join("rebase-apply").exists()
 }
 
 // ---- parsers ----

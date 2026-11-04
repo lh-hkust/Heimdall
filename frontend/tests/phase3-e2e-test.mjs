@@ -40,6 +40,13 @@ process.env.NO_PROXY = process.env.NO_PROXY || 'localhost,127.0.0.1';
 process.env.no_proxy = process.env.no_proxy || 'localhost,127.0.0.1';
 
 import fs from 'node:fs';
+// Windows：git 子进程/杀毒扫描可能短暂持有文件句柄，立即 rmSync 会 EPERM。
+// maxRetries/retryDelay 让 Node 自动重试 EBUSY/EPERM/ENOTEMPTY；最终失败只告警不判红
+// （清理属于测试卫生，不应伪装成产品回归）。
+function safeRm(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); }
+  catch (e) { console.warn('cleanup skipped:', dir, e.code); }
+}
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -120,7 +127,7 @@ await (async () => {
   check('S1 abort success', ab.status === 200);
   const st2 = await api('GET', `repos/${id}/status`);
   check('S1 op_in_progress null after abort', st2.body?.op_in_progress === null);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S2: revert 冲突 op_in_progress=revert =================
@@ -151,7 +158,7 @@ await (async () => {
   check('S2 revert abort', ab.status === 200);
   const st2 = await api('GET', `repos/${id}/status`);
   check('S2 op null after abort', st2.body?.op_in_progress === null);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S3: merge commit parents =================
@@ -172,7 +179,7 @@ await (async () => {
   check('S3 merge commit has parents>1', !!mergeCommit);
   const parentsField = log.body?.some(c => Array.isArray(c.parents));
   check('S3 parents field present', parentsField === true);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S4-S9: cherry-pick =================
@@ -200,7 +207,7 @@ await (async () => {
   check('S9 multi cherry-pick', r9.status === 200);
   const order = git('log', '--format=%s', '-2').split('\n');
   check('S9 old-first order (feat a then feat b)', order[1] === 'feat a' && order[0] === 'feat b');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -227,7 +234,7 @@ await (async () => {
   }
   const st = await api('GET', `repos/${id}/status`);
   check('S6 op null after empty resolved', st.body?.op_in_progress === null);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -246,7 +253,7 @@ await (async () => {
   const mergeHead = git('rev-parse', 'HEAD');
   const r = await api('POST', `repos/${id}/cherry-pick`, { commits: [mergeHead] });
   check('S7 merge commit cherry-pick rejected', r.status === 400 && r.body?.error?.code === 'CHERRY_PICK_MERGE_COMMIT');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -261,7 +268,7 @@ await (async () => {
   const id = await openRepo(repoPath);
   const r = await api('POST', `repos/${id}/cherry-pick`, { commits: ['abc1234'] });
   check('S8 empty repo rejected', r.status === 422 && r.body?.error?.code === 'EMPTY_REPO');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S10-S15: interactive rebase =================
@@ -295,7 +302,7 @@ await (async () => {
   const msgs = git('log', '--format=%s', '-3').split('\n');
   check('S11 reword applied', msgs.includes('reworded c3'));
   check('S11 total count unchanged', msgs.length === 3);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -316,7 +323,7 @@ await (async () => {
   check('S12 squash rebase', r.status === 200);
   const count = git('rev-list', '--count', `${upstream}..HEAD`);
   check('S12 count reduced by 1', count === '1');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -337,7 +344,7 @@ await (async () => {
   check('S13 drop rebase', r.status === 200);
   const count = git('rev-list', '--count', `${upstream}..HEAD`);
   check('S13 count reduced by 1', count === '1');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -359,7 +366,7 @@ await (async () => {
   check('S14 HEAD unchanged', git('rev-parse', 'HEAD') === headBefore);
   const r15 = await api('GET', `repos/${id}/rebase/todo?upstream=no-such-branch`);
   check('S15 upstream not found 404', r15.status === 404);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S16-S19: worktree =================
@@ -389,7 +396,7 @@ await (async () => {
   // Use the main worktree's branch (main) as ref: already checked out in root.
   const r2 = await api('POST', `repos/${id}/worktrees`, { path: path.join(tmp, 'wt2'), ref: 'main' });
   check('S19 BRANCH_IN_USE', r2.status === 400 && r2.body?.error?.code === 'BRANCH_IN_USE');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -411,7 +418,7 @@ await (async () => {
   const force = await api('DELETE', `repos/${id}/worktrees?path=${encodeURIComponent(wt)}`, { force: true });
   check('S18 force delete', force.status === 200);
   check('S18 dir gone', !fs.existsSync(wt));
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S20-S21: submodule =================
@@ -421,7 +428,7 @@ await (async () => {
   const id = await openRepo(repoPath);
   const r = await api('GET', `repos/${id}/submodules`);
   check('S20 empty list no 500', r.status === 200 && Array.isArray(r.body) && r.body.length === 0);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -452,7 +459,7 @@ await (async () => {
   const list = await api('GET', `repos/${id}/submodules`);
   check('S21 list has submodule', list.body?.some(s => s.path === 'libs/sub'));
   check('S21 .gitmodules written', fs.existsSync(path.join(repoPath, '.gitmodules')));
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S22-S23: remote management =================
@@ -481,7 +488,7 @@ await (async () => {
   check('S23 remote delete', del.status === 200 && del.body?.removed === true);
   const cfg = gitRaw(repoPath, 'config', '--get', 'branch.main.remote');
   check('S23 dangling branch remote cleaned', cfg.status !== 0 || cfg.stdout === '');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S24-S26: revert =================
@@ -499,7 +506,7 @@ await (async () => {
   check('S24 revert success', r.status === 200 && r.body?.reverted === true);
   const content = fs.readFileSync(path.join(repoPath, 'a.txt'), 'utf8');
   check('S24 file reverted', content === 'v1\n');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -518,7 +525,7 @@ await (async () => {
   const mergeHead = git('rev-parse', 'HEAD');
   const r = await api('POST', `repos/${id}/revert`, { commits: [mergeHead] });
   check('S25 revert merge rejected', r.status === 400 && r.body?.error?.code === 'REVERT_MERGE_COMMIT');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -529,7 +536,7 @@ await (async () => {
   const root = git('rev-list', '--max-parents=0', 'HEAD');
   const r = await api('POST', `repos/${id}/revert`, { commits: [root] });
   check('S26 revert root rejected', r.status === 400 && r.body?.error?.code === 'ROOT_COMMIT');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S26b: revert 空提交 → EMPTY_COMMIT（A57） =================
@@ -545,7 +552,7 @@ await (async () => {
   check('S26b revert empty → EMPTY_COMMIT', r.status === 409 && r.body?.error?.code === 'EMPTY_COMMIT');
   const st = await api('GET', `repos/${id}/status?force=true`);
   check('S26b op null after empty revert', st.body?.op_in_progress === null);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S27-S28: gitignore =================
@@ -566,7 +573,7 @@ await (async () => {
   // S28 target traversal
   const r = await api('GET', `repos/${id}/gitignore?target=../../etc/passwd`);
   check('S28 target traversal rejected', r.status === 400);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 // ================= S29-S33: commit search =================
@@ -594,7 +601,7 @@ await (async () => {
   // S33 non-hex hash rejected
   const rhx = await api('GET', `repos/${id}/search?q=main&type=hash`);
   check('S33 non-hex hash 400', rhx.status === 400);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 await (async () => {
@@ -609,7 +616,7 @@ await (async () => {
   const id = await openRepo(repoPath);
   const r = await api('GET', `repos/${id}/search?q=fix&type=message`);
   check('S32 empty repo search empty', r.status === 200 && r.body?.results?.length === 0 && r.body?.has_more === false);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  safeRm(tmp);
 })();
 
 process.exit(summary('Phase 3 E2E'));

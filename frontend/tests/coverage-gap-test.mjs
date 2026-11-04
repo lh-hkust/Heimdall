@@ -304,10 +304,14 @@ try {
     await page.waitForSelector('.el-dropdown-menu', { state: 'visible' });
     await page.locator('.el-dropdown-menu__item', { hasText: 'feature-s6' }).click();
     await page.waitForSelector('.el-dialog', { state: 'visible', timeout: 8000 });
-    const dialogText = await page.locator('.el-dialog').innerText().catch(() => '');
+    // 页面上可能残留此前打开过的隐藏 el-dialog（Element Plus 默认不销毁 DOM），
+    // 直接 page.locator('.el-dialog') 会命中多个而触发 strict 模式异常；
+    // 必须按标题定位本次的“切换分支”对话框。
+    const checkoutDialog = page.locator('.el-dialog', { hasText: '切换分支' }).first();
+    const dialogText = await checkoutDialog.innerText().catch(() => '');
     check('S6 智能切换对话框出现', dialogText.includes('智能切换') && dialogText.includes('强制切换'));
     // Default strategy is 智能切换; confirm.
-    await page.locator('.el-dialog .el-button--primary', { hasText: '确认切换' }).click();
+    await checkoutDialog.locator('.el-button--primary', { hasText: '确认切换' }).click();
     await page.waitForTimeout(2500);
   
     const head = await api('GET', `repos/${id}/head`);

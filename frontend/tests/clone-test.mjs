@@ -56,4 +56,10 @@ const cloneFail = await api('POST', 'repos/clone', { url, path: occupied });
 console.log('  CLONE EXISTING (A29):', cloneFail.status, JSON.stringify(cloneFail.body));
 check('已占用路径正确拒绝返回 409', cloneFail.status === 409);
 
-process.exit(summary('Clone 测试结果'));
+const exitCode = summary('Clone 测试结果');
+// Node 25 / libuv on Windows：`fetch`（undici）的 keep-alive socket 仍在关闭中时
+// 立即 process.exit 会触发 `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`
+// （src\win\async.c:76），使本已全绿的套件以非零码退出、被 runner 记为 FAIL。
+// 给事件循环一个短窗口关闭句柄后再退出。
+await new Promise((resolve) => setTimeout(resolve, 300));
+process.exit(exitCode);

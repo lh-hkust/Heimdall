@@ -259,7 +259,9 @@ run_suite vcslog-store-test 60s node tests/vcslog-store-test.mjs
 # git4idea-cmd-test.mjs：A1~A10 全部验收（GitCommandExecutor 包装器/写操作后 refresh_state/
 #   /api/repositories/:repo_id/log + /head 路由/GitLogProvider 生产实现/流式读取不阻塞 reactor/
 #   head handler 统一抽象/detached HEAD/跨平台 CRLF/性能）
-run_suite git4idea-cmd-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git4idea-cmd-test.mjs
+# A10 用 200 个真实 git commit 做性能夹具（Windows 上约 90-150s），180s 会稳定超时
+# （2026-11-04 审计修复实测：放宽到 360s 后 49/0 通过，A10 断言仍有意义）。
+run_suite git4idea-cmd-test 360s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git4idea-cmd-test.mjs
 
 # ---- git-log-integration 专项套件（3.4.2 Git Log 集成：GitLogProvider 完整实现/Parser/RefManager/Indexer/DiffHandler/SignatureLoader）----
 # git-log-integration-test.mjs：A1~A11 验收（commit 列表真实数据/timestamp epoch 秒/refs 分支+Tag/
@@ -284,6 +286,12 @@ run_suite audit-sweep-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="loc
 run_suite ui-framework-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/ui-framework-test.mjs
 # ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
 run_suite ui-framework-a33-check 30s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/ui-framework-a33-check.mjs
+
+# ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
+# audit-ui-fix-test.mjs：暗色桥接/底部工具窗几何/菜单反馈/changes 面板/SSE 自动刷新等 33 断言（自带后端 2682）
+run_suite audit-ui-fix 240s node tests/audit-ui-fix-test.mjs
+# audit-i18n-fix-test.mjs：错误码分流/单次 toast/脱敏/编辑器设置/保存后刷新等 25 断言
+run_suite audit-i18n-fix 240s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/audit-i18n-fix-test.mjs
 
 # ---- diff-framework 专项套件（3.3.3 Diff 框架：diff/chain 多文件 + word 级高亮 + 缓存 + 大文件阈值）----
 # diff-framework.mjs：A1/A5/A9/A10/A11/A12/A13/A14/A15/A16/A20 验收

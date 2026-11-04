@@ -134,6 +134,10 @@ try {
       args: ['--no-proxy-server', '--proxy-bypass-list=*'],
     })
     const page = await browser.newPage()
+    // 记录 /status 请求时间戳：E4 用来断言“写入后确实发生了一次状态刷新”，
+    // 避免只看 DOM 文本造成的假绿（旧空壳/陈旧快照下也可能因其它路径恰好出现）。
+    const statusReqs = []
+    page.on('request', (r) => { const u = r.url(); if (u.includes('/status')) statusReqs.push(Date.now()) })
     page.setDefaultTimeout(20000)
 
     const csrfToken = async () => {
@@ -350,16 +354,16 @@ try {
     check('E3 changes 工具窗含提交编辑器（CommitEditor）',
       (await page.locator('.ide-tw-content .commit-editor').count()) > 0)
 
+    const writeAt = Date.now()
     // E4：外部改动 → SSE `/api/events` 自动刷新（审计 R6 / F4-02）。
-    // 不点击“刷新”按钮、不重新打开项目，仅改磁盘文件；剥离 SSE 接线后必然超时。
-    writeFileSync(path.join(repoPath, 'file2.txt'), 'auto refresh via sse\n')
-    const autoRefreshed = await page
-      .locator('.ide-tw-content .change-list')
-      .filter({ hasText: 'file2.txt' })
-      .waitFor({ timeout: 8000 })
-      .then(() => true)
-      .catch(() => false)
-    check('E4 外部改动后 Changes 自动刷新（SSE 事件，无需手动刷新）', autoRefreshed)
+    // 不点击“刷新”按钮、不重新打开项目，仅改磁盘文件；断言同时要求
+    // ① DOM 出现新文件 ② 写入后确实发生了一次 `/status` 请求（防止陈旧快照假绿）。
+    writeFileSync(path.join(repoPath, 'file2.txt'), 'auto refresh via sse')
+    await page.waitForTimeout(3000)
+    const domRefreshed = (await page.locator('.ide-tw-content .change-list').filter({ hasText: 'file2.txt' }).count()) > 0
+    const refreshedByNetwork = statusReqs.some((ts) => ts >= writeAt)
+    check('E4 外部改动后 Changes 自动刷新（SSE 事件，无需手动刷新）', domRefreshed && refreshedByNetwork,
+      `dom=${domRefreshed} net=${refreshedByNetwork} reqs=${statusReqs.length} writeAt=${writeAt % 100000}`)
 
     // =================================================================
     // F. View 菜单勾选态 + 开关生效（R3 P1）

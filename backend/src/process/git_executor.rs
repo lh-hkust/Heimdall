@@ -114,6 +114,12 @@ pub(crate) const GIT_ENV_SETS: &[(&str, &str)] = &[
     // 完整禁用需在 git 命令中加 -c credential.helper=（当前环境 credential.helper
     // 配置在系统级，故 GIT_CONFIG_NOSYSTEM=1 有效）。
     ("GIT_CONFIG_NOSYSTEM", "1"),
+    // 02-Audit M-03 / 03-Audit §2：锁定 C locale，保证 git 的 `fatal:`/`error:`
+    // 等输出始终为英文，`classify_git_error` 的关键字分类不会随系统语言漂移。
+    // 用户可见文案由应用层（error.rs / 前端 i18n）翻译，不依赖 git 本地化。
+    ("LC_ALL", "C"),
+    ("LANG", "C"),
+    ("LANGUAGE", "C"),
 ];
 
 pub(crate) const GIT_ENV_REMOVES: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
@@ -627,6 +633,21 @@ impl GitExecutor {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// 02-Audit M-03：git 子进程必须锁定 C locale，否则中文 Windows 上
+    /// git 输出会被本地化，`classify_git_error` 的英文关键字分类全部失配。
+    /// 受控实验：删除 GIT_ENV_SETS 中三条 LC_* 后本测试变红。
+    #[test]
+    fn git_env_locks_c_locale() {
+        let envs = git_env_pairs();
+        for key in ["LC_ALL", "LANG", "LANGUAGE"] {
+            assert!(
+                envs.iter()
+                    .any(|(k, v)| k == key && v == "C"),
+                    "缺少 {key}=C：{envs:?}"
+            );
+        }
+    }
 
     /// git-cmd-framework：GitCommandBudget 三档超时值（D4）。
     #[test]

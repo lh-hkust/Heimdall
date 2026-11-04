@@ -164,8 +164,12 @@ async function testVL03VcsLogCommitDetail() {
     const projectId = await openProject(repo)
     const hash = gitIn(repo, 'rev-parse', 'HEAD')
     const res = await pageApi(page, 'GET', `vcslog/${projectId}/commit/${hash}`)
-    // MockVcsLogProvider.read_full_details 返回空 → 端点确定性 404（3.4.2 前契约）
-    report.check('VL-03: VcsLog commit detail API 返回 404（Mock 无数据）', res.status === 404)
+    // 2026-11-04 审计修复后：真实 git log 数据可读（不再依赖“Mock 空数据→404”
+    // 的旧契约）。断言响应体字段，避免只断言状态码的弱校验。
+    report.check(
+      'VL-03: VcsLog commit detail API 返回 200 且 hash 匹配',
+      res.status === 200 && res.body?.id === hash,
+    )
     await closeProject(projectId)
   } finally {
     safeRmSync(repo)
@@ -180,7 +184,10 @@ async function testVL04VcsLogCommitChanges() {
     const projectId = await openProject(repo)
     const hash = gitIn(repo, 'rev-parse', 'HEAD')
     const res = await pageApi(page, 'GET', `vcslog/${projectId}/commit/${hash}/changes`)
-    report.check('VL-04: VcsLog commit changes API 返回 404（Mock 无数据）', res.status === 404)
+    report.check(
+      'VL-04: VcsLog commit changes API 返回 200 且含文件变更',
+      res.status === 200 && Array.isArray(res.body) && res.body.length > 0 && !!res.body[0].path,
+    )
     await closeProject(projectId)
   } finally {
     safeRmSync(repo)

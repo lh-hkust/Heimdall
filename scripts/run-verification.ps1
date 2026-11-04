@@ -368,7 +368,8 @@ Invoke-Suite 'vcslog-store-test.mjs' 60
 #   /api/repositories/:repo_id/log + /head 路由/GitLogProvider 生产实现/流式读取不阻塞 reactor/
 #   head handler 统一抽象/detached HEAD/跨平台 CRLF/性能）
 # R1 对齐：此前 ps1 缺此套件（sh 已有），Windows 用户走 ps1 时 A1-A10 从不执行（孤儿套件）。
-Invoke-Suite 'git4idea-cmd-test.mjs' 180 -NoProxy
+# A10 用 200 个真实 git commit 做性能夹具（Windows 上约 90-150s），180s 会稳定超时。
+Invoke-Suite 'git4idea-cmd-test.mjs' 360 -NoProxy
 # ---- git-change-track 专项套件（3.3.2 Git 变更跟踪：porcelain 解析/XY 分类/Gutter/StageTracker/Refresh）----
 # git-change-track-test.mjs：A1-A10 验收（修改自动显示/porcelain 解析/XY 分类/Editor Gutter/三方状态/
 #   ChangeListManager/Refresh 触发/crate 接入/跨平台/性能）
@@ -399,6 +400,10 @@ Invoke-Suite 'audit-sweep-test.mjs' 120 -NoProxy
 Invoke-Suite 'ui-framework-test.mjs' 120 -NoProxy
 # ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
 Invoke-Suite 'ui-framework-a33-check.mjs' 30 -NoProxy
+
+# ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
+Invoke-Suite 'audit-ui-fix-test.mjs' 240
+Invoke-Suite 'audit-i18n-fix-test.mjs' 240 -NoProxy
 
 # ---- ui-coverage 专项套件（test-infra-ui-coverage change，L2.1-L2.3）----
 # ui-coverage-test.mjs：3 个 UI 覆盖缺口场景（git 子目录识别 / close-reopen / watcher 清理）
