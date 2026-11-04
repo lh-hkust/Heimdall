@@ -1865,7 +1865,10 @@ impl GitExecutor {
         match strategy.unwrap_or("") {
             "rebase" => args.push("--rebase"),
             "ff_only" => args.push("--ff-only"),
-            _ => {}
+            // R2 复审 blocked-harness A20：未显式指定策略时 git 会因
+            // `pull.rebase` 未配置而直接 fatal（divergent branches）。
+            // 显式 `--no-rebase` 让默认行为确定为 merge（冲突时走 409 CONFLICT）。
+            _ => args.push("--no-rebase"),
         }
         args.push(remote);
         args.push(branch);
