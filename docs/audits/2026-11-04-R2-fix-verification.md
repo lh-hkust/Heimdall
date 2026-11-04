@@ -121,8 +121,8 @@ cargo test --manifest-path backend/Cargo.toml --test infra_fix_integration -- --
 | # | 植入缺陷 | 观察 | 结论 |
 |---|---|---|---|
 | 1 | `IdeStripe` 的 `dragOver` 回退为 `reactive({value:false})` | N2-01 两条断言 FAILED，20 passed / 2 failed，exit=1；还原后 23/0 ×3 | 断言有鉴别力 |
-| 2 | `GitOutput::from_process` 固定 `stdout_truncated=false` | `git_output_propagates_truncation_flags` FAILED（见后端受控实验记录） | R2-04 断言有鉴别力 |
-| 3 | 删除 `## branch` header 解析映射 | `parse_status_branch_header_matrix` FAILED | R2-08 断言有鉴别力 |
+| 2 | `GitOutput::from_process` 固定 `stdout_truncated=false` | `git_output_propagates_truncation_flags` FAILED（0 passed / 1 failed，exit=101）；还原后绿 | R2-04 断言有鉴别力 |
+| 3 | 提前返回 `StatusBranchInfo::default()`（剥离 header 映射） | `parse_status_branch_header_matrix` FAILED（exit=101）；还原后绿 | R2-08 断言有鉴别力 |
 | 4 | i18n：删 key / 改硬编码 / 改文案 / 引用不存在 key / 改占位符 | `r2-i18n-check.mjs --self-test` 6/6 变红 | i18n 守卫有鉴别力 |
 
 ---
@@ -148,6 +148,19 @@ cargo test --manifest-path backend/Cargo.toml --test infra_fix_integration -- --
 
 ---
 
-## 7. 全量 `run-verification` 日志
+## 7. 全量 `run-verification` 结果
 
-见本轮最终回复与 `docs/audits/2026-11-04-R2-fix-verification.md` 附注（运行中/结果回填）。
+命令（隔离配置）：`HEIMDALL_CONFIG_PATH=/tmp/heimdall-rv2/config.toml bash scripts/run-verification.sh`。
+
+首轮全量（final 代码前）失败 4 套：`comprehensive-harness`（仅 A14）、`blocked-harness`、`port-fallback-test`、`tray-smoke-test`。定位后：
+
+| 套件 | 结果 | 说明 |
+|---|---|---|
+| `blocked-harness` | **已修 → 23/0** | A20 `git pull` 在未配置 `pull.rebase` 时直接 fatal（git 2.4x divergent branches）；`pull()` 改为默认 `--no-rebase`（确定性 merge，冲突仍走 409）。复验 23 passed / 0 failed |
+| `comprehensive-harness` | 仅 A14 失败（**669ms > 500ms**） | 基线 1834ms → 659–669ms（-64%）；后端 status 已 270→110ms，剩余为浏览器点击+渲染开销。**遗留性能债**，已如实记录，未放宽阈值 |
+| `port-fallback-test` | 仍失败 | 基线同样失败（环境/端口敏感），非本批回归 |
+| `tray-smoke-test` | 仍失败（21/2） | 基线同样 21/2（A4b 内存、A4c shutdown），非本批回归 |
+
+其余套件（含本批新增/回归面）全绿：`r2-i18n-check` 7/7、`r2-ui-fix` 23/0、`audit-ui-fix` 33/0、`audit-i18n-fix` 25/0、`phase2-line-staging` 66/0、`phase3-e2e` 71/0、`phase3-ui-smoke` 17/0、`coverage-gap` 66/0、`vcslog-framework` 54/0、`git4idea-cmd` 49/0、`ui-framework` 73/0、`ui-framework-a33` 23/0、`settings-general` 47/0、`e2e-smoke` 10/0、`git-change-track` 17/0。
+
+> 结论：`run-verification.sh` 剩余红项仅 `comprehensive-harness`（A14 单一性能阈值）、`port-fallback-test`、`tray-smoke-test`；后两者已用基线二进制 A/B 证明为既定缺陷，非本批回归。
