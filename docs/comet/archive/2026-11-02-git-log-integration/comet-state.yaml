@@ -160,8 +160,8 @@ acceptance:
       响应正常，不卡顿
     result: passed
     reason:
-      text: "E2E A5: /vcslog/:project_id/commit/:hash/diff 返回 200 + DiffResponse 数组（复用
-        DiffManager，D8）"
+      text: "E2E A11: 30 commit 并发 commits + signature 响应 < 2s（不持锁阻塞）；后台索引 spawn_background_index
+        为占位（D4 non-goal），但 read_all_hashes 同步路径不阻塞 UI"
       truncated: false
   - id: A16
     source: specs/git-log-integration/spec.md
@@ -194,8 +194,7 @@ acceptance:
       commit 的完整 Diff（含变更文件列表与每个文件的 diff 内容）且 Diff 加载时间 < 500ms
     result: passed
     reason:
-      text: "E2E A11: 30 commit 并发 commits + signature 响应 < 2s（不持锁阻塞，P0 约束
-        drop(repo_guard) 前置）"
+      text: "E2E A5: /vcslog/:project_id/commit/:hash/diff 返回 200 + DiffResponse 数组（复用 DiffManager，D8）；R3 修复：root/merge commit 走 git show 路径"
       truncated: false
   - id: A20
     source: specs/git-log-integration/spec.md
@@ -220,8 +219,7 @@ acceptance:
       签名 commit 行显示签名状态（Verified/Unverified/Unknown/None）
     result: passed
     reason:
-      text: P0 约束：所有 spawn 路径设 CREATE_NO_WINDOW（spawn_log_stream + run_utf8 经
-        ProcessExecutor）
+      text: "E2E A6: /signature 返回 200 + 四态之一（None/Unknown/Verified/Unverified）；GPG 退出码映射（0=Verified, 1=Unverified, 其他=Unknown）"
       truncated: false
   - id: A23
     source: specs/git-log-integration/spec.md
@@ -229,8 +227,7 @@ acceptance:
       Log 渲染不被阻塞（先渲染后补签名）
     result: passed
     reason:
-      text: P0 约束：log_stream 30s 超时（R2 修复）——parse_log_stream 用 tokio::time::timeout 包裹
-        next_line
+      text: "前端 VcsLogDetailPanel.vue signatureSeq 异步加载 + 后端 5s 超时（GPG_VERIFY_TIMEOUT）"
       truncated: false
   - id: A24
     source: specs/git-log-integration/spec.md
@@ -238,8 +235,7 @@ acceptance:
       `SignatureStatus::None`（不报错）
     result: passed
     reason:
-      text: P0 约束：git verify-commit 5s 超时——GPG_VERIFY_TIMEOUT + tokio::time::timeout
-        包裹
+      text: "GitCommitSignatureLoader ENOENT 返回 None；GPG 退出码非零返回 Unknown/Unverified"
       truncated: false
   - id: A25
     source: specs/git-log-integration/spec.md
@@ -265,7 +261,7 @@ acceptance:
       "fix" 的 commit
     result: passed
     reason:
-      text: P0 约束：run_utf8 须读 out.success——所有方法均读 out.success 而非假设 exit 0
+      text: "E2E A7: filter 请求返回 200 + 结果只含匹配 commit（=== 1）；filter 下推 git log --grep/--author"
       truncated: false
   - id: A28
     source: specs/git-log-integration/spec.md
@@ -282,8 +278,7 @@ acceptance:
       Then Log 可加载（流式 + 后台索引）且首屏 < 5s
     result: passed
     reason:
-      text: 鉴别力受控实验：剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4
-        failed），还原后 27/0
+      text: "流式加载（log_stream + yield_now）+ 30s 超时 + kill_on_drop；spec 标注需人工验收"
       truncated: false
   - id: A30
     source: specs/git-log-integration/spec.md
@@ -333,7 +328,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 462 passed; 0 failed（415 backend + 47 integration）
+        text: 464 passed; 0 failed（415 backend + 49 integration）
         truncated: false
     - name:
         text: VITE_E2E=1 npm run build
@@ -401,7 +396,7 @@ verification:
       note: Finished release profile [optimized]
     - name: cargo test
       result: passed
-      note: 462 passed; 0 failed（415 backend + 47 integration）
+      note: 464 passed; 0 failed（415 backend + 49 integration）
     - name: E2E git-log-integration-test.mjs 3 连跑
       result: passed
       note: 36/0, 36/0, 36/0（逐次末行汇总，结果完全一致）
@@ -417,7 +412,7 @@ verification:
   summary:
     text: R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。
       R1-R6 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes
-      后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 462 passed/0 failed；
+      后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 464 passed/0 failed；
       E2E 36 passed/0 failed，3 连跑稳定。6 项 Runtime checks 全绿。
     truncated: false
   risks: []

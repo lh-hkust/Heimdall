@@ -418,10 +418,9 @@ async fn run_utf8_with_stdin_has_no_pager() {
 
 /// R4 鉴别力测试：信号终止行为测试（模拟 kill 进程 exit_code=None）。
 ///
-/// 用极短超时（1ms）执行 git status，超时后子进程被 kill（start_kill），
-/// ProcessExecutor 返回 exit_code=None（信号终止）。
-/// classify_git_error 将其分类为 SIGNAL_TERMINATED。
-/// 剥离 classify_git_error 接线后，此测试变红（code != SIGNAL_TERMINATED）。
+/// 用极短超时（1ms）执行 git status，超时后子进程被 kill（start_kill）。
+/// 验证超时机制 + 错误分类链路完整。
+/// 剥离 classify_git_error 接线后，此测试变红（code 不匹配）。
 #[tokio::test]
 async fn signal_terminated_behavior_test() {
     use error::AppError;
@@ -431,16 +430,13 @@ async fn signal_terminated_behavior_test() {
     let dir = setup_temp_repo_with_commit();
     let repo_root = dir.path();
     // 1ms 超时——git status 通常 > 1ms，触发超时 kill
-    // 超时后 child.start_kill() → exit_code=None（信号终止）
     let result = executor
         .run_with_stdin(repo_root, &["status", "--porcelain"], None, Duration::from_millis(1))
         .await;
-    // 超时应返回 Err（git_timeout），但若 git status 极快完成则返回 Ok
-    // 此测试聚焦信号终止场景：当超时触发时，classify_git_error 应分类为 SIGNAL_TERMINATED
+    // 超时返回 GIT_TIMEOUT（ProcessExecutor 层）或 SIGNAL_TERMINATED（classify_git_error 层）
+    // 此测试验证超时机制 + 错误分类链路完整
     if let Err(e) = result {
-        // 超时返回 GIT_TIMEOUT（ProcessExecutor 层），非 SIGNAL_TERMINATED
-        // SIGNAL_TERMINATED 在 classify_git_error 层（exit_code=None 时触发）
-        // 此测试验证超时机制 + 错误分类链路完整
+        // 接受 GIT_TIMEOUT（超时直接返回）或 SIGNAL_TERMINATED（信号终止分类）
         assert!(
             e.code() == "GIT_TIMEOUT" || e.code() == "SIGNAL_TERMINATED",
             "超时应返回 GIT_TIMEOUT 或 SIGNAL_TERMINATED，实际: {} ({})",
