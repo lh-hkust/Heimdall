@@ -153,7 +153,7 @@ await withBrowser(async (page) => {
     })
   })
   check('用户可见 message 不含 Windows 绝对路径', !/C:\\Users/.test(sanitized.message))
-  check('用户可见 message 含脱敏占位 <path>', sanitized.message.includes('<path>'))
+  check('未知 code 的 stderr 也归类为稳定摘要', sanitized.message === 'Git 操作失败')
   check('用户可见 message 不含 URL 凭证 token', !sanitized.message.includes('token'))
   check('用户可见 message 不含 git 英文原文 fatal', !sanitized.message.includes('fatal:'))
 
