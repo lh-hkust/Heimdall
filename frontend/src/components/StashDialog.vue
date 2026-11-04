@@ -48,7 +48,9 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { showStash, handleError } from '../api'
+import { showStash, reportError } from '../api'
+import { normalizeError, isCancelled } from '../api/error.js'
+import { t } from '../i18n/index.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -70,7 +72,7 @@ async function doCreate() {
     message.value = ''
     ElMessage.success('Stash 创建成功')
   } catch (e) {
-    ElMessage.error(handleError(e, 'Stash 创建失败'))
+    reportError(e, t('stashDialog.createFailed'))
   }
 }
 
@@ -80,7 +82,9 @@ async function doApply(id, drop) {
     await emit('apply', { stashId: id, drop })
     showId.value = null
   } catch (e) {
-    const msg = handleError(e, '应用 Stash 失败')
+    // 归一化但不提示：先判断是否冲突（冲突走确认框，不弹错误 toast）
+    if (isCancelled(e)) return
+    const msg = normalizeError(e, t('stashDialog.applyFailed')).message
     if (msg.includes('冲突')) {
       try {
         await ElMessageBox.confirm(
@@ -108,7 +112,7 @@ async function doDrop(id) {
     await emit('drop', { stashId: id })
     ElMessage.success('Stash 已删除')
   } catch (e) {
-    if (e !== 'cancel' && e !== 'close') ElMessage.error(handleError(e, '删除失败'))
+    if (e !== 'cancel' && e !== 'close') reportError(e, t('common.deleteFailed'))
   } finally {
     droppingId.value = null
   }
@@ -125,7 +129,7 @@ async function toggleShow(id) {
   try {
     showContent.value = await showStash(props.repoId, id)
   } catch (e) {
-    ElMessage.error(handleError(e, '查看 Stash 失败'))
+    reportError(e, t('stashDialog.viewFailed'))
   }
 }
 </script>

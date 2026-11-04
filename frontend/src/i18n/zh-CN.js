@@ -309,6 +309,12 @@ export default {
     },
   },
 
+  stashDialog: {
+    createFailed: 'Stash 创建失败',
+    applyFailed: '应用 Stash 失败',
+    viewFailed: '查看 Stash 失败',
+  },
+
   tagDialog: {
     title: 'Tags',
     namePlaceholder: 'Tag 名称',
@@ -503,6 +509,10 @@ export default {
       forceDeleteMessage: '{msg}\n\n强制删除将丢失这些提交，此操作不可恢复！',
       forceDeleteTitle: '强制删除分支',
       forceDelete: '强制删除',
+      forceDeleteFailed: '强制删除失败',
+    },
+    clone: {
+      failed: '克隆失败',
     },
     init: {
       completed: 'Git 仓库初始化完成',

@@ -18,7 +18,8 @@
 <script setup>
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { cloneRepo, handleError } from '../api'
+import { cloneRepo, reportError } from '../api'
+import { t } from '../i18n/index.js'
 import { useProjectStore } from '../stores/project'
 
 const props = defineProps({ modelValue: Boolean })
@@ -43,7 +44,7 @@ async function doClone() {
     emit('update:modelValue', false)
     emit('done', project)
   } catch (e) {
-    ElMessage.error(handleError(e, '克隆失败'))
+    reportError(e, t('repo.clone.failed'))
   } finally {
     cloning.value = false
   }
