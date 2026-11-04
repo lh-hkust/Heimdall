@@ -92,6 +92,7 @@
       :detached="detached"
       :ahead="ahead"
       :behind="behind"
+      :upstream="upstream"
       :eol="eol"
       :encoding="encoding"
       @project-click="$emit('status-project')"
@@ -138,6 +139,7 @@ const props = defineProps({
   detached: { type: Boolean, default: false },
   ahead: { type: Number, default: null },
   behind: { type: Number, default: null },
+  upstream: { type: String, default: '' },
   eol: { type: String, default: 'LF' },
   encoding: { type: String, default: 'UTF-8' },
 })

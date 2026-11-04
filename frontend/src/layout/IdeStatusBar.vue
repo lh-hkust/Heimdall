@@ -49,13 +49,13 @@
         @keydown.space.prevent="$emit('op-click')"
       >{{ opLabel }}</span>
 
-      <!-- ahead/behind 展示位（F2-02）：后端暂无该字段，有值才显示，无值时给出明确反馈 -->
+      <!-- ahead/behind（R2-08）：后端已提供 upstream/ahead/behind；无 upstream 时明确提示 -->
       <span
         v-if="hasRepo"
         class="ide-status-item ide-status-sync"
         role="button"
         tabindex="0"
-        :title="syncKnown ? `领先 ${ahead} 提交 / 落后 ${behind} 提交` : '后端未提供 ahead/behind 字段（点击查看说明）'"
+        :title="syncTitle"
         @click="$emit('sync-click')"
         @keydown.enter.prevent="$emit('sync-click')"
         @keydown.space.prevent="$emit('sync-click')"
@@ -120,6 +120,7 @@ const props = defineProps({
   detached: { type: Boolean, default: false },
   ahead: { type: Number, default: null },
   behind: { type: Number, default: null },
+  upstream: { type: String, default: '' },
   eol: { type: String, default: 'LF' },
   encoding: { type: String, default: 'UTF-8' },
 })
@@ -144,6 +145,19 @@ const OP_LABELS = {
 }
 
 const hasRepo = computed(() => !!props.branch || !!props.gitStatus)
+
+/** ahead/behind 的悬浮说明（R2-08：无 upstream 时不再声称“后端未提供字段”）。 */
+const syncTitle = computed(() => {
+  if (props.upstream) {
+    const a = props.ahead ?? 0
+    const b = props.behind ?? 0
+    return `上游 ${props.upstream} · 领先 ${a} / 落后 ${b} 提交`
+  }
+  if (props.ahead === null && props.behind === null) {
+    return '当前分支未设置上游（git branch --set-upstream-to=origin/<branch>）'
+  }
+  return `领先 ${props.ahead ?? 0} 提交 / 落后 ${props.behind ?? 0} 提交`
+})
 
 const opLabel = computed(() => {
   if (props.opState) return OP_LABELS[props.opState] || String(props.opState).toUpperCase()

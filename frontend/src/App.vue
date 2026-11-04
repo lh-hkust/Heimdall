@@ -7,6 +7,7 @@
       :branch="currentBranch"
       :ahead="repo.status?.ahead ?? null"
       :behind="repo.status?.behind ?? null"
+      :upstream="repo.status?.upstream || ''"
       :git-status="gitStatusSummary"
       :op-state="opInProgress"
       :detached="isDetached"
