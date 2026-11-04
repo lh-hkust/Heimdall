@@ -8,7 +8,7 @@
 
 | # | 审计项 | 结论 | 证据 |
 |---|---|---|---|
-| 1 | R7 配置/状态目录分裂（P1） | **fixed** | 新增 `HeimdallDirs`（`config.toml` 父目录为唯一派生源）；`grep -rn 'join(".heimdall")' backend/src` 仅剩 `config/mod.rs`；`logging.rs:74` / `locks.rs:90` / `diff/cache.rs:284` / `api.rs`（view-state ×2、ui-config ×2）/ `state.rs` projects.json 全部改派生。测试：`config::tests::all_state_paths_derive_from_config_dir_env_override`、`infra_fix_integration::all_state_paths_derive_from_single_config_dir`、`app_config_dir_is_the_single_derivation_source`；实机：`HEIMDALL_CONFIG_PATH=<tmp>` 启动后状态目录只出现 `logs/`、`projects.json`，真实 `~/.heimdall` mtime 不变。 |
+| 1 | R7 配置/状态目录分裂（P1） | **fixed** | 新增 `HeimdallDirs`（`config.toml` 父目录为唯一派生源）；`grep -rn 'join(".heimdall")' backend/src` 仅剩 `config/mod.rs`；`logging.rs:74` / `locks.rs:90` / `diff/cache.rs:284` / `api.rs`（view-state ×2、ui-config ×2）/ `state.rs` projects.json 全部改派生；`ContentRevisionCache` 在构造时固定 `cache_base`（避免运行期 env 变动导致读写目录漂移）。测试：`config::tests::all_state_paths_derive_from_config_dir_env_override`、`infra_fix_integration::all_state_paths_derive_from_single_config_dir`、`diff::cache::tests::cache_root_uses_configured_base`；实机：`HEIMDALL_CONFIG_PATH=<tmp>` 启动后状态目录只出现 `logs/`、`projects.json`，真实 `~/.heimdall` mtime 不变。 |
 | 2 | 进程执行：超时未杀进程树（P1） | **fixed** | `process/executor.rs::kill_process_tree`：Windows `taskkill /T /F /PID`（`CREATE_NO_WINDOW`）+ `start_kill` 兜底；Unix `process_group(0)` + `kill -KILL -pgid`；reap 仍有界 ≤3s。测试：`infra_fix_integration::process_tree_timeout_kills_grandchild_on_windows`（哨兵 `ping.exe` 副本作孙进程，超时后 `tasklist` 不再出现；4 连跑稳定）。 |
 | 3 | 进程执行：输出无上限（P2） | **fixed** | `read_capped` 流式读取，上限 stdout 32MiB / stderr 256KiB；超限截断并置 `ProcessOutput.stdout_truncated/stderr_truncated`，**继续排空管道**防死锁。测试：`read_capped_truncates_and_drains`（cap=16/输出 200B/duplex 64B 背压）、`read_capped_exact_cap_is_not_truncated`、`read_capped_keeps_small_output_intact`、`process_executor_marks_small_output_untruncated`。 |
 | 4 | `CREATE_NO_WINDOW` 多副本（R10） | **partial（本模块 fixed）** | `process/executor.rs` 收敛为模块级唯一 `CREATE_NO_WINDOW` + 直接复用；`git_cmd_adapter.rs` / `main.rs` / `api.rs` / `git_log_provider.rs` 的副本不在本批文件所有权内，**移交对应修复员**。 |
@@ -65,12 +65,21 @@ data: {"seq":3,"project_key":"<config::project_key(project_root)>","kind":"modif
 | 套件 | 结果 |
 |---|---|
 | `cargo build --manifest-path backend/Cargo.toml`（基线） | 通过（101 warnings，既有） |
-| `cargo test --manifest-path backend/Cargo.toml` | **435 passed / 0 failed**（bin）+ **53 passed**（git_cmd_framework_integration）+ **79 passed**（infra_fix_integration） |
+| `cargo test --manifest-path backend/Cargo.toml` | **436 passed / 0 failed**（bin）+ **53 passed**（git_cmd_framework_integration）+ **63 passed**（infra_fix_integration）；连续 3 次运行结果一致 |
 | `cargo test -p git-changes` | **63 passed / 0 failed** |
 | `cargo test -p git-discovery` | **24 passed / 0 failed** |
 | 实机冒烟（端口 **2684**，临时 `HEIMDALL_CONFIG_PATH`，`localhost`，`--noproxy`） | 配置隔离 ✓、SSE ✓、seq 递增 ✓、断开清理 ✓、BOM+CRLF 保存保真 ✓、无残留进程 ✓ |
 
 > 未使用 2652 端口；未 push；未修改主工作区。
+>
+> 并行稳定性加固：① `ContentRevisionCache` 构造时固定 `cache_base`（并新增
+> `with_base_dir`），diff 缓存测试不再依赖进程级 `HEIMDALL_CONFIG_PATH`；
+> ② 新增集成测试二进制通过 `backend/tests/support/process.rs` 只引入 `executor`，
+> 避免复制 `git_executor` 既有测试的进程级 `GIT_DIR` 竞态（`git_executor_clears_git_env_vars`
+> 在进程内设置 `GIT_DIR=/nonexistent/path`，与并行 git 测试的 setup 竞态——
+> pre-existing，该文件不在本批所有权内，未改）。加固前全量测试 3 次出现 2 次
+> flaky（`content_revision_cache_clear_disk` / `run_raw_returns_bytes`），加固后
+> 连续 3 次全绿且结果一致。
 
 ## 5. 与其它修复员的冲突点 / 移交
 

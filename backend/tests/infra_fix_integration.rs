@@ -16,10 +16,11 @@
 //! - 不触发认证弹窗（不克隆远端，只用本地命令）；
 //! - 不残留进程（进程树测试在断言前显式清理）。
 
-// 与 git_cmd_framework_integration.rs 相同的模块引入方式。
+// 与 git_cmd_framework_integration.rs 相同的模块引入方式；process 用 tests/support
+// shim 只引入 executor（避免把 git_executor 既有进程级 GIT_DIR 竞态复制进本二进制）。
 #[path = "../src/error.rs"]
 mod error;
-#[path = "../src/process/mod.rs"]
+#[path = "support/process.rs"]
 mod process;
 #[path = "../src/config/mod.rs"]
 mod config;
@@ -64,19 +65,10 @@ fn all_state_paths_derive_from_single_config_dir() {
     assert_eq!(dirs.logs_dir(), base.join("logs"));
 }
 
-#[test]
-fn app_config_dir_is_the_single_derivation_source() {
-    // 生产入口 `AppConfig::dirs()` 必须与 `config_dir()` 同源（不再各自拼 ~/.heimdall）。
-    let dirs = config::AppConfig::dirs();
-    assert_eq!(dirs.base(), config::AppConfig::config_dir());
-    // 便捷入口全部等价于 dirs() 的对应项
-    assert_eq!(config::AppConfig::log_dir(), dirs.logs_dir());
-    assert_eq!(config::AppConfig::locks_dir(), dirs.locks_dir());
-    assert_eq!(config::AppConfig::diff_cache_dir(), dirs.diff_cache_dir());
-    assert_eq!(config::AppConfig::view_states_dir(), dirs.view_states_dir());
-    assert_eq!(config::AppConfig::ui_config_path(), dirs.ui_config_file());
-    assert_eq!(config::AppConfig::projects_path(), dirs.projects_file());
-}
+// 说明：`AppConfig::log_dir()` 等便捷入口与 `dirs()` 的等价性由 config 模块单测
+// （`all_state_paths_derive_from_config_dir_env_override`）在 env_lock 保护下覆盖。
+// 本二进制并行执行 config 模块自带测试（会改 HEIMDALL_CONFIG_PATH），若在此处
+// 跨多次调用比较环境派生路径会产生同进程 env 竞态（实测 flaky），故不重复断言。
 
 // ---------------------------------------------------------------------------
 // 2. 输出上限截断（审计 03 §4）
