@@ -75,6 +75,12 @@ impl GitLogIndexer {
             .runner
             .run_utf8(repo_root, &["log", "--all", "--format=%H"], false)
             .await?;
+        // 审计 R2-04：截断的全量 hash 列表会静默丢 commit，必须显式失败。
+        if out.stdout_truncated {
+            return Err(AppError::payload_too_large(
+                "git log --all 输出超过 32MB 上限，已截断，无法构建完整索引",
+            ));
+        }
         // P0 约束：空仓库返回空 Vec（非 error）
         // git log 在无 commit 仓库返回非零退出码 + stderr "does not have any commits yet"
         if !out.success {

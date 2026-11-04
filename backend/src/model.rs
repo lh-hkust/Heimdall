@@ -37,6 +37,15 @@ pub struct StatusResponse {
     pub untracked: Vec<ChangeEntry>,
     pub conflicted: Vec<ChangeEntry>,
     pub clean: bool,
+    /// 领先上游的提交数（无 upstream / 无法解析 → None）。
+    pub ahead: Option<u32>,
+    /// 落后上游的提交数（无 upstream / 无法解析 → None）。
+    pub behind: Option<u32>,
+    /// 上游引用（如 `origin/main`）。
+    pub upstream: Option<String>,
+    /// git 输出是否因超过上限被截断（审计 R2-04）。
+    /// 为 true 时解析型调用方必须显式失败，不得把部分结果当完整结果。
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

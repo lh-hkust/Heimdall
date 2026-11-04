@@ -86,6 +86,10 @@ pub struct GitRawOutput {
     /// 进程退出码（`None` 表示被信号终止）。用于 stderr 为空时生成可诊断错误。
     pub exit_code: Option<i32>,
     pub success: bool,
+    /// stdout 是否因超过上限被截断（审计 R2-04）。
+    pub stdout_truncated: bool,
+    /// stderr 是否因超过上限被截断。
+    pub stderr_truncated: bool,
 }
 
 /// Single git invocation result.
@@ -97,6 +101,76 @@ pub struct GitOutput {
     /// （R3 P2：子进程异常终止时仅打印空 stderr 会导致 "git status 失败: " 不可诊断）。
     pub exit_code: Option<i32>,
     pub success: bool,
+    /// stdout 是否因超过上限被截断（审计 R2-04：透传 ProcessOutput 标志）。
+    pub stdout_truncated: bool,
+    /// stderr 是否因超过上限被截断。
+    pub stderr_truncated: bool,
+}
+
+impl GitRawOutput {
+    /// 从通用 `ProcessOutput` 构造，并透传截断标志（审计 R2-04）。
+    pub(crate) fn from_process(out: crate::process::output::ProcessOutput) -> Self {
+        if out.stdout_truncated || out.stderr_truncated {
+            tracing::warn!(
+                stdout_truncated = out.stdout_truncated,
+                stderr_truncated = out.stderr_truncated,
+                "git 输出超过上限被截断（审计 R2-04）"
+            );
+        }
+        Self {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            exit_code: out.exit_code,
+            success: out.success,
+            stdout_truncated: out.stdout_truncated,
+            stderr_truncated: out.stderr_truncated,
+        }
+    }
+}
+
+impl GitRawOutput {
+    /// 是否有任一输出流被截断。
+    pub fn truncated(&self) -> bool {
+        self.stdout_truncated || self.stderr_truncated
+    }
+}
+
+impl GitOutput {
+    /// 从通用 `ProcessOutput` 构造（UTF-8 lossy），并透传截断标志（审计 R2-04）。
+    pub(crate) fn from_process(out: crate::process::output::ProcessOutput) -> Self {
+        if out.stdout_truncated || out.stderr_truncated {
+            tracing::warn!(
+                stdout_truncated = out.stdout_truncated,
+                stderr_truncated = out.stderr_truncated,
+                "git 输出超过上限被截断（审计 R2-04）"
+            );
+        }
+        Self {
+            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+            stderr: out.stderr,
+            exit_code: out.exit_code,
+            success: out.success,
+            stdout_truncated: out.stdout_truncated,
+            stderr_truncated: out.stderr_truncated,
+        }
+    }
+
+    /// 从 `GitRawOutput` 构造（UTF-8 lossy），保留截断标志。
+    pub(crate) fn from_raw(raw: GitRawOutput) -> Self {
+        Self {
+            stdout: String::from_utf8_lossy(&raw.stdout).to_string(),
+            stderr: raw.stderr,
+            exit_code: raw.exit_code,
+            success: raw.success,
+            stdout_truncated: raw.stdout_truncated,
+            stderr_truncated: raw.stderr_truncated,
+        }
+    }
+
+    /// 是否有任一输出流被截断（解析型调用方应先检查）。
+    pub fn truncated(&self) -> bool {
+        self.stdout_truncated || self.stderr_truncated
+    }
 }
 
 /// Git 命令执行所需的环境加固配置（环境变量设置与清除）。
@@ -228,12 +302,7 @@ impl GitExecutor {
         budget: Duration,
     ) -> AppResult<GitOutput> {
         let out = self.run_raw(repo_root, args, stdin_data, budget).await?;
-        Ok(GitOutput {
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: out.stderr,
-            exit_code: out.exit_code,
-            success: out.success,
-        })
+        Ok(GitOutput::from_raw(out))
     }
 
     /// Run git keeping stdout as raw bytes (byte-exact, no lossy UTF-8
@@ -283,12 +352,7 @@ impl GitExecutor {
 
         let out = self.executor.execute(&config).await?;
 
-        Ok(GitRawOutput {
-            stdout: out.stdout,
-            stderr: out.stderr,
-            exit_code: out.exit_code,
-            success: out.success,
-        })
+        Ok(GitRawOutput::from_process(out))
     }
 
     /// Like `run_raw` but with caller-supplied extra env vars (byte-exact stdout).
@@ -336,12 +400,7 @@ impl GitExecutor {
 
         let out = self.executor.execute(&config).await?;
 
-        Ok(GitRawOutput {
-            stdout: out.stdout,
-            stderr: out.stderr,
-            exit_code: out.exit_code,
-            success: out.success,
-        })
+        Ok(GitRawOutput::from_process(out))
     }
 
     /// Run a git command with `-c` prefix (UTF-8 paths + LF-safe byte-exact
@@ -506,12 +565,7 @@ impl GitExecutor {
             sensitive_args.iter().map(|&i| i + PREFIX_LEN).collect();
         self.run_raw_with_sensitive(repo_root, &prefixed, None, timeout, &shifted_sensitive)
             .await
-            .map(|out| GitOutput {
-                stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-                stderr: out.stderr,
-                exit_code: out.exit_code,
-                success: out.success,
-            })
+            .map(GitOutput::from_raw)
     }
 
     /// git-cmd-framework R2 修复（D3/B2/B3）：`run_raw` + `sensitive_args` 脱敏。
@@ -571,12 +625,7 @@ impl GitExecutor {
 
         let out = self.executor.execute(&config).await?;
 
-        Ok(GitRawOutput {
-            stdout: out.stdout,
-            stderr: out.stderr,
-            exit_code: out.exit_code,
-            success: out.success,
-        })
+        Ok(GitRawOutput::from_process(out))
     }
 
     /// Run git with a custom env map (for GIT_SEQUENCE_EDITOR/GIT_EDITOR).
@@ -620,12 +669,7 @@ impl GitExecutor {
 
         let out = self.executor.execute(&config).await?;
 
-        Ok(GitOutput {
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: out.stderr,
-            exit_code: out.exit_code,
-            success: out.success,
-        })
+        Ok(GitOutput::from_process(out))
     }
 }
 
@@ -633,6 +677,35 @@ impl GitExecutor {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// 审计 R2-04：ProcessOutput 的截断标志必须透传到 GitOutput（否则解析层
+    /// 会把截断输出当完整结果）。受控实验：把 from_process 改成固定 false → 本测试红。
+    #[test]
+    fn git_output_propagates_truncation_flags() {
+        use crate::process::output::ProcessOutput;
+        let out = ProcessOutput {
+            stdout: b"{\"partial\":".to_vec(),
+            stderr: "warn".to_string(),
+            exit_code: Some(0),
+            success: true,
+            stdout_truncated: true,
+            stderr_truncated: true,
+        };
+        let git = GitOutput::from_process(out);
+        assert!(git.stdout_truncated, "stdout_truncated 未透传");
+        assert!(git.stderr_truncated, "stderr_truncated 未透传");
+        assert!(git.truncated());
+        let raw = GitRawOutput::from_process(ProcessOutput {
+            stdout: vec![1, 2],
+            stderr: String::new(),
+            exit_code: Some(0),
+            success: true,
+            stdout_truncated: true,
+            stderr_truncated: false,
+        });
+        assert!(raw.stdout_truncated);
+        assert!(raw.truncated());
+    }
 
     /// 02-Audit M-03：git 子进程必须锁定 C locale，否则中文 Windows 上
     /// git 输出会被本地化，`classify_git_error` 的英文关键字分类全部失配。
