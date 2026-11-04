@@ -32,7 +32,9 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { handleError } from '../api'
+import { reportError } from '../api'
+import { normalizeError, isCancelled } from '../api/error.js'
+import { t } from '../i18n/index.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -57,8 +59,9 @@ async function doDelete(branch) {
     await emit('delete', branch.name)
     ElMessage.success('分支已删除')
   } catch (e) {
-    if (e !== 'cancel' && e !== 'close') {
-      const msg = handleError(e, '删除分支失败')
+    if (!isCancelled(e)) {
+      // 归一化但不提示：先判断是否「未合并」以决定弹强确认还是报错（每错误只提示一次）
+      const msg = normalizeError(e, t('repo.branch.deleteFailed')).message
       if (msg.includes('未合并')) {
         try {
           await ElMessageBox.confirm(
@@ -69,7 +72,7 @@ async function doDelete(branch) {
           await emit('delete-force', branch.name)
           ElMessage.success('分支已强制删除')
         } catch (e2) {
-          if (e2 !== 'cancel' && e2 !== 'close') ElMessage.error(handleError(e2, '强制删除失败'))
+          if (e2 !== 'cancel' && e2 !== 'close') reportError(e2, t('repo.branch.forceDeleteFailed'))
         }
       } else {
         ElMessage.error(msg)

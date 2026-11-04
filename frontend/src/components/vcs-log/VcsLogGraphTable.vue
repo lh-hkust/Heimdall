@@ -20,22 +20,22 @@
   - emits: select-commit / load-more / context-menu / hover / hover-end
 -->
 <template>
-  <div class="vcslog-graph-table">
+  <div class="vcslog-graph-table" data-testid="vcslog-graph-table">
     <!-- 空仓库空状态（对齐 D18 边界场景 1） -->
-    <div v-if="!isLoading && !loadError && visibleNodeCount === 0" class="vcslog-empty">
+    <div v-if="!isLoading && !loadError && visibleNodeCount === 0" class="vcslog-empty" data-testid="vcslog-empty">
       <div class="vcslog-empty-icon">📋</div>
       <div class="vcslog-empty-text">{{ emptyText }}</div>
     </div>
 
     <!-- 加载中状态 -->
-    <div v-else-if="isLoading && visibleNodeCount === 0" class="vcslog-loading">
-      <div class="vcslog-loading-text">加载中...</div>
+    <div v-else-if="isLoading && visibleNodeCount === 0" class="vcslog-loading" data-testid="vcslog-loading">
+      <div class="vcslog-loading-text">{{ t('vcsLog.graph.loading') }}</div>
     </div>
 
     <!-- 加载错误状态 -->
-    <div v-else-if="loadError" class="vcslog-error">
+    <div v-else-if="loadError" class="vcslog-error" data-testid="vcslog-error">
       <div class="vcslog-error-text">{{ loadError }}</div>
-      <button class="vcslog-retry-btn" @click="onRetry">重试</button>
+      <button class="vcslog-retry-btn" data-testid="vcslog-retry" @click="onRetry">{{ t('common.retry') }}</button>
     </div>
 
     <!-- 图表内容（虚拟滚动） -->
@@ -54,6 +54,7 @@
           v-for="node in visibleNodes"
           :key="node.hash"
           class="vcslog-graph-row"
+          data-testid="vcslog-row"
           :class="{ 'vcslog-current': node.isCurrent }"
           @click="onRowClick(node)"
           @contextmenu.prevent="onContextMenu($event, node)"
@@ -95,7 +96,7 @@
             <span v-if="node.author || node.relativeDate" class="vcslog-meta">
               {{ [node.author, node.relativeDate].filter(Boolean).join(' · ') }}
             </span>
-            <span v-if="node.isCurrent" class="vcslog-current-chip">当前</span>
+            <span v-if="node.isCurrent" class="vcslog-current-chip" data-testid="vcslog-current-chip">{{ t('vcsLog.graph.current') }}</span>
           </div>
         </div>
       </div>
@@ -105,6 +106,7 @@
 
 <script setup>
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { t } from '../../i18n/index.js'
 
 const props = defineProps({
   /** Log Tab 的 UUID */
@@ -218,7 +220,7 @@ const bottomPad = computed(() =>
 
 // 空状态文案：区分「Provider 未就绪」与「无匹配提交」，不伪造数据
 const emptyText = computed(() =>
-  props.visibleGraph ? '无匹配提交' : 'VCS Log Provider 未就绪'
+  props.visibleGraph ? t('vcsLog.graph.emptyNoMatch') : t('vcsLog.graph.emptyProvider')
 )
 
 // merge commit 集合：出边数 >= 2 的 child_node（node_elements 无 is_merge 字段）

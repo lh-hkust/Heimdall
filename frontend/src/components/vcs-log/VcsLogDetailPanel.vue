@@ -22,27 +22,27 @@
   3.4.2 GitLogProvider 未交付前 Mock Provider 返回空数据 → 显示「无数据」，禁止伪造内容。
 -->
 <template>
-  <div class="vcslog-detail-panel">
+  <div class="vcslog-detail-panel" data-testid="vcslog-detail-panel">
     <!-- 无选中 commit 时 -->
-    <div v-if="!commitHash" class="vcslog-detail-empty">
-      <div class="vcslog-detail-empty-text">选择一个 commit 查看详情</div>
+    <div v-if="!commitHash" class="vcslog-detail-empty" data-testid="vcslog-detail-empty">
+      <div class="vcslog-detail-empty-text">{{ t('vcsLog.detail.emptyPick') }}</div>
     </div>
 
     <!-- 有选中 commit 时 -->
     <div v-else class="vcslog-detail-content">
       <!-- 加载状态 -->
-      <div v-if="isLoading" class="vcslog-detail-status">加载中...</div>
+      <div v-if="isLoading" class="vcslog-detail-status" data-testid="vcslog-detail-loading">{{ t('vcsLog.detail.loading') }}</div>
 
       <!-- 错误状态（端点不可用 / 网络失败） -->
-      <div v-else-if="loadError" class="vcslog-detail-error">
+      <div v-else-if="loadError" class="vcslog-detail-error" data-testid="vcslog-detail-error">
         <div class="vcslog-detail-error-text">{{ loadError }}</div>
-        <button class="vcslog-detail-retry" @click="loadDetail">重试</button>
+        <button class="vcslog-detail-retry" data-testid="vcslog-detail-retry" @click="loadDetail">{{ t('common.retry') }}</button>
       </div>
 
       <!-- 无数据状态（3.4.2 GitLogProvider 未交付，Mock Provider 返回空 → 404） -->
-      <div v-else-if="isNotFound" class="vcslog-detail-empty-data">
+      <div v-else-if="isNotFound" class="vcslog-detail-empty-data" data-testid="vcslog-detail-no-detail">
         <div class="vcslog-detail-hash">{{ commitHash }}</div>
-        <div class="vcslog-detail-no-data">无数据（VCS Log Provider 未提供该 commit 详情）</div>
+        <div class="vcslog-detail-no-data">{{ t('vcsLog.detail.noDetail') }}</div>
       </div>
 
       <template v-else>
@@ -50,7 +50,7 @@
         <div class="vcslog-detail-section">
           <div class="vcslog-detail-hash">{{ detail.id || commitHash }}</div>
           <div v-if="authorLine" class="vcslog-detail-author">{{ authorLine }}</div>
-          <div v-else class="vcslog-detail-no-data">作者信息暂无数据</div>
+          <div v-else class="vcslog-detail-no-data">{{ t('vcsLog.detail.noAuthor') }}</div>
           <div v-if="committerLine" class="vcslog-detail-committer">
             Committer: {{ committerLine }}
           </div>
@@ -62,11 +62,11 @@
           >
             {{ signatureLabel }}
           </div>
-          <div v-else-if="signatureLoading" class="vcslog-detail-gpg vcslog-gpg-loading">
-            签名加载中...
+          <div v-else-if="signatureLoading" class="vcslog-detail-gpg vcslog-gpg-loading" data-testid="vcslog-gpg-loading">
+            {{ t('vcsLog.detail.signatureLoading') }}
           </div>
-          <div v-else-if="signatureError" class="vcslog-detail-gpg vcslog-gpg-error">
-            签名加载失败
+          <div v-else-if="signatureError" class="vcslog-detail-gpg vcslog-gpg-error" data-testid="vcslog-gpg-error">
+            {{ t('vcsLog.detail.signatureFailed') }}
           </div>
         </div>
 
@@ -74,7 +74,7 @@
         <div class="vcslog-detail-section">
           <div class="vcslog-detail-label">Commit Message</div>
           <div v-if="messageText" class="vcslog-detail-message">{{ messageText }}</div>
-          <div v-else class="vcslog-detail-no-data">无数据</div>
+          <div v-else class="vcslog-detail-no-data">{{ t('vcsLog.detail.noData') }}</div>
         </div>
 
         <!-- Refs 面板 -->
@@ -87,7 +87,7 @@
               :name="ref.name"
               :ref-type="ref.ref_type || 'Branch'"
             />
-            <span v-if="visibleRefs.length === 0" class="vcslog-refs-empty">无 ref</span>
+            <span v-if="visibleRefs.length === 0" class="vcslog-refs-empty" data-testid="vcslog-refs-empty">{{ t('vcsLog.detail.noRef') }}</span>
           </div>
         </div>
 
@@ -102,7 +102,7 @@
               :ref-type="branch.ref_type || 'Branch'"
             />
           </div>
-          <div v-else class="vcslog-detail-no-data">无数据</div>
+          <div v-else class="vcslog-detail-no-data">{{ t('vcsLog.detail.noData') }}</div>
         </div>
 
         <!-- 修改文件列表 -->
@@ -114,10 +114,10 @@
                 {{ changeTypeChar(change.change_type) }}
               </span>
               <span class="vcslog-change-path">{{ change.path }}</span>
-              <span v-if="change.is_binary" class="vcslog-change-binary">二进制</span>
+              <span v-if="change.is_binary" class="vcslog-change-binary">{{ t('vcsLog.detail.binary') }}</span>
             </div>
           </div>
-          <div v-else class="vcslog-detail-no-data">无数据</div>
+          <div v-else class="vcslog-detail-no-data">{{ t('vcsLog.detail.noData') }}</div>
         </div>
 
         <!-- Diff Preview（3.4.2 接线 /vcslog/:id/commit/:hash/diff，复用 SimpleDiffViewer） -->
@@ -125,23 +125,23 @@
           <div class="vcslog-detail-label">
             Diff Preview
             <span v-if="diffFiles.length > 0" class="vcslog-diff-count">
-              ({{ diffFiles.length }} 文件)
+              {{ t('vcsLog.detail.filesCount', { count: diffFiles.length }) }}
             </span>
           </div>
 
           <!-- 加载中 -->
-          <div v-if="diffLoading" class="vcslog-diff-placeholder">
-            Diff 加载中...
+          <div v-if="diffLoading" class="vcslog-diff-placeholder" data-testid="vcslog-diff-loading">
+            {{ t('vcsLog.detail.diffLoading') }}
           </div>
 
           <!-- 加载错误 -->
-          <div v-else-if="diffError" class="vcslog-diff-placeholder vcslog-diff-error">
-            Diff 加载失败：{{ diffError }}
+          <div v-else-if="diffError" class="vcslog-diff-placeholder vcslog-diff-error" data-testid="vcslog-diff-error">
+            {{ t('vcsLog.detail.diffFailedLabel', { message: diffError }) }}
           </div>
 
           <!-- 无数据 -->
-          <div v-else-if="diffFiles.length === 0" class="vcslog-diff-placeholder">
-            无 Diff 数据
+          <div v-else-if="diffFiles.length === 0" class="vcslog-diff-placeholder" data-testid="vcslog-diff-empty">
+            {{ t('vcsLog.detail.noDiff') }}
           </div>
 
           <!-- Diff 渲染：文件列表 + 切换查看 -->
@@ -151,17 +151,18 @@
                 v-for="(file, idx) in diffFiles"
                 :key="file.path"
                 class="vcslog-diff-file-item"
+                data-testid="vcslog-diff-file"
                 :class="{ active: idx === selectedDiffIndex }"
                 @click="selectedDiffIndex = idx"
               >
                 <span class="vcslog-diff-file-path">{{ file.path }}</span>
-                <span v-if="file.binary" class="vcslog-diff-file-binary">二进制</span>
+                <span v-if="file.binary" class="vcslog-diff-file-binary">{{ t('vcsLog.detail.binary') }}</span>
               </div>
             </div>
             <div class="vcslog-diff-viewer-wrap">
               <SimpleDiffViewer
                 :diff="selectedDiff"
-                empty-text="选择左侧文件查看 Diff"
+                :empty-text="t('vcsLog.detail.pickFile')"
               />
             </div>
           </div>
@@ -173,6 +174,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { t } from '../../i18n/index.js'
 import {
   vcslogCommitDetail,
   vcslogCommitChanges,
@@ -271,9 +273,9 @@ const signatureLabel = computed(() => {
   const s = signatureStatus.value
   if (!s) return ''
   const map = {
-    Verified: '签名已验证',
-    Unverified: '签名未验证',
-    Unknown: '签名状态未知',
+    Verified: t('vcsLog.detail.signature.Verified'),
+    Unverified: t('vcsLog.detail.signature.Unverified'),
+    Unknown: t('vcsLog.detail.signature.Unknown'),
     None: '',
   }
   return map[s] || ''
@@ -381,7 +383,7 @@ async function loadDetail() {
       // 404 = 无数据（Mock Provider 生产环境返回空 → not_found），非错误
       isNotFound.value = true
     } else {
-      loadError.value = detailRes.reason?.message || '加载 commit 详情失败'
+      loadError.value = detailRes.reason?.message || t('vcsLog.detail.loadFailed')
     }
     isLoading.value = false
     return
@@ -420,7 +422,7 @@ async function loadSignature() {
     signatureStatus.value = data.status || 'Unknown'
   } catch (err) {
     if (seq !== signatureSeq) return
-    signatureError.value = err?.message || '签名加载失败'
+    signatureError.value = err?.message || t('vcsLog.detail.signatureFailed')
   } finally {
     if (seq === signatureSeq) signatureLoading.value = false
   }
@@ -451,7 +453,7 @@ async function loadDiff() {
     selectedDiffIndex.value = 0
   } catch (err) {
     if (seq !== diffSeq) return
-    diffError.value = err?.message || 'Diff 加载失败'
+    diffError.value = err?.message || t('vcsLog.detail.diffFailed')
   } finally {
     if (seq === diffSeq) diffLoading.value = false
   }

@@ -32,7 +32,7 @@
 <script setup>
 import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { handleError } from '../api'
+import { reportError } from '../api'
 import { t } from '../i18n/index.js'
 
 const props = defineProps({
@@ -57,7 +57,7 @@ async function doCreate() {
     name.value = ''
     ElMessage.success(t('tagDialog.createSuccess'))
   } catch (e) {
-    ElMessage.error(handleError(e, t('tagDialog.createFailed')))
+    reportError(e, t('tagDialog.createFailed'))
   }
 }
 
@@ -66,7 +66,7 @@ async function doPush(tag) {
     await emit('push', tag)
     ElMessage.success(t('tagDialog.pushSuccess', { name: tag.name }))
   } catch (e) {
-    ElMessage.error(handleError(e, t('tagDialog.pushFailed')))
+    reportError(e, t('tagDialog.pushFailed'))
   }
 }
 
@@ -97,11 +97,11 @@ async function doDelete(tag) {
           await emit('delete', tag)
           ElMessage.success(t('tagDialog.deletedLocal'))
         } catch (e2) {
-          if (e2 !== 'cancel' && e2 !== 'close') ElMessage.error(handleError(e2, t('common.deleteFailed')))
+          if (e2 !== 'cancel' && e2 !== 'close') reportError(e2, t('common.deleteFailed'))
         }
         return
       }
-      if (e !== 'close') ElMessage.error(handleError(e, t('common.deleteFailed')))
+      if (e !== 'close') reportError(e, t('common.deleteFailed'))
       return
     }
   }
@@ -112,7 +112,7 @@ async function doDelete(tag) {
     await emit('delete', tag)
     ElMessage.success(t('tagDialog.deleted'))
   } catch (e) {
-    if (e !== 'cancel' && e !== 'close') ElMessage.error(handleError(e, t('common.deleteFailed')))
+    if (e !== 'cancel' && e !== 'close') reportError(e, t('common.deleteFailed'))
   }
 }
 </script>
