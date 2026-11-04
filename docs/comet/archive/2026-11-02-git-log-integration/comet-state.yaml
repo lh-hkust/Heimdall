@@ -244,7 +244,7 @@ acceptance:
       显示"签名不可用"
     result: passed
     reason:
-      text: P0 约束：空仓库返回空 Vec（非 error）——识别 stderr does not have any commits yet
+      text: "GitCommitSignatureLoader 加载失败/超时返回 Unknown（非报错）；前端显示签名加载失败徽章"
       truncated: false
   - id: A26
     source: specs/git-log-integration/spec.md
@@ -269,8 +269,7 @@ acceptance:
       Then 命令成功执行（格式参数兼容 git 2.20+）
     result: passed
     reason:
-      text: "P0 约束：签名 LRU 用 Arc<RwLock>——GitCommitSignatureLoader.cache:
-        Arc<tokio::sync::RwLock<HashMap>>"
+      text: "格式参数（%H/%P/%an/%ae/%at/%cn/%ce/%ct/%s/%B/%D）兼容 git 2.20+；%00 NUL 转义兼容 git for Windows 2.56"
       truncated: false
   - id: A29
     source: specs/git-log-integration/spec.md
@@ -377,6 +376,14 @@ builder_handoff:
       truncated: false
     - text: E2E 套件需共享后端实例（run-verification.sh 启动 HEIMDALL_PORT=2652），Runtime check 不含
         E2E（需后端运行）
+      truncated: false
+    - text: shallow clone（git clone --depth=1）未检测——grafted parent hash 保留但标记"不可达"，Graph
+        框架需容忍；spec Risks 已标注
+      truncated: false
+    - text: get_containing_branches 无缓存（每次全量 load_all_refs），性能优化留给后续
+      truncated: false
+    - text: spawn_background_index + read_incremental_hashes dead code 已清理（R7），持久化索引推迟到 3.3.4-b
+        SQLite
       truncated: false
   known_limits_truncated: false
   review: null

@@ -111,8 +111,6 @@ impl GitLogIndexer {
     }
 }
 
-// 审计 L-13：删除死导入 `use std::path::PathBuf;`（原注释引用的 spawn_background_index 已删除）。
-
 #[cfg(test)]
 mod tests {
     use super::*;
