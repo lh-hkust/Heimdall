@@ -236,7 +236,11 @@ function scheduleRefresh() {
 
 /** 归一化仓库路径：分隔符统一 `/`、去掉尾部 `/`、Windows 大小写不敏感。 */
 function normalizePath(p) {
-  return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  let s = String(p || '').replace(/\\/g, '/')
+  // 后端 project_key（config::project_key）把盘符冒号换成反斜杠并去分隔符：
+  // `D:\Temp\repo` → `D\Temp\repo`。这里做同样归一化后再比较。
+  s = s.replace(/^([a-zA-Z]):\//, '$1/')
+  return s.replace(/\/+$/, '').toLowerCase()
 }
 
 /**

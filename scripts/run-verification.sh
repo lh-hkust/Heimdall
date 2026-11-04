@@ -287,6 +287,12 @@ run_suite ui-framework-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="lo
 # ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
 run_suite ui-framework-a33-check 30s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/ui-framework-a33-check.mjs
 
+# ---- R2 修复轮（2026-11-04-R2 复审）专项 ----
+# r2-i18n-check.mjs：i18n 目录守卫（key 唯一/迁移文件无中文/t() key 存在/渲染逐字），纯静态、秒级
+run_suite r2-i18n-check 60s node tests/r2-i18n-check.mjs
+# r2-ui-fix-test.mjs：关闭项目释放资源/菜单键盘/工具窗持久化/单例 SSE/设置搜索（自带 2691 后端）
+run_suite r2-ui-fix 300s node tests/r2-ui-fix-test.mjs
+
 # ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
 # audit-ui-fix-test.mjs：暗色桥接/底部工具窗几何/菜单反馈/changes 面板/SSE 自动刷新等 33 断言（自带后端 2682）
 run_suite audit-ui-fix 240s node tests/audit-ui-fix-test.mjs

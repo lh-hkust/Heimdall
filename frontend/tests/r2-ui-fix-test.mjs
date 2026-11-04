@@ -267,16 +267,32 @@ try {
 
     // ------------------------------------------------------------------
     console.log('\n[R2-01] 关闭项目释放后端资源')
+    const projectsBefore = await apiJson('projects')
+    const projectId = (projectsBefore.body || []).find(
+      (p) => String(p.path || '').toLowerCase() === repoPath.toLowerCase(),
+    )?.id
     await openMenu('File')
     await menuItem('关闭项目').click()
-    await page.waitForTimeout(1500)
-    const projects = await apiJson('projects')
-    const stillOpen = (projects.body || []).some((p) => String(p.path || '').toLowerCase() === repoPath.toLowerCase())
-    check('R2-01 关闭后 GET /api/projects 不再包含该项目', !stillOpen,
-      `projects=${JSON.stringify((projects.body || []).map((p) => p.path))}`)
+    await page.waitForTimeout(1800)
     check('R2-01 关闭后回到 Welcome 屏',
       (await page.locator('.welcome-screen, .welcome-tab, .welcome').count()) > 0)
-    await page.waitForTimeout(1500)
+    // 关闭 ≠ 从最近项目删除（A16 语义）：条目仍在，便于再次打开
+    const projectsAfter = await apiJson('projects')
+    const stillRecent = (projectsAfter.body || []).some(
+      (p) => String(p.path || '').toLowerCase() === repoPath.toLowerCase(),
+    )
+    check('R2-01 关闭后保留「最近项目」条目', stillRecent,
+      `projects=${JSON.stringify((projectsAfter.body || []).map((p) => p.path))}`)
+    // 但运行时资源必须释放：GitRepository 注册已注销 → GET /api/repositories 404
+    // （审计 A5.2 契约：项目未打开时该端点 404）。
+    const reposStatus = await page.evaluate(async (id) => {
+      if (!id) return -1
+      const res = await fetch(`/api/repositories?project_id=${encodeURIComponent(id)}`)
+      return res.status
+    }, projectId)
+    check('R2-01 关闭后仓库运行态已注销（/api/repositories?project_id= 404）',
+      reposStatus === 404, `status=${reposStatus}`)
+    await page.waitForTimeout(800)
     const seq2 = await apiJson('events/seq')
     check('R2-01 关闭后 SSE 订阅者回落（≤1）',
       (seq2.body?.subscribers ?? 0) <= 1, `subscribers=${seq2.body?.subscribers}`)

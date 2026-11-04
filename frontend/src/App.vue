@@ -276,7 +276,7 @@ ${orphanedConfigDir}`,
         '清理配置目录',
         { confirmButtonText: '清理', cancelButtonText: '保留', type: 'warning' },
       )
-    })
+    }, { keepRecent: true })
     currentProject.value = null
     try { repo.$reset?.() } catch { /* ignore */ }
     ElMessage.success('已关闭项目')

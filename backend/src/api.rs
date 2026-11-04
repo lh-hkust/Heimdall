@@ -1054,8 +1054,15 @@ async fn close_project(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
+    // 审计 R2-01：`?keep_recent=1` 只释放运行时资源、保留「最近项目」条目
+    // （IDE 语义：关闭项目 ≠ 从最近列表删除）。默认行为（无参数）仍为移除。
+    let keep_recent = params
+        .get("keep_recent")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
     // 停止 VFS 监听器 + 取消索引扫描（best-effort）—— 需先查到项目路径再移除
     let projects = state.read_projects().await;
     if let Some(p) = projects.iter().find(|p| p.id == id) {
@@ -1082,7 +1089,11 @@ async fn close_project(
     }
     // R2 审查问题 3.1：使用封装的 remove_project（加 projects_lock 保护并发安全）
     // 3.2.4 配置中心化：返回 orphaned_config_dir（仅配置中心化模式下返回非 null）
-    let orphaned_config_dir = state.remove_project(&id).await?;
+    let orphaned_config_dir = if keep_recent {
+        state.remove_project_keep_recent(&id).await?
+    } else {
+        state.remove_project(&id).await?
+    };
     // P0-3 修复（R3 审查）：先获取 repo_ids 再注销 git_repo_manager，避免 list_repos 返回空 Vec
     // GitStageTracker 按 repo_id（SHA-256）注销，必须在 unregister_project_git_repos 之前获取 repo_ids
     let repo_ids_to_unreg: Vec<String> = {

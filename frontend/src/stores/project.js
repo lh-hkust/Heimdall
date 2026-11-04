@@ -25,15 +25,16 @@ export const useProjectStore = defineStore('project', {
         this.loading = false
       }
     },
-    async close(id) {
+    async close(id, opts = {}) {
       // client.js 响应拦截器已返回 response.data，无需再取 res.data
-      const data = await closeProject(id)
+      // R2-01：keepRecent=true 时后端只释放运行时资源，保留最近项目列表条目。
+      const data = await closeProject(id, !!opts.keepRecent)
       this.current = null
       await this.loadProjects()
       return data
     },
-    async closeWithCleanupPrompt(id, confirmFn) {
-      const data = await this.close(id)
+    async closeWithCleanupPrompt(id, confirmFn, opts = {}) {
+      const data = await this.close(id, opts)
       // P0-2 修复：后端仅配置中心化模式返回非 null orphaned_config_dir，
       // 默认模式返回 null（不弹清理对话框，避免误删项目根 .idea）
       if (data?.orphaned_config_dir) {

@@ -409,6 +409,20 @@ impl AppState {
     /// （对齐 spec A6b「仅中心化模式下返回非 null」）。
     ///
     /// P2-7：与 upsert 共用 `projects_lock` 串行化读改写。
+    /// 关闭项目但不从「最近项目」列表移除（审计 R2-01：关闭 ≠ 从最近列表删除）。
+    ///
+    /// 运行时资源（watcher/仓库注册/ChangeListManager）由 `close_project` 负责释放；
+    /// 本方法只保留 projects.json 条目，供 Welcome 屏「最近项目」再次打开。
+    pub async fn remove_project_keep_recent(
+        &self,
+        id: &str,
+    ) -> crate::error::AppResult<Option<PathBuf>> {
+        let list = self.read_projects().await;
+        let removed = list.into_iter().find(|p| p.id == id);
+        let store_in_root = self.store_project_settings_in_project_root();
+        Ok(removed.and_then(|p| if store_in_root { None } else { p.dot_idea }))
+    }
+
     pub async fn remove_project(&self, id: &str) -> crate::error::AppResult<Option<PathBuf>> {
         let _guard = self.projects_lock.lock().await;
         let mut list = self.read_projects().await;

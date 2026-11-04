@@ -4,7 +4,8 @@ import client, { handleError, reportError } from './client'
 export const listProjects = () => client.get('/projects')
 export const openProject = (path) => client.post('/projects', { path })
 export const getProject = (id) => client.get(`/projects/${id}`)
-export const closeProject = (id) => client.delete(`/projects/${id}`)
+export const closeProject = (id, keepRecent = false) =>
+  client.delete(`/projects/${id}`, { params: keepRecent ? { keep_recent: 1 } : {} })
 // 后端 DeleteConfigQuery 只接受 path 查询参数（close 后凭 path 清理，避免 404）
 export const deleteProjectConfig = (id, dotIdeaPath) =>
   client.delete(`/projects/${id}/config`, { params: { path: dotIdeaPath } })

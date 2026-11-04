@@ -401,6 +401,10 @@ Invoke-Suite 'ui-framework-test.mjs' 120 -NoProxy
 # ui-framework-a33-check.mjs：A33 静态检查（拖放实现 + 品牌显示源码存在性 + emit 接线验证）
 Invoke-Suite 'ui-framework-a33-check.mjs' 30 -NoProxy
 
+# ---- R2 修复轮（2026-11-04-R2 复审）专项 ----
+Invoke-Suite 'r2-i18n-check.mjs' 60
+Invoke-Suite 'r2-ui-fix-test.mjs' 300
+
 # ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
 Invoke-Suite 'audit-ui-fix-test.mjs' 240
 Invoke-Suite 'audit-i18n-fix-test.mjs' 240 -NoProxy
