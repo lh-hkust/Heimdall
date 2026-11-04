@@ -82,7 +82,7 @@
 - **流式读取不阻塞 reactor**：`spawn_log_stream` 修复后仍用 `tokio::process::Command` + `AsyncBufReadExt::lines` + `yield_now`，禁止一次性 `read_to_string`
 - **child 句柄不丢弃**：`spawn_log_stream` 修复后必须持有 child 句柄（`struct GitStream { child, lines }`），drop 时 `start_kill` + reap（审视 P0 修复）
 - **exit_code: Option<i32>**：错误变体中 exit_code 用 `Option<i32>` 表达信号终止（None）；既有 `GitOutput.exit_code: Option<i32>` 已正确，错误变体需对齐
-- **LC_ALL=C 强制**：命令执行强制 `LC_ALL=C`（既有 `git_executor.rs` 已设），确保输出跨 locale 一致
+- **LC_ALL=C 未实现**：提案 §4.3 建议 LC_ALL=C 确保输出跨 locale 一致，但既有 `git_executor.rs` 未设（`GIT_ENV_SETS` 无 LC_ALL）；Heimdall 桌面单用户场景 locale 固定，本 change 不实现 LC_ALL=C（非目标）
 - **不重试 refresh_state**：写操作后 `refresh_state` 失败仅记录 warning（git-repo-model D8）
 
 # Decisions

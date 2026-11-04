@@ -72,6 +72,7 @@ const SEMAPHORE_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Raw (byte-exact) git invocation result. Unlike [`GitOutput`], stdout is kept
 /// as raw bytes so binary blob content (e.g. for the `file/raw` endpoint) is
 /// never mangled by a lossy UTF-8 conversion.
+#[derive(Debug)]
 pub struct GitRawOutput {
     pub stdout: Vec<u8>,
     pub stderr: String,
@@ -81,6 +82,7 @@ pub struct GitRawOutput {
 }
 
 /// Single git invocation result.
+#[derive(Debug)]
 pub struct GitOutput {
     pub stdout: String,
     pub stderr: String,

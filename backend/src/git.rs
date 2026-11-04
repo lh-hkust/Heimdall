@@ -2761,7 +2761,14 @@ impl GitExecutor {
 
     /// `git remote add <name> <url>`
     pub async fn remote_add(&self, repo_root: &Path, name: &str, url: &str) -> AppResult<GitOutput> {
-        self.run_utf8(repo_root, &["remote", "add", name, url], false).await
+        // R6 修复（B13）：url 索引 3 可能含 user:token@host 凭证，声明 sensitive_args 脱敏
+        self.run_utf8_with_sensitive(
+            repo_root,
+            &["remote", "add", name, url],
+            GitCommandBudget::Local,
+            &[3],
+        )
+        .await
     }
 
     /// `git remote rename <old> <new>`
@@ -2771,7 +2778,14 @@ impl GitExecutor {
 
     /// `git remote set-url <name> <url>`
     pub async fn remote_set_url(&self, repo_root: &Path, name: &str, url: &str) -> AppResult<GitOutput> {
-        self.run_utf8(repo_root, &["remote", "set-url", name, url], false).await
+        // R6 修复（B13）：url 索引 3 可能含 user:token@host 凭证，声明 sensitive_args 脱敏
+        self.run_utf8_with_sensitive(
+            repo_root,
+            &["remote", "set-url", name, url],
+            GitCommandBudget::Local,
+            &[3],
+        )
+        .await
     }
 
     /// `git remote remove <name>`
