@@ -288,6 +288,59 @@ const BASELINE_PHRASES = ["下一文件）",
   "重试",
   "面板恢复"]
 
+
+/**
+ * ⑦ 参数化渲染抽样：迁移前源码里的模板字符串 → 期望渲染结果（逐字，含换行）。
+ * 例：迁移前 `分支 ${name} 已删除` 等价于 t('repo.branch.deleted', { name })。
+ */
+const PARAM_RENDERS = [
+  ['repo.branch.deleted', { name: 'main' }, '分支 main 已删除'],
+  ['repo.branch.deletedForce', { name: 'dev' }, '分支 dev 已强制删除'],
+  [
+    'repo.branch.forceDeleteMessage',
+    { msg: '分支 dev 未合并' },
+    '分支 dev 未合并\n\n强制删除将丢失这些提交，此操作不可恢复！',
+  ],
+  ['repo.tag.created', { name: 'v1' }, 'Tag v1 创建成功'],
+  ['repo.tag.pushed', { name: 'v1' }, 'Tag v1 推送成功'],
+  ['repo.tag.deleted', { name: 'v1' }, 'Tag v1 已删除'],
+  ['repo.tag.deletedRemote', { name: 'v1' }, 'Tag v1 本地与远程已删除'],
+  ['repo.checkout.switched', { branch: 'dev' }, '已切换到 dev'],
+  ['repo.branch.created', { name: 'dev' }, '已创建分支 dev'],
+  ['repo.gitignore.added', { path: 'a.txt' }, 'a.txt 已加入 .gitignore'],
+  [
+    'repo.diff.multiHint',
+    { total: 3, suffix: '' },
+    '已选 3 个文件，正在以链式模式浏览（可切换上一/下一文件）',
+  ],
+  [
+    'repo.diff.multiHint',
+    { total: 3, suffix: '（未跟踪文件 1 个不在链中）' },
+    '已选 3 个文件，正在以链式模式浏览（可切换上一/下一文件）（未跟踪文件 1 个不在链中）',
+  ],
+  ['repo.diff.multiHintSuffix', { count: 1 }, '（未跟踪文件 1 个不在链中）'],
+  ['repo.diff.selectedLines', { count: 2 }, '已选 2 行'],
+  [
+    'repo.discard.untrackedMixedMessage',
+    { untracked: 'a.txt', unstaged: 'b.txt' },
+    '将删除未跟踪文件：a.txt\n并将以下已修改文件回滚到 HEAD：b.txt\n此操作不可恢复！',
+  ],
+  ['repo.discard.untrackedMessage', { untracked: 'a.txt' }, '将删除未跟踪文件 a.txt，此操作不可恢复！'],
+  ['repo.discard.confirmMessage', { files: 'a\nb' }, '确定要回滚以下文件？\na\nb'],
+  [
+    'repo.reset.confirmMessage',
+    { mode: 'hard', ref: 'HEAD~1' },
+    '确认执行 git reset --hard HEAD~1？\n这是破坏性操作，会移动当前分支指针。',
+  ],
+  ['repo.reset.success', { mode: 'hard' }, 'Reset --hard 成功'],
+  ['repo.stashCount', { count: 0 }, 'Stash (0)'],
+  ['repo.tagsCount', { count: 2 }, 'Tags (2)'],
+  ['repo.opInProgress', { label: 'Merge' }, '操作中：Merge'],
+  ['vcsLog.panel.cacheCleared', { count: 2 }, '缓存已清除（2 个 Log Tab 已关闭）'],
+  ['vcsLog.detail.filesCount', { count: 3 }, '(3 文件)'],
+  ['vcsLog.detail.diffFailedLabel', { message: 'boom' }, 'Diff 加载失败：boom'],
+]
+
 let failures = 0
 let checks = 0
 
@@ -441,6 +494,7 @@ async function main() {
   console.log(`前端根：${FRONTEND}`)
 
   // ---- 目录加载 ----
+  const { t } = await import(pathToFileURL(path.join(SRC, 'i18n/index.js')).href)
   const catalogMod = await import(pathToFileURL(path.join(SRC, 'i18n/zh-CN.js')).href)
   const catalog = catalogMod.default
   const { entries, dupes } = flatten(catalog)
@@ -531,6 +585,18 @@ async function main() {
     '⑤ 基线中文短语仍逐字存在于目录',
     lostPhrases.length === 0,
     lostPhrases.length ? `丢失 ${lostPhrases.length} 条：${lostPhrases.slice(0, 12).join(' / ')}` : `${BASELINE_PHRASES.length} 条`,
+  )
+
+  // ⑦ 参数化渲染：t(key, params) 必须渲染出迁移前的完整字符串（含换行/空串插值）
+  const badRenders = PARAM_RENDERS.filter(([key, params, expected]) => t(key, params) !== expected)
+  check(
+    '⑦ 参数化文案渲染与迁移前逐字一致',
+    badRenders.length === 0,
+    badRenders.length
+      ? `不一致：${badRenders
+          .map(([k, p, e]) => `${k}${JSON.stringify(p)} 期望 ${JSON.stringify(e)} 实际 ${JSON.stringify(t(k, p))}`)
+          .join('；')}`
+      : `${PARAM_RENDERS.length} 条`,
   )
 
   console.log('')
