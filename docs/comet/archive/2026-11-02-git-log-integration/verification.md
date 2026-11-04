@@ -12,7 +12,7 @@ generated_from_state_version: 21
 - 迭代: 1
 - 验证器尝试次数: 4
 - 完成时间: 2026-11-02T10:37:20.146Z
-- 摘要: R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R6 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes 后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 462 passed/0 failed（415 backend + 47 integration）；E2E 36 passed/0 failed，3 连跑稳定。
+- 摘要: R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R6 修复：read_metadata RS 分隔、log_stream 超时、merge/root commit Diff、read_all_hashes 后台 spawn 移除、Comet 状态同步、测试 fixture 弹窗修复。cargo test 464 passed/0 failed（415 backend + 49 integration）；E2E 36 passed/0 failed，3 连跑稳定。
 
 ## 验收
 
@@ -54,7 +54,7 @@ generated_from_state_version: 21
 | 编号 | 结果 | 检查项 | 原因 |
 | --- | --- | --- | --- |
 | 1 | passed | cargo build --release | Finished release profile [optimized] |
-| 2 | passed | cargo test | 462 passed; 0 failed（415 backend + 47 integration） |
+| 2 | passed | cargo test | 464 passed; 0 failed（415 backend + 49 integration） |
 | 3 | passed | E2E git-log-integration-test.mjs 3 连跑 | 36/0, 36/0, 36/0（逐次末行汇总，结果完全一致） |
 | 4 | passed | 鉴别力受控实验 | 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 36/0 |
 | 5 | passed | E2E 纳入 run-verification.sh | scripts/run-verification.sh 第 262-265 行接入 git-log-integration-test.mjs（180s timeout） |
@@ -70,6 +70,9 @@ generated_from_state_version: 21
 - 已知限制: GitLogDiffHandler 仅 commit 完整 Diff + 单文件 Diff（D7 决策），两 commit 间 Diff 留给 3.4.9
 - 已知限制: read_all_hashes 后台索引不实现（R5 移除 tokio::spawn，current_thread 运行时下不可调度），A18 标 blocked
 - 已知限制: GitLogParser.parse_decoration 启发式分类（%D 短名无 refs/ 前缀时），精确分类由 GitRefManager（for-each-ref）完成
+- 已知限制: shallow clone（git clone --depth=1）未检测——grafted parent hash 保留但标记"不可达"，Graph 框架需容忍；spec Risks 已标注
+- 已知限制: get_containing_branches 无缓存（每次全量 load_all_refs），性能优化留给后续
+- 已知限制: spawn_background_index + read_incremental_hashes dead code 已清理（R7），持久化索引推迟到 3.3.4-b SQLite
 - 已知限制: E2E 套件需共享后端实例（run-verification.sh 启动 HEIMDALL_PORT=2652），Runtime check 不含 E2E（需后端运行）
 
 ## 阻塞项
@@ -95,4 +98,4 @@ _未报告风险。_
 
 ## 结论
 
-R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R6 修复：read_metadata RS 分隔（P0）、log_stream 超时 + kill_on_drop（P1）、merge/root commit Diff（P1）、read_all_hashes 后台 spawn 移除（P0）、Comet 状态同步、测试 fixture 弹窗修复（P1）。cargo test 462 passed/0 failed（415 backend + 47 integration）；E2E 36 passed/0 failed，3 连跑稳定（36/0, 36/0, 36/0）。6 项 Runtime checks 全绿。
+R6 整改后验收。24 项 passed，6 项 blocked（A16/A17/A18/A21/A26/A30，D4/D5/D7 non-goal）。R1-R6 修复：read_metadata RS 分隔（P0）、log_stream 超时 + kill_on_drop（P1）、merge/root commit Diff（P1）、read_all_hashes 后台 spawn 移除（P0）、Comet 状态同步、测试 fixture 弹窗修复（P1）。cargo test 464 passed/0 failed（415 backend + 49 integration）；E2E 36 passed/0 failed，3 连跑稳定（36/0, 36/0, 36/0）。6 项 Runtime checks 全绿。

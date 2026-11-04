@@ -102,7 +102,7 @@ async function listRepositories(projectId) {
     // A2: timestamp 为 epoch 秒（非 0 占位）——修复 MVP timestamp=0
     if (commits.length > 0) {
       const t = commits[0].timestamp;
-      check('A2: timestamp 为 epoch 秒（> 1000000000）', typeof t === 'number' && t > 1000000000);
+      check('A2: timestamp 为 epoch 秒（> 1700000000）', typeof t === 'number' && t > 1700000000);
       check('A2: timestamp 非 0 占位', t !== 0);
     } else {
       check('A2: commits 非空（repo_id 匹配）', commits.length > 0);
@@ -163,14 +163,14 @@ async function listRepositories(projectId) {
     const allHashesResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=1`, undefined, CSRF);
     check('A18: read_all_hashes=1 请求返回 200（参数被解析）', allHashesResp.status === 200);
 
-    // A7: 过滤 Log 按 message（filter 下推 git log --grep）
+    // A27: 过滤 Log 按 message（filter 下推 git log --grep）
     const filterResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&filter=${encodeURIComponent(JSON.stringify({ text: { pattern: 'commit 3', regex: false, case_sensitive: false } }))}`, undefined, CSRF);
-    check('A7: filter 请求返回 200', filterResp.status === 200);
-    check('A7: filter 结果为数组', Array.isArray(filterResp.body?.commits));
+    check('A27: filter 请求返回 200', filterResp.status === 200);
+    check('A27: filter 结果为数组', Array.isArray(filterResp.body?.commits));
     // R6 修复：A7 鉴别力断言——filter 下推 git log --grep，结果应只含匹配的 commit
     // 5 个 commit 中含 "commit 3" 的应只有 1 条，断言 === 1（非 > 0）
     const filterCommits = filterResp.body?.commits || [];
-    check('A7: filter 结果只含匹配 commit（=== 1）', filterCommits.length === 1);
+    check('A27: filter 结果只含匹配 commit（=== 1）', filterCommits.length === 1);
 
     // 关闭项目
     await nodeApi(BASE, 'DELETE', `projects/${project.id}`, undefined, CSRF);

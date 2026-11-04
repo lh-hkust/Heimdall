@@ -97,55 +97,6 @@ impl GitLogIndexer {
 
     /// 增量更新：比对已缓存 hash 集合，只处理新增。
     ///
-    /// 返回新增的 hash 列表（未在 `cached_hashes` 中的 hash）。
-    ///
-    /// 注：因 `read_all_hashes` 的 consumer 签名要求 `'static`（trait 方法签名），
-    /// 本函数用 `Arc<Mutex<Vec>>` 收集全部 hash，再在内存中过滤。
-    pub async fn read_incremental_hashes(
-        &self,
-        repo_root: &Path,
-        cached_hashes: &HashSet<String>,
-    ) -> AppResult<Vec<CommitHash>> {
-        use std::sync::Mutex;
-        let all_hashes: Arc<Mutex<Vec<CommitHash>>> = Arc::new(Mutex::new(Vec::new()));
-        let collector = all_hashes.clone();
-        self.read_all_hashes(
-            repo_root,
-            Box::new(move |hash| {
-                if let Ok(mut v) = collector.lock() {
-                    v.push(hash);
-                }
-            }),
-        )
-        .await?;
-        let all = all_hashes.lock().map_err(|e| {
-            AppError::internal(format!("incremental hashes lock 失败: {e}"))
-        })?;
-        let new_hashes: Vec<CommitHash> = all
-            .iter()
-            .filter(|h| !cached_hashes.contains(h.as_str()))
-            .cloned()
-            .collect();
-        Ok(new_hashes)
-    }
-
-    /// 后台索引（`tokio::spawn` 执行，不阻塞 UI）。
-    ///
-    /// 读取全部 hash 并填充 `TopCommitsCache`（仅 hash，metadata 由 `read_metadata` 单独填充）。
-    /// 本函数立即返回，索引在后台执行。
-    pub fn spawn_background_index(&self, repo_root: PathBuf, repo_id: VcsRoot) {
-        let runner = self.runner.clone();
-        let _cache = self.top_commits_cache.clone();
-        let _repo_id = repo_id;
-        tokio::spawn(async move {
-            let _ = runner
-                .run_utf8(&repo_root, &["log", "--all", "--format=%H"], false)
-                .await;
-            // 后台索引仅记录 hash，metadata 由 read_metadata 单独填充
-            // 完整索引留给 3.3.4-b SQLite 持久化子 change（D4 决策）
-        });
-    }
-
     /// 获取已缓存 hash 集合（从 TopCommitsCache 提取）。
     pub fn cached_hashes(&self) -> HashSet<String> {
         self.top_commits_cache
