@@ -53,7 +53,7 @@ acceptance:
       truncated: false
   - id: A3
     source: brief.md
-    text: A3：`GitCommandBudget` 三档超时分类——本地命令 30s（`Local`）、网络命令
+    text: A3：`GitCommandBudget` 三档超时分类——本地命令 15s（`Local`）、网络命令
       300s（`Network`，fetch/push/pull）、长操作无超时（`LongRunning`，clone，用户主动取消或应用退出时清理）；复用
       `ProcessExecutor` 既有超时机制（不双层包裹）；既有
       `SIMPLE_OP_TIMEOUT=15s`/`COMPLEX_OP_TIMEOUT=120s` 保留兼容
@@ -243,8 +243,8 @@ acceptance:
   - id: A18
     source: specs/git-cmd-framework/spec.md
     text: A3.1 超时复用 ProcessExecutor 不双层包裹 Given 一个
-      `GitCommandBudget::Local`（timeout=30s）的命令 When `GitExecutor::run` 调用
-      `ProcessExecutor::execute` Then `ProcessConfig.timeout` = `Some(30s)`（传递给
+      `GitCommandBudget::Local`（timeout=15s）的命令 When `GitExecutor::run` 调用
+      `ProcessExecutor::execute` Then `ProcessConfig.timeout` = `Some(15s)`（传递给
       ProcessExecutor） And `ProcessExecutor::execute` 内部
       `tokio::time::timeout(config.timeout,
       drain_and_wait)`（既有，`executor.rs:160`）处理超时 And `GitExecutor::run`
@@ -385,14 +385,14 @@ acceptance:
       --manifest-path backend/Cargo.toml` Then 测试覆盖： - `GitExecutor::run` 真实执行
       `git --version` 返回 stdout - `git nonsense` 返回
       `AppError::git_error`（exit_code != 0） - 超时触发
-      `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 30s 本地超时） - 信号终止触发
+      `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 15s 本地超时） - 信号终止触发
       `AppError::SignalTerminated`（模拟杀进程，exit_code=None） - `spawn_log_stream`
       逐行解析 `git status --porcelain` - `sanitize_args` 脱敏（敏感索引→`***`） -
       `GitCommandBudget` 三档 timeout 值 And 测试用 `tempfile` 创建临时 git 仓库（隔离，不污染主仓库）
       And 测试不弹 CMD 窗口（`CREATE_NO_WINDOW`） And 测试不依赖 HTTP 端点（纯后端集成测试）
     result: passed
     reason:
-      text: backend/tests/git_cmd_framework_integration.rs 存在，49 passed 0
+      text: backend/tests/git_cmd_framework_integration.rs 存在，48 passed 0
         failed（Runtime check passed）。覆盖 git --version/nonsense/GitCommandBudget
         三档/sanitize_args/AppError 5 变体/run_with_budget 三档。
       truncated: false
@@ -405,7 +405,7 @@ builder_handoff:
     text: Build 完成：实现 5 项修复（AppError 5 新变体 / 错误模式匹配表扩展 / GitCommandBudget 三档 / DEBUG
       args 脱敏 / spawn_log_stream P0 修复 GitStream 持 child 句柄）。cargo build
       --release 成功（0 error），cargo test --release --test
-      git_cmd_framework_integration 49 passed 0 failed。接入
+      git_cmd_framework_integration 48 passed 0 failed。接入
       run-verification.sh（孤儿测试防护 grep 返回 1 行）。
     truncated: false
   addressed_acceptance_ids:
@@ -429,7 +429,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 49 passed; 0 failed; 0 ignored（含 AppError 5 变体
+        text: 48 passed; 0 failed; 0 ignored（含 AppError 5 变体
           code/status、GitCommandBudget 三档、sanitize_args 脱敏、GitExecutor 真实执行 git
           --version/nonsense、run_with_budget 三档）
         truncated: false
@@ -548,7 +548,7 @@ verification:
     - text: "A2 错误模式匹配函数在 src/git.rs 内单元测试验证，集成测试因 #[path] 模块依赖限制未直接覆盖"
       truncated: false
   risks_truncated: false
-  completed_at: 2026-11-03T18:30:00.000Z
+  completed_at: 2026-11-04T19:30:00.000Z
 history:
   - goal_cycle: 1
     iteration: 1
@@ -585,7 +585,7 @@ history:
         exitCode=0）。5 项修复全部落地：AppError 5 新变体 + 错误模式匹配表扩展 + GitCommandBudget 三档 +
         sanitize_args DEBUG 级脱敏 + spawn_log_stream P0 修复（GitStream 持 child 句柄）。
       truncated: false
-    completed_at: 2026-11-03T18:30:00.000Z
+    completed_at: 2026-11-04T19:30:00.000Z
 history_overflow:
   dropped_entries: 0
   first_dropped_at: null

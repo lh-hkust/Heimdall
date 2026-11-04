@@ -433,16 +433,18 @@ async fn timeout_returns_git_timeout_not_signal_terminated() {
     let result = executor
         .run_with_stdin(repo_root, &["status", "--porcelain"], None, Duration::from_millis(1))
         .await;
-    if let Err(e) = result {
-        // 超时在 ProcessExecutor 层返回 GIT_TIMEOUT（不经过 classify_git_error）
-        assert_eq!(
-            e.code(),
-            "GIT_TIMEOUT",
-            "超时应返回 GIT_TIMEOUT（非 SIGNAL_TERMINATED），实际: {} ({})",
-            e.code(),
-            e.message()
-        );
-    }
+    // R6 修复（N-D3）：前置 assert!(is_err) 避免 if 包裹断言（Ok 时跳过恒真）。
+    // 1ms 超时几乎必触发 Err，但若极快完成返回 Ok 则前置断言失败（鉴别力有效）。
+    assert!(result.is_err(), "1ms 超时应返回 Err，实际返回 Ok");
+    let e = result.unwrap_err();
+    // 超时在 ProcessExecutor 层返回 GIT_TIMEOUT（不经过 classify_git_error）
+    assert_eq!(
+        e.code(),
+        "GIT_TIMEOUT",
+        "超时应返回 GIT_TIMEOUT（非 SIGNAL_TERMINATED），实际: {} ({})",
+        e.code(),
+        e.message()
+    );
 }
 
 // R5 注：classify_git_error 信号终止分类（SIGNAL_TERMINATED）由 src/git.rs 的
