@@ -29,6 +29,8 @@ pub const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
 /// git-cmd-framework：网络操作超时（fetch / push / pull）。
 /// 审视修正：比 COMPLEX_OP_TIMEOUT=120s 更宽松，减少网络抖动误杀。
 pub const NETWORK_OP_TIMEOUT: Duration = Duration::from_secs(300);
+/// `log_stream` 流式读取超时（审计 G-05：纳入 `GitCommandBudget`，不再是 adapter 私有常量）。
+pub const LOG_STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// 二进制文件检测前缀长度（NUL 字节存在性嗅探）。
 pub const BINARY_SNIFF_SIZE: usize = 8192;
 
@@ -39,6 +41,7 @@ pub const BINARY_SNIFF_SIZE: usize = 8192;
 ///
 /// - `Local`：本地命令，15s（= SIMPLE_OP_TIMEOUT，commit/checkout/stage/status 等）
 /// - `Network`：网络命令，300s（= NETWORK_OP_TIMEOUT，fetch/push/pull）
+/// - `LogStream`：日志流式读取，30s（= LOG_STREAM_TIMEOUT，审计 G-05 纳入统一预算）
 /// - `LongRunning`：长操作，无超时（clone，用户主动取消或应用退出时清理）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitCommandBudget {
@@ -46,6 +49,8 @@ pub enum GitCommandBudget {
     Local,
     /// 网络命令：300s 超时（fetch/push/pull）。
     Network,
+    /// 日志流式读取：30s 空闲超时（= LOG_STREAM_TIMEOUT）。
+    LogStream,
     /// 长操作：无超时（clone，靠 kill_on_drop + 应用退出清理）。
     LongRunning,
 }
@@ -55,11 +60,13 @@ impl GitCommandBudget {
     ///
     /// - `Local`：复用既有 `SIMPLE_OP_TIMEOUT=15s`（向后兼容）
     /// - `Network`：`NETWORK_OP_TIMEOUT=300s`
+    /// - `LogStream`：`LOG_STREAM_TIMEOUT=30s`
     /// - `LongRunning`：`None`（clone，无超时）
     pub fn timeout(self) -> Option<Duration> {
         match self {
             GitCommandBudget::Local => Some(SIMPLE_OP_TIMEOUT),
             GitCommandBudget::Network => Some(NETWORK_OP_TIMEOUT),
+            GitCommandBudget::LogStream => Some(LOG_STREAM_TIMEOUT),
             GitCommandBudget::LongRunning => None,
         }
     }
@@ -111,6 +118,37 @@ pub(crate) const GIT_ENV_SETS: &[(&str, &str)] = &[
 
 pub(crate) const GIT_ENV_REMOVES: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
 
+/// 唯一的 ASKPASS 环境构造（审计 G-05）。
+///
+/// Heimdall 自身二进制作为 ASKPASS 程序；`current_exe` + 引号拼接此前在
+/// `run_raw`/`run_raw_with_env`/`run_raw_with_sensitive`/`run_with_env`/`spawn_log_stream`
+/// 共 5 处各写一份，容易漂移。现在全部复用本函数。
+pub(crate) fn askpass_envs() -> Vec<(String, String)> {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| {
+            let exe_str = exe.to_string_lossy().into_owned();
+            let quoted = format!("\"{}\"", exe_str);
+            vec![
+                ("GIT_ASKPASS".to_string(), quoted),
+                ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+            ]
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// git 环境加固完整集合：`GIT_ENV_SETS` + ASKPASS（顺序固定，caller env 可后续覆盖）。
+pub(crate) fn git_env_pairs() -> Vec<(String, String)> {
+    let mut envs: Vec<(String, String)> = GIT_ENV_SETS
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    envs.extend(askpass_envs());
+    envs
+}
+
 /// Git command executor: parameter-array mode, no shell string interpolation.
 ///
 /// 信号量从 `LockRegistry` 迁移到 `GitExecutor` 独立字段（D5 兑现）。
@@ -123,10 +161,25 @@ pub struct GitExecutor {
 
 impl GitExecutor {
     pub fn new() -> Self {
+        Self::with_permits(8)
+    }
+
+    /// 指定并发 permit 数（审计 G-07：默认由 4 提升到 8）。
+    ///
+    /// 取舍：前端快速切换 commit 时会连发 `commits + changes + signature + diff`，
+    /// 4 permit 容易被长命令（fetch/大 diff）占满并触发 30s 获取超时；8 = 2× 前端
+    /// 单次交互峰值，磁盘/CPU 压力可控且仍远低于 Windows 进程上限。
+    pub fn with_permits(permits: usize) -> Self {
         Self {
-            semaphore: Arc::new(Semaphore::new(4)),
+            semaphore: Arc::new(Semaphore::new(permits.max(1))),
             executor: ProcessExecutor::new(),
         }
+    }
+
+    /// 当前可用 permit 数（仅测试用于断言默认并发度，审计 G-07）。
+    #[cfg(test)]
+    pub fn available_permits(&self) -> usize {
+        self.semaphore.available_permits()
     }
 
     /// 获取信号量 permit，带超时（审查 P1 §2.1.4）。
@@ -205,27 +258,8 @@ impl GitExecutor {
         // Heimdall 自身二进制作为 ASKPASS 程序，git 遇到 401 时调用它。
         // ASKPASS 子进程直接通过 keyring crate 读取 keychain（不经 HTTP 回调）。
         // GIT_TERMINAL_PROMPT=0 保持设置——git 检测到 GIT_ASKPASS 设置后仍会调用它。
-        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
-            .ok()
-            .map(|exe| {
-                let exe_str = exe.to_string_lossy().into_owned();
-                let quoted = format!("\"{}\"", exe_str);
-                vec![
-                    ("GIT_ASKPASS".to_string(), quoted),
-                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
-                ]
-            })
-            .into_iter()
-            .flatten()
-            .collect();
-
-        // 合并静态 envs 和动态 ASKPASS envs
-        let static_envs: Vec<(String, String)> = GIT_ENV_SETS
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let mut all_envs = static_envs;
-        all_envs.extend(askpass_envs);
+        // 审计 G-05：ASKPASS 构造统一收敛到 `git_env_pairs()`，禁止在此再拼一份。
+        let all_envs = git_env_pairs();
         let env_refs: Vec<(&str, &str)> = all_envs
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -271,26 +305,15 @@ impl GitExecutor {
         full_args.extend_from_slice(args);
 
         // T0: 3.1.5 凭证存储——注入 GIT_ASKPASS 环境变量。
-        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
-            .ok()
-            .map(|exe| {
-                let exe_str = exe.to_string_lossy().into_owned();
-                let quoted = format!("\"{}\"", exe_str);
-                vec![
-                    ("GIT_ASKPASS".to_string(), quoted),
-                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
-                ]
-            })
-            .into_iter()
-            .flatten()
-            .collect();
+        // 审计 G-05：统一走 `git_env_pairs()`，不再复制 ASKPASS 拼接。
+        let owned_envs = git_env_pairs();
 
         // Merge git env hardening + ASKPASS + caller-provided envs.
         // Caller envs take precedence (set after GIT_ENV_SETS + ASKPASS).
-        let mut all_envs: Vec<(&str, &str)> = GIT_ENV_SETS.to_vec();
-        for (k, v) in &askpass_envs {
-            all_envs.push((k.as_str(), v.as_str()));
-        }
+        let mut all_envs: Vec<(&str, &str)> = owned_envs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         for (k, v) in extra_envs {
             all_envs.push((k, v.as_str()));
         }
@@ -566,27 +589,15 @@ impl GitExecutor {
         let mut full_args: Vec<&str> = vec!["git"];
         full_args.extend_from_slice(args);
 
-        // T0: 3.1.5——注入 GIT_ASKPASS（与 run_raw 保持一致）
-        let askpass_envs: Vec<(String, String)> = std::env::current_exe()
-            .ok()
-            .map(|exe| {
-                let exe_str = exe.to_string_lossy().into_owned();
-                let quoted = format!("\"{}\"", exe_str);
-                vec![
-                    ("GIT_ASKPASS".to_string(), quoted),
-                    ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
-                ]
-            })
-            .into_iter()
-            .flatten()
-            .collect();
+        // T0: 3.1.5——注入 GIT_ASKPASS（审计 G-05：统一走 git_env_pairs()）
+        let owned_envs = git_env_pairs();
 
         // Merge git env hardening + ASKPASS + caller-provided envs.
         // Caller envs take precedence (set after GIT_ENV_SETS + ASKPASS).
-        let mut all_envs: Vec<(&str, &str)> = GIT_ENV_SETS.to_vec();
-        for (k, v) in &askpass_envs {
-            all_envs.push((k.as_str(), v.as_str()));
-        }
+        let mut all_envs: Vec<(&str, &str)> = owned_envs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         for (k, v) in envs {
             all_envs.push((k, v.as_str()));
         }
@@ -631,6 +642,11 @@ mod tests {
             "Network = NETWORK_OP_TIMEOUT=300s"
         );
         assert_eq!(
+            GitCommandBudget::LogStream.timeout(),
+            Some(LOG_STREAM_TIMEOUT),
+            "LogStream = LOG_STREAM_TIMEOUT=30s（审计 G-05）"
+        );
+        assert_eq!(
             GitCommandBudget::LongRunning.timeout(),
             None,
             "LongRunning 无超时（clone）"
@@ -643,15 +659,27 @@ mod tests {
         assert_eq!(NETWORK_OP_TIMEOUT, Duration::from_secs(300));
     }
 
+    /// 审计 G-07：默认并发 permit 由 4 提升到 8（可配置）。
+    #[test]
+    fn default_semaphore_permits_is_eight() {
+        let executor = GitExecutor::new();
+        assert_eq!(executor.available_permits(), 8, "默认 permit 应为 8");
+        let custom = GitExecutor::with_permits(3);
+        assert_eq!(custom.available_permits(), 3, "with_permits 应可配置");
+        // 0 会被夹到 1，避免信号量不可用
+        let zero = GitExecutor::with_permits(0);
+        assert_eq!(zero.available_permits(), 1);
+    }
+
     /// 测试用 git 命令构造器：统一加 `CREATE_NO_WINDOW` 抑制无控制台父进程
     /// （CI / 无窗口测试会话）下 spawn console 程序 git 弹出的可见控制台窗口，
     /// 避免测试弹窗干扰前台任务 + 规避 MSYS2 孙进程 0x800700e8 ERROR_NO_DATA。
     #[cfg(target_os = "windows")]
     fn git_cmd(dir: &Path) -> std::process::Command {
+        use crate::process::spawn::CREATE_NO_WINDOW;
         use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW 见下方 const
+        let mut cmd = std::process::Command::new("git"); // CREATE_NO_WINDOW 统一常量见 process::spawn
         cmd.current_dir(dir);
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     }

@@ -17,6 +17,8 @@ pub mod event;
 pub mod executor;
 pub mod git_executor;
 pub mod output;
+/// 统一 spawn 基座（CREATE_NO_WINDOW + kill_on_drop + git env，审计 G-05）。
+pub mod spawn;
 
 // 公共导出：供 `git.rs`、`api.rs` 等上层模块直接使用。
 pub use event::{ConflictDetector, EventDetector};

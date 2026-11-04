@@ -7,165 +7,184 @@
 //! 本 adapter 仅实现 `log_stream`（流式读取，被 `GitLogProvider` 调用）。写操作（stage/commit/push 等）
 //! 由 backend 直接调 `GitExecutor` 固有方法 + `refresh_state_after_command`（`backend/src/api.rs`），不经本 trait。
 //!
-//! # log_stream 流式实现（D6 + D2 NUL 分隔改造）
+//! # log_stream 流式实现（D6 + 审计 G-02）
 //!
-//! `log_stream` 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` + 每行 `yield_now`
+//! `log_stream` 使用 `tokio::process::Command` + 字节流解析 + 每块 `yield_now`
 //! 流式读取 `git log` 输出，避免大仓库（10000+ commit）一次性 `read_to_string` 阻塞 reactor
 //! （vcslog-framework D15 P0 风险）。
 //!
-//! D2 决策改造：格式串改为 11 字段 NUL 分隔（`%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e`），
-//! 固化 `--no-color`（不使用 `--no-pager`——它是 git 全局选项，须在 `log` 前；子进程无 TTY 时默认不分页）。`parse_log_line` 按 NUL 切分 11 字段，RS 分隔 commit。
+//! **审计 G-02 解析边界修正**：git commit object 只禁止 NUL（`\x00`），`0x1E` 是合法字节。
+//! 因此格式串不再以 `%x1e` 作记录边界，而是：
+//! - 字段分隔 = NUL（`%x00`，git 保证 commit 内容无 NUL）
+//! - 记录分隔 = NUL（`git log -z`）
+//! - 解析按"每 `LOG_FIELD_COUNT`（12）个 NUL 字段 = 1 条记录"切分
+//!
+//! 单条记录解析失败只 `tracing::warn!` 并跳过，绝不 `yield Err` 终止整页（旧实现会让
+//! 一条含 `0x1E` 的 commit 把整个 Log 列表变成 500）。
 //!
 //! # P0 约束（参考 brief「P0 并发约束」+「P0 解析约束」）
 //!
-//! - **所有 spawn 路径设 `CREATE_NO_WINDOW`**（Windows）：避免每次 GET 弹 CMD 窗口
-//! - **`log_stream` 30s 超时 + CancellationToken**：大仓库超时取消子进程并返回 error
+//! - **所有 spawn 路径设 `CREATE_NO_WINDOW`**（Windows）：统一经 `process::spawn::base_command`
+//! - **`log_stream` 30s 空闲超时**：纳入 `GitCommandBudget::LogStream`（审计 G-05）
 //! - **空仓库返回空 Vec（非 error）**：识别 stderr "does not have any commits yet"
-//! - **commit message 不含 NUL/RS 假设须单测验证**：若假设错误降级按行解析
 //! - **`run_utf8` 须读 `out.success` 而非假设 exit 0**
-//! - **stderr 与 stdout 分离**：只解析 stdout
+//! - **stderr 与 stdout 分离**：只解析 stdout，stderr 进错误分类/detail
 //! - **二进制 commit message 用 `String::from_utf8_lossy`**：不 panic
 //! - **超长 commit message body 上限 64KB**：超限截断
 
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::stream::{Stream, StreamExt};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, ChildStderr, ChildStdout};
 
 use crate::error::{AppError, AppResult};
+use crate::process::spawn;
 use crate::process::GitExecutor;
 
-use git_cmd::{GitCommandRunnerExt, LogCommitEntry, LOG_FIELD_COUNT, LOG_STREAM_FORMAT, NUL_SEP, RS_SEP};
+use git_cmd::{
+    GitCommandRunnerExt, LogCommitEntry, LogStreamError, LOG_FIELD_COUNT, LOG_STREAM_FORMAT,
+};
 
-/// commit message body 上限（64KB），超限截断（P0 解析约束）。
-pub const MAX_BODY_BYTES: usize = 64 * 1024;
+// 注：MAX_BODY_BYTES 由 git_cmd 统一提供（测试经 `git_cmd::MAX_BODY_BYTES` 引用）。
+/// `log_stream` 超时（30s），纳入 `GitCommandBudget::LogStream`（审计 G-05）。
+pub use crate::process::git_executor::LOG_STREAM_TIMEOUT;
 
-/// `log_stream` 超时（30s），大仓库超时取消子进程并返回 error（P0 并发约束）。
-pub const LOG_STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// git-cmd-framework P0 修复：持有 child 句柄的流式读取器。
+/// git-cmd-framework P0 修复 + 审计 G-06：持有 child 句柄的流式读取器。
 ///
-/// 既有 `spawn_log_stream` 丢弃 `child` 句柄（只取 stdout），调用方 drop Stream 时
-/// git 子进程可能孤儿化（无 `child.wait()` reap）。`GitStream` 持有 `child`，
-/// `Drop` 时 `start_kill` + `try_wait` reap，避免孤儿进程。
-/// 同时设置 `kill_on_drop(true)` 作为兜底（即使 `Drop` 中 `try_wait` 未 reap 也 kill）。
+/// `Drop` 时 `start_kill()` + 专用 reaper 任务 `timeout(3s, child.wait())`（真正 reap），
+/// 与 `GitCommandBudget::LogStream` 的超时语义区分开：本 reaper 只保证"drop 后 3s 内回收"。
 pub(crate) struct GitStream {
-    /// git 子进程句柄（持有，不丢弃）。
-    child: tokio::process::Child,
-    /// 逐行读取器（从 child.stdout 取出）。
-    lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    /// git 子进程句柄（`Option` 以便 Drop 中 move 进 reaper 任务）。
+    child: Option<Child>,
+    /// 子进程 stdout（字节流读取）。
+    stdout: Option<ChildStdout>,
+    /// 子进程 stderr（EOF 后读取，用于错误分类；审计 G-03）。
+    stderr: Option<ChildStderr>,
+    /// reaper 完成标志（测试用于观察 3s reap 是否真的发生；审计 G-06 受控实验）。
+    reap_done: Arc<AtomicBool>,
 }
 
 impl GitStream {
-    /// 读取下一行（异步，让出 reactor）。
-    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
-        self.lines.next_line().await
+    /// 读取下一块字节（异步，让出 reactor）。
+    async fn read_chunk(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.stdout.as_mut() {
+            Some(out) => out.read(buf).await,
+            None => Ok(0),
+        }
+    }
+
+    /// EOF 后收尾：读取 stderr、等待子进程并返回（退出状态, stderr）。
+    ///
+    /// 审计 G-03：原实现把 stderr 丢到 `Stdio::null()` 且从不检查退出码，
+    /// "空仓库 / 不是仓库 / 坏 revision" 统一表现为空列表 + 200。
+    async fn finish(&mut self) -> (Option<std::process::ExitStatus>, String) {
+        // 先读 stderr（有界 5s，避免异常 git 进程卡住收尾）
+        let stderr = if let Some(mut err) = self.stderr.take() {
+            let mut buf: Vec<u8> = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(5), err.read_to_end(&mut buf)).await;
+            String::from_utf8_lossy(&buf).to_string()
+        } else {
+            String::new()
+        };
+        // 关闭 stdout
+        self.stdout.take();
+        // 等待子进程（3s 有界 reap）
+        let status = if let Some(mut child) = self.child.take() {
+            let waited = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+            self.reap_done.store(true, Ordering::SeqCst);
+            waited.ok().and_then(|r| r.ok())
+        } else {
+            None
+        };
+        (status, stderr)
+    }
+
+    /// 子进程 pid（测试用于观察进程回收；审计 G-06）。
+    #[cfg(test)]
+    fn pid(&self) -> Option<u32> {
+        self.child.as_ref().and_then(|c| c.id())
+    }
+
+    /// reaper 完成标志句柄（测试用）。
+    #[cfg(test)]
+    fn reap_done_handle(&self) -> Arc<AtomicBool> {
+        self.reap_done.clone()
     }
 }
 
 impl Drop for GitStream {
     fn drop(&mut self) {
-        // P0 修复：drop 时显式 kill + reap，避免孤儿进程。
-        // kill_on_drop(true) 在 spawn 时已设，这里显式 kill + try_wait 确保清理。
-        // 注意：Drop 中不能 await（非 async），用 try_wait 非阻塞检查。
-        // kill_on_drop(true) 兜底确保子进程最终被清理。
-        let _ = self.child.start_kill();
-        let _ = self.child.try_wait();
+        // 审计 G-06：原实现 `start_kill()` 后立即 `try_wait()`（几乎总是 None，从未 reap），
+        // 与验收文案"child.wait() 被调用（最多等 3s）"矛盾。现改为：
+        // start_kill() → 专用 reaper 任务 timeout(3s, child.wait())，真正回收。
+        self.stdout.take();
+        self.stderr.take();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let _ = child.start_kill();
+        let reap_done = self.reap_done.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // reaper task：child move 进任务，wait 完成后置标志；kill_on_drop(true) 兜底。
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+                reap_done.store(true, Ordering::SeqCst);
+            });
+        } else {
+            // 无运行时（极少数同步 drop 场景）：非阻塞兜底 + kill_on_drop
+            let _ = child.try_wait();
+            reap_done.store(true, Ordering::SeqCst);
+        }
     }
 }
 
-/// spawn `git log` 流式进程，返回 `GitStream`（P0 修复：持 child 句柄）。
+/// spawn `git log` 流式进程（兼容既有 `git.rs::log(page, per_page)` 调用点）。
 ///
-/// 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` 流式读取，
-/// 避免大仓库（10000+ commit）一次性 `read_to_string` 阻塞 reactor（vcslog-framework D15 P0 风险）。
-/// 复用 `GIT_ENV_SETS`（`pub(crate)`）+ ASKPASS envs（与 `run_raw` 一致）环境加固。
-///
-/// git-cmd-framework P0 修复：返回 `GitStream` 持有 `child` 句柄，
-/// `Drop` 时 `start_kill` + `try_wait` reap，避免孤儿进程。
-/// 同时设置 `kill_on_drop(true)` 确保子进程在 GitStream drop 时被 kill。
-///
-/// 命令格式（D2 决策）：
-/// `-c core.quotepath=false -c core.autocrlf=false log --pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e --no-color --skip <skip> --max-count <per_page>`
-///
-/// 固化 `--no-color`（避免颜色码污染 NUL 分隔解析）。
-/// 不使用 `--no-pager`——`--no-pager` 是 git 全局选项（须在 `git` 后、`log` 前，如 `git --no-pager log`），
-/// 放在 `log` 后会被 git 拒为 `fatal: unrecognized argument`（导致 log_stream 返回空）。
-/// git log 在子进程无 TTY 时默认不分页，无需 `--no-pager`。
+/// 审计 L-01：内部分页语义改为 `skip = (page-1)*per_page`，与 `--skip/--max-count` 一一对应。
 pub(crate) async fn spawn_log_stream(
     repo_root: &Path,
     page: u32,
     per_page: u32,
 ) -> AppResult<GitStream> {
-    let skip = page.saturating_sub(1) * per_page;
-    let skip_str = skip.to_string();
-    let max_count_str = per_page.to_string();
+    let skip = page.saturating_sub(1).saturating_mul(per_page);
+    spawn_log_stream_with_skip(repo_root, skip, per_page).await
+}
+
+/// spawn `git log` 流式进程（显式 skip/max_count，供 `GitLogProvider` 分页透传）。
+///
+/// 命令格式（D2 决策 + 审计 G-02）：
+/// `log <LOG_STREAM_FORMAT> --no-color -z --skip <skip> --max-count <max_count>`
+///
+/// 统一经 `process::spawn::git_command`（CREATE_NO_WINDOW + kill_on_drop + 唯一 env 构造）。
+pub(crate) async fn spawn_log_stream_with_skip(
+    repo_root: &Path,
+    skip: u32,
+    max_count: u32,
+) -> AppResult<GitStream> {
     let args: Vec<String> = vec![
-        "-c".to_string(),
-        "core.quotepath=false".to_string(),
-        "-c".to_string(),
-        "core.autocrlf=false".to_string(),
         "log".to_string(),
         LOG_STREAM_FORMAT.to_string(),
         "--no-color".to_string(),
+        "-z".to_string(),
         "--skip".to_string(),
-        skip_str,
+        skip.to_string(),
         "--max-count".to_string(),
-        max_count_str,
+        max_count.to_string(),
     ];
 
-    // 复用 GIT_ENV_SETS（pub(crate)）+ ASKPASS envs（与 run_raw 一致）
-    let askpass_envs: Vec<(String, String)> = std::env::current_exe()
-        .ok()
-        .map(|exe| {
-            let exe_str = exe.to_string_lossy().into_owned();
-            let quoted = format!("\"{}\"", exe_str);
-            vec![
-                ("GIT_ASKPASS".to_string(), quoted),
-                ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
-            ]
-        })
-        .into_iter()
-        .flatten()
-        .collect();
-    let static_envs: Vec<(String, String)> = crate::process::git_executor::GIT_ENV_SETS
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    let mut all_envs = static_envs;
-    all_envs.extend(askpass_envs);
-
-    let mut cmd = Command::new("git"); // CREATE_NO_WINDOW set below (Windows cfg block)
-    cmd.current_dir(repo_root);
+    let mut cmd = spawn::git_command(repo_root);
     cmd.args(&args);
-    for (k, v) in &all_envs {
-        cmd.env(k, v);
-    }
-    for remove in crate::process::git_executor::GIT_ENV_REMOVES {
-        cmd.env_remove(remove);
-    }
     cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::null());
+    // 审计 G-03：stderr piped（原 null 导致失败与空仓库不可区分）
+    cmd.stderr(std::process::Stdio::piped());
     cmd.stdin(std::process::Stdio::null());
-    // P0 修复（git-cmd-framework）：kill_on_drop(true) 确保子进程在 GitStream drop 时被 kill。
-    // 既有 spawn_log_stream 遗漏 kill_on_drop → 调用方 drop Stream 时 git 子进程可能孤儿化。
-    cmd.kill_on_drop(true);
-    // P0 修复（R1 审查 §2 + R7 审计 §3 合并）：CREATE_NO_WINDOW 避免 Windows GUI 子系统下
-    // CMD 窗口闪现。spawn_log_stream 遗漏 CREATE_NO_WINDOW → 每次
-    // GET /api/vcslog/:id/commits + GET /api/repositories/:repo_id/log 触发 CMD 窗口闪现。
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
-    // P1 修复（B2，git-cmd-framework R2 合入后）：
-    // kill_on_drop(true) + GitStream 持有 child 句柄——parse_log_stream 闭包内持有
-    // GitStream，child 在流结束时才被 drop，kill_on_drop 触发 SIGKILL 清理子进程。
-    // 超时时 parse_log_stream 终止流读取，GitStream drop 时 kill_on_drop 清理子进程。
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::git_error(format!("git log spawn 失败: {e}")))?;
@@ -173,95 +192,115 @@ pub(crate) async fn spawn_log_stream(
         .stdout
         .take()
         .ok_or_else(|| AppError::git_error("git log stdout 未 piped"))?;
-    let lines = BufReader::new(stdout).lines();
-    Ok(GitStream { child, lines })
+    let stderr = child.stderr.take();
+    Ok(GitStream {
+        child: Some(child),
+        stdout: Some(stdout),
+        stderr,
+        reap_done: Arc::new(AtomicBool::new(false)),
+    })
 }
 
-/// 将 `Lines<BufReader<ChildStdout>>` 包装为 `Stream<Item = Result<LogCommitEntry, String>>`。
+/// 空仓库 stderr 识别（P0 约束：空仓库返回空 Vec 而非 error）。
+fn is_empty_repo_stderr(stderr: &str) -> bool {
+    stderr.contains("does not have any commits yet")
+}
+
+/// 将 `GitStream` 包装为 `Stream<Item = Result<LogCommitEntry, LogStreamError>>`。
 ///
-/// 每行读取后 `yield_now` 让出 reactor（避免大仓库阻塞），按 RS 分隔聚合 commit 块，
-/// 再用 `parse_log_record` 解析为 `LogCommitEntry`。
+/// # 解析边界（审计 G-02）
 ///
-/// # RS 分隔 commit 块
+/// 字节级状态机：以 NUL 切字段，累计 `LOG_FIELD_COUNT` 个字段即完成一条记录。
+/// `%B` 中的 `0x1E`/换行都只是字段内容；NUL 由 git 禁止于 commit object，故无歧义。
 ///
-/// `git log --pretty=format:...%x1e` 在每个 commit 输出末尾追加 RS（`\x1e`）。
-/// 因 `%B`（body）可能含换行，单条 commit 输出可能跨多行——故须按 RS 分隔 commit 块，
-/// 而非按行分隔。本实现维护一个跨行缓冲区，遇到 RS 时 emit 一个 commit。
+/// # 容错（审计 G-02 ③）
+///
+/// 单条解析失败 `tracing::warn!` + 跳过，不 `yield Err`，不终止整页。
 pub(crate) fn parse_log_stream(
     mut stream: GitStream,
-) -> Pin<Box<dyn Stream<Item = Result<LogCommitEntry, String>> + Send>> {
+) -> Pin<Box<dyn Stream<Item = Result<LogCommitEntry, LogStreamError>> + Send>> {
     let stream = async_stream::stream! {
-        // 跨行缓冲区：累积行直到遇到 RS（commit 边界）
-        let mut buffer: Vec<String> = Vec::new();
-        // P0 约束：log_stream 30s 超时——用 tokio::time::timeout 包裹 next_line，
-        // 超时后 yield error 并终止流（避免大仓库长期占用 reactor）。
-        // spawn_log_stream 不经 run_utf8（独立 spawn 路径），故 SIMPLE_OP_TIMEOUT 不覆盖。
+        // 审计 G-05：超时预算统一取 GitCommandBudget::LogStream（30s），不再用 adapter 私有常量。
+        let idle_timeout = crate::process::git_executor::GitCommandBudget::LogStream
+            .timeout()
+            .unwrap_or(LOG_STREAM_TIMEOUT);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut field_bytes: Vec<u8> = Vec::new();
+        let mut fields: Vec<String> = Vec::with_capacity(LOG_FIELD_COUNT);
+
         loop {
-            let line_opt = match tokio::time::timeout(
-                LOG_STREAM_TIMEOUT,
-                stream.next_line(),
-            ).await {
-                Ok(Ok(Some(line))) => line,
-                Ok(Ok(None)) => break, // EOF
+            let read_res = tokio::time::timeout(idle_timeout, stream.read_chunk(&mut buf)).await;
+            let n = match read_res {
+                Ok(Ok(0)) => break, // EOF
+                Ok(Ok(n)) => n,
                 Ok(Err(e)) => {
-                    yield Err(format!("git log 读取失败: {e}"));
-                    break;
+                    yield Err(LogStreamError::io(format!("git log 读取失败: {e}")));
+                    return;
                 }
                 Err(_) => {
-                    yield Err(format!(
+                    yield Err(LogStreamError::timeout(format!(
                         "git log 流式读取超时（{}s），可能仓库过大或 git 进程 hang",
-                        LOG_STREAM_TIMEOUT.as_secs()
-                    ));
-                    break;
+                        idle_timeout.as_secs()
+                    )));
+                    return;
                 }
             };
-            // 每行 yield 让出 reactor（避免大仓库阻塞）
-            tokio::task::yield_now().await;
-
-            // 检查行是否含 RS（commit 边界）——RS 可能在行末或行中
-            // 因 %B 可能含换行，RS 总在 commit 末尾（git 格式串 %x1e 在最后）
-            if line_opt.contains(RS_SEP) {
-                // RS 在行中：分割为当前 commit 末尾 + 下一个 commit 开头
-                // 实际 %x1e 总是单独追加在 %D 之后，行末出现 RS
-                let trimmed = line_opt.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                // 取 RS 之前的内容作为当前 commit 的最后一行
-                let before_rs = trimmed.split(RS_SEP).next().unwrap_or("");
-                if !before_rs.is_empty() {
-                    buffer.push(before_rs.to_string());
-                }
-                // 聚合 buffer 为完整 commit 记录并解析
-                if !buffer.is_empty() {
-                    let record = buffer.join("\n");
-                    buffer.clear();
-                    match parse_log_record(&record) {
-                        Ok(entry) => yield Ok(entry),
-                        Err(e) => yield Err(e),
+            for &b in &buf[..n] {
+                if b == 0 {
+                    // NUL：字段结束（也是 -z 的记录结束标记）
+                    let field = String::from_utf8_lossy(&field_bytes).into_owned();
+                    field_bytes.clear();
+                    fields.push(field);
+                    if fields.len() == LOG_FIELD_COUNT {
+                        match crate::git_log_parser::parse_log_fields(&fields) {
+                            Ok(entry) => yield Ok(entry),
+                            Err(e) => {
+                                // 单条坏记录：warn + 跳过，不终止整页（审计 G-02）
+                                tracing::warn!(
+                                    error = %e,
+                                    record_head = %fields.first().map(|s| s.chars().take(80).collect::<String>()).unwrap_or_default(),
+                                    "git log 记录解析失败，已跳过该条 commit"
+                                );
+                            }
+                        }
+                        fields.clear();
                     }
+                } else {
+                    field_bytes.push(b);
                 }
-                // RS 之后的内容（若有）作为下一个 commit 的开头
-                let after_rs = trimmed.split(RS_SEP).nth(1).unwrap_or("");
-                if !after_rs.is_empty() {
-                    buffer.push(after_rs.to_string());
-                }
-            } else {
-                // 普通行：累积到 buffer
-                let trimmed = line_opt.trim_end_matches('\r');
-                buffer.push(trimmed.to_string());
+            }
+            // 每块 yield 让出 reactor（避免大仓库阻塞）
+            tokio::task::yield_now().await;
+        }
+
+        // EOF 后处理无记录分隔符的残余字段（异常截断场景；字段完整才解析）
+        if !field_bytes.is_empty() {
+            fields.push(String::from_utf8_lossy(&field_bytes).into_owned());
+            field_bytes.clear();
+        }
+        if fields.len() >= LOG_FIELD_COUNT {
+            match crate::git_log_parser::parse_log_fields(&fields) {
+                Ok(entry) => yield Ok(entry),
+                Err(e) => tracing::warn!(error = %e, "git log 尾部记录解析失败，已跳过"),
             }
         }
-        // 处理最后一个 commit（无 RS 结尾的边界场景）
-        if !buffer.is_empty() {
-            let record = buffer.join("\n");
-            // 仅当记录含 NUL（有效 commit 数据）时才解析
-            if record.contains(NUL_SEP) {
-                match parse_log_record(&record) {
-                    Ok(entry) => yield Ok(entry),
-                    Err(e) => yield Err(e),
+
+        // 审计 G-03/L-07：EOF 后读取 stderr + 退出码，区分"空仓库"与真实失败
+        let (status, stderr) = stream.finish().await;
+        if let Some(status) = status {
+            if !status.success() {
+                if is_empty_repo_stderr(&stderr) {
+                    // P0 约束：空仓库返回空 Vec（非 error）
+                    tracing::debug!("git log：仓库尚无 commit（返回空列表）");
+                } else {
+                    yield Err(LogStreamError::child_failed(
+                        "git log 执行失败",
+                        stderr,
+                    ));
                 }
             }
+        } else if !stderr.trim().is_empty() {
+            tracing::warn!(stderr = %stderr, "git log 收尾未能取得退出码");
         }
     };
     Box::pin(stream)
@@ -269,30 +308,22 @@ pub(crate) fn parse_log_stream(
 
 #[async_trait]
 impl GitCommandRunnerExt for GitExecutor {
-    /// `git log` 流式读取（D6 流式改造 + D2 NUL 分隔改造）。
+    /// `git log` 流式读取（D6 流式改造 + 审计 G-02 NUL 记录分隔）。
     ///
-    /// 使用 `tokio::process::Command` + `AsyncBufReadExt::lines` + 每行 `yield_now` 流式读取，
-    /// 避免大仓库（10000+ commit）一次性 `read_to_string` 阻塞 reactor（vcslog-framework D15 P0 风险）。
-    /// 命令格式（D2 决策）：
-    /// `log --pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e --no-color --skip <skip> --max-count <per_page>`
-    ///
-    /// 每行解析为 `LogCommitEntry`（11 字段 NUL 分隔，RS 分隔 commit）。
-    ///
-    /// 实现：委托 `spawn_log_stream` 获取 `GitStream`（持 child 句柄，P0 修复），
-    /// 再用 `parse_log_stream` 包装为 `Stream<Item = Result<LogCommitEntry, String>>`。
-    /// `GitStream` 随 Stream 生命周期 drop，`Drop` 时 `start_kill` + `try_wait` reap。
+    /// `skip`/`max_count` 由调用方（`GitLogProvider`）按分页计算，adapter 不再自行推导
+    /// `page/per_page`（审计 L-01：原 provider 把 page 写死 1）。
     fn log_stream(
         &self,
         repo_root: &Path,
-        page: u32,
-        per_page: u32,
-    ) -> Pin<Box<dyn Stream<Item = Result<LogCommitEntry, String>> + Send + '_>> {
+        skip: u32,
+        max_count: u32,
+    ) -> Pin<Box<dyn Stream<Item = Result<LogCommitEntry, LogStreamError>> + Send + '_>> {
         let repo_root = repo_root.to_path_buf();
         let stream = async_stream::stream! {
-            let git_stream = match spawn_log_stream(&repo_root, page, per_page).await {
+            let git_stream = match spawn_log_stream_with_skip(&repo_root, skip, max_count).await {
                 Ok(s) => s,
                 Err(e) => {
-                    yield Err(e.message().to_string());
+                    yield Err(LogStreamError::io(e.message().to_string()));
                     return;
                 }
             };
@@ -305,309 +336,280 @@ impl GitCommandRunnerExt for GitExecutor {
     }
 }
 
-/// 解析 `git log` 单条 commit 记录（11 字段 NUL 分隔）。
+/// 校验 commit 引用形态（审计 L-09）。
 ///
-/// 输入格式（D2 决策）：
-/// ```text
-/// <hash>\x00<parents>\x00<author>\x00<author_email>\x00<author_time>\x00<committer>\x00<committer_email>\x00<commit_time>\x00<subject>\x00<body>\x00<decoration>
-/// ```
+/// 允许：
+/// - 完整 commit hash：40 位（SHA-1）或 64 位（SHA-256）十六进制
+/// - `HEAD`
+/// - `refs/*` 全名（仅允许 ref 名合法字符，禁止 `..` / `@{` / 空白 / 控制字符 / 前导 `-`）
 ///
-/// - `parents`：空格分隔的父 commit hash 列表（root commit 为空）
-/// - `author_time` / `commit_time`：epoch 秒字符串（解析为 i64）
-/// - `body`：含 subject + 正文（`%B`，可能含换行）
-/// - `decoration`：`%D` 原始输出（如 `HEAD -> main, tag: v1.0, origin/main`）
-///
-/// # P0 解析约束
-///
-/// - **二进制 commit message 用 `String::from_utf8_lossy`**：不 panic
-/// - **超长 body 上限 64KB**：超限截断
-/// - **commit message 不含 NUL/RS 假设**：本函数按 NUL 分隔字段，假设 `%B` 不含 NUL/RS
-///   （git 内部 commit object 不允许 NUL；RS 不在 git 输出中自然出现）
-pub(crate) fn parse_log_record(record: &str) -> Result<LogCommitEntry, String> {
-    // 按 NUL 切分 11 字段
-    let parts: Vec<&str> = record.split(NUL_SEP).collect();
-    if parts.len() < LOG_FIELD_COUNT {
-        return Err(format!(
-            "git log 记录解析失败: 字段数 {} < 期望 {}（record: {:?}）",
-            parts.len(),
-            LOG_FIELD_COUNT,
-            record.chars().take(80).collect::<String>()
-        ));
-    }
-
-    let hash = parts[0].to_string();
+/// 短 hash / 任意 revision 表达式（如 `main~1`、`--output=x`）返回 `false` → API 层 400。
+pub fn validate_commit_ref(hash: &str) -> bool {
     if hash.is_empty() {
-        return Err("git log 记录解析失败: hash 为空".to_string());
+        return false;
     }
-
-    let parents: Vec<String> = parts[1]
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
-    let author = parts[2].to_string();
-    let author_email = parts[3].to_string();
-    let author_time: i64 = parts[4].parse().unwrap_or(0);
-    let committer = parts[5].to_string();
-    let committer_email = parts[6].to_string();
-    let commit_time: i64 = parts[7].parse().unwrap_or(0);
-    let subject = parts[8].to_string();
-    // body 截断到 64KB（P0 解析约束，B10 修复：字节/字符一致）
-    let raw_body = parts[9];
-    let body = if raw_body.len() > MAX_BODY_BYTES {
-        // 按字节截断（MAX_BODY_BYTES 是字节上限），用 floor_char_boundary 避免截断 UTF-8 多字节字符
-        let mut end = MAX_BODY_BYTES;
-        while end > 0 && !raw_body.is_char_boundary(end) {
-            end -= 1;
+    if matches!(hash.len(), 40 | 64) && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return true;
+    }
+    if hash == "HEAD" {
+        return true;
+    }
+    if let Some(rest) = hash.strip_prefix("refs/") {
+        if rest.is_empty() || hash.contains("..") || hash.contains("@{") {
+            return false;
         }
-        raw_body[..end].to_string()
-    } else {
-        raw_body.to_string()
-    };
-    let decoration = parts[10].to_string();
-
-    let short_hash: String = hash.chars().take(7).collect();
-    // date 字段：用 author_time 的 epoch 秒字符串作为向后兼容（既有 CommitEntry.date 是相对时间字符串，
-    // 这里用 epoch 秒字符串占位，前端已适配；完整相对时间格式留给 UI 层渲染）
-    let date_str = author_time.to_string();
-
-    Ok(LogCommitEntry {
-        hash: hash.clone(),
-        short_hash,
-        parents,
-        author,
-        date: date_str.clone(),
-        relative_date: date_str,
-        message: subject,
-        author_email,
-        committer,
-        committer_email,
-        commit_time,
-        body,
-        decoration,
-    })
+        return rest.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '@' | '{' | '}')
+        });
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_log_parser::parse_log_record;
 
-    fn make_record(fields: &[&str]) -> String {
+    fn make_fields(hash: &str, body: &str) -> Vec<String> {
+        vec![
+            hash.to_string(),
+            String::new(),
+            "Alice".to_string(),
+            "alice@example.com".to_string(),
+            "1700000000".to_string(),
+            "Alice".to_string(),
+            "alice@example.com".to_string(),
+            "1700000000".to_string(),
+            "subject".to_string(),
+            body.to_string(),
+            String::new(),
+            "N".to_string(),
+        ]
+    }
+
+    fn make_record(fields: &[String]) -> String {
         fields.join("\x00")
     }
 
+    // ---- 审计 L-09：hash 校验 ----
+
+    #[test]
+    fn test_validate_commit_ref_accepts_full_hash() {
+        assert!(validate_commit_ref(
+            "0123456789abcdef0123456789abcdef01234567"
+        ));
+        assert!(validate_commit_ref(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ));
+        assert!(validate_commit_ref("HEAD"));
+        assert!(validate_commit_ref("refs/heads/feature/foo"));
+    }
+
+    #[test]
+    fn test_validate_commit_ref_rejects_short_and_options() {
+        assert!(!validate_commit_ref("abc123"), "短 hash 应拒绝（400 而非 500）");
+        assert!(!validate_commit_ref("--output=evil.sh"));
+        assert!(!validate_commit_ref("main~1"));
+        assert!(!validate_commit_ref("refs/heads/../../x"));
+        assert!(!validate_commit_ref(""));
+        assert!(!validate_commit_ref(&"z".repeat(40)), "非 hex 40 位应拒绝");
+    }
+
+    // ---- 解析器（迁移到 git_log_parser 后仍保留 adapter 层回归） ----
+
     #[test]
     fn test_parse_log_record_normal() {
-        let record = make_record(&[
-            "abc123def456",
-            "_parent1 parent2",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "fix: test commit",
-            "fix: test commit\n\nDetailed body.",
-            "HEAD -> main, tag: v1.0",
-        ]);
+        let record = make_record(&make_fields("abc123def456", "subject\n\nbody"));
         let entry = parse_log_record(&record).expect("解析应成功");
         assert_eq!(entry.hash, "abc123def456");
         assert_eq!(entry.short_hash, "abc123d");
-        assert_eq!(entry.parents.len(), 2);
-        assert_eq!(entry.parents[0], "_parent1");
-        assert_eq!(entry.parents[1], "parent2");
-        assert_eq!(entry.author, "Alice");
-        assert_eq!(entry.author_email, "alice@example.com");
-        assert_eq!(entry.committer, "Alice");
-        assert_eq!(entry.committer_email, "alice@example.com");
-        assert_eq!(entry.commit_time, 1700000000);
-        assert_eq!(entry.message, "fix: test commit");
-        assert_eq!(entry.body, "fix: test commit\n\nDetailed body.");
-        assert_eq!(entry.decoration, "HEAD -> main, tag: v1.0");
+        assert_eq!(entry.body, "subject\n\nbody");
     }
 
     #[test]
-    fn test_parse_log_record_root_commit() {
-        // root commit：parents 字段为空
-        let record = make_record(&[
-            "abc123",
-            "",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "initial commit",
-            "initial commit",
-            "HEAD -> main",
-        ]);
-        let entry = parse_log_record(&record).expect("解析应成功");
-        assert_eq!(entry.hash, "abc123");
-        assert_eq!(entry.parents.len(), 0, "root commit 无 parents");
-        assert_eq!(entry.message, "initial commit");
-    }
-
-    #[test]
-    fn test_parse_log_record_merge_commit() {
-        // merge commit：2+ parents
-        let record = make_record(&[
-            "merge123",
-            "parent1 parent2",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Merge branch 'dev'",
-            "Merge branch 'dev'",
-            "HEAD -> main",
-        ]);
-        let entry = parse_log_record(&record).expect("解析应成功");
-        assert_eq!(entry.parents.len(), 2);
-        assert!(entry.parents.contains(&"parent1".to_string()));
-        assert!(entry.parents.contains(&"parent2".to_string()));
-    }
-
-    #[test]
-    fn test_parse_log_record_empty_hash_fails() {
-        let record = make_record(&[
-            "",
-            "parent1",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "msg",
-            "body",
-            "",
-        ]);
-        let result = parse_log_record(&record);
-        assert!(result.is_err(), "空 hash 应解析失败");
-    }
-
-    #[test]
-    fn test_parse_log_record_insufficient_fields_fails() {
-        // 仅 5 字段（< 11），应失败
-        let record = make_record(&["hash", "parents", "author", "email", "time"]);
-        let result = parse_log_record(&record);
-        assert!(result.is_err(), "字段数不足应解析失败");
-    }
-
-    #[test]
-    fn test_parse_log_record_invalid_timestamp_defaults_zero() {
-        // 非法 epoch 字符串应降级为 0，不 panic
-        let record = make_record(&[
-            "abc123",
-            "",
-            "Alice",
-            "alice@example.com",
-            "not-a-number",
-            "Alice",
-            "alice@example.com",
-            "also-not-number",
-            "msg",
-            "body",
-            "",
-        ]);
-        let entry = parse_log_record(&record).expect("解析应成功");
-        assert_eq!(entry.commit_time, 0, "非法 timestamp 应降级为 0");
-    }
-
-    #[test]
-    fn test_parse_log_record_body_truncation() {
-        // 超长 body（> 64KB）应截断
-        let long_body = "x".repeat(MAX_BODY_BYTES + 1000);
-        let record = make_record(&[
-            "abc123",
-            "",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "msg",
-            &long_body,
-            "",
-        ]);
-        let entry = parse_log_record(&record).expect("解析应成功");
-        assert!(
-            entry.body.len() <= MAX_BODY_BYTES,
-            "body 应被截断到 <= 64KB，实际 {}",
-            entry.body.len()
-        );
-    }
-
-    #[test]
-    fn test_parse_log_record_decoration_multi_ref() {
-        // %D 多 ref 装饰（HEAD -> main, tag: v1.0, origin/main）
-        let record = make_record(&[
-            "abc123",
-            "",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "msg",
-            "body",
-            "HEAD -> main, tag: v1.0, origin/main",
-        ]);
-        let entry = parse_log_record(&record).expect("解析应成功");
-        assert_eq!(entry.decoration, "HEAD -> main, tag: v1.0, origin/main");
-    }
-
-    #[test]
-    fn test_parse_log_record_body_with_newlines() {
-        // %B 含换行（subject + 正文）——验证 NUL 分隔正确处理 body 中的换行
-        let body = "fix: subject\n\nDetailed body line 1\nLine 2";
-        let record = make_record(&[
-            "abc123",
-            "parent1",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "fix: subject",
-            body,
-            "HEAD -> main",
-        ]);
-        let entry = parse_log_record(&record).expect("解析应成功");
+    fn test_parse_log_record_body_with_rs() {
+        // 审计 G-02：%B 含 0x1E 不再被当作记录边界
+        let body = "subject\n\nbody-with-RS:\u{1e}here";
+        let record = make_record(&make_fields("abc123", body));
+        let entry = parse_log_record(&record).expect("含 RS 的 body 应正常解析");
         assert_eq!(entry.body, body);
     }
 
     #[test]
-    fn test_nul_assumption_commit_message_no_nul() {
-        // 核心假设验证：commit message（%B）不含 NUL
-        // git 内部 commit object 不允许 NUL，%B 不会输出 NUL
-        // 此处验证：若 body 含 NUL，split(NUL_SEP) 会产生 > 11 字段，解析仍按前 11 字段取值
-        // （降级处理：不 panic，取前 11 字段）
-        let body_with_nul = "subject\x00extra";
-        let record = make_record(&[
-            "abc123",
-            "",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "Alice",
-            "alice@example.com",
-            "1700000000",
-            "subject",
-            body_with_nul,
-            "",
-        ]);
-        // split(NUL_SEP) 会产生 12 字段（body 被切成 2 段），但 parse_log_record 只取前 11 字段
-        // body 字段（parts[9]）= "subject"，parts[10] = "extra"，parts[11] = ""（decoration 被截断）
-        let entry = parse_log_record(&record).expect("解析应成功（降级处理）");
-        assert_eq!(entry.body, "subject");
-        // decoration 字段被 body 中的 NUL 干扰——这验证了"NUL 假设"的重要性
-        assert_eq!(entry.decoration, "extra");
+    fn test_parse_log_record_insufficient_fields_fails() {
+        let record = ["hash", "parents", "author"].join("\x00");
+        assert!(parse_log_record(&record).is_err());
+    }
+
+    #[test]
+    fn test_parse_log_record_body_truncation() {
+        let long_body = "x".repeat(git_cmd::MAX_BODY_BYTES + 1000);
+        let record = make_record(&make_fields("abc123", &long_body));
+        let entry = parse_log_record(&record).expect("解析应成功");
+        assert!(entry.body.len() <= git_cmd::MAX_BODY_BYTES);
+    }
+
+    // ---- 审计 G-01：时间列回归 ----
+
+    #[test]
+    fn test_parse_log_record_relative_date_is_human_readable() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut fields = make_fields("abc123", "body");
+        fields[4] = format!("{}", now - 2 * 86400);
+        let entry = parse_log_record(&make_record(&fields)).expect("解析应成功");
+        assert!(entry.relative_date.contains('天'), "{}", entry.relative_date);
+        assert!(!entry.relative_date.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    // ---- 真实 spawn：流式解析 + 错误分类 + 回收（受控实验载体） ----
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(dir);
+        cmd.args(args);
+        // 清除进程级 GIT_* 变量（其它并行测试可能设置 GIT_DIR，污染 fixture）
+        for (k, _) in std::env::vars() {
+            if k.starts_with("GIT_") {
+                cmd.env_remove(&k);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use crate::process::spawn::CREATE_NO_WINDOW;
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output().expect("git 命令应可执行");
+        assert!(
+            out.status.success(),
+            "git {:?} 失败: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// 构造含一条 "body 内含 0x1E" commit 的临时仓库。
+    fn setup_repo_with_rs_commit() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let root = dir.path();
+        git_in(root, &["init", "--initial-branch=main"]);
+        git_in(root, &["config", "user.email", "a@b.c"]);
+        git_in(root, &["config", "user.name", "A"]);
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        git_in(root, &["add", "a.txt"]);
+        git_in(root, &["commit", "-m", "first"]);
+        std::fs::write(root.join("a.txt"), "b").unwrap();
+        git_in(root, &["add", "a.txt"]);
+        // 用 -F 写入含 0x1E 的 body（git 允许，NUL 才禁止）
+        let msg_path = root.join("msg.txt");
+        std::fs::write(&msg_path, "second\n\nbody-with-RS:\u{1e}here\n").unwrap();
+        git_in(root, &["commit", "-F", "msg.txt"]);
+        dir
+    }
+
+    /// 审计 G-02 鉴别力：body 含 0x1E 时整页仍返回全部 commit（旧实现切错后该条丢失/整页 Err）。
+    #[tokio::test]
+    async fn test_log_stream_tolerates_rs_in_body() {
+        let dir = setup_repo_with_rs_commit();
+        let git_stream = spawn_log_stream_with_skip(dir.path(), 0, 10)
+            .await
+            .expect("spawn 应成功");
+        let mut stream = parse_log_stream(git_stream);
+        let mut entries = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(e) => entries.push(e),
+                Err(e) => panic!("不应因 body 含 RS 而报错: {e}"),
+            }
+        }
+        assert_eq!(entries.len(), 2, "两条 commit 都应返回");
+        assert!(
+            entries[0].body.contains('\u{1e}'),
+            "含 RS 的 body 应原样保留: {:?}",
+            entries[0].body
+        );
+        // G-01：真实 git 输出的 relative_date 不是纯数字
+        assert!(
+            !entries[0].relative_date.chars().all(|c| c.is_ascii_digit()),
+            "relative_date 不得是 epoch 数字: {}",
+            entries[0].relative_date
+        );
+    }
+
+    /// 审计 L-01：skip/max_count 透传（第 2 页只返回第 2 条）。
+    #[tokio::test]
+    async fn test_log_stream_skip_pagination() {
+        let dir = setup_repo_with_rs_commit();
+        let git_stream = spawn_log_stream_with_skip(dir.path(), 1, 1).await.unwrap();
+        let mut stream = parse_log_stream(git_stream);
+        let mut entries = Vec::new();
+        while let Some(item) = stream.next().await {
+            entries.push(item.expect("分页读取应成功"));
+        }
+        assert_eq!(entries.len(), 1, "skip=1,max=1 应只返回 1 条");
+        assert_eq!(entries[0].message, "first");
+    }
+
+    /// 审计 G-03：非仓库路径应返回 ChildFailed 错误，而不是静默空列表。
+    #[tokio::test]
+    async fn test_log_stream_reports_child_failure() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let git_stream = spawn_log_stream_with_skip(dir.path(), 0, 10)
+            .await
+            .expect("spawn 本身应成功");
+        let mut stream = parse_log_stream(git_stream);
+        let mut saw_err = false;
+        while let Some(item) = stream.next().await {
+            if let Err(e) = item {
+                saw_err = true;
+                assert_eq!(e.kind(), git_cmd::LogStreamErrorKind::ChildFailed);
+            }
+        }
+        assert!(saw_err, "非 git 仓库应返回错误（旧实现静默空列表）");
+    }
+
+    /// 审计 G-03：空仓库返回空列表而非错误。
+    #[tokio::test]
+    async fn test_log_stream_empty_repo_is_ok() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        git_in(dir.path(), &["init", "--initial-branch=main"]);
+        let git_stream = spawn_log_stream_with_skip(dir.path(), 0, 10)
+            .await
+            .expect("spawn 应成功");
+        let mut stream = parse_log_stream(git_stream);
+        let mut entries = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(e) => entries.push(e),
+                Err(e) => panic!("空仓库不应报错: {e}"),
+            }
+        }
+        assert!(entries.is_empty(), "空仓库应返回空列表");
+    }
+
+    /// 审计 G-06 受控实验载体：drop GitStream 后 reaper 必须在 3s 内真正 `wait()` 回收。
+    ///
+    /// 缺陷植入方式：把 `Drop` 改回 `start_kill()+try_wait()`（不 spawn reaper），
+    /// 本测试会在 5s 内等不到 `reap_done` 而变红。
+    #[tokio::test]
+    async fn test_drop_reaps_child_within_3s() {
+        let dir = setup_repo_with_rs_commit();
+        let stream = spawn_log_stream_with_skip(dir.path(), 0, 10).await.unwrap();
+        assert!(stream.pid().is_some(), "spawn 后应有 pid");
+        let reap_done = stream.reap_done_handle();
+        drop(stream);
+        let waited = tokio::time::timeout(Duration::from_secs(5), async {
+            while !reap_done.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            waited.is_ok(),
+            "Drop 后 reaper 未在 5s 内完成 child.wait()（G-06 回归）"
+        );
     }
 }

@@ -5,9 +5,9 @@
 本 capability 为 Heimdall Git 命令执行层补齐经三路 subagent 深度审视发现的真实缺口。原提案 §3.1-3.4 设想新建 `GitHandler`/`GitLineHandler`/`GitCompoundHandler` 三层 trait + `GitError` 体系 + `CancellationToken` + 审计脱敏层，但审视发现该设计基于错误事实前提（`GitCommandRunnerExt` trait 实际只有 1 个方法 `log_stream`，24 个写操作是 `GitExecutor` 固有方法非 trait），且 6 个对接点中至少 4 个"为抽象而抽象"（135 处调用直接用 `GitExecutor` 固有方法，无真实消费者）。
 
 本 change 收缩为补齐审视发现的**真实缺口**：
-1. **流式执行修复（P0）**：`spawn_log_stream` 丢弃 child 句柄 + 无 `kill_on_drop`，绕过 `ProcessExecutor` 导致 `CREATE_NO_WINDOW` 曾遗漏——改为委托 `ProcessExecutor`（或等价路径）+ 持有 child 句柄（`struct GitStream { child, lines }`）+ drop 时 `start_kill` + reap
+1. **流式执行修复（P0）**：`spawn_log_stream` 丢弃 child 句柄 + 无 `kill_on_drop`，绕过 `ProcessExecutor` 导致 `CREATE_NO_WINDOW` 曾遗漏——改为统一 spawn 基座（`process::spawn`）+ 持有 child 句柄（`struct GitStream { child, stdout, stderr }`）+ drop 时 `start_kill` + reaper `timeout(3s, child.wait())`
 2. **错误模式扩展**：`AppError` 新增 `signal_terminated`/`disk_full`/`repo_corrupt`/`network_reset`/`permission_denied` 变体，覆盖信号终止/磁盘满/仓库损坏/网络重置/文件系统权限（≠认证失败）等遗漏异常
-3. **超时三档**：`GitCommandBudget` 三档（本地 15s/网络 300s/clone 无超时），复用 `ProcessExecutor` 既有超时机制（不双层包裹，避免竞态）
+3. **超时预算**：`GitCommandBudget` 四档（本地 15s/网络 300s/日志流 30s/clone 无超时），复用 `ProcessExecutor` 既有超时机制（不双层包裹，避免竞态）。`LogStream` 档为 2026-11-04 审计整改 G-05 新增。
 4. **审计 DEBUG 级脱敏**：`sanitize_args(args, &sensitive_args)` 在 DEBUG 级 args 记录时将敏感索引位置参数替换为 `***`（INFO 级已不记 args）
 5. **后端集成测试**：新增 `backend/tests/git_cmd_framework_integration.rs` 替代 E2E（框架层无新 HTTP 端点）
 
@@ -25,7 +25,8 @@
 │   └── src/
 │       ├── process/              # 既有：ProcessExecutor + GitExecutor
 │       │   ├── executor.rs       # 修改：ProcessExecutor::execute 新增可选 cancel 钩子（供流式 child 清理）；DEBUG 级 args 脱敏
-│       │   └── git_executor.rs   # 修改：新增 NETWORK_OP_TIMEOUT=300s；GitCommandBudget 三档；run_utf8 接受 sensitive_args
+│       │   ├── spawn.rs          # 新增（审计 G-05）：统一 spawn 基座 base_command/configure_no_window/git_command
+│       │   └── git_executor.rs   # 修改：新增 NETWORK_OP_TIMEOUT=300s / LOG_STREAM_TIMEOUT=30s；GitCommandBudget 四档；run_utf8 接受 sensitive_args
 │       ├── git.rs                # 修改：错误模式表扩展（disk_full/repo_corrupt/network_reset/permission_denied）
 │       ├── error.rs              # 修改：AppError 新增 signal_terminated/disk_full/repo_corrupt/network_reset/permission_denied 变体
 │       ├── git_cmd_adapter.rs    # 修改：spawn_log_stream 改委托 ProcessExecutor + 持 child 句柄（GitStream struct）
@@ -41,9 +42,9 @@
 - **D1 不新建 trait 层**：审视发现 135 处调用直接用 `GitExecutor` 固有方法，新增 `GitHandler::run` 与 `GitExecutor::run` 签名重叠且无新能力。复用既有 `GitExecutor` 60+ 固有方法。
 - **D2 不新建 GitError 体系**：`AppError` 已有 30+ git 变体，直接在 AppError 扩展，避免双错误体系并存复杂度。
 - **D3 不引入 CancellationToken**：前端零取消 UI，无真实消费者。若未来交付前端取消 UI 可再引入。
-- **D4 三档超时复用 ProcessExecutor budget**：本地 15s、网络 300s、clone 无超时；通过 `GitCommandBudget` 传递给 `ProcessExecutor::execute` 的 `config.timeout`，不在框架层再加 `tokio::select!` 包裹（避免双层超时竞态）。
+- **D4 超时预算复用 ProcessExecutor budget**：本地 15s、网络 300s、日志流 30s、clone 无超时；通过 `GitCommandBudget` 传递给 `ProcessExecutor::execute` 的 `config.timeout`，不在框架层再加 `tokio::select!` 包裹（避免双层超时竞态）。`LogStream` 变体由审计 G-05 新增，替代 adapter 私有 30s 常量。
 - **D5 审计脱敏仅在 DEBUG 级**：`sanitize_args` 在 DEBUG 级 args 记录时生效（INFO 级已不记 args）。
-- **D6 修复 spawn_log_stream 技术债**：改委托 `ProcessExecutor::execute`（或等价路径），持有 child 句柄（`struct GitStream { child, lines }`），drop 时 `start_kill` + reap，设置 `kill_on_drop(true)` + `CREATE_NO_WINDOW`。
+- **D6 修复 spawn_log_stream 技术债**：统一经 `process::spawn::git_command`（等价委托路径），持有 child 句柄（`struct GitStream { child, stdout, stderr }`），drop 时 `start_kill()` + 专用 reaper 任务 `timeout(3s, child.wait())`，设置 `kill_on_drop(true)` + `CREATE_NO_WINDOW`。审计 G-06 将"`try_wait()` 即算 reap"修正为真正的 3s 有界 `wait()`。
 - **D7 exit_code: Option<i32> 对齐**：`AppError::signal_terminated` 表达 exit_code=None（信号终止）。
 - **D8 错误模式匹配表扩展**：在 `git.rs` 的 `AUTH_FAILURE_SIGNALS` + `is_auth_failure` 模式上扩展，新增 disk_full/repo_corrupt/network_reset/permission_denied 模式识别。
 - **D9 测试改为后端集成测试**：新增 `backend/tests/git_cmd_framework_integration.rs`，不新增 E2E 套件。
@@ -98,28 +99,28 @@ AppError 新增变体 (backend/src/error.rs)
 Given 一个已注册的 `GitRepository`（`repo.root()` 为有效仓库根路径）
 When 调用 `GitCommandRunnerExt::log_stream`（经 `spawn_log_stream` 实现）
 Then `spawn_log_stream` 返回的 `Stream` 实际类型为 `GitStream`（或等价 struct），含字段：
-- `child: tokio::process::Child`（持有，不丢弃）
-- `lines: Lines<BufReader<ChildStdout>>`
+- `child: Option<tokio::process::Child>`（持有；`Option` 便于 Drop 中 move 进 reaper）
+- `stdout: Option<ChildStdout>` / `stderr: Option<ChildStderr>`（字节流；stderr piped 供错误分类）
 
 And `GitStream` 设置 `child.kill_on_drop(true)`（drop 时自动 kill）
-And Windows 下设置 `CREATE_NO_WINDOW`（`#[cfg(target_os="windows")] creation_flags(0x08000000)`）
+And Windows 下设置 `CREATE_NO_WINDOW`（统一 `process::spawn::configure_no_window`，`creation_flags(0x08000000)`）
 And 当 `GitStream` 被 drop 时：
 - `child.start_kill()` 被调用（发 SIGKILL/TerminateProcess）
-- `child.wait()` 被调用（reap，最多等 3s，超时放弃但 kill_on_drop 兜底）
-And 既有 `GitCommandRunnerExt::log_stream` 调用方（`GitLogProvider`）不受破坏（trait 签名不变）
+- 专用 reaper 任务执行 `tokio::time::timeout(3s, child.wait())`（真正 reap；审计 G-06）
+And 既有 `GitCommandRunnerExt::log_stream` 调用方（`GitLogProvider`）不受破坏（trait 签名见「2026-11-04 审计整改偏差」）
 
 ### Scenario: A1.1 spawn_log_stream 不再绕过 ProcessExecutor 的 Windows 防护
 
 Given Windows 系统
 When 检查 `spawn_log_stream` 实现（`backend/src/git_cmd_adapter.rs`）
 Then `CREATE_NO_WINDOW` 标志已设置（与 `ProcessExecutor::execute` 一致）
-And 不再依赖"手动补丁"（既有 `git_cmd_adapter.rs:92-103` P0 修复记录），而是通过委托 ProcessExecutor 或复用同一 `creation_flags` 设置路径继承
+And 不再依赖"手动补丁"，而是复用同一 `creation_flags` 设置路径（审计 G-05：`backend/src/process/spawn.rs` 的 `base_command`/`configure_no_window`）
 
 ### Scenario: A1.2 流式读取期间 reactor 不阻塞
 
 Given 一个含 10000+ commit 的 Git 仓库
 When 调用 `GitCommandRunnerExt::log_stream`（经修复后的 `spawn_log_stream`）
-Then 流式读取使用 `tokio::process::Command` + `AsyncBufReadExt::lines` + 每行 `tokio::task::yield_now()`
+Then 流式读取使用 `tokio::process::Command` + 字节流 `read()` + 每块 `tokio::task::yield_now()`
 And 不使用一次性 `read_to_string`（P0 风险，vcslog-framework D15）
 And 10000 commit 读取期间 reactor 不阻塞（并发 `head` 请求响应 < 500ms）
 
@@ -174,21 +175,22 @@ Then 存在 `DISK_FULL_SIGNALS`/`REPO_CORRUPT_SIGNALS`/`NETWORK_RESET_SIGNALS`/`
 And 存在 `is_disk_full(stderr)`/`is_repo_corrupt(stderr)`/`is_network_reset(stderr)`/`is_permission_denied(stderr)` 函数
 And `GitExecutor::run` 在 exit_code 非 0 时按顺序检查：`is_auth_failure` → `is_disk_full` → `is_repo_corrupt` → `is_network_reset` → `is_permission_denied` → 兜底 `git_error`
 
-## Requirement: 超时三档
+## Requirement: 超时预算
 
-`GitCommandBudget` 三档超时分类，复用 `ProcessExecutor` 既有超时机制（不双层包裹）。
+`GitCommandBudget` 四档超时分类（审计 G-05 将日志流纳入），复用 `ProcessExecutor` 既有超时机制（不双层包裹）。
 
-### Scenario: A3 GitCommandBudget 三档超时值
+### Scenario: A3 GitCommandBudget 超时值
 
 When 检查 `backend/src/process/git_executor.rs`
 Then `GitCommandBudget` enum 定义存在，含变体：
-- `Local`：`timeout() -> Duration` 返回 `Duration::from_secs(15)`
-- `Network`：`timeout() -> Duration` 返回 `Duration::from_secs(300)`（fetch/push/pull）
+- `Local`：`timeout() -> Option<Duration>` 返回 `Duration::from_secs(15)`
+- `Network`：`timeout() -> Option<Duration>` 返回 `Duration::from_secs(300)`（fetch/push/pull）
+- `LogStream`：`timeout() -> Option<Duration>` 返回 `Duration::from_secs(30)`（日志流式读取）
 - `LongRunning`：`timeout() -> Option<Duration>` 返回 `None`（clone，无超时）
 
 And 既有 `SIMPLE_OP_TIMEOUT=15s`/`COMPLEX_OP_TIMEOUT=120s` 保留（向后兼容）
-And 新增 `NETWORK_OP_TIMEOUT = Duration::from_secs(300)` 常量
-And `GitExecutor::run(repo_root, args, budget: GitCommandBudget)` 接受 `GitCommandBudget` 参数（或既有 `complex: bool` 升级为 `budget`，保持向后兼容）
+And 新增 `NETWORK_OP_TIMEOUT = Duration::from_secs(300)` / `LOG_STREAM_TIMEOUT = Duration::from_secs(30)` 常量
+And `GitExecutor::run(repo_root, args, complex: bool)` 保持向后兼容，新增 `run_with_budget`/`run_utf8_with_budget`
 
 ### Scenario: A3.1 超时复用 ProcessExecutor 不双层包裹
 
@@ -435,10 +437,10 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 ## 向后兼容验证
 
 - `cargo build --release --manifest-path backend/Cargo.toml` 仍产出 `backend/target/release/heimdall`
-- 既有 `GitCommandRunnerExt` trait 定义不变
-- 既有 `LogCommitEntry` struct 定义不变
-- 既有 `GitLogProvider` 调用方不受破坏
-- 既有 `GitCommandRunnerExt::log_stream` 实现签名不变（仅 backend 侧 `spawn_log_stream` 内部修复）
+- 既有 `GitCommandRunnerExt` trait 能力不变（`log_stream` 签名按审计 L-01/L-07 调整，见「2026-11-04 审计整改偏差」）
+- 既有 `LogCommitEntry` struct 向后兼容（新增 `author_time`/`signature` 字段，`legacy()` 构造器保留）
+- 既有 `GitLogProvider` 调用方不受破坏（provider 同步适配 skip/max_count）
+- `GitCommandRunnerExt::log_stream` 实现签名调整已在偏差章节说明，调用方 `GitLogProvider` 同步更新
 - 既有 `GitExecutor::run`/`run_utf8` 签名兼容（新增 `run_with_budget`/`run_utf8_with_budget`/`run_utf8_with_sensitive`/`run_raw_with_sensitive` 方法，既有方法保留）
 - 既有 `AppError` 变体保留（新增 5 个变体，不删除既有变体）
 - `run-verification.sh` 既有 E2E 套件全绿
@@ -454,5 +456,23 @@ And 测试不依赖 HTTP 端点（纯后端集成测试）
 - A6 验收必须真实执行 `cargo build --release` + `cargo test`
 - A1 `spawn_log_stream` child 持有：单测 mock `Child` + 断言 `start_kill` 调用；集成测试真实 `git log` + 断言 child 被 reap（受控实验：剥离 child 持有跑同一套件，断言孤儿进程检测变红）
 - A2 错误模式：单测 mock stderr + 断言匹配；集成测试真实触发（如 `git -C /nonexistent` 触发 `not a git repository`）
-- A3 超时三档：单测断言 `GitCommandBudget::timeout()` 值；集成测试真实长命令触发 `git_timeout`
+- A3 超时四档：单测断言 `GitCommandBudget::timeout()` 值；集成测试真实长命令触发 `git_timeout`
 - A4 脱敏：单测 `sanitize_args` + 断言 `***`；集成测试 mock tracing subscriber 断言 DEBUG 日志含 `***`
+
+## 2026-11-04 审计整改偏差（3.4.1 × 3.4.2 交叉修复）
+
+审计报告 `2026-11-04-06-阶段3-Git核心-3.4.1与3.4.2.md` 的 P1（G-02/L-01/L-07）要求 3.4.1 的 `log_stream`
+契约必须调整。本 change 原「不修改 trait」的声明在此范围内**显式让步**，偏差如下（已同步实现与测试）：
+
+1. **trait 签名**：`GitCommandRunnerExt::log_stream(repo_root, page, per_page)` →
+   `log_stream(repo_root, skip: u32, max_count: u32)`。原因：审计 L-01 要求 provider 真正透传分页，
+   adapter 若继续用 page/per_page 推导 `--skip` 会把"每页条数"与"探测多取 1 条"耦合错位。
+2. **错误类型**：`Result<_, String>` → `Result<_, git_cmd::LogStreamError>`（含 `Timeout/Io/Parse/ChildFailed`
+   分类）。原因：审计 L-07 要求超时映射 504 `GIT_TIMEOUT`、其余 500，且原始 stderr 只进日志 detail。
+   `String` 转换由 `impl From<LogStreamError> for String` 保留兼容。
+3. **格式串**：`%B` 后的 `%x1e` 记录分隔改为 `git log -z` 的 NUL 记录分隔，字段数 11 → 12（新增 `%G?`）。
+   原因：审计 G-02（RS 是 commit body 合法字节）+ L-10（行内签名）。
+4. **core 层复用**：`relative_time` / `signature_status` / `LOG_FIELD_COUNT` / `MAX_BODY_BYTES` 上移到
+   `crates/git-cmd`，`backend` 与 `api.rs` 委托唯一实现（审计 G-01/L-10/L-04）。
+5. **性能与稳定性**：`child drop 清理 < 3s` 由"kill + try_wait"改为"kill + reaper `timeout(3s, wait)`"，
+   验收文案同步（审计 G-06）。

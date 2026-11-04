@@ -23,6 +23,7 @@
 | §4.5 审计日志（决策问题） | complete | 复用 tracing；DEBUG 级 args 脱敏 | spec §Decisions D5 | — | background | 审视修正 |
 | §5.1 功能验收 | complete | git --version / status --porcelain / nonsense / 超时 / 审计脱敏 | spec §验收矩阵 | A1-A4, A6 | covered | 当前有效可执行单元 |
 | §5.3 兼容性验收 | complete | git 2.20+；Windows/Linux/macOS 一致；路径含空格/Unicode/中文 | spec §Requirement: 跨平台兼容 | A5 | covered | 当前有效可执行单元 |
+| §5.2 性能与稳定性（单条命令开销 < 5ms / 大仓库 `git log --all` 首行 < 1s / 并发 10 条命令无阻塞） | complete | 并发上限由固定 4 提升到 8（可配置 `with_permits`），消除"第 5 条起排队"与提案冲突；性能数值阈值本 change 不做自动化断言 | spec §性能与稳定性 | — | background | 审计 G-07：显式补 §5.2 映射。10 并发在 8 permit 下不再必然 30s 超时；毫秒级基准属需人工验收的独立性能任务，不在本 change 自动化范围 |
 | §7.1 风险清单——僵尸进程 | complete | spawn_log_stream child 句柄泄漏修复 | spec §Requirement: 流式执行修复 | A1 | covered | 审视发现的真实缺口 |
 | §7.1 风险清单——凭证泄漏 | complete | DEBUG 级 args 脱敏（INFO 级已不记） | spec §Requirement: 审计脱敏 | A4 | covered | 审视修正 |
 | §1.1 目标——统一 Git 命令框架 | complete | 审视后判定：既有 GitExecutor + ProcessExecutor 已是统一框架，本 change 补齐缺口而非重建 | spec §Non-goals | — | superseded | 审视后由"新建框架层"降级为"补齐既有框架缺口"，原 §1.1 单元被替代 |
