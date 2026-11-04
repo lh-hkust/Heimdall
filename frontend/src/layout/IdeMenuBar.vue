@@ -121,9 +121,10 @@ function onMouseEnter(label) {
 }
 
 function onItemClick(item) {
-  // 父项含子菜单时，点击只展开/收起子菜单，不执行
+  // 父项含子菜单时，点击只负责展开子菜单（hover 已经会展开，这里不能"取反"，
+  // 否则鼠标悬停 + 点击会把它重新关掉）
   if (item.hasSubmenu) {
-    openSubmenu.value = openSubmenu.value === item.key ? null : item.key
+    openSubmenu.value = item.key
     return
   }
   // 先关闭菜单（菜单项点击的统一行为），再执行动作

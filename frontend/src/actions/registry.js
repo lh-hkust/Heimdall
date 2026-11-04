@@ -107,6 +107,9 @@ function toMenuItem(action) {
     hasSubmenu: !!children,
     children: children ? normalizeChildren(children) : null,
     separatorBefore: action.separatorBefore,
+    // 菜单项直接携带执行体：`executeMenuItem` 不再需要回查注册表
+    // （此前漏了 run → executeMenuItem ↔ runAction 相互递归导致栈溢出）
+    run: action.run,
     action,
   }
 }
