@@ -71,12 +71,13 @@ pub fn init() {
         .init();
 }
 
-/// 日志目录路径：`~/.heimdall/logs/`
+/// 日志目录路径：`<config_dir>/logs/`（默认 `~/.heimdall/logs/`）。
 ///
 /// 与 config.toml / projects.json / credentials.json 同目录（README 程序数据目录对齐）。
+/// **审计 R7**：经 `AppConfig::dirs()` 派生，尊重 `HEIMDALL_CONFIG_PATH`——
+/// 测试实例不再往真实用户日志目录写盘。
 pub fn log_dir() -> PathBuf {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    home.join(".heimdall").join("logs")
+    crate::config::AppConfig::log_dir()
 }
 
 /// 清理超过保留期的日志文件。
@@ -141,17 +142,25 @@ mod tests {
     }
 
     #[test]
-    fn log_dir_returns_heimdall_logs_subdir() {
+    fn log_dir_returns_config_dir_logs_subdir() {
         let dir = log_dir();
+        // 审计 R7：日志目录必须与 AppConfig::log_dir()（config_dir 派生）一致，
+        // 不得是第二套 ~/.heimdall 硬编码。此处不直接断言 ".heimdall"——
+        // 并行测试可能设置 HEIMDALL_CONFIG_PATH，断言默认值会 flaky；
+        // 默认值派生由 config::tests 覆盖。
+        assert_eq!(dir, crate::config::AppConfig::log_dir());
         let dir_str = dir.to_string_lossy();
-        // 跨平台兼容：路径分隔符可能是 / 或 \
-        assert!(
-            dir_str.contains(".heimdall"),
-            "log_dir 应在 .heimdall 下，实际: {dir_str}"
-        );
         assert!(
             dir_str.ends_with("logs") || dir_str.ends_with("logs\\"),
             "log_dir 应以 logs 结尾，实际: {dir_str}"
+        );
+        assert_eq!(
+            crate::config::HeimdallDirs::from_config_file(std::path::Path::new(
+                "/tmp/hd/config.toml"
+            ))
+            .logs_dir(),
+            std::path::PathBuf::from("/tmp/hd/logs"),
+            "日志目录必须是 <config_dir>/logs（R7 单点派生）"
         );
     }
 }

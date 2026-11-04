@@ -88,10 +88,9 @@ pub struct InterProcessLock {
 
 impl InterProcessLock {
     pub fn new(_repo_root: &Path, repo_id: &str) -> Self {
-        let dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".heimdall")
-            .join("locks");
+        // 审计 R7：锁目录随 config_dir() 派生（`<config_dir>/locks/`），
+        // 测试实例设 HEIMDALL_CONFIG_PATH 后不再与生产共用锁文件。
+        let dir = crate::config::AppConfig::locks_dir();
         let _ = std::fs::create_dir_all(&dir);
         Self {
             path: dir.join(format!("{}.lock", repo_id)),

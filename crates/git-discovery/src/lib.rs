@@ -64,6 +64,35 @@ pub struct DiscoveredSubmodule {
     pub branch: Option<String>,
 }
 
+/// 嵌套仓库发现最大深度（相对 content_root；审计 F2-03）。
+///
+/// 典型 monorepo 布局 `apps/web`、`apps/api`、`libs/core` 为深度 2；取 3 留一层余量。
+/// 深度上限防止在超大目录树上做无界递归（性能验收：多仓库发现 < 500ms）。
+pub const DISCOVERY_MAX_DEPTH: usize = 3;
+
+/// 递归扫描时跳过的目录名（构建产物 / 依赖 / IDE 元数据）。
+///
+/// 与 backend `DEFAULT_EXCLUDED_DIRS` 对齐（本 crate 不能依赖 backend，故本地维护）；
+/// 另外所有 `.` 开头目录（含 `.git`）都跳过。
+const DISCOVERY_SKIPPED_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "bin",
+    "obj",
+    ".gradle",
+    "__pycache__",
+    ".venv",
+    ".idea",
+    ".vscode",
+];
+
+fn is_skipped_discovery_dir(name: &str) -> bool {
+    name.starts_with('.') || DISCOVERY_SKIPPED_DIRS.contains(&name)
+}
+
 /// 扫描内容根，发现 Git 仓库（spec §Requirement: Repository Discovery）。
 ///
 /// 算法：
@@ -71,34 +100,78 @@ pub struct DiscoveredSubmodule {
 ///    - 目录 → Standard 仓库
 ///    - 文件（内容 `gitdir: <path>`）→ WorktreeLinked 或 Submodule（取决于 gitdir 路径）
 ///    - 不存在 → 检查 root 自身是否为 bare 仓库（即 gitdir == root）
-/// 2. 对 Standard 仓库，解析 `.gitmodules` 识别子模块
-/// 3. 返回 `Vec<DiscoveredRepo>`（含主仓 + 子模块）
+/// 2. **content_root 本身不是仓库**时，做**有界递归**（深度 ≤ [`DISCOVERY_MAX_DEPTH`]）
+///    查找子目录仓库（审计 F2-03：根目录只是 `.gitignore` + README 的 monorepo）；
+///    命中仓库后不再下钻（避免把仓库内部的嵌套 `.git` 当独立仓库重复注册）。
+/// 3. 对每个发现的仓库，解析 `.gitmodules` 识别子模块
+/// 4. 返回 `Vec<DiscoveredRepo>`（含主仓 + 子模块）
 ///
 /// 注意：本函数不调用 `git rev-parse --show-toplevel`，仅做文件系统层发现。
 /// 完整的仓库发现需要 backend 调用 `GitExecutor::rev_parse_show_toplevel()` 确认边界。
 pub fn discover(content_roots: &[PathBuf]) -> Vec<DiscoveredRepo> {
     let mut repos = Vec::new();
     for root in content_roots {
-        if let Some(repo) = discover_single_root(root) {
-            repos.push(repo);
-        }
-        // 解析 `.gitmodules` 识别子模块
-        if let Some(submodules) = parse_gitmodules(root) {
-            for sub in submodules {
-                let sub_root = root.join(&sub.path);
-                let sub_gitdir = resolve_submodule_gitdir(root, &sub.path);
-                if let Some(gitdir) = sub_gitdir {
-                    repos.push(DiscoveredRepo {
-                        root: sub_root,
-                        gitdir,
-                        kind: DiscoveredRepoKind::Submodule,
-                        submodule_path: Some(sub.path.clone()),
-                    });
-                }
-            }
+        match discover_single_root(root) {
+            // 兼容既有行为：content_root 是仓库 → 只发现它自身（不递归子目录）
+            Some(repo) => push_repo_with_submodules(root, repo, &mut repos),
+            None => discover_nested(root, 1, &mut repos),
         }
     }
     repos
+}
+
+/// 压入仓库自身 + 其 `.gitmodules` 声明的子模块。
+fn push_repo_with_submodules(
+    root: &Path,
+    repo: DiscoveredRepo,
+    repos: &mut Vec<DiscoveredRepo>,
+) {
+    repos.push(repo);
+    // 解析 `.gitmodules` 识别子模块
+    if let Some(submodules) = parse_gitmodules(root) {
+        for sub in submodules {
+            let sub_root = root.join(&sub.path);
+            if let Some(gitdir) = resolve_submodule_gitdir(root, &sub.path) {
+                repos.push(DiscoveredRepo {
+                    root: sub_root,
+                    gitdir,
+                    kind: DiscoveredRepoKind::Submodule,
+                    submodule_path: Some(sub.path.clone()),
+                });
+            }
+        }
+    }
+}
+
+/// 有界递归发现子目录仓库（审计 F2-03 多 root）。
+///
+/// 命中一个仓库后不再下钻其子目录：仓库内部的嵌套目录（如 vendored 代码）不属于
+/// 项目内容根的仓库列表。目录按名称排序，保证多次调用输出顺序稳定（测试/UI 确定性）。
+fn discover_nested(dir: &Path, depth: usize, repos: &mut Vec<DiscoveredRepo>) {
+    if depth > DISCOVERY_MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    children.sort();
+    for child in children {
+        let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if is_skipped_discovery_dir(name) {
+            continue;
+        }
+        match discover_single_root(&child) {
+            Some(repo) => push_repo_with_submodules(&child, repo, repos),
+            None => discover_nested(&child, depth + 1, repos),
+        }
+    }
 }
 
 /// 发现单个 content_root 的 Git 仓库（不含子模块）。
@@ -611,5 +684,96 @@ mod tests {
 
         let repos = discover(&[root.to_path_buf()]);
         assert!(repos.is_empty(), "缺少 refs 目录不应被识别为 Bare");
+    }
+
+    // ---- 审计 F2-03：多 root 有界递归发现 ----
+
+    /// 在 `dir` 下造一个标准 `.git` 仓库（含 HEAD，避免 bare 误判）。
+    fn make_repo(dir: &Path) {
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    /// monorepo：根目录本身不是仓库，`apps/web`、`libs/core` 各是独立仓库 → 全部发现。
+    #[test]
+    fn discovers_nested_repos_in_monorepo_root() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        make_repo(&root.join("apps").join("web"));
+        make_repo(&root.join("apps").join("api"));
+        make_repo(&root.join("libs").join("core"));
+
+        let repos = discover(&[root.to_path_buf()]);
+        let roots: Vec<String> = repos
+            .iter()
+            .map(|r| {
+                r.root
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(repos.len(), 3, "应发现 3 个嵌套仓库，实际 {:?}", roots);
+        for expected in ["apps/web", "apps/api", "libs/core"] {
+            assert!(
+                roots.iter().any(|r| r == expected),
+                "缺少仓库 {expected}，实际 {roots:?}"
+            );
+        }
+        assert!(repos.iter().all(|r| r.kind == DiscoveredRepoKind::Standard));
+    }
+
+    /// 根目录本身是仓库 → 保持既有单 root 行为（不递归子目录，避免重复注册）。
+    #[test]
+    fn root_repo_does_not_descend_into_children() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        make_repo(root);
+        make_repo(&root.join("nested").join("child"));
+
+        let repos = discover(&[root.to_path_buf()]);
+        assert_eq!(repos.len(), 1, "根是仓库时只注册根（既有行为不变）");
+        assert_eq!(repos[0].root, root.to_path_buf());
+    }
+
+    /// 深度上限：超过 DISCOVERY_MAX_DEPTH 的仓库不被发现（无界递归防护）。
+    #[test]
+    fn nested_discovery_respects_max_depth() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let within = root.join("a").join("b").join("c");
+        make_repo(&within);
+        let beyond = root.join("x").join("y").join("z").join("w");
+        make_repo(&beyond);
+
+        let repos = discover(&[root.to_path_buf()]);
+        assert_eq!(
+            repos.len(),
+            1,
+            "仅深度 <=3 的仓库被发现，实际 {:?}",
+            repos.iter().map(|r| r.root.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(repos[0].root, within);
+    }
+
+    /// 跳过 node_modules / target / `.` 开头目录（防止误扫依赖与内部目录）。
+    #[test]
+    fn nested_discovery_skips_dependency_dirs() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        make_repo(&root.join("node_modules").join("lib"));
+        make_repo(&root.join("target").join("debug"));
+        make_repo(&root.join(".hidden").join("repo"));
+        make_repo(&root.join("src").join("app"));
+
+        let repos = discover(&[root.to_path_buf()]);
+        assert_eq!(
+            repos.len(),
+            1,
+            "只应发现 src/app，实际 {:?}",
+            repos.iter().map(|r| r.root.clone()).collect::<Vec<_>>()
+        );
+        assert!(repos[0].root.ends_with("src/app"));
     }
 }

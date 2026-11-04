@@ -824,6 +824,17 @@ impl GitExecutor {
             }
         };
 
+        // 审计 F2-12 ③（P1）：行级 patch 必须处理 CRLF。
+        //
+        // stage/revert 的 new 侧来自工作区文件，Windows 默认 `core.autocrlf=true` 时是
+        // CRLF；old 侧是 index/HEAD blob（git 已按 autocrlf/.gitattributes clean 过，为 LF）。
+        // 直接按 `\n` split 会让每个 `+` 行携带 `\r`，`git apply --cached` 把 `\r` 原样
+        // 写进 index blob → index 与 worktree 行尾不一致 → 重复 diff / 无法 stage。
+        //
+        // 以 old 侧（index/HEAD blob）的行尾约定为准做归一化；两端同约定时不动
+        // （`.gitattributes -text`/binary 或仓库本身存 CRLF 的场景）。
+        let new_content = normalize_worktree_side_for_index(&old_content, new_content);
+
         let old_text = String::from_utf8_lossy(&old_content);
         let new_text = String::from_utf8_lossy(&new_content);
         let old_lines: Vec<&str> = old_text.split('\n').collect();
@@ -1963,6 +1974,35 @@ impl GitExecutor {
 }
 
 // ---- helpers ----
+
+/// 按 index/HEAD blob 的行尾约定归一化工作区侧内容（审计 F2-12 ③）。
+///
+/// 语义对齐 git 的 clean 过滤（`core.autocrlf` / `.gitattributes` 的 `text`）：
+/// - 参考侧（index/HEAD blob，已 clean）**没有** CRLF，而工作区侧有 → 把工作区侧的
+///   `\r\n` 转成 `\n`（git 的 crlf→lf 只动 CRLF，孤立 `\r` 保持不变）；
+/// - 参考侧本身含 CRLF（仓库存 CRLF / `-text` 二进制语义）或工作区侧无 CRLF → 原样返回。
+///
+/// 这样构造出的 `+` 行与 index blob 的行尾一致，`git apply --cached` 不会把 `\r`
+/// 写进 index；同时不会误改 CRLF 仓库。
+pub(crate) fn normalize_worktree_side_for_index(reference: &[u8], candidate: Vec<u8>) -> Vec<u8> {
+    let reference_has_crlf = reference.windows(2).any(|w| w == b"\r\n");
+    let candidate_has_crlf = candidate.windows(2).any(|w| w == b"\r\n");
+    if reference_has_crlf || !candidate_has_crlf {
+        return candidate;
+    }
+    let mut out = Vec::with_capacity(candidate.len());
+    let mut i = 0;
+    while i < candidate.len() {
+        if candidate[i] == b'\r' && i + 1 < candidate.len() && candidate[i + 1] == b'\n' {
+            out.push(b'\n');
+            i += 2;
+        } else {
+            out.push(candidate[i]);
+            i += 1;
+        }
+    }
+    out
+}
 
 /// True while a merge or rebase operation is in progress (detected via
 /// git's on-disk state markers under `.git`).
@@ -3255,5 +3295,145 @@ mod conflict_reconstruct_tests {
         assert!(sides.contains(&Some("theirs")), "应存在仅 theirs 修改的 context 块: {sides:?}");
         let out = reconstruct_from_choices(&blocks, &[]);
         assert_eq!(out, "A\nmid\nB\n", "两侧单改都必须保留，实际: {out:?}");
+    }
+}
+
+/// 行级暂存 CRLF 回归测试（审计 `05-阶段2VCS平台` F2-12 ③）。
+///
+/// 真实临时仓库 + 真实 `git apply --cached`，验证 `core.autocrlf=true` 工作区
+/// （CRLF）上的行级暂存不会把 `\r` 写进 index blob。
+#[cfg(test)]
+mod line_staging_crlf_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// 运行 git（`CREATE_NO_WINDOW` 复用 process::executor 单一常量，不新增副本）。
+    fn run_git(dir: &Path, args: &[&str]) -> std::process::Output {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(dir)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // 并行测试会临时设置 GIT_DIR 等变量（git_executor 环境清理测试），
+            // 进程级 env 共享会让本测试的 git 指向错误仓库（实测 fatal: not a git
+            // repository: '/nonexistent/path'）。显式清除，保证与生产 GitExecutor 一致。
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            // 复用 process::executor 的唯一常量（审计 R10：不在测试里新增副本）
+            use crate::process::executor::CREATE_NO_WINDOW;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.output().expect("git 命令执行失败")
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let out = run_git(dir, args);
+        assert!(
+            out.status.success(),
+            "git {:?} 失败: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// 建立 `core.autocrlf=true` 仓库：初始 LF 提交。
+    fn setup_crlf_repo() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().expect("创建临时仓库目录");
+        let root = tmp.path();
+        git_ok(root, &["init", "-q"]);
+        git_ok(root, &["config", "user.email", "test@example.com"]);
+        git_ok(root, &["config", "user.name", "Heimdall Test"]);
+        git_ok(root, &["config", "core.autocrlf", "true"]);
+        git_ok(root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "line1\nline2\nline3\n").expect("写初始文件");
+        git_ok(root, &["add", "a.txt"]);
+        git_ok(root, &["commit", "-q", "-m", "init"]);
+        tmp
+    }
+
+    /// 纯函数分支：参考侧 LF + 候选侧 CRLF → 候选侧转 LF。
+    #[test]
+    fn normalize_converts_crlf_when_reference_is_lf() {
+        let out = normalize_worktree_side_for_index(b"a\nb\n", b"a\r\nb\r\n".to_vec());
+        assert_eq!(out, b"a\nb\n");
+    }
+
+    /// 参考侧本身是 CRLF（仓库存 CRLF / -text 语义）→ 原样返回，不误改。
+    #[test]
+    fn normalize_keeps_crlf_when_reference_is_crlf() {
+        let candidate = b"a\r\nb\r\n".to_vec();
+        let out = normalize_worktree_side_for_index(b"a\r\nb\r\n", candidate.clone());
+        assert_eq!(out, candidate);
+    }
+
+    /// 参考侧 LF + 候选侧 LF → 不变（无多余分配语义）。
+    #[test]
+    fn normalize_keeps_lf_unchanged() {
+        let out = normalize_worktree_side_for_index(b"a\nb\n", b"a\nb\n".to_vec());
+        assert_eq!(out, b"a\nb\n");
+    }
+
+    /// 混合候选：只转 CRLF，孤立 `\r` 保留（对齐 git crlf_to_lf）。
+    #[test]
+    fn normalize_preserves_lone_carriage_return() {
+        let out = normalize_worktree_side_for_index(b"a\nb\n", b"a\rb\r\nc\n".to_vec());
+        assert_eq!(out, b"a\rb\nc\n");
+    }
+
+    /// 真实仓库：CRLF 工作区行级 stage → index blob 为 LF，且文件不再残留 diff。
+    ///
+    /// 修复前：`+CHANGED\r` 写入 index → `git status` 仍显示 `MM`，且 index blob 含 `\r`。
+    #[tokio::test]
+    async fn line_stage_on_crlf_worktree_writes_lf_index_blob() {
+        let tmp = setup_crlf_repo();
+        let root = tmp.path();
+        // Windows 编辑器保存后的形态：整文件 CRLF，第 2 行被改。
+        std::fs::write(root.join("a.txt"), "line1\r\nCHANGED\r\nline3\r\n").expect("写 CRLF 文件");
+
+        let executor = GitExecutor::new();
+        let ranges = vec![crate::model::LineRange {
+            side: Some("right".to_string()),
+            from: 2,
+            to: 2,
+        }];
+        executor
+            .line_stage(root, "a.txt", "stage", &ranges)
+            .await
+            .expect("行级暂存应成功");
+
+        // 1) index blob 必须是 LF（无 \r 残留）
+        let blob = executor
+            .run_utf8(root, &["show", ":0:a.txt"], false)
+            .await
+            .expect("git show");
+        assert!(blob.success, "git show :0:a.txt 失败");
+        assert_eq!(
+            blob.stdout, "line1\nCHANGED\nline3\n",
+            "index blob 必须是 LF（修复前会带 \\r）"
+        );
+
+        // 2) 暂存后工作区与 index 无差异（修复前 status 仍是 MM）。
+        // 注意：必须用原始 git（继承仓库 core.autocrlf=true）而非 run_utf8——
+        // run_utf8 注入 `-c core.autocrlf=false`，会把 CRLF 工作区与 LF index 判为差异。
+        let status = run_git(root, &["status", "--porcelain=v1", "--", "a.txt"]);
+        assert!(
+            status.status.success(),
+            "git status 失败: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let status_line = String::from_utf8_lossy(&status.stdout).trim().to_string();
+        assert_eq!(
+            status_line, "M  a.txt",
+            "index 的修改已暂存（第一列 M）且工作区与 index 无差异（第二列空格）；\
+             修复前为 \"MM a.txt\"（CLRF 写进 index 导致工作区仍显示修改）"
+        );
     }
 }

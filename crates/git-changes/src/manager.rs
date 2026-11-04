@@ -220,6 +220,13 @@ impl<'a> ChangeProvider<'a> {
 
         // 步骤 6：classify_changes 转为 Vec<Change>
         let mut changes = classify_changes(&git_statuses);
+        // 审计 F2-08/F2-09：为父仓变更标注来源（repo_id + 实际根），
+        // 供多仓库聚合时按 (root, file) 去重、前端按仓库分桶。
+        let repo_root_str = repo_root.to_string_lossy().to_string();
+        for c in &mut changes {
+            c.repo_id = Some(repo_id.to_string());
+            c.root = Some(repo_root_str.clone());
+        }
 
         // 步骤 7：更新 LocalChangeList（由调用方 ChangeListManager 负责）
 
@@ -277,7 +284,14 @@ impl<'a> ChangeProvider<'a> {
                 Ok(output) => {
                     let statuses = parse_status(&output);
                     let sub_changes = classify_changes(&statuses);
-                    all_sub_changes.extend(sub_changes);
+                    // 审计 F2-09：子模块内部路径相对子模块根——用 root 分桶标注，
+                    // 避免与父仓同名路径混淆，也不破坏 `file` 的仓库相对语义。
+                    let sub_root_str = sub_root.to_string_lossy().to_string();
+                    for mut c in sub_changes {
+                        c.repo_id = Some(repo_id.to_string());
+                        c.root = Some(sub_root_str.clone());
+                        all_sub_changes.push(c);
+                    }
                 }
                 Err(e) => {
                     // A8.7：失败降级为父仓视角，记录 warning，不影响父仓其他变更检测
@@ -303,6 +317,31 @@ pub fn classify_changes(statuses: &[GitFileStatus]) -> Vec<Change> {
         changes.extend(both);
     }
     changes
+}
+
+/// 多仓库变更聚合（审计 F2-08/F2-09）。
+///
+/// 按 `(root, file)` 去重：同一仓库同一文件只保留一条（`MM` 双组语义由 `staged`
+/// 区分，但同 (root,file,staged) 的重复来自重复扫描，需要合并）；不同仓库/不同子模块
+/// 根下的同名文件各自保留（`root` 是分桶键）。
+///
+/// 入参每个元素已由 `ChangeProvider` 标注 `repo_id` / `root`；未标注的（旧调用方）
+/// 视为单仓库，只按 `file` 去重。
+pub fn merge_repo_changes(changes: impl IntoIterator<Item = Change>) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String, bool)> =
+        std::collections::HashSet::new();
+    for c in changes {
+        let key = (
+            c.root.clone().unwrap_or_default(),
+            c.file.clone(),
+            c.staged,
+        );
+        if seen.insert(key) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -376,5 +415,76 @@ mod tests {
         let changes = classify_changes(&statuses);
         // MM 双组：src/d.rs 产生 2 条（staged + unstaged）
         assert_eq!(changes.len(), 5);
+    }
+
+    /// 构造带归属信息的 Change。
+    fn attributed(file: &str, repo_id: &str, root: &str, staged: bool) -> Change {
+        let mut c = Change::new(file, ChangeType::Modified);
+        c.repo_id = Some(repo_id.to_string());
+        c.root = Some(root.to_string());
+        c.staged = staged;
+        c
+    }
+
+    /// 审计 F2-08：多仓库聚合不能「最后一个仓库覆盖前面」——N=2 时 len 不退化。
+    #[tokio::test]
+    async fn multi_repo_changes_are_merged_not_overwritten() {
+        let mgr = ChangeListManager::new();
+        mgr.register_project("p1").await;
+
+        // 两个仓库，各自有 1 条变更；同名文件（README.md）必须可区分
+        let repo_a = attributed("README.md", "repo-a", "/work/apps/web", false);
+        let repo_b = attributed("README.md", "repo-b", "/work/apps/api", false);
+        let changes_a = vec![repo_a];
+        let changes_b = vec![repo_b];
+
+        // 旧实现：循环内 update_changes → 只剩 repo-b（len=1）
+        let merged = merge_repo_changes(changes_a.into_iter().chain(changes_b));
+        assert_eq!(merged.len(), 2, "两仓库变更必须都保留，实际 {}", merged.len());
+        let roots: Vec<&str> = merged.iter().filter_map(|c| c.root.as_deref()).collect();
+        assert!(roots.contains(&"/work/apps/web"));
+        assert!(roots.contains(&"/work/apps/api"));
+
+        mgr.update_changes("p1", merged).await;
+        let list = mgr.get_local_change_list("p1").await.expect("已注册");
+        let list = list.lock().await;
+        assert_eq!(list.changes.len(), 2, "LocalChangeList 不得退化为 1 条");
+        // 同名文件按 root 可区分
+        let mut keys: Vec<(Option<String>, String)> = list
+            .changes
+            .iter()
+            .map(|c| (c.root.clone(), c.file.clone()))
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                (Some("/work/apps/api".to_string()), "README.md".to_string()),
+                (Some("/work/apps/web".to_string()), "README.md".to_string()),
+            ]
+        );
+    }
+
+    /// 去重键是 (root, file, staged)：同一文件 staged/unstaged 两条都保留；
+    /// 完全重复的扫描结果被合并。
+    #[test]
+    fn merge_dedupes_by_root_file_and_staged() {
+        let merged = merge_repo_changes(vec![
+            attributed("a.rs", "r", "/root", true),
+            attributed("a.rs", "r", "/root", false), // MM 双组：staged 不同 → 保留
+            attributed("a.rs", "r", "/root", true),  // 重复扫描 → 去重
+            attributed("b.rs", "r2", "/root2", true), // 不同 root 同名场景
+        ]);
+        assert_eq!(merged.len(), 3);
+    }
+
+    /// 子模块变更加 root 分桶（审计 F2-09）：父仓 path 与子模块内部 path 不混淆。
+    #[test]
+    fn submodule_changes_carry_their_own_root() {
+        // 模拟 track_submodules 的标注结果（父仓 repo_id + 子模块 root）
+        let sub = attributed("src/lib.rs", "parent-repo", "/work/submodule", false);
+        let parent = attributed("src/lib.rs", "parent-repo", "/work/parent", false);
+        let merged = merge_repo_changes(vec![parent, sub]);
+        assert_eq!(merged.len(), 2, "父子仓同名路径必须按 root 分桶保留");
     }
 }

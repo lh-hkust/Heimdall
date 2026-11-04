@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -128,6 +129,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/system", get(system_info))
         .route("/system/shutdown", post(system_shutdown))
         .route("/ui/window-bounds", get(get_window_bounds).put(save_window_bounds))
+        // 审计 R6：VFS 变更事件出口（SSE）+ 轮询降级序号端点
+        .route("/events", get(events_sse))
+        .route("/events/seq", get(events_seq))
         // VFS（T0: 3.1.3）—— 文件元数据缓存 + 变更监听
         .route("/vfs/:project_id/tree", get(vfs_tree))
         .route("/vfs/:project_id/file", get(vfs_file).put(vfs_file_put))
@@ -1704,11 +1708,8 @@ fn norm_path(p: &str) -> String {
 async fn get_view_state(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let path = home
-        .join(".heimdall")
-        .join("view-states")
-        .join(format!("{id}.json"));
+    // 审计 R7：view-states 目录随 config_dir() 派生（不再硬编码 ~/.heimdall）
+    let path = crate::config::AppConfig::view_states_dir().join(format!("{id}.json"));
     match tokio::fs::read_to_string(path).await {
         Ok(s) => {
             let value: serde_json::Value =
@@ -1726,8 +1727,8 @@ async fn save_view_state(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     write_guard_no_repo(&state, &headers).await?;
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let dir = home.join(".heimdall").join("view-states");
+    // 审计 R7：视图状态目录随 config_dir() 派生
+    let dir = crate::config::AppConfig::view_states_dir();
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| AppError::internal(format!("创建视图状态目录失败: {e}")))?;
@@ -1741,6 +1742,17 @@ async fn save_view_state(
 }
 
 // ---- ui ----
+//
+// 审计 F1-01（窗口边界"写而不读"）结论：本应用是**浏览器页签**形态，
+// 后端无法设置浏览器窗口的尺寸/位置（无 SetWindowPos / WebView2 句柄），
+// 因此"重启后窗口大小位置保持"在 Web 形态下是 **N/A**，不是待实现功能。
+//
+// 决策（审计建议 a）：保留 `GET/PUT /api/ui/window-bounds` 端点（既有前端与
+// E2E 依赖，删除会破坏契约），但**移除误导性语义**——它是"UI 状态持久化 +
+// 诊断回读"，不是"窗口控制"。前端 `persistBounds`/启动恢复代码由 UI 修复员
+// 按同一结论删除或改标注；后端不新增任何"读取并应用窗口尺寸"的伪实现。
+//
+// 持久化路径随 config_dir() 派生（审计 R7），测试实例不再污染真实用户目录。
 
 async fn get_window_bounds(
     State(state): State<Arc<AppState>>,
@@ -1748,8 +1760,7 @@ async fn get_window_bounds(
 ) -> Result<Json<serde_json::Value>, AppError> {
     // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 save_window_bounds）
     check_host(&headers)?;
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let path = home.join(".heimdall").join("ui-config.json");
+    let path = crate::config::AppConfig::ui_config_path();
     match tokio::fs::read_to_string(path).await {
         Ok(s) => {
             let value: serde_json::Value =
@@ -1770,18 +1781,106 @@ async fn save_window_bounds(
     if body.len() > 4096 {
         return Err(AppError::bad_request("窗口边界数据过大"));
     }
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let dir = home.join(".heimdall");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| AppError::internal(format!("创建 UI 配置目录失败: {e}")))?;
-    let path = dir.join("ui-config.json");
-    let value: serde_json::Value = serde_json::from_slice(&body)
+    let path = crate::config::AppConfig::ui_config_path();
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|e| AppError::internal(format!("创建 UI 配置目录失败: {e}")))?;
+    }
+    let incoming: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| AppError::bad_request("窗口边界不是合法 JSON"))?;
-    tokio::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap_or_default())
+    let Some(incoming_obj) = incoming.as_object() else {
+        return Err(AppError::bad_request("窗口边界必须是 JSON 对象"));
+    };
+    // 顶层键合并（而非整文件覆盖）：同一 ui-config.json 未来可能承载多类 UI 状态，
+    // 不同写入方不应互相清空对方的键。读失败/损坏 → 视为空对象重建。
+    let mut merged = match tokio::fs::read_to_string(&path).await {
+        Ok(s) => serde_json::from_str::<serde_json::Value>(&s)
+            .ok()
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({})),
+        Err(_) => serde_json::json!({}),
+    };
+    if let Some(dst) = merged.as_object_mut() {
+        for (k, v) in incoming_obj {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    // 合并后上限（防止反复 PUT 累积超大 UI 状态）
+    const UI_STATE_MAX_BYTES: usize = 64 * 1024;
+    let serialized =
+        serde_json::to_vec_pretty(&merged).map_err(|_| AppError::internal("序列化 UI 状态失败"))?;
+    if serialized.len() > UI_STATE_MAX_BYTES {
+        return Err(AppError::bad_request("UI 状态数据过大"));
+    }
+    tokio::fs::write(&path, serialized)
         .await
         .map_err(|_| AppError::internal("保存窗口边界失败"))?;
     Ok(Json(serde_json::json!({ "saved": true })))
+}
+
+// ---- events（审计 R6：VFS 变更事件出口）----
+
+/// `GET /api/events`——VFS 变更事件 SSE 流。
+///
+/// 契约（前端待接点，见报告）：`event: change` + JSON
+/// `{seq, project_key, kind, path}`；`kind ∈ create|modify|remove|rename`，
+/// `path` 为相对项目根的 `/` 归一化路径（目录级事件可能为空串，前端忽略或整树刷新），
+/// `project_key` 为 VFS 分区键（`config::project_key(project_root)` 路径派生，
+/// 不是 `/api/projects` 的 hash id；单项目打开场景可忽略）。
+///
+/// 设计要点：
+/// - **心跳**：`KeepAlive` 每 15s 发送注释行（`: heartbeat`），代理/浏览器不会因空闲断流；
+/// - **断开清理**：客户端断开 → 响应 future 被 drop → 广播 receiver 释放，
+///   无额外任务/句柄泄漏（`receiver_count()` 可观测）；
+/// - **不阻塞 current_thread**：全是 async 等待，无同步 IO；
+/// - **滞后处理**：慢客户端返回 `lagged` 事件（带 missed 计数 + 当前 seq），
+///   前端应据此全量刷新，而不是丢事件后继续增量。
+async fn events_sse(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Sse<impl futures::stream::Stream<Item = Result<Event, std::convert::Infallible>>>, AppError> {
+    // 与其它 GET 端点一致的 Host 校验（防 DNS rebinding）。EventSource 同源请求天然带 Host。
+    check_host(&headers)?;
+    let mut rx = state.vfs_events.subscribe();
+    let seq = state.change_seq.clone();
+    let stream = async_stream::stream! {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                    yield Ok(Event::default().event("change").data(data));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    let data = serde_json::json!({
+                        "missed": missed,
+                        "seq": seq.load(std::sync::atomic::Ordering::SeqCst),
+                    })
+                    .to_string();
+                    yield Ok(Event::default().event("lagged").data(data));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("heartbeat"),
+    ))
+}
+
+/// `GET /api/events/seq`——轮询降级方案 + 可观测性。
+///
+/// 前端若不便使用 SSE，可轮询此端点比对 `seq`；`subscribers` 暴露当前 SSE 连接数
+/// （用于验证"断开清理"：客户端断开后应回落）。
+async fn events_seq(
+    State(state): State<Arc<AppState>>,
+) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "seq": state.change_seq.load(std::sync::atomic::Ordering::SeqCst),
+        "subscribers": state.vfs_events.receiver_count(),
+    }))
 }
 
 // ---- fs ----
@@ -1900,9 +1999,18 @@ async fn vfs_file(
 }
 
 /// `PUT /api/vfs/:project_id/file?path=<relative>`——保存文件内容到工作区
+///
+/// 审计 F6-01：请求体新增可选 `bom` / `eol` 覆盖字段：
+/// - 省略 → 从磁盘现有文件检测 BOM/行尾并**原样写回**（CRLF 文件不再被整文件改成 LF）；
+/// - `eol: "lf" | "crlf"` → 用户显式切换行尾（此时才转换）；
+/// - `bom: true|false` → 用户显式切换 BOM。
 #[derive(Debug, Deserialize)]
 struct VfsFilePutReq {
     content: String,
+    #[serde(default)]
+    bom: Option<bool>,
+    #[serde(default)]
+    eol: Option<String>,
 }
 
 async fn vfs_file_put(
@@ -1941,6 +2049,26 @@ async fn vfs_file_put(
             max_size
         )));
     }
+    // 显式行尾覆盖：非法值直接 400（避免静默忽略导致"以为切换了但没生效"）。
+    let eol_override = match req.eol.as_deref() {
+        None => None,
+        Some(s) => Some(crate::vfs::LineEnding::parse(s).ok_or_else(|| {
+            AppError::bad_request("eol 只能是 lf / crlf / mixed")
+        })?),
+    };
+    // 读取现有内容以保真 BOM/行尾。仅在合理大小内读取（编辑器本身 ≤1MiB 才可打开，
+    // 这里给 4MiB 余量；超限则放弃保真、按显式/编辑器内容写，避免无界读）。
+    let existing: Option<Vec<u8>> = if meta.len() <= 4 * 1024 * 1024 {
+        std::fs::read(&abs).ok()
+    } else {
+        None
+    };
+    let bytes = crate::vfs::encode_text_for_save(
+        &req.content,
+        existing.as_deref(),
+        req.bom,
+        eol_override,
+    );
     let parent = abs.parent().ok_or_else(|| AppError::invalid_path("路径无父目录"))?;
     let tmp_path = parent.join(format!(
         ".heimdall-tmp-{}-{}",
@@ -1950,8 +2078,14 @@ async fn vfs_file_put(
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    std::fs::write(&tmp_path, req.content.as_bytes())
+    std::fs::write(&tmp_path, &bytes)
         .map_err(|e| AppError::internal(format!("写入临时文件失败: {e}")))?;
+    // 审计 F6-04（同一保存路径）：rename 前继承原文件权限位，避免 0755 脚本
+    // 保存后变 0644（git 会记录 mode 变更）。Windows 上仅保留只读属性语义。
+    if let Err(e) = std::fs::set_permissions(&tmp_path, meta.permissions()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AppError::internal(format!("继承文件权限失败: {e}")));
+    }
     if let Err(e) = std::fs::rename(&tmp_path, &abs) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(AppError::internal(format!("替换文件失败: {e}")));
@@ -1973,6 +2107,66 @@ async fn vfs_refresh(
 }
 
 // ---- repos ----
+
+/// 收集项目下所有 GitRepository 的变更并**一次性**写入 ChangeListManager。
+///
+/// 审计 F2-08/F2-09 修复：原实现每个 repo 调一次 `update_changes`（整表 replace），
+/// 多仓库项目只剩最后一个仓库的变更；子模块内部路径与父仓路径混在一层。
+/// 现改为：循环内只收集并标注 `repo_id`/`root`，循环外 `merge_repo_changes`
+/// 按 `(root, file, staged)` 去重后单次写入。
+async fn collect_project_changes(
+    state: &AppState,
+    project_id: &str,
+    git_ref: &dyn git_repo::GitCommandRunner,
+) {
+    let repo_infos: Vec<(String, PathBuf, Vec<(String, PathBuf)>)> = {
+        let repos = state.git_repo_manager.list_repos(project_id);
+        let mut infos = Vec::new();
+        for repo_arc in &repos {
+            let repo = repo_arc.lock().await;
+            let mut subs = Vec::new();
+            for sub in &repo.submodules {
+                subs.push((sub.path.clone(), repo.root.join(&sub.path)));
+            }
+            infos.push((repo.id.clone(), repo.root.clone(), subs));
+        }
+        infos
+    };
+    if repo_infos.is_empty() {
+        return;
+    }
+    let mut all: Vec<git_changes::Change> = Vec::new();
+    for (repo_id, repo_root, submodule_roots) in &repo_infos {
+        let provider = git_changes::ChangeProvider::new(state.git_stage_tracker.as_ref());
+        match provider
+            .get_changes(repo_id, git_ref, repo_root, submodule_roots)
+            .await
+        {
+            Ok(changes) => {
+                for mut change in changes {
+                    // ChangeProvider 已标注；兜底兼容未来绕过 provider 的调用方。
+                    if change.repo_id.is_none() {
+                        change.repo_id = Some(repo_id.clone());
+                    }
+                    if change.root.is_none() {
+                        change.root = Some(repo_root.to_string_lossy().to_string());
+                    }
+                    all.push(change);
+                }
+            }
+            Err(e) => {
+                // best-effort：ChangeProvider 失败不阻塞 status 响应。
+                eprintln!(
+                    "warning: ChangeProvider::get_changes 失败 (repo_id={}): {}（status 响应仍返回）",
+                    repo_id, e
+                );
+            }
+        }
+    }
+    let merged = git_changes::merge_repo_changes(all);
+    // 用 project_id 作为 ChangeListManager key（与 register_project 一致）
+    state.change_list_manager.update_changes(project_id, merged).await;
+}
 
 async fn repo_status(
     State(state): State<Arc<AppState>>,
@@ -2009,37 +2203,8 @@ async fn repo_status(
         if let Ok(ref _status) = status_resp {
             use git_repo::GitCommandRunner;
             let git_ref: &dyn GitCommandRunner = git.as_ref();
-            let repo_infos: Vec<(String, std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> = {
-                let repos = state.git_repo_manager.list_repos(&id);
-                let mut infos = Vec::new();
-                for repo_arc in &repos {
-                    let repo = repo_arc.lock().await;
-                    let mut subs = Vec::new();
-                    for sub in &repo.submodules {
-                        let sub_root = repo.root.join(&sub.path);
-                        subs.push((sub.path.clone(), sub_root));
-                    }
-                    infos.push((repo.id.clone(), repo.root.clone(), subs));
-                }
-                infos
-            };
-            for (repo_id, repo_root, submodule_roots) in &repo_infos {
-                let provider = git_changes::ChangeProvider::new(state.git_stage_tracker.as_ref());
-                match provider
-                    .get_changes(repo_id, git_ref, repo_root, submodule_roots)
-                    .await
-                {
-                    Ok(changes) => {
-                        state.change_list_manager.update_changes(&id, changes).await;
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "warning: ChangeProvider::get_changes 失败 (repo_id={}): {}（status 响应仍返回）",
-                            repo_id, e
-                        );
-                    }
-                }
-            }
+            // 审计 F2-08/F2-09：多仓库聚合成一次写入（不再逐仓覆盖）
+            collect_project_changes(state.as_ref(), &id, git_ref).await;
         }
         status_resp
     } else {
@@ -2083,42 +2248,8 @@ async fn repo_status(
             if let Ok(ref _status) = status_resp {
                 use git_repo::GitCommandRunner;
                 let git_ref: &dyn GitCommandRunner = git.as_ref();
-                // 获取该项目的所有 GitRepository（含 repo_id + submodules）
-                let repo_infos: Vec<(String, std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> = {
-                    let repos = state.git_repo_manager.list_repos(&id);
-                    let mut infos = Vec::new();
-                    for repo_arc in &repos {
-                        let repo = repo_arc.lock().await;
-                        let mut subs = Vec::new();
-                        for sub in &repo.submodules {
-                            let sub_root = repo.root.join(&sub.path);
-                            subs.push((sub.path.clone(), sub_root));
-                        }
-                        infos.push((repo.id.clone(), repo.root.clone(), subs));
-                    }
-                    infos
-                };
-                // 对每个 GitRepository 调用 ChangeProvider::get_changes（用 repo_id 而非 project_id）
-                for (repo_id, repo_root, submodule_roots) in &repo_infos {
-                    let provider = git_changes::ChangeProvider::new(state.git_stage_tracker.as_ref());
-                    match provider
-                        .get_changes(repo_id, git_ref, repo_root, submodule_roots)
-                        .await
-                    {
-                        Ok(changes) => {
-                            // P0-2 修复：get_changes 结果写入 ChangeListManager.LocalChangeList
-                            // 用 project_id（&id）作为 ChangeListManager 的 key（与 register_project 一致）
-                            state.change_list_manager.update_changes(&id, changes).await;
-                        }
-                        Err(e) => {
-                            // best-effort：ChangeProvider 失败不阻塞 status 响应，记录 warning
-                            eprintln!(
-                                "warning: ChangeProvider::get_changes 失败 (repo_id={}): {}（status 响应仍返回）",
-                                repo_id, e
-                            );
-                        }
-                    }
-                }
+                // 审计 F2-08/F2-09：多仓库聚合成一次写入（循环外聚合 + 单次 update_changes）
+                collect_project_changes(state.as_ref(), &id, git_ref).await;
             }
 
             status_resp
@@ -5866,8 +5997,27 @@ async fn register_project_git_repos(
     project_id: &str,
     project_root: &Path,
 ) {
-    // 用项目根作为内容根扫描 Git 仓库（单内容根，多内容根场景留给后续扩展）
-    let content_roots = vec![project_root.to_path_buf()];
+    // 审计 F2-03：内容根以项目模型为准（`default_module.content_roots`），不再硬编码
+// 单内容根；模型缺省/为空时回退项目根，保持既有单 root 行为完全不变。
+// 多 root 的实际发现由 `git_discovery::discover` 的有界递归完成。
+let declared_roots: Vec<PathBuf> = state
+    .read_projects()
+    .await
+    .into_iter()
+    .find(|p| p.id == project_id)
+    .and_then(|p| p.default_module)
+    .map(|m| {
+        m.content_roots
+            .into_iter()
+            .map(|c| PathBuf::from(c.path))
+            .collect()
+    })
+    .unwrap_or_default();
+let content_roots = if declared_roots.is_empty() {
+    vec![project_root.to_path_buf()]
+} else {
+    declared_roots
+};
     // P0-4: 用 spawn_blocking 包裹同步 discover（含 std::fs I/O），避免冻结 current_thread reactor
     // R2 N-6: 区分 JoinError（panic）与正常空结果，避免静默吞没 panic
     //   原实现 `.unwrap_or_default()` 在 JoinError（panic）时静默返回空 Vec，无日志，

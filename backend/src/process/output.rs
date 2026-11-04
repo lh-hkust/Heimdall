@@ -19,6 +19,13 @@ pub struct ProcessOutput {
     pub exit_code: Option<i32>,
     /// 是否成功（exit code == 0）。
     pub success: bool,
+    /// stdout 是否因超过上限被截断（审计 `03-阶段0基础设施` §4）。
+    ///
+    /// 为 `true` 时 `stdout` 只保留前 `MAX_STDOUT_BYTES` 字节；调用方若需
+    /// 精确解析（如 porcelain 状态）应识别该标记并降级，不得把截断输出当完整结果。
+    pub stdout_truncated: bool,
+    /// stderr 是否因超过上限被截断。
+    pub stderr_truncated: bool,
 }
 
 /// 输出解析器 trait：将文本输出解析为结构化数据。

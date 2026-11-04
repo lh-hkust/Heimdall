@@ -31,7 +31,8 @@ pub use line_status::{
     GitStageLineStatusTracker, LineRange, LineRangeStatus, LineStatusTracker, StagedRange,
 };
 pub use manager::{
-    ChangeListManager, ChangeProvider, LocalChangeList, SUBMODULE_CONCURRENCY_LIMIT,
+    merge_repo_changes, ChangeListManager, ChangeProvider, LocalChangeList,
+    SUBMODULE_CONCURRENCY_LIMIT,
 };
 pub use stage_tracker::{GitStageTracker, RootState};
 pub use status::{parse_status, GitFileStatus};

@@ -163,6 +163,51 @@ impl AppConfig {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
+    // ---- 状态目录派生（审计 R7：config_dir() 单点派生，禁止模块内再硬编码 ~/.heimdall）----
+    //
+    // 审计 `03-阶段0基础设施` §1：`config_dir()` 只被 config.toml / projects.json 使用，
+    // `ui-config.json`、`view-states/`、`diff-cache/`、`locks/`、`logs/` 仍各自
+    // `home_dir()/.heimdall` → 设 `HEIMDALL_CONFIG_PATH` 隔离后，测试仍写真实用户目录，
+    // 跨实例写竞态/残留锁/日志污染由此产生。
+    //
+    // 统一入口：Heimdall 自有状态路径一律经 `HeimdallDirs`（从 config_file_path 父目录派生）。
+    // 扩散排查：`grep -rn 'join(".heimdall")' backend/src` 只允许出现在本文件。
+
+    /// 全局状态目录布局（全部由 config.toml 所在目录派生）。
+    pub fn dirs() -> HeimdallDirs {
+        HeimdallDirs::from_config_file(&Self::config_file_path())
+    }
+
+    /// 最近项目列表文件（`<config_dir>/projects.json`）。
+    pub fn projects_path() -> PathBuf {
+        Self::dirs().projects_file()
+    }
+
+    /// 窗口边界/UI 配置（`<config_dir>/ui-config.json`）。
+    pub fn ui_config_path() -> PathBuf {
+        Self::dirs().ui_config_file()
+    }
+
+    /// 视图状态目录（`<config_dir>/view-states/`）。
+    pub fn view_states_dir() -> PathBuf {
+        Self::dirs().view_states_dir()
+    }
+
+    /// Diff 磁盘缓存根目录（`<config_dir>/diff-cache/`）。
+    pub fn diff_cache_dir() -> PathBuf {
+        Self::dirs().diff_cache_dir()
+    }
+
+    /// 进程间锁目录（`<config_dir>/locks/`）。
+    pub fn locks_dir() -> PathBuf {
+        Self::dirs().locks_dir()
+    }
+
+    /// 日志目录（`<config_dir>/logs/`）。
+    pub fn log_dir() -> PathBuf {
+        Self::dirs().logs_dir()
+    }
+
     /// 从 TOML 字符串解析配置。解析失败时返回 Err。
     pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(s)
@@ -266,6 +311,81 @@ impl AppConfig {
                 (Self::default(), false)
             }
         }
+    }
+}
+
+/// Diff 磁盘缓存子目录名（相对状态根目录）。
+pub const DIFF_CACHE_DIR_NAME: &str = "diff-cache";
+
+/// Heimdall 全局状态目录布局。
+///
+/// **唯一派生源**：全部字段都是 `config.toml` 所在目录的子路径。设
+/// `HEIMDALL_CONFIG_PATH=/tmp/xyz/config.toml` 后，`logs/`、`locks/`、`diff-cache/`、
+/// `view-states/`、`ui-config.json`、`projects.json` 全部落在 `/tmp/xyz/` 下，
+/// 测试与多实例互不污染（审计 R7）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeimdallDirs {
+    base: PathBuf,
+}
+
+impl HeimdallDirs {
+    /// 从配置文件路径派生状态目录（父目录即状态根）。
+    pub fn from_config_file(config_file: &Path) -> Self {
+        let base = config_file
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self { base }
+    }
+
+    /// 直接指定状态根目录（测试/embedding 用，不读环境变量）。
+    pub fn from_base(base: impl Into<PathBuf>) -> Self {
+        Self { base: base.into() }
+    }
+
+    /// 状态根目录（默认 `~/.heimdall/`）。
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    /// `config.toml`（根目录下的配置文件）。
+    pub fn config_file(&self) -> PathBuf {
+        self.base.join("config.toml")
+    }
+
+    /// `projects.json`——最近项目列表。
+    pub fn projects_file(&self) -> PathBuf {
+        self.base.join("projects.json")
+    }
+
+    /// `ui-config.json`——窗口边界等 UI 状态。
+    pub fn ui_config_file(&self) -> PathBuf {
+        self.base.join("ui-config.json")
+    }
+
+    /// `view-states/`——按项目 ID 的视图状态。
+    pub fn view_states_dir(&self) -> PathBuf {
+        self.base.join("view-states")
+    }
+
+    /// `diff-cache/`——Diff 内容磁盘缓存根。
+    pub fn diff_cache_dir(&self) -> PathBuf {
+        self.base.join(DIFF_CACHE_DIR_NAME)
+    }
+
+    /// `locks/`——进程间锁文件。
+    pub fn locks_dir(&self) -> PathBuf {
+        self.base.join("locks")
+    }
+
+    /// `logs/`——滚动日志。
+    pub fn logs_dir(&self) -> PathBuf {
+        self.base.join("logs")
+    }
+
+    /// `credentials.json`——凭证元数据（keyring 降级/索引）。
+    pub fn credentials_file(&self) -> PathBuf {
+        self.base.join("credentials.json")
     }
 }
 
@@ -522,6 +642,69 @@ indexing = false
             std::env::remove_var(CONFIG_PATH_ENV);
         }
         let _ = restore;
+    }
+
+    /// 审计 R7：设 `HEIMDALL_CONFIG_PATH` 后，**所有** Heimdall 状态路径都派生到该目录下
+    /// （回归配置目录分裂：ui-config.json / view-states / diff-cache / locks / logs 曾硬编码 ~/.heimdall）。
+    #[test]
+    fn all_state_paths_derive_from_config_dir_env_override() {
+        let _guard = env_lock().lock().unwrap();
+        let base = std::env::temp_dir().join("heimdall-state-derivation-test");
+        let path = base.join("config.toml");
+        unsafe {
+            std::env::set_var(CONFIG_PATH_ENV, &path);
+        }
+
+        let dirs = AppConfig::dirs();
+        assert_eq!(dirs.base(), base.as_path(), "状态根应等于 config.toml 父目录");
+
+        // 每个派生路径都必须带 config_dir 前缀（而非 ~/.heimdall）
+        let derived = [
+            ("projects.json", AppConfig::projects_path()),
+            ("ui-config.json", AppConfig::ui_config_path()),
+            ("view-states", AppConfig::view_states_dir()),
+            ("diff-cache", AppConfig::diff_cache_dir()),
+            ("locks", AppConfig::locks_dir()),
+            ("logs", AppConfig::log_dir()),
+        ];
+        for (name, p) in &derived {
+            assert!(
+                p.starts_with(&base),
+                "{name} 应派生到 {base:?} 下，实际 {p:?}"
+            );
+        }
+        assert_eq!(AppConfig::projects_path(), base.join("projects.json"));
+        assert_eq!(AppConfig::ui_config_path(), base.join("ui-config.json"));
+        assert_eq!(AppConfig::view_states_dir(), base.join("view-states"));
+        assert_eq!(AppConfig::diff_cache_dir(), base.join("diff-cache"));
+        assert_eq!(AppConfig::locks_dir(), base.join("locks"));
+        assert_eq!(AppConfig::log_dir(), base.join("logs"));
+
+        unsafe {
+            std::env::remove_var(CONFIG_PATH_ENV);
+        }
+    }
+
+    /// `HeimdallDirs` 纯函数派生（不读进程环境变量，可并行执行）。
+    #[test]
+    fn heimdall_dirs_derive_all_paths_from_base() {
+        let dirs = HeimdallDirs::from_config_file(Path::new("/tmp/hd-state/config.toml"));
+        assert_eq!(dirs.base(), Path::new("/tmp/hd-state"));
+        assert_eq!(dirs.config_file(), Path::new("/tmp/hd-state/config.toml"));
+        assert_eq!(dirs.projects_file(), Path::new("/tmp/hd-state/projects.json"));
+        assert_eq!(dirs.ui_config_file(), Path::new("/tmp/hd-state/ui-config.json"));
+        assert_eq!(dirs.view_states_dir(), Path::new("/tmp/hd-state/view-states"));
+        assert_eq!(dirs.diff_cache_dir(), Path::new("/tmp/hd-state/diff-cache"));
+        assert_eq!(dirs.locks_dir(), Path::new("/tmp/hd-state/locks"));
+        assert_eq!(dirs.logs_dir(), Path::new("/tmp/hd-state/logs"));
+        assert_eq!(
+            dirs.credentials_file(),
+            Path::new("/tmp/hd-state/credentials.json")
+        );
+
+        // 无父目录（裸相对文件名）→ 降级当前目录，不 panic
+        let bare = HeimdallDirs::from_config_file(Path::new("config.toml"));
+        assert_eq!(bare.logs_dir(), Path::new("logs"));
     }
 
     /// unique_tmp_path 每次生成不同路径（并发写不撞同一临时文件）。

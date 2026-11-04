@@ -13,11 +13,12 @@ use sha2::{Digest, Sha256};
 
 
 
-/// 缓存子目录名（相对用户配置目录 `~/.heimdall/`，**不再写入用户工作区**）。
+/// 缓存子目录名（相对状态根目录 `<config_dir>/`，**不再写入用户工作区**）。
 ///
 /// P1-C 修复：原实现写入 `<repo>/.heimdall/diff-cache` 会污染 git status /
-/// 文件树 / 索引，且缓存内容含用户源码。改为 `~/.heimdall/diff-cache/<repo-id>/`。
-pub const DIFF_CACHE_DIR: &str = "diff-cache";
+/// 文件树 / 索引，且缓存内容含用户源码。改为 `<config_dir>/diff-cache/<repo-id>/`
+/// （默认 `~/.heimdall/...`，尊重 `HEIMDALL_CONFIG_PATH`——审计 R7）。
+pub const DIFF_CACHE_DIR: &str = crate::config::DIFF_CACHE_DIR_NAME;
 
 /// 磁盘缓存总容量上限（字节）。P1-D：超出后按最旧文件淘汰。
 pub const DIFF_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
@@ -152,6 +153,12 @@ pub struct ContentRevisionCache {
     inner: Mutex<SoftHardCacheMap<String, Vec<u8>>>,
     /// 工作区根目录（决定磁盘缓存目录位置）
     repo_root: PathBuf,
+    /// 磁盘缓存基目录。
+    ///
+    /// 审计 R7：构造时从 `AppConfig::diff_cache_dir()` 解析一次并固定，而不是每次
+    /// 读写都读进程环境变量——避免运行期 `HEIMDALL_CONFIG_PATH` 变化（测试并行设置）
+    /// 导致同一实例的读写指向不同目录。
+    cache_base: PathBuf,
 }
 
 impl std::fmt::Debug for ContentRevisionCache {
@@ -163,10 +170,20 @@ impl std::fmt::Debug for ContentRevisionCache {
 }
 
 impl ContentRevisionCache {
+    /// 生产构造：磁盘缓存基目录 = `AppConfig::diff_cache_dir()`（`<config_dir>/diff-cache`）。
     pub fn new(repo_root: impl Into<PathBuf>) -> Self {
+        Self::with_base_dir(repo_root, crate::config::AppConfig::diff_cache_dir())
+    }
+
+    /// 指定磁盘缓存基目录（测试/embedding 用；不读环境变量，实例生命周期内稳定）。
+    pub fn with_base_dir(
+        repo_root: impl Into<PathBuf>,
+        cache_base: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             inner: Mutex::new(SoftHardCacheMap::new()),
             repo_root: repo_root.into(),
+            cache_base: cache_base.into(),
         }
     }
 
@@ -281,11 +298,13 @@ impl ContentRevisionCache {
         enforce_disk_limit_at(&self.cache_root(), DIFF_CACHE_MAX_BYTES);
     }
 
-    /// 缓存根目录：`~/.heimdall/diff-cache/<repo-id>/`（P1-C：不写入用户工作区）。
+    /// 缓存根目录：`<config_dir>/diff-cache/<repo-id>/`（P1-C：不写入用户工作区）。
+    ///
+    /// 审计 R7：根目录随 `AppConfig::dirs()` 派生（尊重 `HEIMDALL_CONFIG_PATH`），
+    /// 不再硬编码 `~/.heimdall`——测试与多实例缓存互不串用。
     fn cache_root(&self) -> PathBuf {
         let repo_id = crate::fsutil::project_id(&self.repo_root);
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        home.join(".heimdall").join(DIFF_CACHE_DIR).join(repo_id)
+        self.cache_base.join(repo_id)
     }
 
     fn disk_path(&self, sha: &str) -> PathBuf {
@@ -503,15 +522,17 @@ mod tests {
     fn content_revision_cache_disk_persistence() {
         let dir = temp_dir();
         let sha = "0123456789abcdef0123456789abcdef01234567";
+        // 显式基目录：不依赖进程环境变量（并行测试会改动 HEIMDALL_CONFIG_PATH）
+        let base = dir.join("cache-base");
         // Write to cache
         {
-            let cache = ContentRevisionCache::new(&dir);
+            let cache = ContentRevisionCache::with_base_dir(&dir, &base);
             cache.insert(sha, b"hello".to_vec()).unwrap();
             assert!(cache.contains(sha));
         }
         // New cache instance loads from disk（P1-A：磁盘读路径）
         {
-            let cache = ContentRevisionCache::new(&dir);
+            let cache = ContentRevisionCache::with_base_dir(&dir, &base);
             assert!(cache.contains(sha));
             // 新实例内存为空，get_from_cache 必 miss
             assert!(cache.get_from_cache(sha).is_none());
@@ -528,7 +549,7 @@ mod tests {
     #[test]
     fn content_revision_cache_memory_lru() {
         let dir = temp_dir();
-        let cache = ContentRevisionCache::new(&dir);
+        let cache = ContentRevisionCache::with_base_dir(&dir, dir.join("cache-base"));
         let sha1 = "0123456789abcdef0123456789abcdef01234560";
         let sha2 = "0123456789abcdef0123456789abcdef01234561";
         cache.insert(sha1, b"a".to_vec()).unwrap();
@@ -543,13 +564,32 @@ mod tests {
     #[test]
     fn cache_dir_not_in_user_workspace() {
         let dir = temp_dir();
-        let cache = ContentRevisionCache::new(&dir);
+        let cache = ContentRevisionCache::with_base_dir(&dir, dir.join("cache-base"));
         let sha = "0123456789abcdef0123456789abcdef01234567";
         cache.insert(sha, b"x".to_vec()).unwrap();
         // 用户工作区不应出现 .heimdall
         assert!(
             !dir.join(".heimdall").exists(),
             "缓存不得写入用户工作区（P1-C）"
+        );
+        cache.clear_disk().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_root_uses_configured_base() {
+        // 审计 R7：磁盘缓存根 = 基目录（默认 <config_dir>/diff-cache）/ <repo-id>；
+        // 基目录在构造时固定，实例生命周期内不受环境变量变动影响。
+        let dir = temp_dir();
+        let base = dir.join("explicit-base");
+        let cache = ContentRevisionCache::with_base_dir(&dir, &base);
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        cache.insert(sha, b"x".to_vec()).unwrap();
+        let expected_root = base.join(crate::fsutil::project_id(&dir));
+        assert_eq!(cache.cache_root(), expected_root);
+        assert!(
+            expected_root.join(sha).is_file(),
+            "磁盘缓存文件必须落在指定基目录下"
         );
         cache.clear_disk().unwrap();
         let _ = fs::remove_dir_all(&dir);
@@ -564,7 +604,7 @@ mod tests {
     #[test]
     fn content_revision_cache_clear_disk() {
         let dir = temp_dir();
-        let cache = ContentRevisionCache::new(&dir);
+        let cache = ContentRevisionCache::with_base_dir(&dir, dir.join("cache-base"));
         let sha = "0123456789abcdef0123456789abcdef01234567";
         cache.insert(sha, b"hello".to_vec()).unwrap();
         assert!(cache.contains(sha));

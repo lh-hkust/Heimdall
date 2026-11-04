@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,13 @@ pub struct AppState {
     pub git_log_diff_handler: Arc<GitLogDiffHandler>,
     /// 3.4.2 Git Log 集成——GitCommitSignatureLoader（异步加载 GPG 签名状态，D5 决策）
     pub git_commit_signature_loader: Arc<GitCommitSignatureLoader>,
+    /// VFS 变更事件广播（审计 R6）——`GET /api/events`（SSE）的唯一数据源。
+    ///
+    /// 容量 256 的环形缓冲：慢订阅者滞后时返回 `Lagged`，SSE 层发 `lagged` 事件
+    /// 让前端全量刷新，而不是阻塞 VFS watcher 线程。
+    pub vfs_events: Arc<tokio::sync::broadcast::Sender<crate::vfs::ChangeEvent>>,
+    /// 全局变更序号（每次 VFS 事件 +1）。SSE 负载携带，亦可供轮询方案比对。
+    pub change_seq: Arc<AtomicU64>,
 }
 
 /// 60s 定期刷新任务的句柄槽位（N-7：shutdown 钩子 abort）。
@@ -100,6 +107,54 @@ pub type RefreshTaskHandle = Arc<std::sync::Mutex<Option<tokio::task::JoinHandle
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProjectsFile {
     pub projects: Vec<ProjectInfo>,
+}
+
+/// 安装 VFS → 事件总线 sink（审计 R6：变更事件唯一出口）。
+///
+/// 全局 sink（`pk=None`），所有项目事件都投递；`WatcherKind::Events` 与 Indexing
+/// sink 共存，且同样跳过排除目录（`target/`、`node_modules/` 不产生 UI 事件）。
+/// 返回 `(broadcast sender, 全局序号)` 供 `AppState` 持有与 SSE 端点订阅。
+pub fn install_vfs_event_bus(
+    vfs: &Arc<VirtualFileSystem>,
+) -> (
+    Arc<tokio::sync::broadcast::Sender<crate::vfs::ChangeEvent>>,
+    Arc<AtomicU64>,
+) {
+    // 容量 256：SSE 慢客户端滞后时返回 Lagged（前端全量刷新），不阻塞 watcher。
+    let (tx, _rx) = tokio::sync::broadcast::channel(256);
+    let tx = Arc::new(tx);
+    let seq = Arc::new(AtomicU64::new(0));
+    let tx_sink = tx.clone();
+    let seq_sink = seq.clone();
+    let sink: crate::vfs::FileChangeSink =
+        Arc::new(move |pk: &str, path: &std::path::Path, kind: crate::vfs::VfsEventKind| {
+            publish_change(&tx_sink, &seq_sink, pk, path, kind);
+        });
+    if let Err(e) = vfs.register_sink(None, crate::vfs::WatcherKind::Events, sink) {
+        eprintln!("Heimdall: 注册 VFS 事件总线 sink 失败: {e:?}");
+    }
+    (tx, seq)
+}
+
+/// 发布一条 VFS 变更事件：序号先自增再写入事件体。
+///
+/// 无订阅者时 `send` 返回 `Err`（正常：前端未连 SSE），忽略即可——**不得**
+/// 因无订阅者而阻塞或丢弃序号自增（seq 同时是轮询降级方案的契约）。
+pub fn publish_change(
+    tx: &Arc<tokio::sync::broadcast::Sender<crate::vfs::ChangeEvent>>,
+    seq: &Arc<AtomicU64>,
+    project_key: &str,
+    path: &std::path::Path,
+    kind: crate::vfs::VfsEventKind,
+) {
+    let next = seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let event = crate::vfs::ChangeEvent {
+        seq: next,
+        project_key: project_key.to_string(),
+        kind: kind.as_str(),
+        path: path.to_string_lossy().replace('\\', "/"),
+    };
+    let _ = tx.send(event);
 }
 
 impl AppState {
@@ -114,6 +169,7 @@ impl AppState {
         //
         // 改为随 config_dir() 后，测试实例用 `HEIMDALL_CONFIG_PATH` 隔离时
         // projects.json 也隔离；生产桌面仍用 `~/.heimdall/projects.json`。
+        // 审计 R7 后：路径统一走 `AppConfig::projects_path()`（HeimdallDirs 单点派生）。
         let heimdall_dir = crate::config::AppConfig::config_dir();
         if let Err(e) = std::fs::create_dir_all(&heimdall_dir) {
             eprintln!("Heimdall: 创建配置目录 {:?} 失败: {e}", heimdall_dir);
@@ -127,6 +183,9 @@ impl AppState {
         let diff_manager = Arc::new(DiffManager::new(git_executor.clone()));
         // P0-1 修复：接线 VFS watcher → IndexingService 增量更新（注册 file change sink）
         indexing_service.register_vfs_sink(&vfs);
+        // 审计 R6：VFS 变更 → 事件总线（SSE `/api/events` + `change_seq`）。
+        // 独立 WatcherKind::Events 与 Indexing sink 共存（不被 (pk,kind) 去重顶掉）。
+        let (vfs_events, change_seq) = install_vfs_event_bus(&vfs);
         // 3.3.1 git-repo-model：GitRepositoryManager 多仓库映射（初始为空，POST /api/projects 时填充）
         let git_repo_manager = Arc::new(git_repo::GitRepositoryManager::new());
         // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
@@ -221,7 +280,7 @@ impl AppState {
             locks,
             csrf_token: token,
             max_recent_projects: config.max_recent_projects,
-            projects_path: heimdall_dir.join("projects.json"),
+            projects_path: crate::config::AppConfig::projects_path(),
             projects_lock: tokio::sync::Mutex::new(()),
             phase: Arc::new(AtomicU8::new(crate::lifecycle::AppPhase::Init.as_u8())),
             vfs,
@@ -256,6 +315,9 @@ impl AppState {
             git_log_indexer,
             git_log_diff_handler,
             git_commit_signature_loader,
+            // 审计 R6：VFS 事件总线（SSE 出口）与全局变更序号
+            vfs_events,
+            change_seq,
         })
     }
 
@@ -395,6 +457,8 @@ mod tests {
         let vfs = crate::vfs::VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
         let indexing_service = crate::indexing::IndexingService::new(config.indexing);
         indexing_service.register_vfs_sink(&vfs);
+        // 审计 R6：测试 fixture 与生产同构——安装事件总线（SSE 单元/集成测试可用）
+        let (vfs_events, change_seq) = install_vfs_event_bus(&vfs);
         let git_executor = Arc::new(crate::process::GitExecutor::new());
         // P0-2：数据层构造点与 new_with_config 保持同步（TopCommitsCache 单实例共享给 Filterer）。
         let vcslog_top_commits_cache = Arc::new(crate::vcslog::TopCommitsCache::new());
@@ -463,6 +527,9 @@ mod tests {
             git_commit_signature_loader: Arc::new(
                 crate::git_commit_signature_loader::GitCommitSignatureLoader::new(git_executor.clone()),
             ),
+            // 审计 R6：事件总线（测试 fixture 与生产同构）
+            vfs_events,
+            change_seq,
         })
     }
 
@@ -644,5 +711,65 @@ mod tests {
             state.refresh_task.lock().unwrap().is_none(),
             "重复取消后句柄槽位应仍为空"
         );
+    }
+
+    /// 审计 R6：变更事件广播——seq 单调递增、路径归一化、无订阅者不 panic。
+    #[tokio::test]
+    async fn publish_change_increments_seq_and_broadcasts() {
+        let (tx, _rx0) = tokio::sync::broadcast::channel(8);
+        let tx = Arc::new(tx);
+        let seq = Arc::new(AtomicU64::new(0));
+        let mut rx = tx.subscribe();
+
+        publish_change(
+            &tx,
+            &seq,
+            "proj-1",
+            std::path::Path::new("src\\a.rs"),
+            crate::vfs::VfsEventKind::Modify,
+        );
+        let ev = rx.recv().await.expect("应收到第一条事件");
+        assert_eq!(ev.seq, 1, "序号从 1 开始");
+        assert_eq!(ev.project_key, "proj-1");
+        assert_eq!(ev.kind, "modify");
+        assert_eq!(ev.path, "src/a.rs", "路径分隔符应归一化为 /");
+
+        publish_change(
+            &tx,
+            &seq,
+            "proj-1",
+            std::path::Path::new("b.txt"),
+            crate::vfs::VfsEventKind::Create,
+        );
+        assert_eq!(rx.recv().await.unwrap().seq, 2, "序号单调递增");
+        assert_eq!(seq.load(Ordering::SeqCst), 2);
+
+        // 无订阅者时仍自增序号且不 panic（前端未连 SSE 的正常场景）
+        drop(rx);
+        publish_change(
+            &tx,
+            &seq,
+            "proj-2",
+            std::path::Path::new("c.txt"),
+            crate::vfs::VfsEventKind::Remove,
+        );
+        assert_eq!(seq.load(Ordering::SeqCst), 3);
+    }
+
+    /// 审计 R6：AppState 构造后事件总线已接线（fixture 与生产同构）。
+    #[tokio::test]
+    async fn app_state_exposes_change_event_bus() {
+        let state = isolated_state(false);
+        assert_eq!(state.change_seq.load(Ordering::SeqCst), 0);
+        // 广播通道即使无订阅者也可用（send 返回 Err 属正常）
+        let _rx = state.vfs_events.subscribe();
+        publish_change(
+            &state.vfs_events,
+            &state.change_seq,
+            "p",
+            std::path::Path::new("x"),
+            crate::vfs::VfsEventKind::Create,
+        );
+        assert_eq!(state.change_seq.load(Ordering::SeqCst), 1);
     }
 }
