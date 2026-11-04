@@ -5,6 +5,10 @@
       :project-name="currentProjectName"
       :branch="currentBranch"
       :git-status="gitStatusSummary"
+      :op-state="opInProgress"
+      :detached="isDetached"
+      :eol="eol"
+      :encoding="encoding"
       @open-project="onOpenProject"
       @open-settings="settingsVisible = true"
       @refresh="onRefresh"
@@ -13,10 +17,24 @@
       @rename-file="onRenameFile"
       @create-file="onCreateFile"
       @select-file="onSelectFile"
+      @status-project="onStatusProject"
+      @status-branch="onStatusBranch"
+      @status-status="onStatusStatus"
+      @status-op="onStatusOp"
+      @status-sync="onStatusSync"
+      @status-cursor="onStatusCursor"
+      @status-encoding="onStatusEncoding"
+      @status-eol="onStatusEol"
     >
       <template #editor>
+        <!-- R4 收敛：原生编辑器（无 RepoView 顶栏） 与 兼容视图（旧版单页 RepoView）
+             二选一渲染，任何时候只有一套 UI 的顶栏可见。 -->
+        <IdeEditorSurface
+          v-if="currentProject && nativeEditor"
+          :project-id="currentProject.id"
+        />
         <GitWorkspace
-          v-if="currentProject"
+          v-else-if="currentProject"
           :key="currentProject.id"
           :project-id="currentProject.id"
           @leave-repo="onLeaveRepo"
@@ -36,6 +54,19 @@
     <SettingsDialog v-model:visible="settingsVisible" />
     <FolderPickerModal v-model="pickerVisible" @select="handleOpen" />
     <CloneDialog v-model="cloneVisible" @done="handleCloneDone" />
+
+    <!-- 关于对话框（懒挂载：未打开过时不进 DOM，避免启动即挂载 15 个 overlay 的问题） -->
+    <el-dialog v-model="aboutVisible" title="关于 Heimdall" width="420px" class="ide-about-dialog">
+      <div class="about-body">
+        <div class="about-name">Heimdall</div>
+        <div class="about-desc">低内存 Web Git 管理工具 · IntelliJ 经典 UI 风格外壳</div>
+        <div class="about-meta">版本 {{ appVersion }}</div>
+        <div class="about-meta">主题：{{ themeStore.themeLabel }}</div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="aboutVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -50,6 +81,8 @@ import IdeFrame from './layout/IdeFrame.vue'
 import WelcomeTab from './welcome/WelcomeTab.vue'
 import SettingsDialog from './settings/SettingsDialog.vue'
 import GitWorkspace from './toolwindow/GitWorkspace.vue'
+import ChangesPanel from './toolwindow/ChangesPanel.vue'
+import IdeEditorSurface from './layout/IdeEditorSurface.vue'
 import ProjectTreeView from './projecttree/ProjectTreeView.vue'
 // R4 P2-6（A33/A39）：showLogInEditor=false 时 Log 显示在工具窗口
 import VcsLogToolWindow from './components/vcs-log/VcsLogToolWindow.vue'
@@ -57,8 +90,14 @@ import { useSettingsStore } from './stores/settings'
 import FolderPickerModal from './components/FolderPickerModal.vue'
 import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
-import { initRepo, handleError, getWindowBounds, saveWindowBounds, deleteFile, renameFile, createFile } from './api'
+import {
+  initRepo, handleError, getWindowBounds, saveWindowBounds,
+  deleteFile, renameFile, createFile, fetchRemote as apiFetchRemote,
+} from './api'
 import { useEditorStore } from './stores/editor'
+import { setActionContext, runAction } from './actions/registry'
+import { registerBuiltinActions } from './actions/definitions'
+import { isWindowVisible } from './layout/toolwindowMenu'
 
 const themeStore = useThemeStore()
 const projectStore = useProjectStore()
@@ -67,10 +106,42 @@ const repo = useRepoStore()
 const editorStore = useEditorStore()
 const settingsStore = useSettingsStore()
 
+const UI_PREFS_KEY = 'heimdall-ui-prefs'
+
 const currentProject = ref(null)
 const settingsVisible = ref(false)
 const pickerVisible = ref(false)
 const cloneVisible = ref(false)
+const aboutVisible = ref(false)
+
+// 状态栏展示项：编码与行尾目前为"展示 + 明确反馈"（后端暂无对应接口，见报告）
+const encoding = ref('UTF-8')
+const eol = ref('LF')
+
+const appVersion = '0.2.1'
+
+/** UI 偏好（与主题分开存储）：原生编辑器 / 兼容视图 */
+function loadUiPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(UI_PREFS_KEY) || '{}')
+  } catch {
+    return {}
+  }
+}
+function saveUiPrefs(patch) {
+  try {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ ...loadUiPrefs(), ...patch }))
+  } catch {
+    // ignore quota / security errors
+  }
+}
+
+/**
+ * `nativeEditor`：true = IDE 原生编辑器（EditorArea），false = 兼容视图（RepoView 单页）。
+ * 默认 false（兼容视图）——既有 45 个 E2E 套件对 `.repo-view`/`.topbar` 有断言，
+ * 默认切换属于 test-owner 的后续动作，报告里列明。
+ */
+const nativeEditor = ref(loadUiPrefs().nativeEditor === true)
 
 // 项目树刷新键——App.vue 文件操作（delete/rename/create）成功后递增此值，
 // ProjectTreeView 通过 inject + watch 触发 refresh()
@@ -84,8 +155,10 @@ const currentProjectName = computed(() => currentProject.value?.name || '')
 // 优先读 repo store 的响应式 current 分支名（checkout 后会更新），
 // ProjectInfo.branch 是打开项目时的快照，会陈旧
 const currentBranch = computed(() => repo.current || currentProject.value?.branch || '')
+const opInProgress = computed(() => repo.status?.op_in_progress || '')
+const isDetached = computed(() => !!repo.status?.detached)
 // 状态栏 Git 状态摘要——从 repo store 读取 status，反映 staged/unstaged/conflicted
-// repo store 在 GitWorkspace 挂载后加载数据，App.vue 响应式引用自动更新
+// repo store 在 GitWorkspace / changes 工具窗口挂载后加载数据，响应式引用自动更新
 const gitStatusSummary = computed(() => {
   if (!currentProject.value) return ''
   if (currentProject.value.is_git_repo === false) return '非 Git 目录'
@@ -96,6 +169,68 @@ const gitStatusSummary = computed(() => {
   return '有变更'
 })
 
+// ---------------- 工具窗口注册 ----------------
+function registerToolWindows() {
+  if (!currentProject.value) return
+  tw.register({
+    id: 'project-view',
+    title: 'Project',
+    icon: ProjectViewIcon,
+    side: 'left',
+    order: 1,
+    component: ProjectTreeView,
+  })
+  // R3 审计 P1 修复：此前只注册标题、没有 component → 点开左栏只剩 "Changes" 文本，
+  // 文件树消失。现在挂真实的 ChangeFileList + CommitEditor（见 toolwindow/ChangesPanel.vue）。
+  tw.register({
+    id: 'changes',
+    title: 'Changes',
+    icon: ChangesIcon,
+    side: 'left',
+    order: 2,
+    component: ChangesPanel,
+  })
+  // R4 P2-6（A33/A39）：`Show the log in the editor window` 关闭时，
+  // Log 作为工具窗口注册（与编辑器 Tab 互斥，切换设置后不重启应用即可生效）。
+  registerVcsLogToolWindow()
+}
+
+/**
+ * 按 settings.showLogInEditor 决定是否把 Log 注册为底部工具窗口。
+ *
+ * - true（默认）→ 不注册工具窗口，Log 走编辑器 Tab（openVcsLogTab）
+ * - false → 注册 `vcs-log` 底部工具窗口，Log Tab 不再 push 到编辑器区
+ */
+function registerVcsLogToolWindow() {
+  if (settingsStore.showLogInEditor) {
+    tw.unregister('vcs-log')
+    return
+  }
+  tw.register({
+    id: 'vcs-log',
+    title: 'VCS Log',
+    icon: ChangesIcon,
+    side: 'bottom',
+    order: 3,
+    component: VcsLogToolWindow,
+  })
+}
+
+// 设置切换后立即生效（不重启应用，对齐 A62/A68「切换不重启应用」）
+watch(
+  () => settingsStore.showLogInEditor,
+  () => registerVcsLogToolWindow(),
+)
+
+watch(currentProject, (val) => {
+  if (!val) {
+    tw.unregister('project-view')
+    tw.unregister('changes')
+    tw.unregister('vcs-log')
+  }
+})
+
+// ---------------- 打开 / 关闭项目 ----------------
 function onToggleTheme() {
   themeStore.next()
 }
@@ -117,12 +252,19 @@ function onCloneRepo() {
   cloneVisible.value = true
 }
 
+function onLeaveRepo() {
+  // 返回 Welcome 屏：关闭当前项目，显示 Welcome Tab
+  currentProject.value = null
+}
+
 async function onRefresh() {
   if (!currentProject.value) return
   try {
     // 仅调用 loadAll（内部已包含 status 请求）——避免重复请求 + 乱序覆盖
     // loadAll 内的重入保护会自动拦截快速连点
     await repo.loadAll(currentProject.value.id, true)
+    // P3 审计：工具栏"刷新"此前只刷 repo 数据、不动项目树
+    triggerProjectTreeRefresh()
   } catch {
     // 静默失败——刷新不应阻塞用户
   }
@@ -130,7 +272,7 @@ async function onRefresh() {
 
 function onSelectFile(path) {
   // 项目树点击文件 → editorStore.openFile 设置 activeTab →
-  // RepoView watch(editorStore.activeTab) 自动切换 mainView='editor'（3.2.2 编辑器框架协同）
+  // GitWorkspace 内 RepoView / IdeEditorSurface 的 watch 自动切换编辑器视图
   if (currentProject.value) {
     editorStore.openFile(currentProject.value.id, path)
   }
@@ -169,11 +311,6 @@ async function onCreateFile({ path, isDir }) {
   }
 }
 
-function onLeaveRepo() {
-  // 返回 Welcome 屏：关闭当前项目，显示 Welcome Tab
-  currentProject.value = null
-}
-
 async function handleOpen(path) {
   try {
     const project = await projectStore.open(path)
@@ -209,65 +346,236 @@ function handleCloneDone(project) {
   registerToolWindows()
 }
 
-function registerToolWindows() {
-  if (!currentProject.value) return
-  tw.register({
-    id: 'project-view',
-    title: 'Project',
-    icon: ProjectViewIcon,
-    side: 'left',
-    order: 1,
-    component: ProjectTreeView,
-  })
-  tw.register({
-    id: 'changes',
-    title: 'Changes',
-    icon: ChangesIcon,
-    side: 'left',
-    order: 2,
-  })
-  // R4 P2-6（A33/A39）：`Show the log in the editor window` 关闭时，
-  // Log 作为工具窗口注册（与编辑器 Tab 互斥，切换设置后不重启应用即可生效）。
-  registerVcsLogToolWindow()
+// ---------------- 状态栏交互（R2 审计 P2：静态 span → 可点击） ----------------
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(`已复制${label}：${text}`)
+  } catch {
+    ElMessage.info(`${label}：${text}`)
+  }
 }
 
-/**
- * 按 settings.showLogInEditor 决定是否把 Log 注册为底部工具窗口。
- *
- * - true（默认）→ 不注册工具窗口，Log 走编辑器 Tab（openVcsLogTab）
- * - false → 注册 `vcs-log` 底部工具窗口，Log Tab 不再 push 到编辑器区
- *
- * R4 P2-6 修复：此前该设置只落盘、生产端零消费方（A33/A39 语义未实现）。
- */
-function registerVcsLogToolWindow() {
-  if (settingsStore.showLogInEditor) {
-    tw.unregister('vcs-log')
+function onStatusProject() {
+  if (currentProjectName.value) copyText(currentProjectName.value, '项目名')
+}
+
+function onStatusBranch() {
+  if (currentBranch.value) copyText(currentBranch.value, '当前分支')
+}
+
+function onStatusStatus() {
+  tw.activate('changes')
+}
+
+function onStatusOp() {
+  tw.activate('changes')
+  ElMessage.info(`仓库处于 ${String(opInProgress.value || '未知').toUpperCase()} 状态：请在 Changes 工具窗口处理冲突或继续/中止`)
+}
+
+function onStatusSync() {
+  // 后端 /repos/:id/status 目前没有 ahead/behind 字段（见报告"所需后端接口"）
+  ElMessage.info('同步状态（ahead/behind）需要后端 /repos/:id/status 提供 ahead/behind 字段，当前未提供')
+}
+
+function onStatusCursor(pos) {
+  if (!pos || !pos.line) {
+    ElMessage.info('光标位置：请先在编辑器中点击定位')
     return
   }
-  tw.register({
-    id: 'vcs-log',
-    title: 'VCS Log',
-    icon: ChangesIcon,
-    side: 'bottom',
-    order: 3,
-    component: VcsLogToolWindow,
+  const path = editorStore.activeTab || ''
+  copyText(`${path}:${pos.line}:${pos.col}`, '光标位置')
+}
+
+function onStatusEncoding() {
+  ElMessage.info(`文件编码：${encoding.value}。编码切换需要后端文件读写接口支持（即将支持）`)
+}
+
+function onStatusEol() {
+  ElMessage.info(`行尾：${eol.value}。CRLF/LF 切换需要后端文件读写接口支持（即将支持）`)
+}
+
+// ---------------- Action 上下文（菜单 / 快捷键 / 右键共用） ----------------
+function toggleFullscreen() {
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {})
+  } else {
+    document.documentElement.requestFullscreen?.().catch(() => {
+      ElMessage.warning('浏览器拒绝了全屏请求（需要用户手势触发）')
+    })
+  }
+}
+
+/** 向 CodeMirror 转发撤销/重做（菜单 / Ctrl+Z 全局入口）。 */
+function editorCommand(key) {
+  const content = document.querySelector('.cm-content')
+  if (!content) {
+    ElMessage.info('当前没有打开的编辑器，无法撤销/重做')
+    return
+  }
+  content.focus?.()
+  content.dispatchEvent(new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ctrlKey: true,
+  }))
+}
+
+function toggleNativeEditor() {
+  nativeEditor.value = !nativeEditor.value
+  saveUiPrefs({ nativeEditor: nativeEditor.value })
+  // 切到原生编辑器时确保工具窗口可见（变更/提交入口在工具窗口内）
+  if (nativeEditor.value) {
+    tw.activate('changes')
+  }
+}
+
+async function exitApp() {
+  try {
+    await ElMessageBox.confirm(
+      '将请求后端关闭 Heimdall，需要重新启动才能再次使用。确定退出？',
+      '退出 Heimdall',
+      { confirmButtonText: '退出', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const meta = document.querySelector('meta[name="heimdall-csrf"]')
+    const token = meta ? meta.getAttribute('content') : ''
+    // 直接用 fetch 而非 axios client：后端 graceful shutdown 会断开连接，
+    // 走拦截器会弹出"无法连接到服务器"的误导性错误。
+    await fetch('/api/system/shutdown', {
+      method: 'POST',
+      headers: { 'X-Heimdall-CSRF': token },
+    })
+    ElMessage.info('已请求后端退出 Heimdall。可关闭此页签。')
+  } catch {
+    ElMessage.info('已请求后端退出 Heimdall（连接已断开属正常现象）。')
+  }
+}
+
+function showShortcuts() {
+  const html = [
+    '<div style="line-height:1.9">',
+    '<b>Ctrl+Alt+S</b> — 打开设置<br/>',
+    '<b>Ctrl+O</b> — 打开项目<br/>',
+    '<b>F11</b> — 切换全屏<br/>',
+    '<b>Alt+G</b> — 新建日志 Tab<br/>',
+    '<b>Alt+1..9</b> — 切换到第 N 个工具窗口<br/>',
+    '<b>Ctrl+Z / Ctrl+Y</b> — 编辑器内撤销 / 重做',
+    '</div>',
+  ].join('')
+  ElMessageBox.alert(html, '键盘快捷键', {
+    dangerouslyUseHTMLString: true,
+    confirmButtonText: '知道了',
   })
 }
 
-// 设置切换后立即生效（不重启应用，对齐 A62/A68「切换不重启应用」）
-watch(
-  () => settingsStore.showLogInEditor,
-  () => registerVcsLogToolWindow(),
-)
-
-watch(currentProject, (val) => {
-  if (!val) {
-    tw.unregister('project-view')
-    tw.unregister('changes')
-    tw.unregister('vcs-log')
+async function stageAll() {
+  const files = [...(repo.status?.unstaged || []), ...(repo.status?.untracked || [])].map((f) => f.path)
+  if (!files.length) {
+    ElMessage.info('没有可暂存的变更')
+    return
   }
+  try {
+    await repo.stage(files)
+    ElMessage.success(`已暂存 ${files.length} 个文件`)
+  } catch (e) {
+    ElMessage.error(handleError(e, '暂存失败'))
+  }
+}
+
+async function unstageAll() {
+  const files = (repo.status?.staged || []).map((f) => f.path)
+  if (!files.length) {
+    ElMessage.info('暂存区为空')
+    return
+  }
+  try {
+    await repo.unstage(files)
+    ElMessage.success(`已取消暂存 ${files.length} 个文件`)
+  } catch (e) {
+    ElMessage.error(handleError(e, '取消暂存失败'))
+  }
+}
+
+async function fetchRemote() {
+  const projectId = currentProject.value?.id
+  if (!projectId) return
+  const remote = repo.remotes?.[0]?.name || 'origin'
+  try {
+    await apiFetchRemote(projectId, remote)
+    ElMessage.success(`Fetch 完成（${remote}）`)
+    await repo.loadAll(projectId)
+  } catch (e) {
+    ElMessage.error(handleError(e, 'Fetch 失败'))
+  }
+}
+
+async function reopenLastProject() {
+  const projects = projectStore.projects || []
+  if (!projects.length) {
+    ElMessage.info('没有最近项目')
+    return
+  }
+  try {
+    const project = await projectStore.open(projects[0].path)
+    currentProject.value = project
+    registerToolWindows()
+  } catch (e) {
+    ElMessage.error(handleError(e, '重新打开最近项目失败'))
+  }
+}
+
+function closeProject() {
+  onLeaveRepo()
+}
+
+registerBuiltinActions()
+setActionContext({
+  hasProject: () => !!currentProject.value,
+  hasRepo: () => !!currentProject.value && currentProject.value.is_git_repo !== false,
+  hasStaged: () => (repo.status?.staged?.length || 0) > 0,
+  hasUnstaged: () => ((repo.status?.unstaged?.length || 0) + (repo.status?.untracked?.length || 0)) > 0,
+  hasRemote: () => (repo.remotes?.length || 0) > 0,
+  openProject: onOpenProject,
+  openClone: onCloneRepo,
+  openSettings: () => { settingsVisible.value = true },
+  closeProject,
+  exitApp,
+  showAbout: () => { aboutVisible.value = true },
+  showShortcuts,
+  toggleFullscreen,
+  undo: () => editorCommand('z'),
+  redo: () => editorCommand('y'),
+  openProjectToolWindow: () => tw.activate('project-view'),
+  openLogTab: () => {
+    const projectId = currentProject.value?.id
+    if (projectId) editorStore.openVcsLogTab(projectId)
+    else ElMessage.info('需要先打开项目')
+  },
+  openChangesPanel: () => tw.activate('changes'),
+  stageAll,
+  unstageAll,
+  fetchRemote,
+  reopenLastProject,
+  nativeEditor: () => nativeEditor.value,
+  toggleNativeEditor,
+  // View → 工具窗口 子菜单（勾选态 + Alt+N）与 Alt+1..9 共用同一份注册顺序
+  toolWindowItems: () => tw.altOrder.map((w) => ({
+    id: w.id,
+    title: w.title,
+    checked: isWindowVisible(tw, w.id),
+  })),
+  toggleToolWindowById: (id) => tw.toggle(id),
 })
 
+// ---------------- 窗口边界（F1-01） ----------------
+// Web 页签形态下不存在可编程窗口 API：这些数据**不能**用来"重启还原窗口"，
+// 仅作为诊断信息持久化（后端 GET/PUT /api/ui/window-bounds）。浏览器自身恢复
+// 页面时与本数据无关——之前"供后端启动时应用"的注释是误导性的。
 function currentBounds() {
   return {
     x: window.screenX,
@@ -278,41 +586,75 @@ function currentBounds() {
   }
 }
 
-function persistBounds() {
+function persistBoundsForDiagnostics() {
   saveWindowBounds(currentBounds()).catch(() => {
     // 后端不可达时忽略，关闭流程不应阻塞
   })
 }
 
-// Ctrl+Alt+S 打开设置对话框（与菜单项 "Settings... Ctrl+Alt+S" 对应）
-// 3.3.4-a VcsLog 框架——Alt+G 新开 Log Tab（对齐 D28 决策）
+// ---------------- 快捷键 ----------------
+// 与 Action 注册表 `shortcut` 字段保持一致（菜单上标注的都必须真的生效）
 function onKeydown(e) {
+  const tag = e.target?.tagName
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable
+
   if (e.ctrlKey && e.altKey && (e.key === 's' || e.key === 'S')) {
-    // 输入框/文本域/可编辑元素中不触发快捷键，避免影响用户编辑
-    const tag = e.target?.tagName
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
+    if (typing) return
     e.preventDefault()
     settingsVisible.value = true
-  } else if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === 'g' || e.key === 'G')) {
-    // 3.3.4-a VcsLog 框架——Alt+G 新开 Log Tab（对齐 D28 决策）
-    // 应用级 keydown 注册（对齐 Ctrl+Alt+S 模式）
-    const tag = e.target?.tagName
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
+    return
+  }
+  if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === 'g' || e.key === 'G')) {
+    if (typing) return
     e.preventDefault()
-    // 通过当前激活的 project 路由 Alt+G 到对应 RepoView.openVcsLogTab
-    // 无项目（Welcome Tab）时 Alt+G 禁用（无 project_key 无法开 Log Tab）
-    const projectId = currentProject.value?.id
-    if (projectId) {
-      editorStore.openVcsLogTab(projectId)
+    runAction('navigate.log-tab')
+    return
+  }
+  // Alt+1..9：切换第 N 个工具窗口（顺序与 View 子菜单一致）
+  if (e.altKey && !e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+    if (typing) return
+    const win = tw.altOrder[Number(e.key) - 1]
+    if (win) {
+      e.preventDefault()
+      tw.activate(win.id)
     }
+    return
+  }
+  if (!e.ctrlKey && !e.altKey && e.key === 'F11') {
+    e.preventDefault()
+    runAction('view.toggle-fullscreen')
+    return
+  }
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'o' || e.key === 'O')) {
+    if (typing) return
+    e.preventDefault()
+    onOpenProject()
+    return
+  }
+  // Ctrl+Z / Ctrl+Y：编辑器内由 CodeMirror 抢先处理（defaultPrevented），
+  // 其余场景（焦点在外壳上）由这里转发给当前编辑器。
+  if (e.ctrlKey && !e.altKey && !typing && !e.defaultPrevented &&
+      (e.key === 'z' || e.key === 'Z' || e.key === 'y' || e.key === 'Y')) {
+    if (!document.querySelector('.cm-content')) return
+    e.preventDefault()
+    runAction(e.key.toLowerCase() === 'z' ? 'edit.undo' : 'edit.redo')
   }
 }
 
 onMounted(async () => {
   themeStore.apply()
+  // 单一真值源：主题的实际生效值回写设置副本，避免"设置页显示 light、实际是 dark"
+  settingsStore.theme = themeStore.theme
   document.addEventListener('keydown', onKeydown)
-  // 恢复窗口边界：前端无法直接控制窗口大小（由 Rust 后端管理），
-  // 此处仅调用 API 验证可达性并读取已存储数据，供后端启动时应用。
+
+  // R2 审计 P1「设置三真值源漂移」：启动即从后端拉取通用设置为唯一真值，
+  // 而不是等用户打开设置对话框才加载（后者导致新会话里后端设置不生效）。
+  const ok = await settingsStore.initFromBackend()
+  if (!ok) {
+    ElMessage.warning('未能从后端读取通用设置，已回退到本地副本（可能与服务器不一致）')
+  }
+
+  // 诊断用窗口边界读取（不用于"恢复窗口大小"）
   try {
     await getWindowBounds()
   } catch {
@@ -325,11 +667,11 @@ onMounted(async () => {
   }
 })
 
-window.addEventListener('beforeunload', persistBounds)
+window.addEventListener('beforeunload', persistBoundsForDiagnostics)
 
 onBeforeUnmount(() => {
-  persistBounds()
-  window.removeEventListener('beforeunload', persistBounds)
+  persistBoundsForDiagnostics()
+  window.removeEventListener('beforeunload', persistBoundsForDiagnostics)
   document.removeEventListener('keydown', onKeydown)
 })
 </script>
@@ -352,5 +694,22 @@ body,
 
 .app-root {
   height: 100%;
+}
+
+.ide-about-dialog .about-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ide-about-dialog .about-name {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.ide-about-dialog .about-desc,
+.ide-about-dialog .about-meta {
+  font-size: 12px;
+  color: var(--ide-fg-secondary);
 }
 </style>
