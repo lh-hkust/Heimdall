@@ -101,6 +101,217 @@ pub struct VirtualFileContent {
     /// 内容编码：`text`（UTF-8 文本，已剥离 BOM）、`gbk`（GBK 文本，
     /// 内容为 hex 编码供前端占位）、`hex`（二进制文件，hex 编码）
     pub encoding: &'static str,
+    /// 原文件是否带 UTF-8 BOM（审计 F6-01：读取时记录，保存时原样写回）。
+    /// 非 `text` 编码恒为 `false`。
+    #[serde(default)]
+    pub bom: bool,
+    /// 原文件行尾：`"lf"` / `"crlf"` / `"mixed"` / `"none"`（审计 F6-01）。
+    /// `"mixed"` 表示逐行混合，保存时按磁盘原行尾逐行复原（见 [`encode_text_for_save`]）。
+    #[serde(default = "default_eol_str")]
+    pub eol: &'static str,
+}
+
+/// `eol` 字段的 serde 默认值（旧客户端忽略该字段时不影响反序列化）。
+fn default_eol_str() -> &'static str {
+    "none"
+}
+
+/// 文本行尾形态（审计 F6-01）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnding {
+    /// 纯 LF（`\n`）。
+    Lf,
+    /// 纯 CRLF（`\r\n`）。
+    Crlf,
+    /// 逐行混合（部分 CRLF、部分 LF）。
+    Mixed,
+    /// 没有换行（单行文件 / 空文件）——保存时按编辑器内容原样写。
+    None,
+}
+
+impl LineEnding {
+    /// 对外字符串契约（`VirtualFileContent.eol` 与 PUT 覆盖字段共用）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "lf",
+            Self::Crlf => "crlf",
+            Self::Mixed => "mixed",
+            Self::None => "none",
+        }
+    }
+
+    /// 解析对外字符串（PUT 显式切换行尾）。未知值返回 `None`。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "lf" => Some(Self::Lf),
+            "crlf" => Some(Self::Crlf),
+            "mixed" | "preserve" => Some(Self::Mixed),
+            "none" | "" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+/// 检测字节流的 BOM 与行尾（不改动内容）。
+///
+/// 返回 `(has_utf8_bom, line_ending)`。孤立的 `\r`（旧 Mac 换行）按普通字符处理。
+pub fn detect_text_form(bytes: &[u8]) -> (bool, LineEnding) {
+    let has_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let body = if has_bom { &bytes[3..] } else { bytes };
+    (has_bom, detect_line_ending(body))
+}
+
+/// 统计 `\r\n` 与孤立 `\n` 数量，判定行尾形态。
+pub fn detect_line_ending(bytes: &[u8]) -> LineEnding {
+    let (mut crlf, mut lf_only) = (0usize, 0usize);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            crlf += 1;
+            i += 2;
+        } else if bytes[i] == b'\n' {
+            lf_only += 1;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    match (crlf, lf_only) {
+        (0, 0) => LineEnding::None,
+        (_, 0) => LineEnding::Crlf,
+        (0, _) => LineEnding::Lf,
+        _ => LineEnding::Mixed,
+    }
+}
+
+/// 按 `\n` 切分并去掉行尾的 `\r`（返回「行体 + 该行终止符」）。
+fn scan_lines(text: &str) -> Vec<(&str, &'static str)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            let mut end = i;
+            let term = if end > start && bytes[end - 1] == b'\r' {
+                end -= 1;
+                "\r\n"
+            } else {
+                "\n"
+            };
+            out.push((&text[start..end], term));
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < text.len() {
+        out.push((&text[start..], ""));
+    }
+    out
+}
+
+/// 磁盘内容的「主导行尾」（混合时取数量多者，平手取 LF）。
+fn dominant_ending(bytes: &[u8]) -> &'static str {
+    let (mut crlf, mut lf_only) = (0usize, 0usize);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            crlf += 1;
+            i += 2;
+        } else if bytes[i] == b'\n' {
+            lf_only += 1;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    if crlf > lf_only { "\r\n" } else { "\n" }
+}
+
+/// 用给定终止符重排 `text` 的行结构（保留末尾是否有换行）。
+fn append_with_ending(out: &mut Vec<u8>, text: &str, ending: &'static str) {
+    let lines = scan_lines(text);
+    for (i, (body, term)) in lines.iter().enumerate() {
+        out.extend_from_slice(body.as_bytes());
+        let is_last = i + 1 == lines.len();
+        // 末行仅在原文有终止符时补（保持「最后一行无换行」语义）；
+        // 非末行一律补目标终止符。
+        if !is_last || !term.is_empty() {
+            out.extend_from_slice(ending.as_bytes());
+        }
+    }
+}
+
+/// 混合行尾复原：行数一致时逐行沿用磁盘原终止符。
+///
+/// 返回 `false` 表示行数已变化（无法逐行对齐），调用方退化为主导行尾。
+fn reassemble_mixed(original: &[u8], new_text: &str, out: &mut Vec<u8>) -> bool {
+    let Ok(orig_text) = std::str::from_utf8(original) else {
+        return false;
+    };
+    let orig_lines = scan_lines(orig_text);
+    let new_lines = scan_lines(new_text);
+    if orig_lines.len() != new_lines.len() {
+        return false;
+    }
+    for (i, (body, _new_term)) in new_lines.iter().enumerate() {
+        out.extend_from_slice(body.as_bytes());
+        // 该行的终止符完全取自磁盘原文件：这是「混合行尾保持」的定义。
+        out.extend_from_slice(orig_lines[i].1.as_bytes());
+    }
+    true
+}
+
+/// 保存时把编辑器提交的 `text` 重新编码为磁盘字节（审计 F6-01 / F6-04）。
+///
+/// 规则（分支驱动）：
+/// 1. `override_bom` / `override_eol` 显式给出 → 按显式值（用户显式切换编码/行尾）；
+/// 2. 未给出 → 从**磁盘现有内容**检测 BOM/行尾并原样回写（读取→保存往返保真）；
+/// 3. 行尾为 `Mixed` → 行数与磁盘一致时逐行复用原终止符（混合行尾保持）；
+///    行数变化时退化为主导行尾（结构已变，无法逐行对齐）；
+/// 4. 磁盘无现有内容（新建）→ 无 BOM、按 `text` 原样（不注入换行）。
+pub fn encode_text_for_save(
+    new_text: &str,
+    existing: Option<&[u8]>,
+    override_bom: Option<bool>,
+    override_eol: Option<LineEnding>,
+) -> Vec<u8> {
+    let (existing_bom, existing_eol) = match existing {
+        Some(bytes) => detect_text_form(bytes),
+        None => (false, LineEnding::None),
+    };
+    let bom = override_bom.unwrap_or(existing_bom);
+    let eol = override_eol.unwrap_or(existing_eol);
+    let original_body: Option<&[u8]> = existing.map(|b| {
+        if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            &b[3..]
+        } else {
+            b
+        }
+    });
+
+    let mut out = Vec::with_capacity(new_text.len() + 3);
+    if bom {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    match eol {
+        LineEnding::Mixed => {
+            let reused = original_body
+                .map(|orig| reassemble_mixed(orig, new_text, &mut out))
+                .unwrap_or(false);
+            if !reused {
+                // 行数变化 / 原内容不可解码 → 主导行尾（无参考时 LF）
+                let ending = original_body.map(dominant_ending).unwrap_or("\n");
+                append_with_ending(&mut out, new_text, ending);
+            }
+        }
+        LineEnding::Crlf => append_with_ending(&mut out, new_text, "\r\n"),
+        LineEnding::Lf => append_with_ending(&mut out, new_text, "\n"),
+        LineEnding::None => append_with_ending(&mut out, new_text, "\n"),
+    }
+    out
 }
 
 /// VFS 缓存项——元数据 + 缓存写入时刻 + 最近访问时刻（LRU 淘汰用）。
@@ -329,6 +540,11 @@ pub enum WatcherKind {
     Indexing,
     /// GitRepositoryManager 用途（监听 `.git/` 元数据变化触发 `refresh_state`）
     GitDir,
+    /// UI 事件总线用途（审计 R6：VFS 变更 → `/api/events` SSE 出口）。
+    ///
+    /// 与 Indexing 同为「全局 sink + 过滤排除目录」，但使用独立 kind 避免
+    /// `register_sink` 的 `(pk, kind)` 去重把 IndexingService 的 sink 顶掉。
+    Events,
 }
 
 impl WatcherKind {
@@ -336,6 +552,35 @@ impl WatcherKind {
         match self {
             Self::Indexing => "indexing",
             Self::GitDir => "gitdir",
+            Self::Events => "events",
+        }
+    }
+}
+
+/// VFS 变更事件（审计 R6：`GET /api/events` SSE 的事件负载）。
+///
+/// 契约字段：`seq`（全局单调递增，供轮询降级与去重）、`project_id`、`kind`、
+/// `path`（相对项目根，`/` 归一化）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ChangeEvent {
+    /// 全局变更序号（从 1 开始，单调递增；溢出前不会回绕）。
+    pub seq: u64,
+    /// 项目 ID（VFS 的 project_key，与 `GET /api/projects/:id` 的 id 一致）。
+    pub project_id: String,
+    /// 事件类型：`create` | `modify` | `remove` | `rename`。
+    pub kind: &'static str,
+    /// 相对项目根路径（统一 `/` 分隔）。
+    pub path: String,
+}
+
+impl VfsEventKind {
+    /// 对外字符串契约。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Modify => "modify",
+            Self::Remove => "remove",
+            Self::Rename => "rename",
         }
     }
 }
@@ -713,10 +958,11 @@ impl VirtualFileSystem {
                                     }
                                 }
                                 // pk=None 的全局 sink 对所有 event_pk 都投递
-                                if entry.kind == WatcherKind::Indexing && is_excluded {
-                                    continue;  // Indexing watcher 跳过排除目录
+                                // 审计 R6：Indexing 与 Events（UI 事件总线）都跳过排除目录；
+                                // GitDir 不过滤任何路径（包括 .git/）。
+                                if entry.kind != WatcherKind::GitDir && is_excluded {
+                                    continue;
                                 }
-                                // GitDir watcher 不过滤任何路径（包括 .git/）
                                 (entry.sink)(&pk_for_debounce, &rel, kind);
                             }
                         }
@@ -1040,12 +1286,16 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
         is_symlink,
         content_hash: None,
     };
+    // 审计 F6-01：读取时记录 BOM / 行尾元数据，供保存时原样回写。
+    // 必须在剥离 BOM 之前检测（剥离后无法再判断原文件是否带 BOM）。
+    let (has_bom, eol) = detect_text_form(&bytes);
     // 尝试 UTF-8 解码——失败则区分 GBK 文本与二进制文件（跨平台，不依赖 std::os::unix）
     match String::from_utf8(bytes.clone()) {
         Ok(mut text) => {
             // P1-5：剥离 UTF-8 BOM（\u{FEFF}，3 字节 EF BB BF）——
             // 部分编辑器（Windows Notepad 旧版）写入的文件带 BOM，
             // 直接返回会让编辑器首行出现不可见字符 / 行号偏移。
+            // 审计 F6-01：剥离但记录（has_bom），保存时写回，避免静默丢 BOM。
             if let Some(stripped) = text.strip_prefix('\u{FEFF}') {
                 text = stripped.to_string();
             }
@@ -1054,6 +1304,8 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
                 metadata,
                 content: text,
                 encoding: "text",
+                bom: has_bom,
+                eol: eol.as_str(),
             })
         }
         Err(_) => {
@@ -1070,6 +1322,9 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
                     metadata,
                     content: hex_str,
                     encoding: "gbk",
+                    // 非 text 编码不参与行尾/BOM 往返（hex 内容不是可直接编辑的文本）
+                    bom: false,
+                    eol: "none",
                 })
             } else {
                 // 二进制文件——hex 编码（不引入 base64 crate）
@@ -1079,6 +1334,8 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
                     metadata,
                     content: hex_str,
                     encoding: "hex",
+                    bom: false,
+                    eol: "none",
                 })
             }
         }
@@ -1515,5 +1772,130 @@ mod tests {
         {
             let _ = ();
         }
+    }
+
+    // ---- 审计 F6-01：BOM / 行尾保真（读取元数据 + 保存原样回写）----
+
+    /// 写入字节到临时项目并返回相对路径。
+    fn write_bytes(tmp: &std::path::Path, rel: &str, bytes: &[u8]) {
+        let abs = tmp.join(rel);
+        if let Some(parent) = abs.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(abs, bytes).expect("写入测试文件");
+    }
+
+    /// UTF-8 BOM 文件：读取返回 bom=true 且剥离 BOM；保存后 BOM 复原。
+    #[test]
+    fn utf8_bom_roundtrip_preserves_bom() {
+        let tmp = setup_temp_project();
+        let bom_bytes = b"\xEF\xBB\xBFhello\nworld\n";
+        write_bytes(&tmp.path, "bom.txt", bom_bytes);
+
+        let vfs_content = read_file_content(&tmp.path, Path::new("bom.txt")).expect("read");
+        assert_eq!(vfs_content.encoding, "text");
+        assert!(vfs_content.bom, "读取应记录 bom=true");
+        assert_eq!(vfs_content.eol, "lf", "两行 LF → eol=lf");
+        assert_eq!(vfs_content.content, "hello\nworld\n", "BOM 不应出现在 content");
+
+        // 模拟编辑器：内容保持（CM6 默认 LF），前端不传覆盖字段 → 后端按磁盘原样回写
+        let saved = encode_text_for_save(&vfs_content.content, Some(bom_bytes), None, None);
+        assert_eq!(saved, bom_bytes, "BOM 往返必须字节级一致");
+        assert!(saved.starts_with(&[0xEF, 0xBB, 0xBF]));
+    }
+
+    /// CRLF 文件：读取记录 eol=crlf；保存后仍为 CRLF（不再整文件改 LF）。
+    #[test]
+    fn crlf_roundtrip_preserves_crlf() {
+        let tmp = setup_temp_project();
+        let crlf_bytes = b"line1\r\nline2\r\nline3\r\n";
+        write_bytes(&tmp.path, "crlf.txt", crlf_bytes);
+
+        let vfs_content = read_file_content(&tmp.path, Path::new("crlf.txt")).expect("read");
+        assert_eq!(vfs_content.eol, "crlf", "读取应记录 eol=crlf");
+        assert!(vfs_content.content.contains("\r\n"), "content 保留原行尾以便前端双向编辑");
+
+        // 编辑器把内容归一化为 LF 后提交（CM6 lineSeparator 未设时的真实行为）
+        let lf_content = vfs_content.content.replace("\r\n", "\n");
+        let saved = encode_text_for_save(&lf_content, Some(crlf_bytes), None, None);
+        assert_eq!(saved, crlf_bytes, "CRLF 往返必须字节级一致");
+        // 每个 \n 前都必须是 \r（没有裸 LF 残留）
+        assert!(
+            saved
+                .windows(2)
+                .filter(|w| w[1] == b'\n')
+                .all(|w| w[0] == b'\r'),
+            "保存后不应出现裸 LF"
+        );
+    }
+
+    /// 混合行尾：行数不变时逐行复原原终止符。
+    #[test]
+    fn mixed_endings_preserved_when_line_count_unchanged() {
+        let tmp = setup_temp_project();
+        let mixed = b"one\r\ntwo\nthree\r\nfour\n";
+        write_bytes(&tmp.path, "mixed.txt", mixed);
+
+        let vfs_content = read_file_content(&tmp.path, Path::new("mixed.txt")).expect("read");
+        assert_eq!(vfs_content.eol, "mixed", "读取应识别混合行尾");
+        assert!(vfs_content.bom == false);
+
+        // 模拟编辑器归一化为 LF 后保存
+        let lf = vfs_content.content.replace("\r\n", "\n");
+        let saved = encode_text_for_save(&lf, Some(mixed), None, None);
+        assert_eq!(saved, mixed, "混合行尾在行数不变时必须逐行复原");
+
+        // 行数变化 → 退化为主导行尾（CRLF:2 vs LF:2 平手取 LF），不得 panic
+        let changed = "one\ntwo\nthree\nfour\nfive\n";
+        let saved2 = encode_text_for_save(changed, Some(mixed), None, None);
+        assert!(!saved2.contains(&b'\r'), "行数变化后退化为主导行尾 LF");
+    }
+
+    /// 用户显式切换行尾：LF → CRLF。
+    #[test]
+    fn explicit_eol_override_converts_line_endings() {
+        let lf_bytes = b"a\nb\n";
+        let saved = encode_text_for_save(
+            "a\nb\n",
+            Some(lf_bytes),
+            None,
+            Some(LineEnding::Crlf),
+        );
+        assert_eq!(saved, b"a\r\nb\r\n");
+
+        // 显式去 BOM
+        let bom_bytes = b"\xEF\xBB\xBFx\n";
+        let no_bom = encode_text_for_save("x\n", Some(bom_bytes), Some(false), None);
+        assert_eq!(no_bom, b"x\n");
+
+        // 显式加 BOM
+        let with_bom = encode_text_for_save("x\n", Some(b"x\n"), Some(true), Some(LineEnding::Lf));
+        assert_eq!(with_bom, b"\xEF\xBB\xBFx\n");
+    }
+
+    /// 新建文件（磁盘无现有内容）：不注入 BOM，行尾按编辑器内容原样。
+    #[test]
+    fn encode_save_without_existing_keeps_text_as_is() {
+        let saved = encode_text_for_save("fresh\nfile", None, None, None);
+        assert_eq!(saved, b"fresh\nfile");
+        assert!(!saved.starts_with(&[0xEF, 0xBB, 0xBF]));
+    }
+
+    /// 行尾检测边界：无换行 / 恰好一个 CRLF / 孤立 CR（旧 Mac）不算换行。
+    #[test]
+    fn detect_line_ending_boundaries() {
+        assert_eq!(detect_line_ending(b""), LineEnding::None);
+        assert_eq!(detect_line_ending(b"single line"), LineEnding::None);
+        assert_eq!(detect_line_ending(b"a\r\nb"), LineEnding::Crlf);
+        assert_eq!(detect_line_ending(b"a\nb"), LineEnding::Lf);
+        assert_eq!(detect_line_ending(b"a\rb"), LineEnding::None);
+        assert_eq!(detect_line_ending(b"a\r\nb\nc"), LineEnding::Mixed);
+        assert_eq!(detect_text_form(b"\xEF\xBB\xBFa\n").0, true);
+        assert_eq!(
+            LineEnding::parse("CRLF"),
+            Some(LineEnding::Crlf),
+            "覆盖字段大小写不敏感"
+        );
+        assert_eq!(LineEnding::parse("bogus"), None);
     }
 }
