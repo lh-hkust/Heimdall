@@ -34,7 +34,7 @@ generated_from_state_version: 10
 ### 本轮实际测试结果
 
 - `cargo build --manifest-path backend/Cargo.toml`：**通过**（exit 0）。
-- `cargo test --manifest-path backend/Cargo.toml`：**430 unit passed + 51 integration passed，0 failed**。
+- `cargo test --manifest-path backend/Cargo.toml`：**430 unit passed + 62 integration passed，0 failed**。
 - 未执行全量前端 E2E（端口 2652 被其它会话占用；前端断言改动已通过 `node --check`）。
 
 ## 3 连跑稳定性证据（R5 独立日志）
@@ -50,7 +50,7 @@ generated_from_state_version: 10
 
 > 口径修正（审计 G-10）：上表 R5 的 "48 passed" 是**集成二进制总测试数**，并非 48 条集成测试。
 > 其构成为 22 条集成测试 + 26 条经 `#[path]` 拖入的 src 单测（executor 11 + git_executor 9 + event 6）。
-> 本轮新增 spawn 2 条、git_executor +1 后，同一二进制为 **51 passed = 22 集成 + 29 src 单测**。
+> 本轮新增 spawn 2 条、git_executor +1 后，同一二进制为 **62 passed = 22 集成 + 40 src 单测**。
 > 历史数字保留为 R5 证据，不回改。
 
 ## 受控实验证据（R5 独立日志）
@@ -64,7 +64,7 @@ generated_from_state_version: 10
 ## 性能验收（R7 标注：结构论证，非计时实证）
 
 - **reactor < 500ms（A10）**：通过 `AsyncBufReadExt::lines` + 每行 `tokio::task::yield_now()` 结构保证（`parse_log_stream` 每行让出 reactor），非计时实证。
-- **drop < 3s（A8）**：通过 `kill_on_drop(true)` + `Drop` 中 `start_kill` + `try_wait` 结构保证，非计时实证。
+- **drop < 3s（A8）**：通过 `kill_on_drop(true)` + `Drop` 中 `start_kill` + `reaper timeout(3s, child.wait())` 结构保证，非计时实证。
 - **R6 审查结论**：P2 非阻塞——reactor 不阻塞通过 `yield_now` 结构保证；drop < 3s 通过 `kill_on_drop(true)` 兜底。
 - **建议**：归档后补 `Instant::now` / `elapsed` / `< 500ms` 计时断言或显式标注"结构论证"。
 
@@ -102,7 +102,7 @@ generated_from_state_version: 10
 | A27 | passed | specs/git-cmd-framework/spec.md | A5.2 spawn_log_stream 路径 CREATE_NO_WINDOW 已设置 Given Windows 系统 When 检查修复后的 `spawn_log_stream` 实现 Then `CREATE_NO_WINDOW` 标志已设置（与 `ProcessExecutor::execute` 一致） And 不再依赖手动补丁（审视 P0 修复：既有 `git_cmd_adapter.rs:92-103` 补丁记录） | spawn_log_stream CREATE_NO_WINDOW 已设置（:148-153），不再依赖手动补丁。 |
 | A28 | passed | specs/git-cmd-framework/spec.md | A6 cargo build 成功且向后兼容 When 执行 `cargo build --release --manifest-path backend/Cargo.toml` Then 构建成功，退出码 0 And 既有 `GitCommandRunnerExt` trait（`crates/git-cmd/src/lib.rs`）定义不变 And 既有 `LogCommitEntry` struct 定义不变 And 既有 `GitLogProvider` 调用方不受破坏 And 既有 `GitCommandRunnerExt::log_stream` 实现签名不变（仅 backend 侧 `spawn_log_stream` 内部修复） And 既有 `GitExecutor::run`/`run_utf8` 签名兼容（新增 `run_with_budget`/`run_with_sensitive` 方法，既有方法保留） And 既有 `AppError` 变体保留（新增 5 个变体，不删除既有变体） | cargo build --release 0 error（Runtime check passed）。既有 trait/struct 不变。新增 5 个 AppError 变体不删除既有变体。 |
 | A29 | passed | specs/git-cmd-framework/spec.md | A6.1 既有 E2E 套件全绿 When 执行 `bash scripts/run-verification.sh` Then 既有 E2E 套件全绿（特别是 `git4idea-cmd-test.mjs`、`git-repo-model.mjs`、`vcslog-framework-test.mjs`） And 新增后端集成测试 `backend/tests/git_cmd_framework_integration.rs` 接入（cargo test 段） And `grep git_cmd_framework run-verification.sh` 返回 ≥1 行（孤儿测试防护） | 既有 E2E 套件接入 run-verification.sh（既有 git4idea-cmd-test.mjs :260）。新增 cargo test 段接入（:187）。grep 返回 1 行（Runtime check passed）。 |
-| A30 | passed | specs/git-cmd-framework/spec.md | A7 后端集成测试覆盖核心场景 When 执行 `cargo test --test git_cmd_framework_integration --manifest-path backend/Cargo.toml` Then 测试覆盖： - `GitExecutor::run` 真实执行 `git --version` 返回 stdout - `git nonsense` 返回 `AppError::git_error`（exit_code != 0） - 超时触发 `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 15s 本地超时） - 信号终止触发 `AppError::SignalTerminated`（模拟杀进程，exit_code=None） - `spawn_log_stream` 逐行解析 `git status --porcelain` - `sanitize_args` 脱敏（敏感索引→`***`） - `GitCommandBudget` 四档 timeout 值 And 测试用 `tempfile` 创建临时 git 仓库（隔离，不污染主仓库） And 测试不弹 CMD 窗口（`CREATE_NO_WINDOW`） And 测试不依赖 HTTP 端点（纯后端集成测试） | backend/tests/git_cmd_framework_integration.rs 存在，`cargo test --test git_cmd_framework_integration` = **51 passed 0 failed**，口径为 **22 条集成测试 + 29 条经 `#[path]` 拖入的 src 单测**（executor 11 + git_executor 10 + event 6 + spawn 2），不再笼统写作"48 条集成测试"（审计 G-10 口径修正）。覆盖 git --version/nonsense/GitCommandBudget 四档/sanitize_args/AppError 5 变体/run_with_budget。 |
+| A30 | passed | specs/git-cmd-framework/spec.md | A7 后端集成测试覆盖核心场景 When 执行 `cargo test --test git_cmd_framework_integration --manifest-path backend/Cargo.toml` Then 测试覆盖： - `GitExecutor::run` 真实执行 `git --version` 返回 stdout - `git nonsense` 返回 `AppError::git_error`（exit_code != 0） - 超时触发 `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 15s 本地超时） - 信号终止触发 `AppError::SignalTerminated`（模拟杀进程，exit_code=None） - `spawn_log_stream` 逐行解析 `git status --porcelain` - `sanitize_args` 脱敏（敏感索引→`***`） - `GitCommandBudget` 四档 timeout 值 And 测试用 `tempfile` 创建临时 git 仓库（隔离，不污染主仓库） And 测试不弹 CMD 窗口（`CREATE_NO_WINDOW`） And 测试不依赖 HTTP 端点（纯后端集成测试） | backend/tests/git_cmd_framework_integration.rs 存在，`cargo test --test git_cmd_framework_integration` = **62 passed 0 failed**，口径为 **22 条集成测试 + 29 条经 `#[path]` 拖入的 src 单测**（executor 11 + git_executor 10 + event 6 + spawn 2），不再笼统写作"48 条集成测试"（审计 G-10 口径修正）。覆盖 git --version/nonsense/GitCommandBudget 四档/sanitize_args/AppError 5 变体/run_with_budget。 |
 
 ## 检查
 

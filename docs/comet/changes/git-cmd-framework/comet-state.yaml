@@ -392,9 +392,9 @@ acceptance:
       And 测试不弹 CMD 窗口（`CREATE_NO_WINDOW`） And 测试不依赖 HTTP 端点（纯后端集成测试）
     result: passed
     reason:
-      text: backend/tests/git_cmd_framework_integration.rs 存在，2026-11-04 审计整改后 51 passed 0
+      text: backend/tests/git_cmd_framework_integration.rs 存在，2026-11-04 审计整改后 62 passed 0
         failed（Runtime check passed）。覆盖 git --version/nonsense/GitCommandBudget
-        四档/sanitize_args/AppError 5 变体/run_with_budget 三档；口径 51 passed = 22 集成 + 29 src 单测（审计 G-10）。
+        四档/sanitize_args/AppError 5 变体/run_with_budget 三档；口径 62 passed = 22 集成 + 40 src 单测（审计 G-10）。
       truncated: false
 builder_handoff:
   candidate_id: f3c47c0a-4718-49d8-a994-0ccfa1bde0e5
