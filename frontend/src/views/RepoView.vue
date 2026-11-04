@@ -79,7 +79,7 @@
 
     <el-container v-if="!showNonGitBanner" class="body">
       <el-aside width="300px" class="sidebar">
-        <el-tabs v-model="leftTab">
+        <el-tabs v-model="leftTab" @tab-click="onLeftTabChange">
           <el-tab-pane label="变更" name="changes">
             <OperationBanner
               :op="opInProgress"
@@ -443,6 +443,12 @@ const initLoading = ref(false)
 const showNonGitBanner = computed(() => isNonGitProject.value === true)
 
 const leftTab = ref('changes')
+// 异步 restoreViewState 可能在用户已切换 Tab 后返回——记录用户是否已主动切换，
+// 避免恢复逻辑把用户刚选的 Tab 又改回上次会话值（e2e-smoke A16 竞态根因）。
+let leftTabTouched = false
+function onLeftTabChange() {
+  leftTabTouched = true
+}
 const mergeVisible = ref(false)
 const resetVisible = ref(false)
 const stashVisible = ref(false)
@@ -1239,7 +1245,7 @@ async function restoreViewState() {
   try {
     const vs = await getViewState(projectId.value)
     savedViewState.value = vs
-    if (vs.leftTab) leftTab.value = vs.leftTab
+    if (vs.leftTab && !leftTabTouched) leftTab.value = vs.leftTab
     if (vs.currentFile && vs.diffMode) {
       // Validate the file still exists in the current status lists.
       const s = repo.status
