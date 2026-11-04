@@ -16,11 +16,14 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const FRONTEND = path.resolve(HERE, '..')
-const SRC = path.join(FRONTEND, 'src')
+// `--self-test` 会把副本目录传进来，避免受控实验改动工作区文件。
+const SRC = process.env.R2_I18N_SRC ? path.resolve(process.env.R2_I18N_SRC) : path.join(FRONTEND, 'src')
 
 /** 迁移目标文件（相对 `frontend/src`）——这些文件剥离注释后不得出现中文。 */
 const MIGRATED_FILES = [
@@ -604,7 +607,132 @@ async function main() {
   if (failures > 0) process.exitCode = 1
 }
 
-main().catch((e) => {
-  console.error('检查脚本异常：', e)
-  process.exitCode = 1
-})
+/**
+ * 受控实验（可复跑）：证明 ②③④⑤⑦ 各自具备「植入缺陷即变红」的鉴别力。
+ * 只在 os.tmpdir() 的副本上动手，工作区零改动。
+ */
+async function selfTest() {
+  const copyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'r2-i18n-selftest-'))
+  const copySrc = path.join(copyRoot, 'src')
+  const self = fileURLToPath(import.meta.url)
+
+  const resetCopy = () => {
+    fs.rmSync(copySrc, { recursive: true, force: true })
+    fs.cpSync(path.join(FRONTEND, 'src'), copySrc, { recursive: true })
+  }
+
+  const runChild = () => {
+    const r = spawnSync(process.execPath, [self], {
+      env: { ...process.env, R2_I18N_SRC: copySrc },
+      encoding: 'utf8',
+      // 测试规范（docs/testing-guidelines.md）：不得弹出可见窗口
+      windowsHide: true,
+    })
+    const out = `${r.stdout || ''}${r.stderr || ''}`
+    return {
+      code: r.status ?? 1,
+      out,
+      failedChecks: out
+        .split('\n')
+        .filter((l) => l.trim().startsWith('✗'))
+        .map((l) => l.trim()),
+    }
+  }
+
+  const results = []
+  const record = (name, expectRed) => {
+    const r = runChild()
+    const red = r.code !== 0
+    results.push({ name, red, expectedRed: expectRed, failed: r.failedChecks })
+  }
+
+  console.log('受控实验（--self-test，副本：' + copyRoot + '）')
+
+  resetCopy()
+  record('对照：未植入缺陷', false)
+
+  // 实验 1：删除目录 key
+  resetCopy()
+  {
+    const f = path.join(copySrc, 'i18n/zh-CN.js')
+    const src = fs.readFileSync(f, 'utf8')
+    const mutated = src.replace(/ {4}back: '← 返回',\r?\n/, '')
+    if (mutated === src) throw new Error('实验1 未命中 repo.back')
+    fs.writeFileSync(f, mutated, 'utf8')
+    record('实验1 删除目录 key repo.back', true)
+  }
+
+  // 实验 2：模板 t() 改回硬编码中文
+  resetCopy()
+  {
+    const f = path.join(copySrc, 'views/RepoView.vue')
+    const src = f && fs.readFileSync(f, 'utf8')
+    const mutated = src.replace("{{ t('repo.graph.opening') }}", '正在打开日志图...')
+    if (mutated === src) throw new Error('实验2 未命中 repo.graph.opening')
+    fs.writeFileSync(f, mutated, 'utf8')
+    record('实验2 模板 t() 改回硬编码中文', true)
+  }
+
+  // 实验 3：改写目录文案（模拟迁移时顺手改文案）
+  resetCopy()
+  {
+    const f = path.join(copySrc, 'i18n/zh-CN.js')
+    const src = fs.readFileSync(f, 'utf8')
+    const mutated = src.replace("      clearCache: '清除缓存',", "      clearCache: '清空缓存',")
+    if (mutated === src) throw new Error('实验3 未命中 vcsLog.panel.clearCache')
+    fs.writeFileSync(f, mutated, 'utf8')
+    record('实验3 目录文案被改写（清除→清空）', true)
+  }
+
+  // 实验 4：t() 引用不存在的 key
+  resetCopy()
+  {
+    const f = path.join(copySrc, 'views/RepoView.vue')
+    const src = fs.readFileSync(f, 'utf8')
+    const mutated = src.replace("{{ t('repo.back') }}", "{{ t('repo.backTypo') }}")
+    if (mutated === src) throw new Error('实验4 未命中 repo.back 引用')
+    fs.writeFileSync(f, mutated, 'utf8')
+    record('实验4 t() 引用不存在的 key', true)
+  }
+
+  // 实验 5：参数化文案插值写错（占位符名与调用不一致）
+  resetCopy()
+  {
+    const f = path.join(copySrc, 'i18n/zh-CN.js')
+    const src = fs.readFileSync(f, 'utf8')
+    const mutated = src.replace('分支 {name} 已删除', '分支 {branchName} 已删除')
+    if (mutated === src) throw new Error('实验5 未命中 repo.branch.deleted')
+    fs.writeFileSync(f, mutated, 'utf8')
+    record('实验5 占位符名写错（{name}→{branchName}）', true)
+  }
+
+  // 还原并复跑
+  resetCopy()
+  const finalRun = runChild()
+  fs.rmSync(copyRoot, { recursive: true, force: true })
+
+  let bad = 0
+  for (const r of results) {
+    const ok = r.red === r.expectedRed
+    if (!ok) bad += 1
+    const verdict = r.expectedRed ? (r.red ? '✓ 变红' : '✗ 未变红') : r.red ? '✗ 意外变红' : '✓ 绿'
+    console.log(`  ${verdict}  ${r.name}`)
+    for (const line of r.failed.slice(0, 3)) console.log(`        ${line}`)
+  }
+  console.log('')
+  console.log(`自检复跑（未植入）：${finalRun.code === 0 ? '绿' : '红'}`)
+  console.log(`受控实验：${results.length - bad}/${results.length} 符合预期，${bad} 条异常`)
+  if (bad > 0 || finalRun.code !== 0) process.exitCode = 1
+}
+
+if (process.argv.includes('--self-test')) {
+  selfTest().catch((e) => {
+    console.error('自检异常：', e)
+    process.exitCode = 1
+  })
+} else {
+  main().catch((e) => {
+    console.error('检查脚本异常：', e)
+    process.exitCode = 1
+  })
+}
