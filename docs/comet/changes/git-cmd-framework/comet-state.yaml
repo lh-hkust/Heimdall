@@ -36,8 +36,7 @@ acceptance:
       `GitCommandRunnerExt::log_stream` 调用方不受破坏
     result: passed
     reason:
-      text: spawn_log_stream 改为返回 GitStream 持 child 句柄（git_cmd_adapter.rs:71-80），Drop
-        impl 调 start_kill+try_wait（:66-72），kill_on_drop(true) 设置（:144）。
+      text: spawn_log_stream 改为返回 GitStream 持 child 句柄（git_cmd_adapter.rs），Drop 为 start_kill() + 专用 reaper timeout(3s, child.wait())（审计 G-06 修复，非 try_wait），kill_on_drop(true) 设置；单测 test_drop_reaps_child_within_3s 可观察。
       truncated: false
   - id: A2
     source: brief.md
@@ -53,14 +52,14 @@ acceptance:
       truncated: false
   - id: A3
     source: brief.md
-    text: A3：`GitCommandBudget` 三档超时分类——本地命令 15s（`Local`）、网络命令
-      300s（`Network`，fetch/push/pull）、长操作无超时（`LongRunning`，clone，用户主动取消或应用退出时清理）；复用
+    text: A3：`GitCommandBudget` 四档超时分类（审计 G-05 新增 LogStream）——本地命令 15s（`Local`）、网络命令
+      300s（`Network`，fetch/push/pull）、日志流 30s（`LogStream`）、长操作无超时（`LongRunning`，clone，用户主动取消或应用退出时清理）；复用
       `ProcessExecutor` 既有超时机制（不双层包裹）；既有
       `SIMPLE_OP_TIMEOUT=15s`/`COMPLEX_OP_TIMEOUT=120s` 保留兼容
     result: passed
     reason:
       text: GitCommandBudget enum
-        三档（git_executor.rs:33-48），Local=SIMPLE_OP_TIMEOUT，Network=NETWORK_OP_TIMEOUT=300s，LongRunning=None。集成测试
+        四档（Local/Network/LogStream/LongRunning），Local=SIMPLE_OP_TIMEOUT=15s，Network=NETWORK_OP_TIMEOUT=300s，LogStream=LOG_STREAM_TIMEOUT=30s，LongRunning=None。集成测试
         git_command_budget_three_tiers 验证。
       truncated: false
   - id: A4
@@ -119,11 +118,10 @@ acceptance:
       creation_flags(0x08000000)`） And 当 `GitStream` 被 drop 时： -
       `child.start_kill()` 被调用（发 SIGKILL/TerminateProcess） - `child.wait()`
       被调用（reap，最多等 3s，超时放弃但 kill_on_drop 兜底） And 既有
-      `GitCommandRunnerExt::log_stream` 调用方（`GitLogProvider`）不受破坏（trait 签名不变）'
+      `GitCommandRunnerExt::log_stream` 调用方（`GitLogProvider`）不受破坏（签名调整见 spec「2026-11-04 审计整改偏差」）'
     result: passed
     reason:
-      text: spawn_log_stream 返回 GitStream 持 child 句柄（git_cmd_adapter.rs:71-80），Drop
-        impl 调 start_kill+try_wait（:66-72），kill_on_drop(true) 设置（:144）。
+      text: spawn_log_stream 返回 GitStream 持 child 句柄（git_cmd_adapter.rs），Drop 为 start_kill() + 专用 reaper timeout(3s, child.wait())（审计 G-06 修复，非 try_wait），kill_on_drop(true) 设置；单测 test_drop_reaps_child_within_3s 可观察。
       truncated: false
   - id: A9
     source: specs/git-cmd-framework/spec.md
@@ -226,19 +224,21 @@ acceptance:
       truncated: false
   - id: A17
     source: specs/git-cmd-framework/spec.md
-    text: "A3 GitCommandBudget 三档超时值 When 检查 `backend/src/process/git_executor.rs`
-      Then `GitCommandBudget` enum 定义存在，含变体： - `Local`：`timeout() -> Duration`
-      返回 `Duration::from_secs(30)` - `Network`：`timeout() -> Duration` 返回
-      `Duration::from_secs(300)`（fetch/push/pull） - `LongRunning`：`timeout() ->
+    text: "A3 GitCommandBudget 四档超时值（审计 G-05/G-09：Local 由 30s 文案修正为 15s，新增
+      LogStream 30s）When 检查 `backend/src/process/git_executor.rs`
+      Then `GitCommandBudget` enum 定义存在，含变体： - `Local`：`timeout() -> Option<Duration>`
+      返回 `Duration::from_secs(15)` - `Network`：`timeout() -> Option<Duration>` 返回
+      `Duration::from_secs(300)`（fetch/push/pull） - `LogStream`：`timeout() -> Option<Duration>`
+      返回 `Duration::from_secs(30)`（日志流式读取） - `LongRunning`：`timeout() ->
       Option<Duration>` 返回 `None`（clone，无超时） And 既有
       `SIMPLE_OP_TIMEOUT=15s`/`COMPLEX_OP_TIMEOUT=120s` 保留（向后兼容） And 新增
-      `NETWORK_OP_TIMEOUT = Duration::from_secs(300)` 常量 And
-      `GitExecutor::run(repo_root, args, budget: GitCommandBudget)` 接受
-      `GitCommandBudget` 参数（或既有 `complex: bool` 升级为 `budget`，保持向后兼容）"
+      `NETWORK_OP_TIMEOUT = Duration::from_secs(300)` / `LOG_STREAM_TIMEOUT = Duration::from_secs(30)` 常量 And
+      既有 `GitExecutor::run(repo_root, args, complex: bool)` 保持向后兼容，新增 `run_with_budget`"
     result: passed
     reason:
       text: GitCommandBudget enum
-        三档（git_executor.rs:33-48），Local=SIMPLE_OP_TIMEOUT，Network=NETWORK_OP_TIMEOUT=300s，LongRunning=None。
+        四档（git_executor.rs），Local=SIMPLE_OP_TIMEOUT=15s，Network=NETWORK_OP_TIMEOUT=300s，LogStream=LOG_STREAM_TIMEOUT=30s，LongRunning=None。
+        单测 git_command_budget_timeout_values 验证。审计 G-09 修正：本条旧文案 30s 与代码 15s 矛盾，已对齐。
       truncated: false
   - id: A18
     source: specs/git-cmd-framework/spec.md
@@ -388,13 +388,13 @@ acceptance:
       `AppError::git_timeout`（真实长命令，如 `sleep 35` 触发 15s 本地超时） - 信号终止触发
       `AppError::SignalTerminated`（模拟杀进程，exit_code=None） - `spawn_log_stream`
       逐行解析 `git status --porcelain` - `sanitize_args` 脱敏（敏感索引→`***`） -
-      `GitCommandBudget` 三档 timeout 值 And 测试用 `tempfile` 创建临时 git 仓库（隔离，不污染主仓库）
+      `GitCommandBudget` 四档 timeout 值 And 测试用 `tempfile` 创建临时 git 仓库（隔离，不污染主仓库）
       And 测试不弹 CMD 窗口（`CREATE_NO_WINDOW`） And 测试不依赖 HTTP 端点（纯后端集成测试）
     result: passed
     reason:
-      text: backend/tests/git_cmd_framework_integration.rs 存在，48 passed 0
+      text: backend/tests/git_cmd_framework_integration.rs 存在，2026-11-04 审计整改后 51 passed 0
         failed（Runtime check passed）。覆盖 git --version/nonsense/GitCommandBudget
-        三档/sanitize_args/AppError 5 变体/run_with_budget 三档。
+        四档/sanitize_args/AppError 5 变体/run_with_budget 三档；口径 51 passed = 22 集成 + 29 src 单测（审计 G-10）。
       truncated: false
 builder_handoff:
   candidate_id: f3c47c0a-4718-49d8-a994-0ccfa1bde0e5

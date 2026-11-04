@@ -41,7 +41,7 @@ acceptance:
     source: specs/git-log-integration/spec.md
     text: 第一块加载（1000 条 commit）< 1s Given 仓库有 >= 1000 条 commit When 用户首次打开 VcsLog Tab
       Then 第一块加载完成时间 < 1s
-    result: passed
+    result: blocked
     reason:
       text: R2 修复：Instant 计时单测
         test_read_recent_commits_1000_commits_under_1s，elapsed.as_secs() < 1 断言
@@ -50,7 +50,7 @@ acceptance:
     source: specs/git-log-integration/spec.md
     text: 大仓库（10 万 commit）首屏 < 5s Given 仓库有 10 万 commit When 用户首次打开 VcsLog Tab Then
       首屏渲染完成时间 < 5s（流式加载 + 后台索引）
-    result: passed
+    result: blocked
     reason:
       text: 流式加载 + 30s 超时（R2 修复）+ 内存缓存；spec 标注需人工验收
       truncated: false
@@ -86,7 +86,7 @@ acceptance:
     source: specs/git-log-integration/spec.md
     text: Ref 信息在 Graph 中标注分支/Tag Given commit 被 main 分支与 v1.0 Tag 指向 When
       GitLogProvider 解析该 commit 的 `%D` 装饰 Then commit 行显示分支名 main 与 Tag v1.0
-    result: passed
+    result: partial
     reason:
       text: parse_decoration 解析 %D，识别 HEAD->/tag:/refs/heads//refs/remotes//refs/tags/
         前缀
@@ -192,7 +192,7 @@ acceptance:
     source: specs/git-log-integration/spec.md
     text: 支持 commit 的完整 Diff Given 用户点击某条 commit When 用户在详情面板查看 Diff Then 详情面板显示该
       commit 的完整 Diff（含变更文件列表与每个文件的 diff 内容）且 Diff 加载时间 < 500ms
-    result: passed
+    result: blocked
     reason:
       text: "E2E A5: /vcslog/:project_id/commit/:hash/diff 返回 200 + DiffResponse 数组（复用 DiffManager，D8）；R3 修复：root/merge commit 走 git show 路径"
       truncated: false
@@ -217,7 +217,7 @@ acceptance:
     source: specs/git-log-integration/spec.md
     text: GPG 签名的 commit 显示签名状态 Given 仓库存在 GPG 签名的 commit When 用户打开 VcsLog Tab Then
       签名 commit 行显示签名状态（Verified/Unverified/Unknown/None）
-    result: passed
+    result: partial
     reason:
       text: "E2E A6: /signature 返回 200 + 四态之一（None/Unknown/Verified/Unverified）；GPG 退出码映射（0=Verified, 1=Unverified, 其他=Unknown）"
       truncated: false
@@ -276,7 +276,7 @@ acceptance:
     source: specs/git-log-integration/spec.md
     text: 大仓库（如 Linux kernel）Log 可加载 Given 仓库有 10 万+ commit When 用户打开 VcsLog Tab
       Then Log 可加载（流式 + 后台索引）且首屏 < 5s
-    result: passed
+    result: blocked
     reason:
       text: "流式加载（log_stream + yield_now）+ 30s 超时 + kill_on_drop；spec 标注需人工验收"
       truncated: false
