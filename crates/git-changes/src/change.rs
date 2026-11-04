@@ -115,6 +115,18 @@ pub struct Change {
     /// 是否已 staged（index 有变更）
     #[serde(default)]
     pub staged: bool,
+    /// 变更所属仓库 ID（审计 F2-08：多仓库项目下区分来源）。
+    ///
+    /// `None` 表示单仓库场景 / 旧数据（序列化时跳过，保持 JSON 向后兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    /// 变更实际所在的文件系统根（审计 F2-09：子模块变更用子模块根，父仓变更用父仓根）。
+    ///
+    /// 子模块内部路径是**相对子模块根**的，仅有 `file` 无法区分「父仓的 x.rs」与
+    /// 「子模块里的 x.rs」；`root` 提供分桶键，避免给 `file` 加强制前缀破坏
+    /// `git show HEAD:<path>` 语义（审计建议的"分桶"方案）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 impl Change {
@@ -127,6 +139,8 @@ impl Change {
             change_type,
             conflict_type: None,
             staged: false,
+            repo_id: None,
+            root: None,
         }
     }
 }
@@ -192,6 +206,8 @@ pub fn classify(status: &GitFileStatus) -> Option<Change> {
             change_type: ChangeType::Added,
             conflict_type: None,
             staged: false,
+            repo_id: None,
+            root: None,
         });
     }
     // 冲突文件
@@ -204,6 +220,8 @@ pub fn classify(status: &GitFileStatus) -> Option<Change> {
             change_type: ChangeType::MergedWithConflicts,
             conflict_type: Some(ct),
             staged: x != ' ' && x != '?' && x != '!',
+            repo_id: None,
+            root: None,
         });
     }
     // staged 标记
@@ -243,6 +261,8 @@ pub fn classify(status: &GitFileStatus) -> Option<Change> {
         change_type,
         conflict_type: None,
         staged,
+        repo_id: None,
+        root: None,
     })
 }
 
@@ -264,6 +284,8 @@ pub fn classify_both(status: &GitFileStatus) -> Vec<Change> {
             change_type: ChangeType::Modified,
             conflict_type: None,
             staged: true,
+            repo_id: None,
+            root: None,
         };
         let unstaged_change = Change {
             file: path.clone(),
@@ -272,6 +294,8 @@ pub fn classify_both(status: &GitFileStatus) -> Vec<Change> {
             change_type: ChangeType::Modified,
             conflict_type: None,
             staged: false,
+            repo_id: None,
+            root: None,
         };
         return vec![staged_change, unstaged_change];
     }
