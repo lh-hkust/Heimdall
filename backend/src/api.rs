@@ -1958,20 +1958,66 @@ async fn repo_status(
             }
         }
     }
-    // Request merging: share one OnceCell across concurrent requests.
-    let mut inflight = guard.inflight.lock().await;
-    let cell = match inflight.as_ref() {
-        Some(c) => c.clone(),
-        None => {
-            let c = Arc::new(tokio::sync::OnceCell::new());
-            *inflight = Some(c.clone());
-            c
+    // P2 修复（R4 审查 A2b）：force=true 时绕过 singleflight，始终启动新的 git status。
+    // 原实现 force=true 绕过缓存读取但仍加入 singleflight，导致 openRepo 的 loadAll 启动的
+    // singleflight 返回过期空结果时，A2 的 force=true 请求共享该过期结果。
+    // 修复：force=true 时不加入 singleflight，直接执行 git status。
+    let result = if force {
+        let git = state.git_executor.clone();
+        let _read = guard.rw_lock.read().await;
+        let status_resp = git.status_with_branch(&root).await;
+        // P0-1 修复（spec A1.1/A6.3）：接线 ChangeProvider::get_changes（force=true 路径）
+        if let Ok(ref _status) = status_resp {
+            use git_repo::GitCommandRunner;
+            let git_ref: &dyn GitCommandRunner = git.as_ref();
+            let repo_infos: Vec<(String, std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> = {
+                let repos = state.git_repo_manager.list_repos(&id);
+                let mut infos = Vec::new();
+                for repo_arc in &repos {
+                    let repo = repo_arc.lock().await;
+                    let mut subs = Vec::new();
+                    for sub in &repo.submodules {
+                        let sub_root = repo.root.join(&sub.path);
+                        subs.push((sub.path.clone(), sub_root));
+                    }
+                    infos.push((repo.id.clone(), repo.root.clone(), subs));
+                }
+                infos
+            };
+            for (repo_id, repo_root, submodule_roots) in &repo_infos {
+                let provider = git_changes::ChangeProvider::new(state.git_stage_tracker.as_ref());
+                match provider
+                    .get_changes(repo_id, git_ref, repo_root, submodule_roots)
+                    .await
+                {
+                    Ok(changes) => {
+                        state.change_list_manager.update_changes(&id, changes).await;
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "warning: ChangeProvider::get_changes 失败 (repo_id={}): {}（status 响应仍返回）",
+                            repo_id, e
+                        );
+                    }
+                }
+            }
         }
-    };
-    drop(inflight);
+        status_resp
+    } else {
+        // Request merging: share one OnceCell across concurrent requests.
+        let mut inflight = guard.inflight.lock().await;
+        let cell = match inflight.as_ref() {
+            Some(c) => c.clone(),
+            None => {
+                let c = Arc::new(tokio::sync::OnceCell::new());
+                *inflight = Some(c.clone());
+                c
+            }
+        };
+        drop(inflight);
 
     // get_or_init runs the closure only once; waiters share the same result.
-    let result = cell
+    cell
         .get_or_init(|| async {
             let git = state.git_executor.clone();
             let _read = guard.rw_lock.read().await;
@@ -2039,7 +2085,9 @@ async fn repo_status(
             status_resp
         })
         .await
-        .clone();
+        .clone()
+    };
+    // 两条路径（force=true 直跑 / force=false singleflight）都需要更新缓存 + 清理 inflight
     {
         let mut cache = guard.cache.write().await;
         *cache = Some(locks::StatusCacheEntry {
