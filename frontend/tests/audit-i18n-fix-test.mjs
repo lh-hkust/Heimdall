@@ -215,6 +215,20 @@ await withBrowser(async (page) => {
   })
   check('主题 dark → 编辑器深色背景', darkBg === 'rgb(30, 30, 30)')
   check('主题 light → 编辑器浅色背景', lightBg === 'rgb(255, 255, 255)')
+
+  // ---- E7: 保存成功后 Changes 立即出现（editor store → repo.refreshStatus(true)） ----
+  console.log('\n[E7] 保存后仓库状态刷新')
+  const saved = await page.evaluate(async (id) => {
+    const editor = window.__pinia._s.get('editor')
+    const repo = window.__pinia._s.get('repo')
+    editor.updateContent('src/main.rs', 'fn main() {\n    let x = 43;\n}\n')
+    const ok = await editor.saveFile(id, 'src/main.rs')
+    await new Promise((r) => setTimeout(r, 300))
+    const unstaged = (repo.status?.unstaged || repo.status?.modified || []).map((f) => f.path || f)
+    return { ok, unstaged, dirty: editor.openTabs.find((t) => t.path === 'src/main.rs')?.dirty }
+  }, projectId)
+  check('保存返回成功且 dirty 清除', saved.ok === true && saved.dirty === false)
+  check('保存后 Changes 立即出现（status.unstaged 含 src/main.rs）', saved.unstaged.includes('src/main.rs'))
 }, { args: ['--no-proxy-server', '--proxy-bypass-list=*'] })
 
 // ---- 清理 fixture 项目（open/close 配对） ----
