@@ -295,6 +295,9 @@ pub struct CommitReq {
     pub signoff: Option<bool>,
     #[serde(default)]
     pub no_verify: Option<bool>,
+    /// 3.4.12：本次提交覆盖 `user.signingkey`（不写入配置）。
+    #[serde(default)]
+    pub signing_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -320,6 +323,9 @@ pub struct PullReq {
     pub remote: Option<String>,
     pub branch: Option<String>,
     pub strategy: Option<String>, // merge | rebase | ff_only
+    /// 3.4.13：认证失败后前端自动重试一次。
+    #[serde(default)]
+    pub auth_retry: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -328,6 +334,12 @@ pub struct PushReq {
     pub branch: Option<String>,
     pub force: Option<bool>,
     pub force_with_lease: Option<bool>,
+    /// 3.4.13：认证失败后前端自动重试一次（第二次失败返回 AUTHENTICATION_FAILED）。
+    #[serde(default)]
+    pub auth_retry: Option<bool>,
+    /// 3.4.13：受保护分支 / 强制推送的二次确认标记。
+    #[serde(default)]
+    pub confirm_force: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -635,4 +647,46 @@ pub struct SearchEntry {
 pub struct SearchResponse {
     pub results: Vec<SearchEntry>,
     pub has_more: bool,
+}
+
+/// 3.4.13：SSH key passphrase 写入凭证存储（不回显）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SshPassphraseReq {
+    /// `~/.ssh/id_ed25519` 等 key 路径（challenge 中返回）。
+    pub key_path: String,
+    pub passphrase: String,
+}
+
+/// 3.4.13：Fetch 增强选项（`remote` 与 `all` 互斥；默认保持单 remote）。
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct FetchReq {
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub all: Option<bool>,
+    #[serde(default)]
+    pub prune: Option<bool>,
+    #[serde(default)]
+    pub refspec: Option<String>,
+    /// 认证失败后前端自动重试一次。
+    #[serde(default)]
+    pub auth_retry: Option<bool>,
+}
+
+/// 3.4.13：HTTP/HTTPS 凭证写入（host 由 remote URL 解析，前端只填用户名/密码或 token）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct HttpAuthCredentialReq {
+    #[serde(default)]
+    pub remote: Option<String>,
+    pub username: String,
+    pub password: String,
+}
+
+/// 3.4.13：Push 预检查询参数（也可用 query string）。
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PushPreviewReq {
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
 }

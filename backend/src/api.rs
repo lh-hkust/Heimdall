@@ -83,6 +83,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/tags", get(list_tags).post(create_tag))
         .route("/repos/:id/tags/:name", delete(delete_tag))
         .route("/repos/:id/tags/:name/push", post(push_tag))
+        // 3.4.12/3.4.13：签名配置 / Push 预检 / 认证凭证
+        .route("/repos/:id/signing-config", get(get_signing_config))
+        .route("/repos/:id/push/preview", get(push_preview))
+        .route("/repos/:id/auth/http-credential", post(store_http_credential))
+        .route("/repos/:id/auth/ssh-passphrase", post(store_ssh_passphrase))
         // Conflict endpoints use ?path= query params (Axum 0.7 `:path` only
         // matches a single segment, so subdirectory conflict files like
         // `src/foo.txt` would 404 on a path-param route).
@@ -2795,6 +2800,23 @@ async fn commit(
             if amend { "amend" } else { "continue" }
         ));
     }
+
+    // 3.4.12：签名配置校验（在持锁前完成，配置缺失时不占用写锁）。
+    let sign = req.sign.unwrap_or(false);
+    let mut signing_format: Option<String> = None;
+    let mut signing_key: Option<String> = None;
+    if sign {
+        let cfg = crate::signing::read_cached(
+            &state.signing_config_cache,
+            git_pre.as_ref(),
+            &root,
+        )
+        .await?;
+        let key = crate::signing::resolve_commit_key(&cfg, req.signing_key.as_deref())?;
+        signing_format = Some(cfg.format.as_str().to_string());
+        signing_key = Some(key);
+    }
+
     let guard = state.locks.guard(&id).await;
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
@@ -2812,26 +2834,129 @@ async fn commit(
             "当前处于 detached HEAD 状态，无法提交，请先切换到分支",
         ));
     }
-    let result = git
-        .commit_opts(
-            &root,
-            req.message.trim(),
-            req.description.as_deref(),
-            amend,
-            req.fixup.as_deref(),
-            req.sign.unwrap_or(false),
-            req.signoff.unwrap_or(false),
-            req.no_verify.unwrap_or(false),
-        )
-        .await;
+
+    let no_verify = req.no_verify.unwrap_or(false);
+    let mut hooks_skipped = false;
+    let mut hook_results: Vec<crate::hooks::HookRunResult> = Vec::new();
+    let mut final_message = req.message.trim().to_string();
+
+    // 3.4.12：自行执行 pre-commit / prepare-commit-msg / commit-msg；
+    // fixup 提交由 git 原生处理 hook（保持既有行为）。
+    let use_custom_hooks = !no_verify && req.fixup.is_none();
+    let hook_outcome = if use_custom_hooks {
+        let mut initial = req.message.trim().to_string();
+        if let Some(desc) = req.description.as_deref().filter(|d| !d.trim().is_empty()) {
+            initial.push_str("\n\n");
+            initial.push_str(desc.trim());
+        }
+        match crate::hooks::run_commit_hooks(&git, &root, &initial, amend).await {
+            Ok(outcome) => Some(outcome),
+            Err(e) => {
+                ip_lock.release().await;
+                return Err(e);
+            }
+        }
+    } else {
+        if no_verify {
+            hooks_skipped = true;
+            // 审计要求：跳过 hooks 的行为可追溯（INFO 级，不记录提交内容）。
+            tracing::info!(repo_id = %id, "用户显式跳过 Git Hooks（no_verify=true）");
+        }
+        None
+    };
+    let mut message_file: Option<PathBuf> = None;
+    if let Some(outcome) = &hook_outcome {
+        hook_results = outcome.results.clone();
+        final_message = outcome.message.clone();
+        match write_commit_message_file(&root, &final_message) {
+            Ok(path) => message_file = Some(path),
+            Err(e) => {
+                ip_lock.release().await;
+                return Err(e);
+            }
+        }
+    }
+
+    let spec = crate::git::CommitSpec {
+        message: if message_file.is_some() {
+            None
+        } else {
+            Some(req.message.trim())
+        },
+        message_file: message_file.as_deref(),
+        description: if message_file.is_some() {
+            None
+        } else {
+            req.description.as_deref()
+        },
+        amend,
+        fixup: req.fixup.as_deref(),
+        sign,
+        signing_key: signing_key.as_deref(),
+        signoff: req.signoff.unwrap_or(false),
+        // 自定义 hook 已执行 → 让 git 跳过原生 hook，避免重复执行。
+        no_verify: no_verify || hook_outcome.is_some(),
+    };
+    let result = git.commit_spec(&root, &spec).await;
     ip_lock.release().await;
+    if let Some(path) = message_file {
+        let _ = std::fs::remove_file(&path);
+    }
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
     // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
     drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
-    Ok(Json(serde_json::json!({ "committed": true, "warnings": warnings })))
+    Ok(Json(serde_json::json!({
+        "committed": true,
+        "warnings": warnings,
+        "hooks": hook_results,
+        "hooks_skipped": hooks_skipped,
+        "message": final_message,
+        "signed": sign,
+        "signing_format": signing_format,
+    })))
+}
+
+/// 3.4.12：把 hook 处理后的消息写入 gitdir 下的唯一临时文件（供 `git commit -F`）。
+fn write_commit_message_file(root: &Path, message: &str) -> AppResult<PathBuf> {
+    let gitdir = crate::git::worktree_gitdir(root).unwrap_or_else(|| root.join(".git"));
+    std::fs::create_dir_all(&gitdir)
+        .map_err(|e| AppError::internal(format!("创建 git 目录失败: {e}")))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = gitdir.join(format!(
+        "HEIMDALL_COMMIT_FINAL_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    std::fs::write(&path, format!("{}\n", message.trim_end()))
+        .map_err(|e| AppError::internal(format!("写入提交消息临时文件失败: {e}")))?;
+    Ok(path)
+}
+
+/// 3.4.13：受保护分支列表（默认 main/master/release/*；可用
+/// `HEIMDALL_PROTECTED_BRANCHES` 覆盖，逗号分隔）。
+fn protected_branches() -> Vec<String> {
+    std::env::var("HEIMDALL_PROTECTED_BRANCHES")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| {
+            vec![
+                "main".to_string(),
+                "master".to_string(),
+                "release/*".to_string(),
+            ]
+        })
 }
 
 async fn discard(
@@ -3360,29 +3485,56 @@ async fn fetch(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    Json(req): Json<serde_json::Value>,
+    Json(req): Json<FetchReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
+    let all = req.all.unwrap_or(false);
     let remote = req
-        .get("remote")
-        .and_then(|v| v.as_str())
-        .unwrap_or("origin")
-        .to_string();
+        .remote
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "origin".to_string());
+    if all && req.remote.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        return Err(AppError::bad_request(
+            "remote 与 all 互斥：全量拉取请只传 all=true",
+        ));
+    }
+    let prune = req.prune.unwrap_or(false);
+    let opts = crate::git::FetchOptions {
+        remote: Some(remote.clone()),
+        all,
+        prune,
+        refspec: req.refspec.clone(),
+    };
     let guard = state.locks.guard(&id).await;
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
     let git = state.git_executor.clone();
-    let result = git.fetch(&root, &remote).await;
+    let result = git.fetch_opts(&root, &opts).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
-    result?;
+    let updates = crate::auth::map_auth_failure(
+        result,
+        git.as_ref(),
+        &root,
+        &remote,
+        req.auth_retry.unwrap_or(false),
+    )
+    .await?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
     // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
     drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
-    Ok(Json(serde_json::json!({ "fetched": true })))
+    let count = updates.len();
+    Ok(Json(serde_json::json!({
+        "fetched": updates,
+        "count": count,
+        "remote": remote,
+        "all": all,
+        "prune": prune,
+    })))
 }
 
 async fn pull(
@@ -3427,7 +3579,14 @@ async fn pull(
     };
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
-    result?;
+    crate::auth::map_auth_failure(
+        result,
+        git.as_ref(),
+        &root,
+        remote,
+        req.auth_retry.unwrap_or(false),
+    )
+    .await?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
     // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
     drop(_write_guard);
@@ -3455,6 +3614,23 @@ async fn push(
         Some(b) if !b.is_empty() => b.to_string(),
         _ => git.current_branch(&root).await.unwrap_or_default(),
     };
+    // 3.4.13：只允许 --force-with-lease（禁止裸 --force）。
+    let force = req.force.unwrap_or(false);
+    let force_with_lease = req.force_with_lease.unwrap_or(false);
+    if force && !force_with_lease {
+        return Err(AppError::force_not_allowed(
+            "强制推送仅允许 --force-with-lease；请在确认框中选择「安全强制推送」",
+        ));
+    }
+    // 受保护分支的强制推送必须显式确认（普通推送保持向后兼容）。
+    if force_with_lease
+        && crate::git::matches_protected_branch(&branch, &protected_branches())
+        && req.confirm_force != Some(true)
+    {
+        return Err(AppError::confirm_required(format!(
+            "分支 {branch} 受保护：强制推送会覆盖远程提交，请二次确认后重试"
+        )));
+    }
     let guard = state.locks.guard(&id).await;
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
@@ -3472,13 +3648,20 @@ async fn push(
             &root,
             remote,
             &branch,
-            req.force.unwrap_or(false),
-            req.force_with_lease.unwrap_or(false),
+            false,
+            force_with_lease,
         )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
-    let outcome = result?;
+    let outcome = crate::auth::map_auth_failure(
+        result,
+        git.as_ref(),
+        &root,
+        remote,
+        req.auth_retry.unwrap_or(false),
+    )
+    .await?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
     // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
     drop(_write_guard);
@@ -6881,6 +7064,129 @@ async fn refresh_state_after_command(state: &AppState, project_id: &str, repo_ro
     {
         crate::git_repo_adapter::refresh_repo_state(&repo, state.git_executor.as_ref()).await;
     }
+}
+
+
+/// 3.4.12: GET /repos/:id/signing-config —— 签名配置与可用性。
+async fn get_signing_config(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = state.git_executor.clone();
+    let cfg = crate::signing::read_cached(
+        &state.signing_config_cache,
+        git.as_ref(),
+        &root,
+    )
+    .await?;
+    let mut value = serde_json::to_value(&cfg)
+        .map_err(|e| AppError::internal(format!("序列化签名配置失败: {e}")))?;
+    value["config_hint"] = serde_json::json!(
+        "git config user.signingkey <key>；SSH 签名另需 git config gpg.format ssh"
+    );
+    Ok(Json(value))
+}
+
+/// 3.4.13: GET /repos/:id/push/preview?remote=origin&branch=main
+async fn push_preview(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = state.git_executor.clone();
+    let remote = params
+        .get("remote")
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "origin".to_string());
+    let branch = match params.get("branch").cloned().filter(|s| !s.trim().is_empty()) {
+        Some(b) => b,
+        None => git.current_branch(&root).await.unwrap_or_default(),
+    };
+    if branch.is_empty() {
+        return Err(AppError::detached_head(
+            "当前不在任何分支上，无法生成推送预检",
+        ));
+    }
+    let preview = git
+        .push_preview(&root, &remote, &branch, &protected_branches())
+        .await?;
+    let mut value = serde_json::to_value(&preview)
+        .map_err(|e| AppError::internal(format!("序列化推送预检失败: {e}")))?;
+    value["remote"] = serde_json::json!(remote);
+    value["branch"] = serde_json::json!(branch);
+    Ok(Json(value))
+}
+
+/// 3.4.13: POST /repos/:id/auth/http-credential —— 写入 HTTPS 凭证（不返回密码）。
+async fn store_http_credential(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<HttpAuthCredentialReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    if req.username.trim().is_empty() || req.password.is_empty() {
+        return Err(AppError::bad_request("用户名/密码不能为空"));
+    }
+    let git = state.git_executor.clone();
+    let remote = req
+        .remote
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("origin");
+    let url = crate::auth::remote_url(git.as_ref(), &root, remote)
+        .await
+        .ok_or_else(|| AppError::no_remote(format!("未配置远程仓库 {remote}")))?;
+    if crate::auth::is_ssh_url(&url) {
+        return Err(AppError::bad_request(
+            "该远程是 SSH 地址；请使用 /auth/ssh-passphrase 写入 passphrase",
+        ));
+    }
+    let host = crate::auth::host_from_url(&url)
+        .ok_or_else(|| AppError::bad_request("无法从远程 URL 解析 host"))?;
+    let scheme = url.split_once("://").map(|(s, _)| s).unwrap_or("https");
+    let account = crate::credential::CredentialStoreManager::https_account(
+        scheme,
+        req.username.trim(),
+        &host,
+    );
+    state
+        .credential_store
+        .set(CREDENTIAL_SERVICE, &account, req.username.trim(), &req.password)
+        .map_err(|e| AppError::internal(format!("写入凭证失败: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "stored": true,
+        "host": host,
+    })))
+}
+
+/// 3.4.13: POST /repos/:id/auth/ssh-passphrase —— 写入 SSH key passphrase（不返回明文）。
+async fn store_ssh_passphrase(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SshPassphraseReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    if req.key_path.trim().is_empty() || req.passphrase.is_empty() {
+        return Err(AppError::bad_request("key_path/passphrase 不能为空"));
+    }
+    let normalized = crate::auth::normalize_key_path(&req.key_path);
+    let account = crate::credential::CredentialStoreManager::ssh_account(&normalized);
+    state
+        .credential_store
+        .set(CREDENTIAL_SERVICE, &account, "ssh", &req.passphrase)
+        .map_err(|e| AppError::internal(format!("写入 SSH passphrase 失败: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "stored": true,
+        "key_path": normalized,
+        "account": account,
+    })))
 }
 
 #[cfg(test)]

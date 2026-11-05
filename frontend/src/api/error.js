@@ -142,6 +142,11 @@ export function normalizeError(e, fallback) {
     code,
     message: message || t('errors.unknown'),
     detail,
+    // 3.4.12/3.4.13：结构化附加字段（认证 challenge / hook 结果）
+    challenge: payload?.challenge || null,
+    hooks: Array.isArray(payload?.hooks) ? payload.hooks : null,
+    exitCode: payload?.exit_code ?? null,
+    hook: payload?.hook || null,
     kind: classifyKind(code, status, hasResponse),
     status,
     raw: e,

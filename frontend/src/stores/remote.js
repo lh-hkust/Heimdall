@@ -7,26 +7,26 @@ export const useRemoteStore = defineStore('remote', {
     operating: false,
   }),
   actions: {
-    async fetchRemote(id, remote = 'origin') {
+    async fetchRemote(id, remote = 'origin', opts = {}) {
       this.operating = true
       try {
-        return await fetchRemote(id, remote)
+        return await fetchRemote(id, remote, opts)
       } finally {
         this.operating = false
       }
     },
-    async pull(id, remote = 'origin', branch = 'HEAD', strategy = undefined) {
+    async pull(id, remote = 'origin', branch = 'HEAD', strategy = undefined, opts = {}) {
       this.operating = true
       try {
-        return await pullRemote(id, remote, branch, strategy)
+        return await pullRemote(id, remote, branch, strategy, opts)
       } finally {
         this.operating = false
       }
     },
-    async push(id, remote = 'origin', branch = '', force = false, force_with_lease = false) {
+    async push(id, remote = 'origin', branch = '', force = false, force_with_lease = false, opts = {}) {
       this.operating = true
       try {
-        return await pushRemote(id, remote, branch, force, force_with_lease)
+        return await pushRemote(id, remote, branch, force, force_with_lease, opts)
       } finally {
         this.operating = false
       }

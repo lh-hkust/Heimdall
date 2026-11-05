@@ -24,5 +24,5 @@ pub mod spawn;
 pub use event::{ConflictDetector, EventDetector};
 pub(crate) use event::CONFLICT_SIGNALS;
 pub use executor::ProcessExecutor;
-pub use git_executor::{GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT};
+pub use git_executor::{GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT, SIGNING_OP_TIMEOUT};
 pub use output::{OutputParser, ProcessOutput};

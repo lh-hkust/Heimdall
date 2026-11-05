@@ -54,11 +54,36 @@ export const repoHead = (id) => client.get(`/repos/${id}/head`)
 export const fileContent = (id, path, ref = 'HEAD') => client.get(`/repos/${id}/file`, { params: { path, ref } })
 export const fileRaw = (id, path, ref = 'HEAD') => client.get(`/repos/${id}/file/raw`, { params: { path, ref }, responseType: 'blob' })
 export const listRemotes = (id) => client.get(`/repos/${id}/remotes`)
-export const fetchRemote = (id, remote = 'origin') => client.post(`/repos/${id}/fetch`, { remote })
-export const pullRemote = (id, remote = 'origin', branch = 'HEAD', strategy = undefined) =>
-  client.post(`/repos/${id}/pull`, { remote, branch, strategy })
-export const pushRemote = (id, remote = 'origin', branch = '', force = false, force_with_lease = false) =>
-  client.post(`/repos/${id}/push`, { remote, branch, force, force_with_lease })
+// 3.4.13：fetch 增强（all/prune/refspec）+ 认证重试标记
+export const fetchRemote = (id, remote = 'origin', opts = {}) =>
+  client.post(`/repos/${id}/fetch`, {
+    remote: opts.all ? undefined : remote,
+    all: !!opts.all,
+    prune: !!opts.prune,
+    refspec: opts.refspec || undefined,
+    auth_retry: !!opts.auth_retry,
+  })
+export const pullRemote = (id, remote = 'origin', branch = 'HEAD', strategy = undefined, opts = {}) =>
+  client.post(`/repos/${id}/pull`, { remote, branch, strategy, auth_retry: !!opts.auth_retry })
+export const pushRemote = (
+  id, remote = 'origin', branch = '', force = false, force_with_lease = false, opts = {},
+) =>
+  client.post(`/repos/${id}/push`, {
+    remote, branch, force, force_with_lease,
+    auth_retry: !!opts.auth_retry,
+    confirm_force: !!opts.confirm_force,
+  })
+// 3.4.13：Push 预检 / 认证凭证
+export const pushPreview = (id, remote = 'origin', branch = '') =>
+  client.get(`/repos/${id}/push/preview`, { params: { remote, branch } })
+export const storeHttpCredential = (id, remote, username, password) =>
+  client.post(`/repos/${id}/auth/http-credential`, { remote, username, password })
+export const storeSshPassphrase = (id, key_path, passphrase) =>
+  client.post(`/repos/${id}/auth/ssh-passphrase`, { key_path, passphrase })
+// 3.4.12：签名配置
+export const getSigningConfig = (id) => client.get(`/repos/${id}/signing-config`)
+
+// ---- 3.4.12 提交签名 / Hook 输出（commit 响应含 hooks / message / signed） ----
 export const mergeBranch = (id, branch, mode = 'no_ff') => client.post(`/repos/${id}/merge`, { branch, mode })
 export const mergeContinue = (id) => client.post(`/repos/${id}/merge/continue`)
 export const rebaseSkip = (id) => client.post(`/repos/${id}/rebase/skip`)

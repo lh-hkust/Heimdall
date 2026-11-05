@@ -20,6 +20,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 mod api;
+mod auth;
 mod branch_cache;
 mod brand;
 mod config;
@@ -36,6 +37,8 @@ mod git_log_indexer;
 mod git_log_parser;
 mod git_log_provider;
 mod git_ref_manager;
+mod hooks;
+mod signing;
 mod gitignore_mgr;
 mod indexing;
 mod lifecycle;
@@ -747,6 +750,9 @@ enum InternalSubcommand {
     /// `heimdall _heimdall-askpass <prompt>`
     /// GIT_ASKPASS callback: read keychain and output credential to stdout.
     AskPass { prompt: String },
+    /// `heimdall _heimdall-ssh-askpass <prompt>`（3.4.13）
+    /// SSH_ASKPASS callback: 读取已缓存 SSH key passphrase。
+    SshAskPass { prompt: String },
 }
 
 fn parse_internal_subcommand() -> Option<InternalSubcommand> {
@@ -768,12 +774,21 @@ fn parse_internal_subcommand() -> Option<InternalSubcommand> {
             let prompt = args.next()?;
             Some(InternalSubcommand::AskPass { prompt })
         }
+        "_heimdall-ssh-askpass" => {
+            let prompt = args.next()?;
+            Some(InternalSubcommand::SshAskPass { prompt })
+        }
         // git 直接 exec GIT_ASKPASS <prompt>（不经过 shell），因此 argv[1]
         // 是 prompt 字符串而非子命令名。检测 git ASKPASS prompt 模式：
         //   "Username for 'https://...':"
         //   "Password for 'https://...':"
         prompt if prompt.starts_with("Username for '") || prompt.starts_with("Password for '") => {
             Some(InternalSubcommand::AskPass { prompt: prompt.to_string() })
+        }
+        // 3.4.13：SSH_ASKPASS 直接以 prompt 作为 argv[1]
+        //   "Enter passphrase for key '/home/u/.ssh/id_ed25519':"
+        prompt if prompt.to_ascii_lowercase().contains("passphrase for key") => {
+            Some(InternalSubcommand::SshAskPass { prompt: prompt.to_string() })
         }
         _ => None,
     }
@@ -820,6 +835,9 @@ fn run_internal_subcommand(cmd: InternalSubcommand) {
                     1
                 }
             }
+        }
+        InternalSubcommand::SshAskPass { prompt } => {
+            crate::credential::askpass::run_ssh_askpass(&prompt);
         }
         InternalSubcommand::AskPass { prompt } => {
             // GIT_ASKPASS callback: read keychain and output credential to stdout.

@@ -843,58 +843,18 @@ impl GitExecutor {
         signoff: bool,
         no_verify: bool,
     ) -> AppResult<()> {
-        let mut args = vec!["commit"];
-        if amend {
-            args.push("--amend");
-        }
-        if let Some(target) = fixup {
-            if target.starts_with('-') || target.is_empty() {
-                return Err(AppError::bad_request("fixup target commit is invalid"));
-            }
-            args.push("--fixup");
-            args.push(target);
-        } else {
-            args.push("-m");
-            args.push(message);
-            if let Some(desc) = description {
-                args.push("-m");
-                args.push(desc);
-            }
-        }
-        if sign {
-            args.push("-S");
-        }
-        if signoff {
-            args.push("--signoff");
-        }
-        if no_verify {
-            args.push("--no-verify");
-        }
-        let out = self.run_utf8(repo_root, &args, false).await?;
-        if !out.success {
-            let stderr = stderr_detail(&out);
-            let combined = format!("{} {}", stderr, out.stdout.trim());
-            let lower = combined.to_lowercase();
-            // Hooks may exit quietly with custom output (e.g. "HOOK-BLOCKED") and
-            // no git "fatal:" line; detect hook presence + non-fatal failure.
-            let hook_signature = lower.contains("hook declined")
-                || lower.contains(".git/hooks/")
-                || lower.contains("pre-commit")
-                || lower.contains("commit-msg")
-                || lower.contains("prepare-commit-msg");
-            let hook_silent_failure = !no_verify
-                && !lower.contains("fatal:")
-                && !combined.trim().is_empty()
-                && Self::has_git_hooks(repo_root);
-            if hook_signature || hook_silent_failure {
-                return Err(AppError::hook_failed(format!(
-                    "Git Hook rejected the commit: {}",
-                    combined.trim()
-                )));
-            }
-            return Err(classify_git_error(&out));
-        }
-        Ok(())
+        let spec = CommitSpec {
+            message: Some(message),
+            message_file: None,
+            description,
+            amend,
+            fixup,
+            sign,
+            signing_key: None,
+            signoff,
+            no_verify,
+        };
+        self.commit_spec(repo_root, &spec).await
     }
 
     // ---- discard ----
@@ -4224,3 +4184,438 @@ mod quote_path_tests {
         assert_eq!(unquote_git_path(r#""\346\226\207.txt""#), "文.txt");
     }
 }
+
+
+// ============================================================================
+// 3.4.12 提交签名 / 3.4.13 Push 预检 + Fetch 增强
+// ============================================================================
+
+/// 提交参数（3.4.12：支持 `-F <message-file>` 以采用 prepare-commit-msg 的修改，
+/// 并支持按提交覆盖 `user.signingkey`）。
+pub struct CommitSpec<'a> {
+    /// 直接消息（`-m`）；与 `message_file` 二选一。
+    pub message: Option<&'a str>,
+    /// 消息文件（`-F`），用于 Hook 处理后消息。
+    pub message_file: Option<&'a Path>,
+    pub description: Option<&'a str>,
+    pub amend: bool,
+    pub fixup: Option<&'a str>,
+    pub sign: bool,
+    /// 本次提交覆盖 `user.signingkey`（不写入配置）。
+    pub signing_key: Option<&'a str>,
+    pub signoff: bool,
+    pub no_verify: bool,
+}
+
+/// Push 预检的领先提交摘要（最多 50 条，另有 ahead_count 总数）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PushPreviewCommit {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub relative_date: String,
+    pub subject: String,
+}
+
+/// Push 预检的大文件（> 50MB，出现在待推送对象中）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PushLargeFile {
+    pub path: String,
+    pub size: u64,
+    pub oid: String,
+}
+
+/// Push 预检响应（`GET /repos/:id/push/preview`）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PushPreview {
+    pub ahead_count: usize,
+    pub ahead_commits: Vec<PushPreviewCommit>,
+    pub large_files: Vec<PushLargeFile>,
+    pub protected_branch: bool,
+    pub requires_confirm: bool,
+    /// 远程跟踪起点（`refs/remotes/<remote>/<branch>`）；新分支为 None。
+    pub base: Option<String>,
+    pub remote_branch_exists: bool,
+    pub force_allowed: bool,
+}
+
+/// Fetch 选项（3.4.13：remote 与 all 互斥；prune/refspec 可选）。
+#[derive(Debug, Clone, Default)]
+pub struct FetchOptions {
+    pub remote: Option<String>,
+    pub all: bool,
+    pub prune: bool,
+    pub refspec: Option<String>,
+}
+
+/// 单个 ref 的 fetch 结果。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FetchRefUpdate {
+    pub remote: String,
+    pub ref_name: String,
+    pub old_hash: Option<String>,
+    pub new_hash: Option<String>,
+    /// new | updated | deleted
+    pub kind: String,
+}
+
+/// 大文件阈值（50MB）。
+pub const PUSH_LARGE_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+fn zero_oid(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c == '0')
+}
+
+fn hash_or_none(s: &str) -> Option<String> {
+    if s.is_empty() || zero_oid(s) {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+/// 受保护分支匹配：精确 / `prefix/*` / `*suffix` / `*mid*`（仅首尾通配，够用且可预期）。
+pub fn matches_protected_branch(branch: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pattern| {
+        let p = pattern.trim();
+        if p.is_empty() {
+            return false;
+        }
+        if let Some(prefix) = p.strip_suffix('*') {
+            if let Some(suffix) = prefix.strip_prefix('*') {
+                branch.contains(suffix)
+            } else {
+                branch.starts_with(prefix)
+            }
+        } else {
+            branch == p
+        }
+    })
+}
+
+fn looks_like_signing_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("gpg failed to sign")
+        || lower.contains("gpg: signing failed")
+        || lower.contains("failed to write commit object")
+        || lower.contains("secret key")
+        || lower.contains("signingkey")
+        || lower.contains("pinentry")
+        || lower.contains("passphrase")
+        || lower.contains("ssh signing")
+        || lower.contains("gpg.program")
+}
+
+impl GitExecutor {
+    /// 3.4.12：按 [`CommitSpec`] 提交（旧 [`commit_opts`] 保持为兼容包装）。
+    pub async fn commit_spec(&self, repo_root: &Path, spec: &CommitSpec<'_>) -> AppResult<()> {
+        if spec.message_file.is_none() && spec.message.is_none() {
+            return Err(AppError::bad_request("提交消息不能为空"));
+        }
+        let mut args: Vec<String> = Vec::new();
+        if spec.sign {
+            if let Some(key) = spec.signing_key {
+                let key = key.trim();
+                if key.is_empty() {
+                    return Err(AppError::bad_request("signing_key 不能为空"));
+                }
+                // 仅本次命令生效：不修改用户仓库/全局配置。
+                args.push("-c".to_string());
+                args.push(format!("user.signingkey={key}"));
+            }
+        }
+        args.push("commit".to_string());
+        if spec.amend {
+            args.push("--amend".to_string());
+        }
+        if let Some(target) = spec.fixup {
+            if target.starts_with('-') || target.is_empty() {
+                return Err(AppError::bad_request("fixup target commit is invalid"));
+            }
+            args.push("--fixup".to_string());
+            args.push(target.to_string());
+        } else if let Some(file) = spec.message_file {
+            args.push("-F".to_string());
+            args.push(file.to_string_lossy().to_string());
+        } else if let Some(message) = spec.message {
+            args.push("-m".to_string());
+            args.push(message.to_string());
+            if let Some(desc) = spec.description {
+                if !desc.trim().is_empty() {
+                    args.push("-m".to_string());
+                    args.push(desc.to_string());
+                }
+            }
+        }
+        if spec.sign {
+            args.push("-S".to_string());
+        }
+        if spec.signoff {
+            args.push("--signoff".to_string());
+        }
+        if spec.no_verify {
+            args.push("--no-verify".to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let budget = if spec.sign {
+            GitCommandBudget::Signing
+        } else {
+            GitCommandBudget::Local
+        };
+        let out = self.run_utf8_with_budget(repo_root, &refs, budget).await;
+        let out = match out {
+            Ok(out) => out,
+            Err(err) => {
+                if spec.sign && err.code() == "GIT_TIMEOUT" {
+                    return Err(AppError::signing_timeout(
+                        "签名提交超时（30s）：请确认 gpg/ssh 可非交互签名（pinentry/passphrase）",
+                    ));
+                }
+                return Err(err);
+            }
+        };
+        if out.success {
+            return Ok(());
+        }
+        let stderr = stderr_detail(&out);
+        let combined = format!("{} {}", stderr, out.stdout.trim());
+        if spec.sign && looks_like_signing_failure(&combined) {
+            return Err(crate::signing::classify_signing_error(&stderr));
+        }
+        let lower = combined.to_lowercase();
+        let hook_signature = lower.contains("hook declined")
+            || lower.contains(".git/hooks/")
+            || lower.contains("pre-commit")
+            || lower.contains("commit-msg")
+            || lower.contains("prepare-commit-msg");
+        let hook_silent_failure = !spec.no_verify
+            && !lower.contains("fatal:")
+            && !combined.trim().is_empty()
+            && Self::has_git_hooks(repo_root);
+        if hook_signature || hook_silent_failure {
+            return Err(AppError::hook_failed(format!(
+                "Git Hook rejected the commit: {}",
+                combined.trim()
+            )));
+        }
+        Err(classify_git_error(&out))
+    }
+
+    /// 3.4.13：Push 预检（领先 commit / 大文件 / 受保护分支）。
+    ///
+    /// 性能：4 个 git 子进程（rev-parse / rev-list count / log / rev-list objects+cat-file）。
+    /// 本机单个子进程 ~170-250ms，故 <500ms 目标在 Windows 上受环境下限约束（见 verification）。
+    pub async fn push_preview(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branch: &str,
+        protected: &[String],
+    ) -> AppResult<PushPreview> {
+        let remote_ref = format!("refs/remotes/{remote}/{branch}");
+        let base = self
+            .run_utf8(
+                repo_root,
+                &["rev-parse", "--verify", "--quiet", &remote_ref],
+                false,
+            )
+            .await
+            .ok()
+            .filter(|o| o.success)
+            .map(|o| o.stdout.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let range = match &base {
+            Some(b) => format!("{b}..{branch}"),
+            None => branch.to_string(),
+        };
+        let count_out = self
+            .run_utf8(repo_root, &["rev-list", "--count", &range], false)
+            .await?;
+        if !count_out.success {
+            return Err(classify_git_error(&count_out));
+        }
+        let ahead_count: usize = count_out.stdout.trim().parse().unwrap_or(0);
+
+        let log_out = self
+            .run_utf8(
+                repo_root,
+                &[
+                    "log",
+                    "-n",
+                    "50",
+                    "--format=%H%x00%h%x00%an%x00%ar%x00%s",
+                    &range,
+                ],
+                false,
+            )
+            .await?;
+        let mut ahead_commits = Vec::new();
+        if log_out.success {
+            for line in log_out.stdout.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let mut fields = line.split('\0');
+                let hash = fields.next().unwrap_or("").to_string();
+                if hash.is_empty() {
+                    continue;
+                }
+                ahead_commits.push(PushPreviewCommit {
+                    hash,
+                    short_hash: fields.next().unwrap_or("").to_string(),
+                    author: fields.next().unwrap_or("").to_string(),
+                    relative_date: fields.next().unwrap_or("").to_string(),
+                    subject: fields.next().unwrap_or("").to_string(),
+                });
+            }
+        }
+
+        // 大文件：一次 rev-list --objects + 一次 cat-file --batch-check（stdin 批处理）。
+        let mut large_files: Vec<PushLargeFile> = Vec::new();
+        let objects = self
+            .run_utf8(repo_root, &["rev-list", "--objects", &range], false)
+            .await?;
+        if objects.success {
+            let mut oid_to_path: Vec<(String, String)> = Vec::new();
+            for line in objects.stdout.lines().take(20000) {
+                let mut parts = line.splitn(2, ' ');
+                let oid = parts.next().unwrap_or("").trim();
+                let path = parts.next().unwrap_or("").trim();
+                if oid.is_empty() || path.is_empty() {
+                    continue;
+                }
+                oid_to_path.push((oid.to_string(), path.to_string()));
+            }
+            if !oid_to_path.is_empty() {
+                let stdin = oid_to_path
+                    .iter()
+                    .map(|(oid, _)| oid.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n";
+                if let Ok(sizes) = self
+                    .run_utf8_with_stdin(
+                        repo_root,
+                        &["cat-file", "--batch-check"],
+                        stdin.as_bytes(),
+                        false,
+                    )
+                    .await
+                {
+                    let mut size_by_oid: std::collections::HashMap<&str, (u64, &str)> =
+                        std::collections::HashMap::new();
+                    for line in sizes.stdout.lines() {
+                        let mut parts = line.split_whitespace();
+                        let oid = parts.next().unwrap_or("");
+                        let kind = parts.next().unwrap_or("");
+                        let size = parts.next().and_then(|v| v.parse::<u64>().ok());
+                        if let (false, Some(size)) = (oid.is_empty(), size) {
+                            size_by_oid.insert(oid, (size, kind));
+                        }
+                    }
+                    for (oid, path) in &oid_to_path {
+                        if let Some((size, kind)) = size_by_oid.get(oid.as_str()) {
+                            if *kind == "blob" && *size >= PUSH_LARGE_FILE_BYTES {
+                                large_files.push(PushLargeFile {
+                                    path: path.clone(),
+                                    size: *size,
+                                    oid: oid.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        large_files.sort_by(|a, b| b.size.cmp(&a.size));
+        large_files.truncate(100);
+
+        let protected_branch = matches_protected_branch(branch, protected);
+        Ok(PushPreview {
+            ahead_count,
+            ahead_commits,
+            large_files,
+            protected_branch,
+            requires_confirm: protected_branch,
+            base: base.clone(),
+            remote_branch_exists: base.is_some(),
+            force_allowed: base.is_some(),
+        })
+    }
+
+    /// 3.4.13：Fetch 增强（`--all` / `--prune` / refspec），使用 `--porcelain` 一次拿到
+    /// old/new，无需额外 `for-each-ref` 子进程。
+    pub async fn fetch_opts(
+        &self,
+        repo_root: &Path,
+        opts: &FetchOptions,
+    ) -> AppResult<Vec<FetchRefUpdate>> {
+        let mut args: Vec<String> = vec!["fetch".to_string(), "--porcelain".to_string()];
+        if opts.all {
+            args.push("--all".to_string());
+        }
+        if opts.prune {
+            args.push("--prune".to_string());
+        }
+        if let Some(r) = opts.refspec.as_deref().filter(|s| !s.trim().is_empty()) {
+            if r.starts_with('-') {
+                return Err(AppError::bad_request("refspec 不能以 - 开头"));
+            }
+            args.push(r.to_string());
+        } else if !opts.all {
+            args.push(opts.remote.clone().unwrap_or_else(|| "origin".to_string()));
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let out = self
+            .run_utf8_with_budget(repo_root, &refs, GitCommandBudget::Network)
+            .await?;
+        if !out.success {
+            return Err(classify_git_error(&out));
+        }
+        let mut updates = Vec::new();
+        for line in out.stdout.lines() {
+            let line = line.trim_end();
+            if line.trim().is_empty() {
+                continue;
+            }
+            let flag = line.chars().next().unwrap_or(' ');
+            let rest = if matches!(flag, '*' | '+' | '-' | '=' | '!') {
+                &line[1..]
+            } else {
+                line
+            };
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let old_raw = parts[0];
+            let new_raw = parts[1];
+            let ref_name = parts[2].to_string();
+            let (kind, old_hash, new_hash) = if flag == '-' || (zero_oid(new_raw) && !zero_oid(old_raw)) {
+                ("deleted", hash_or_none(old_raw), None)
+            } else if flag == '*' || zero_oid(old_raw) {
+                ("new", None, hash_or_none(new_raw))
+            } else {
+                ("updated", hash_or_none(old_raw), hash_or_none(new_raw))
+            };
+            if new_hash.is_none() && old_hash.is_none() {
+                continue;
+            }
+            let remote = ref_name
+                .strip_prefix("refs/remotes/")
+                .and_then(|s| s.split('/').next())
+                .map(|s| s.to_string())
+                .or_else(|| opts.remote.clone())
+                .unwrap_or_else(|| if opts.all { "all".into() } else { "origin".into() });
+            updates.push(FetchRefUpdate {
+                remote,
+                ref_name,
+                old_hash,
+                new_hash,
+                kind: kind.to_string(),
+            });
+        }
+        Ok(updates)
+    }
+}
+
