@@ -263,6 +263,7 @@
           <EditorArea
             :project-id="repo.id"
             @empty="mainView = 'diff'"
+            @open-commit-diff="handleAnnotateCommitDiff"
           />
         </template>
         <template v-else-if="mainView === 'blame'">
@@ -350,6 +351,21 @@
             </template>
           </DiffChainNavigator>
           <!-- 3.3.3：双栏 Diff Viewer（纯 DOM 虚拟滚动 + word 级高亮 + 折叠未变更 + 同步滚动） -->
+          <el-alert
+            v-if="submoduleChange"
+            type="warning"
+            show-icon
+            :closable="false"
+            class="submodule-diff-banner"
+            data-testid="submodule-diff-banner"
+            :title="t('repo.submoduleDiff.summary', { path: submoduleChange.path, old: submoduleChange.old, new: submoduleChange.new })"
+          >
+            <template #default>
+              <el-button size="small" data-testid="submodule-diff-open" @click="openSubmoduleDiff">
+                {{ t('repo.submoduleDiff.open') }}
+              </el-button>
+            </template>
+          </el-alert>
           <SimpleDiffViewer
             v-else
             :diff="diffView"
@@ -369,6 +385,11 @@
     <RebaseDialog v-model="rebaseVisible" @done="afterOp" />
     <WorktreeDialog v-model="worktreeVisible" />
     <SubmoduleDialog v-model="submoduleVisible" />
+    <SubmoduleDiffDialog
+      v-model="submoduleDiffVisible"
+      :repo-id="repo.id"
+      :path="submoduleChangePath"
+    />
     <RemoteManageDialog v-model="remoteManageVisible" />
     <GitignoreDialog v-model="gitignoreVisible" :initial-paths="gitignoreInitialPaths" />
     <AuthDialog
@@ -483,6 +504,7 @@ import GitignoreDialog from '../components/GitignoreDialog.vue'
 import CommitHooksPanel from '../components/CommitHooksPanel.vue'
 import AuthDialog from '../components/AuthDialog.vue'
 import PushPreviewDialog from '../components/PushPreviewDialog.vue'
+import SubmoduleDiffDialog from '../components/SubmoduleDiffDialog.vue'
 import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
 import FileHistoryDialog from '../components/FileHistoryDialog.vue'
 
@@ -568,6 +590,9 @@ const gitignoreVisible = ref(false)
 // 3.4.19：从 Changes 右键「检查忽略原因」带入的路径；3.4.20：分支管理对话框
 const gitignoreInitialPaths = ref([])
 const branchManagerVisible = ref(false)
+// 3.4.17：子模块 Diff 详情
+const submoduleDiffVisible = ref(false)
+const submoduleChangePath = ref('')
 // 3.4.12：签名配置 / 最近一次提交的 hook 结果
 const signingConfig = ref(null)
 const commitHooks = ref([])
@@ -949,6 +974,22 @@ async function handleCommitRevert(commit) {
   }
 }
 
+/** 3.4.16：点击 Annotate Gutter → 打开对应 commit 详情/Diff。 */
+function handleAnnotateCommitDiff(payload) {
+  if (!payload?.hash) return
+  commitDetailData.value = {
+    hash: payload.hash,
+    shortHash: payload.shortHash,
+    short_hash: payload.shortHash,
+    author: payload.author,
+    relativeDate: payload.relativeDate,
+    relative_date: payload.relativeDate,
+    message: payload.message,
+    parents: [],
+  }
+  commitDetailVisible.value = true
+}
+
 function handleCommitSelect(commit) {
   // 展示提交详情：用 CommitDetailDrawer 替代 ElMessageBox 降级方案，
   // 支持查看详情 + 直接发起 Cherry-pick/Revert。
@@ -974,6 +1015,32 @@ function openGitignoreCheck(filePath) {
 /** 3.4.20：分支对比入口（Diff 集成在 3.4.10 已交付，这里给出可发现提示）。 */
 function handleCompareBranch(name) {
   ElMessage.info(t('repo.branch.compareHint', { branch: name }))
+}
+
+/** 3.4.17：gitlink 变更检测（diff 文本中的 Subproject commit 行）。 */
+const submoduleChange = computed(() => {
+  const d = diffView.value
+  if (!d) return null
+  const pick = (lines, kind) => (lines || []).find(
+    (l) => l.kind === kind && String(l.text || '').startsWith('Subproject commit '),
+  )
+  const minus = pick(d.left_lines, '-')
+  const plus = pick(d.right_lines, '+')
+  if (!minus && !plus) return null
+  const short = (line) => (line ? String(line.text).replace('Subproject commit ', '').trim().slice(0, 12) : '（无）')
+  return {
+    path: diffStore.currentPath,
+    old: short(minus),
+    new: short(plus),
+    from: minus ? String(minus.text).replace('Subproject commit ', '').trim() : '',
+    to: plus ? String(plus.text).replace('Subproject commit ', '').trim() : '',
+  }
+})
+
+function openSubmoduleDiff() {
+  if (!submoduleChange.value) return
+  submoduleChangePath.value = submoduleChange.value.path
+  submoduleDiffVisible.value = true
 }
 
 const diffView = computed(() => {

@@ -109,6 +109,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/rebase", post(rebase_interactive))
         // 3.4.14/3.4.15：内存内 rebase 预览 / 三栏冲突保存与校验 / Skip 预览
         .route("/repos/:id/rebase/preview", post(rebase_preview))
+        // 3.4.17：Revision 四态内容 + 子模块 Diff
+        .route("/repos/:id/revision-content", get(revision_content))
+        .route("/repos/:id/submodule-diff", get(submodule_diff))
         .route("/repos/:id/conflict/content", put(write_conflict_content))
         .route("/repos/:id/conflict/validate", post(validate_conflict))
         .route("/repos/:id/operation/skip-preview", get(operation_skip_preview))
@@ -1137,6 +1140,8 @@ async fn close_project(
     unregister_project_git_repos(&state, &id);
     // 3.4.20：项目关闭后清理分支缓存（避免 repo_id 复用/无界残留）。
     state.branch_cache.invalidate_all();
+    // 3.4.17：项目关闭清理 revision 内容缓存（内存上限内，主动释放）。
+    state.revision_cache.invalidate_all();
     // P0-1 修复（spec A6.7）：注销 ChangeListManager + GitStageTracker
     state.change_list_manager.unregister_project(&id).await;
     for repo_id in &repo_ids_to_unreg {
@@ -7446,6 +7451,183 @@ async fn operation_skip_preview(
     Ok(Json(git.skip_preview(&root).await))
 }
 
+
+/// 3.4.17: GET /repos/:id/revision-content?revision=worktree|index|head|commit:<sha>&path=
+async fn revision_content(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<(HeaderMap, Json<crate::revision::RevisionContent>), AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let path = params.get("path").cloned().unwrap_or_default();
+    if path.trim().is_empty() {
+        return Err(AppError::bad_request("path 参数必填"));
+    }
+    let revision = crate::revision::GitRevision::parse(
+        params.get("revision").map(|s| s.as_str()).unwrap_or("worktree"),
+    )?;
+    let git = state.git_executor.clone();
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let (content, hit) = state
+        .revision_cache
+        .read(git.as_ref(), &root, &path, &revision)
+        .await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "X-Revision-Cache",
+        axum::http::HeaderValue::from_static(if hit { "hit" } else { "miss" }),
+    );
+    Ok((headers, Json(content)))
+}
+
+/// 3.4.17: GET /repos/:id/submodule-diff?path=libs/sub&from=&to=
+///
+/// gitlink 的旧/新 commit 默认取 `HEAD:<path>`（旧）与子模块工作区 HEAD（新）；
+/// 子模块未初始化时返回 `initialized=false` 与明确提示，不报 500。
+async fn submodule_diff(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let path = params.get("path").cloned().unwrap_or_default();
+    if path.trim().is_empty() {
+        return Err(AppError::bad_request("path 参数必填"));
+    }
+    let _ = crate::sanitize_path(&path)?;
+    if std::path::Path::new(&path).is_absolute() {
+        return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+    }
+    let git = state.git_executor.clone();
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+
+    // gitlink 校验：index mode 160000
+    let ls = git
+        .run_utf8(&root, &["ls-files", "-s", "-z", "--", &path], false)
+        .await?;
+    let record = ls.stdout.split('\0').find(|r| !r.is_empty()).unwrap_or("");
+    let (mode, index_sha) = record
+        .split_once(' ')
+        .and_then(|(mode, rest)| rest.split_once(' ').map(|(sha, _)| (mode, sha)))
+        .unwrap_or(("", ""));
+    if mode != "160000" {
+        return Ok(Json(serde_json::json!({
+            "path": path,
+            "is_gitlink": false,
+            "initialized": false,
+            "can_diff": false,
+            "old_commit": serde_json::Value::Null,
+            "new_commit": serde_json::Value::Null,
+            "commits": [],
+        })));
+    }
+    let sub_repo = root.join(&path);
+    let initialized = sub_repo.join(".git").exists()
+        && git
+            .run_utf8(&sub_repo, &["rev-parse", "--git-dir"], false)
+            .await
+            .map(|o| o.success)
+            .unwrap_or(false);
+    let from_param = params.get("from").cloned().filter(|s| !s.trim().is_empty());
+    let to_param = params.get("to").cloned().filter(|s| !s.trim().is_empty());
+    let old_commit = match from_param {
+        Some(f) => Some(f),
+        None => git
+            .run_utf8(&root, &["rev-parse", &format!("HEAD:{path}")], false)
+            .await
+            .ok()
+            .filter(|o| o.success)
+            .map(|o| o.stdout.trim().to_string())
+            .filter(|s| !s.is_empty()),
+    };
+    let new_commit = match to_param {
+        Some(t) => Some(t),
+        None if initialized => git
+            .run_utf8(&sub_repo, &["rev-parse", "HEAD"], false)
+            .await
+            .ok()
+            .filter(|o| o.success)
+            .map(|o| o.stdout.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        None => Some(index_sha.to_string()).filter(|s| !s.is_empty()),
+    };
+    if !initialized {
+        return Ok(Json(serde_json::json!({
+            "path": path,
+            "is_gitlink": true,
+            "initialized": false,
+            "can_diff": false,
+            "message": "子模块未初始化：请先 git submodule update --init",
+            "old_commit": old_commit,
+            "new_commit": new_commit,
+            "commits": [],
+        })));
+    }
+    let (Some(from), Some(to)) = (old_commit.clone(), new_commit.clone()) else {
+        return Ok(Json(serde_json::json!({
+            "path": path, "is_gitlink": true, "initialized": true,
+            "can_diff": false, "message": "缺少旧/新 commit（from/to）",
+            "old_commit": old_commit, "new_commit": new_commit, "commits": [],
+        })));
+    };
+    if from == to {
+        return Ok(Json(serde_json::json!({
+            "path": path, "is_gitlink": true, "initialized": true,
+            "can_diff": true, "old_commit": from, "new_commit": to, "commits": [],
+        })));
+    }
+    let range = format!("{from}..{to}");
+    let log = git
+        .run_utf8(
+            &sub_repo,
+            &[
+                "log",
+                "-n",
+                "200",
+                "--format=%H%x00%h%x00%an%x00%ar%x00%s",
+                &range,
+            ],
+            false,
+        )
+        .await;
+    let mut commits = Vec::new();
+    if let Ok(out) = &log {
+        if out.success {
+            for line in out.stdout.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let mut fields = line.split('\0');
+                let hash = fields.next().unwrap_or("").to_string();
+                if hash.is_empty() {
+                    continue;
+                }
+                commits.push(serde_json::json!({
+                    "hash": hash,
+                    "short_hash": fields.next().unwrap_or(""),
+                    "author": fields.next().unwrap_or(""),
+                    "relative_date": fields.next().unwrap_or(""),
+                    "subject": fields.next().unwrap_or(""),
+                }));
+            }
+        }
+    }
+    let can_diff = log.map(|o| o.success).unwrap_or(false);
+    Ok(Json(serde_json::json!({
+        "path": path,
+        "is_gitlink": true,
+        "initialized": true,
+        "can_diff": can_diff,
+        "old_commit": old_commit,
+        "new_commit": new_commit,
+        "commits": commits,
+        "total": commits.len(),
+        "limit": 200,
+    })))
+}
+
 #[cfg(test)]
 mod security_tests {
     use super::{protected_dir_match, PROTECTED_DIRS};
@@ -7520,6 +7702,7 @@ mod tests {
             ours: Some("upstream".to_string()),
             theirs: Some("feature".to_string()),
             binary: false,
+            merged: None,
             blocks: Some(vec![
                 crate::model::ConflictBlock {
                     block_type: "context".to_string(),

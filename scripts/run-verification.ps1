@@ -384,6 +384,8 @@ Invoke-Suite 'stage3-19-20-test.mjs' 240 -NoProxy
 Invoke-Suite 'stage3-12-13-test.mjs' 420 -NoProxy
 # 3.4.14 / 3.4.15：普通 rebase/预览/多选 cherry-pick + 冲突三栏/元数据/Continue 门禁
 Invoke-Suite 'stage3-14-15-test.mjs' 420 -NoProxy
+# 3.4.16 / 3.4.17：Annotate Gutter + Revision 四态内容 + 子模块 Diff
+Invoke-Suite 'stage3-16-17-test.mjs' 420 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

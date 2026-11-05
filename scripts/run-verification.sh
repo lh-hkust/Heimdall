@@ -291,6 +291,10 @@ run_suite stage3-12-13 420s env NO_PROXY="localhost,127.0.0.1" no_proxy="localho
 # plain rebase + 自动 stash + 冲突/Skip/Abort；内存内预览；多 commit cherry-pick（顺序归一化/中途冲突）；
 # 冲突元数据（类型/存在性/二进制）、三栏编辑保存、Continue 门禁、状态栏、VcsLog 多选。
 run_suite stage3-14-15 420s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/stage3-14-15-test.mjs
+# ---- 阶段 3 补充批次 3.4.16 / 3.4.17 ----
+# Annotate Gutter（作者/块合并/Not Committed/点击 Diff/持久化/缓存）+ Revision 四态内容
+# （WorkingTree/Index/Head/Commit、Binary/Missing、缓存头）+ 子模块 Diff（gitlink/未初始化/UI）。
+run_suite stage3-16-17 420s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/stage3-16-17-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）

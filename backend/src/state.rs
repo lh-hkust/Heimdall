@@ -57,6 +57,8 @@ pub struct AppState {
     pub global_ignore_cache: Arc<crate::gitignore_mgr::GlobalIgnoreCache>,
     /// 3.4.12 签名配置缓存（user.signingkey/gpg.format，TTL 5s）。
     pub signing_config_cache: Arc<crate::signing::SigningConfigCache>,
+    /// 3.4.17 Revision 内容缓存（内容寻址 LRU 32MB）。
+    pub revision_cache: Arc<crate::revision::RevisionContentCache>,
     /// ChangeListManager（3.3.2 git-change-track）—— 维护 ProjectId → LocalChangeList 映射。
     pub change_list_manager: Arc<git_changes::ChangeListManager>,
     /// GitStageTracker（3.3.2 git-change-track）—— 项目级 Staging Area 状态跟踪（三方投影）。
@@ -200,6 +202,7 @@ impl AppState {
         let global_ignore_cache =
             Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new());
         let signing_config_cache = Arc::new(crate::signing::SigningConfigCache::new());
+        let revision_cache = Arc::new(crate::revision::RevisionContentCache::new());
         // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
         let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
         let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
@@ -305,6 +308,7 @@ impl AppState {
             branch_cache,
             global_ignore_cache,
             signing_config_cache,
+            revision_cache,
             change_list_manager,
             git_stage_tracker,
             vcslog_provider,
@@ -509,6 +513,7 @@ mod tests {
             branch_cache: Arc::new(crate::branch_cache::BranchListCache::new()),
             global_ignore_cache: Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new()),
             signing_config_cache: Arc::new(crate::signing::SigningConfigCache::new()),
+            revision_cache: Arc::new(crate::revision::RevisionContentCache::new()),
             change_list_manager: Arc::new(git_changes::ChangeListManager::new()),
             git_stage_tracker: Arc::new(git_changes::GitStageTracker::new()),
             // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）

@@ -48,6 +48,7 @@ mod model;
 mod vcslog;
 mod project;
 mod process;
+mod revision;
 mod state;
 mod vfs;
 #[cfg(target_os = "windows")]

@@ -112,6 +112,11 @@ export const repoGraph = (id, page = 1, per_page = 100) =>
   client.get(`/repos/${id}/graph`, { params: { page, per_page } })
 export const repoBlame = (id, path, from, to) =>
   client.get(`/repos/${id}/blame`, { params: { path, from, to } })
+// 3.4.17：Revision 四态内容 + 子模块 Diff
+export const revisionContent = (id, path, revision = 'worktree') =>
+  client.get(`/repos/${id}/revision-content`, { params: { path, revision } })
+export const submoduleDiff = (id, path, from = '', to = '') =>
+  client.get(`/repos/${id}/submodule-diff`, { params: { path, ...(from ? { from } : {}), ...(to ? { to } : {}) } })
 export const listTags = (id) => client.get(`/repos/${id}/tags`)
 export const createTag = (id, name, ref = 'HEAD', annotated = false, message = null) =>
   client.post(`/repos/${id}/tags`, { name, ref, annotated, message })

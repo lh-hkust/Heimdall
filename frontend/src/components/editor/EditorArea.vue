@@ -26,6 +26,7 @@
             @reload="handleReload"
             @close="handleClose"
             @activate="handleActivate"
+            @open-commit-diff="$emit('open-commit-diff', $event)"
           />
         </div>
         <div class="pane-col">
@@ -45,6 +46,7 @@
             @reload="handleReload"
             @close="handleClose"
             @activate="handleActivate"
+            @open-commit-diff="$emit('open-commit-diff', $event)"
           />
         </div>
       </div>
@@ -68,6 +70,7 @@
         @reload="handleReload"
         @close="handleClose"
         @activate="handleActivate"
+        @open-commit-diff="$emit('open-commit-diff', $event)"
       />
     </template>
   </div>
@@ -89,7 +92,7 @@ const props = defineProps({
   projectId: { type: String, required: true },
 })
 
-const emit = defineEmits(['empty'])
+const emit = defineEmits(['empty', 'open-commit-diff'])
 
 const store = useEditorStore()
 

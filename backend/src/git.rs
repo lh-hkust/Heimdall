@@ -2733,10 +2733,15 @@ fn parse_blame(raw: &str) -> AppResult<Vec<crate::model::BlameLine>> {
         // Skip metadata lines (author/author-time/... until content).
         let mut author = String::new();
         let mut rel_date = String::new();
+        let mut summary: Option<String> = None;
         loop {
             match iter.peek() {
                 Some(next) if next.starts_with("author ") => {
                     author = next.trim_start_matches("author ").to_string();
+                    iter.next();
+                }
+                Some(next) if next.starts_with("summary ") => {
+                    summary = Some(next.trim_start_matches("summary ").to_string());
                     iter.next();
                 }
                 Some(next) if next.starts_with("author-time ") => {
@@ -2759,6 +2764,7 @@ fn parse_blame(raw: &str) -> AppResult<Vec<crate::model::BlameLine>> {
                         relative_date: rel_date,
                         line_number: final_line,
                         content,
+                        summary: summary.clone(),
                     });
                     break;
                 }
