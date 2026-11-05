@@ -1,8 +1,8 @@
 schema: comet.native.v4
 name: git-cmd-framework
 language: zh-CN
-phase: verify
-status: await-user
+phase: archive
+status: done
 state_version: 10
 brief: brief.md
 document_constraints_version: 1
@@ -15,9 +15,9 @@ workspace:
   isolation: worktree
   change_branch: feature/git-cmd-framework
   target_branch: feature/git-core
-  finish: null
+  finish: merge
 loop:
-  stage: await-user
+  stage: done
   goal_cycle: 1
   iteration: 1
   attempt: 3
