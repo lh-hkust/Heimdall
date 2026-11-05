@@ -435,6 +435,10 @@ pub struct BlameLine {
     pub relative_date: String,
     pub line_number: u32,
     pub content: String,
+    /// 3.4.16：commit subject（`blame --line-porcelain` 的 summary 字段），
+    /// 供 Annotate Gutter 悬停展示；历史响应兼容（Option）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

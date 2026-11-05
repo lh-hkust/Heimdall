@@ -80,6 +80,13 @@ export default {
     gitPathNotMatched: '文件未匹配到任何路径',
   },
 
+  annotate: {
+    toggleHint: '显示每行作者与提交（Annotate）',
+    binaryUnavailable: '二进制文件不支持 Annotate',
+    largeFileHint: '文件较大，Annotate 需按需加载（当前仅支持文件历史查看）',
+    unavailable: '无法加载 Annotate',
+  },
+
   editor: {
     empty: '未打开文件',
     emptyHint: '从左侧文件列表选择文件打开',
@@ -385,6 +392,10 @@ export default {
     back: '← 返回',
     repoManage: '仓库管理',
     submodule: '子模块',
+    submoduleDiff: {
+      summary: '子模块 {path} 变更：{old} → {new}',
+      open: '查看子模块提交',
+    },
     stashCount: 'Stash ({count})',
     tagsCount: 'Tags ({count})',
     opInProgress: '操作中：{label}',

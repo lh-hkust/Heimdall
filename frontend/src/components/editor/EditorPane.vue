@@ -27,6 +27,15 @@
     />
 
     <template v-else>
+      <!-- 3.4.16 Annotate Gutter 开关 -->
+      <button
+        v-if="!tab.binary && !tab.largeFile"
+        class="annotate-toggle"
+        :class="{ 'annotate-active': annotateEnabled }"
+        data-testid="editor-annotate-toggle"
+        :title="t('annotate.toggleHint')"
+        @click.stop="toggleAnnotate"
+      >Annotate</button>
       <!-- 加载骨架（v-show 保持 editor-host 在 DOM 中，避免 view 销毁） -->
       <div v-show="tab.loading" class="editor-skeleton">
         <div v-for="i in 8" :key="i" class="skeleton-line" :style="{ width: skeletonWidth(i) }" />
@@ -78,6 +87,8 @@ import { EditorState, RangeSetBuilder, Compartment } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { foldGutter, indentUnit, foldKeymap, indentOnInput, syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
+import { annotateGutterExtension } from '../../editor/annotateGutter'
+import { repoBlame } from '../../api'
 import { WarningFilled, Files, Picture, DocumentAdd } from '@element-plus/icons-vue'
 
 import { useEditorStore } from '../../stores/editor'
@@ -97,7 +108,7 @@ const props = defineProps({
   tab: { type: Object, default: null },
 })
 
-const emit = defineEmits(['change', 'save', 'reload', 'close', 'activate'])
+const emit = defineEmits(['change', 'save', 'reload', 'close', 'activate', 'open-commit-diff'])
 
 const store = useEditorStore()
 const settings = useSettingsStore()
@@ -238,6 +249,7 @@ function baseExtensions() {
     lineWrappingCompartment.of(lineWrappingExtension()),
     fontSizeCompartment.of(fontSizeExtension()),
     themeCompartment.of(editorThemeExtension()),
+    annotateCompartment.of([]),
     highlightActiveLine(),
     drawSelection(),
     rectangularSelection(),
@@ -254,7 +266,18 @@ function baseExtensions() {
       ...foldKeymap,
       ...searchKeymap,
       indentWithTab,
-      { key: 'Mod-s', run: () => { if (props.tab) emit('save', props.tab.path); return true } },
+      { key: 'Mod-s', run: () => {
+        if (props.tab) {
+          emit('save', props.tab.path)
+          // 保存后失效 annotate 缓存并在启用时刷新（等待保存落盘）
+          const key = annotateCacheKey()
+          setTimeout(() => {
+            annotateCache.delete(key)
+            if (annotateEnabled.value) loadAnnotate(true)
+          }, 800)
+        }
+        return true
+      } },
     ]),
   ]
 }
@@ -315,6 +338,115 @@ function gitChangeGutterExtension(stagedRanges) {
  * 用于运行时 reconfigure gutter 扩展，避免空 dispatch 不触发更新
  */
 const gitGutterCompartment = new Compartment()
+
+// ---- 3.4.16 Annotate Gutter ----
+const annotateCompartment = new Compartment()
+const ANNOTATE_LS_KEY = 'heimdall.annotate.enabled'
+const annotateCache = new Map() // key = repo:path:head -> BlameLine[]
+const annotateEnabled = ref(false)
+
+function annotateStateMap() {
+  try {
+    return JSON.parse(localStorage.getItem(ANNOTATE_LS_KEY) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+function annotatePersistKey() {
+  return `${repoStore.id || props.tab?.repoId || ''}:${props.tab?.path || ''}`
+}
+
+function annotateWanted() {
+  return annotateStateMap()[annotatePersistKey()] === true
+}
+
+function setAnnotatePersisted(value) {
+  const map = annotateStateMap()
+  const key = annotatePersistKey()
+  if (value) map[key] = true
+  else delete map[key]
+  try {
+    localStorage.setItem(ANNOTATE_LS_KEY, JSON.stringify(map))
+  } catch { /* localStorage 不可用时仅本会话生效 */ }
+}
+
+function annotateCacheKey() {
+  const head = repoStore.head?.hash || repoStore.head?.short_hash || repoStore.status?.branch || ''
+  return `${repoStore.id || props.tab?.repoId || ''}:${props.tab?.path || ''}:${head}`
+}
+
+function applyAnnotateExtension(lines) {
+  if (!view) return
+  const ext = annotateGutterExtension(lines || [], {
+    onClick: (info) => {
+      emit('open-commit-diff', {
+        hash: info.hash,
+        shortHash: info.shortHash,
+        message: info.summary,
+        author: info.author,
+        relativeDate: info.date,
+      })
+    },
+  })
+  view.dispatch({ effects: annotateCompartment.reconfigure(ext) })
+}
+
+/** 加载并启用 annotate（force=true 跳过缓存）。 */
+async function loadAnnotate(force = false) {
+  if (!props.tab || !props.tab.path) return
+  const tab = props.tab
+  if (tab.binary) {
+    ElMessage.warning(t('annotate.binaryUnavailable'))
+    return
+  }
+  if (tab.largeFile) {
+    ElMessage.info(t('annotate.largeFileHint'))
+    return
+  }
+  const key = annotateCacheKey()
+  let lines = force ? null : annotateCache.get(key)
+  if (!lines) {
+    try {
+      lines = await repoBlame(tab.repoId || repoStore.id, tab.path)
+      annotateCache.set(key, lines)
+    } catch (e) {
+      annotateEnabled.value = false
+      setAnnotatePersisted(false)
+      applyAnnotateExtension([])
+      ElMessage.warning(e?.response?.data?.error?.message || t('annotate.unavailable'))
+      return
+    }
+  }
+  applyAnnotateExtension(lines)
+  annotateEnabled.value = true
+  setAnnotatePersisted(true)
+}
+
+function disableAnnotate() {
+  annotateEnabled.value = false
+  setAnnotatePersisted(false)
+  if (view) view.dispatch({ effects: annotateCompartment.reconfigure([]) })
+}
+
+function toggleAnnotate() {
+  if (annotateEnabled.value) {
+    disableAnnotate()
+    return
+  }
+  loadAnnotate()
+}
+
+/** 切换/重载 Tab 后恢复该文件上次的 Annotate 状态。 */
+async function syncAnnotateForTab() {
+  if (!view || !props.tab) return
+  if (annotateWanted()) {
+    await loadAnnotate(false)
+  } else {
+    annotateEnabled.value = false
+    view.dispatch({ effects: annotateCompartment.reconfigure([]) })
+  }
+}
 
 /** 异步加载 line-status 并更新 Gutter */
 async function refreshGitGutter() {
@@ -436,6 +568,8 @@ async function createEditor() {
     textMateExt.setActive(scopeName, loadedGrammar, view)
     // 3.3.2 git-change-track：异步加载 Git Change Gutter（line-status API）
     refreshGitGutter()
+    // 3.4.16：恢复该文件上次的 Annotate 状态（大文件/二进制自动跳过）
+    syncAnnotateForTab()
   } catch (e) {
     // 编辑器初始化失败——标记错误状态，确保 loading 置 false 避免永久骨架
     if (props.tab) {
@@ -475,6 +609,8 @@ watch(
     }
     // 3.3.2 git-change-track：切换文件后刷新 Git Gutter（不同文件 line-status 不同）
     refreshGitGutter()
+    // 3.4.16：按新文件的持久化状态恢复/关闭 Annotate
+    syncAnnotateForTab()
   },
   { deep: false },
 )
@@ -708,5 +844,42 @@ onBeforeUnmount(() => {
 .empty-hint {
   font-size: 13px;
   color: #808080;
+}
+
+/* 3.4.16 Annotate Gutter */
+.annotate-toggle {
+  position: absolute;
+  top: 6px;
+  right: 12px;
+  z-index: 5;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--el-border-color);
+  background: var(--el-bg-color);
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+}
+.annotate-toggle.annotate-active {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+:deep(.cm-annotate-gutter) {
+  min-width: 9ch;
+  max-width: 24ch;
+  white-space: nowrap;
+  border-right: 1px solid var(--el-border-color-lighter);
+}
+:deep(.cm-annotate-mark) {
+  font-size: 10px;
+  line-height: 18px;
+  padding: 0 6px;
+  color: var(--el-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+:deep(.cm-annotate-cont) {
+  color: transparent;
 }
 </style>
