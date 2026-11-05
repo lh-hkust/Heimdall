@@ -1,9 +1,22 @@
 <template>
-  <el-dialog :model-value="modelValue" :title="t('tagDialog.title')" width="560px" @update:model-value="$emit('update:modelValue', $event)">
+  <el-dialog :model-value="modelValue" :title="t('tagDialog.title')" width="560px" data-testid="tag-dialog" @update:model-value="$emit('update:modelValue', $event)">
     <div class="tag-dialog">
       <div class="create-area">
-        <el-input v-model="name" :placeholder="t('tagDialog.namePlaceholder')" size="small" style="width: 180px" />
-        <el-input v-model="refInput" :placeholder="t('tagDialog.refPlaceholder')" size="small" style="width: 140px" />
+        <el-input v-model="name" :placeholder="t('tagDialog.namePlaceholder')" size="small" style="width: 150px" />
+        <!-- 3.4.20：Tag 目标选择器（HEAD / 分支 / 自定义 commit），替代自由文本 ref -->
+        <el-select v-model="target" size="small" filterable style="width: 170px" data-testid="tag-target-select">
+          <el-option label="HEAD" value="HEAD" />
+          <el-option v-for="b in branchOptions" :key="b" :label="b" :value="b" />
+          <el-option label="自定义 commit…" value="__custom__" />
+        </el-select>
+        <el-input
+          v-if="target === '__custom__'"
+          v-model="customRef"
+          placeholder="commit sha"
+          size="small"
+          style="width: 130px"
+          data-testid="tag-target-custom"
+        />
         <el-checkbox v-model="annotated" size="small">annotated</el-checkbox>
         <el-input
           v-if="annotated"
@@ -14,7 +27,7 @@
         />
         <el-button size="small" type="primary" :disabled="!name.trim()" @click="doCreate">{{ t('tagDialog.create') }}</el-button>
       </div>
-      <el-alert v-if="name" type="info" :closable="false" :title="t('tagDialog.defaultRef', { ref: ref || 'HEAD' })" style="margin: 8px 0" />
+      <el-alert v-if="name" type="info" :closable="false" :title="t('tagDialog.defaultRef', { ref: resolvedRef })" style="margin: 8px 0" />
 
       <div class="tag-list">
         <div v-for="tag in tags" :key="tag.name" class="tag-item">
@@ -38,7 +51,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { reportError } from '../api'
 import { t } from '../i18n/index.js'
@@ -46,12 +59,23 @@ import { t } from '../i18n/index.js'
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   tags: { type: Array, default: () => [] },
+  branches: { type: Array, default: () => [] },
   hasRemote: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue', 'create', 'push', 'delete', 'delete-remote'])
 
 const name = ref('')
-const refInput = ref('HEAD')
+const target = ref('HEAD')
+const customRef = ref('')
+const branchOptions = computed(() => {
+  const names = (props.branches || [])
+    .filter((b) => (b.kind || 'local') === 'local')
+    .map((b) => b.name)
+  return [...new Set(names)].sort()
+})
+const resolvedRef = computed(() =>
+  target.value === '__custom__' ? (customRef.value.trim() || 'HEAD') : target.value || 'HEAD',
+)
 const annotated = ref(false)
 const tagMessage = ref('')
 
@@ -67,13 +91,19 @@ async function doCreate() {
     return
   }
   try {
+    const refValue = target.value === '__custom__' ? customRef.value.trim() : target.value
+    if (!refValue) {
+      ElMessage.error('请选择或填写 Tag 目标')
+      return
+    }
     await emit('create', {
       name: name.value.trim(),
-      ref: refInput.value || 'HEAD',
+      ref: refValue,
       annotated: annotated.value,
       message: annotated.value ? tagMessage.value.trim() : null,
     })
     name.value = ''
+    customRef.value = ''
     ElMessage.success(t('tagDialog.createSuccess'))
   } catch (e) {
     reportError(e, t('tagDialog.createFailed'))

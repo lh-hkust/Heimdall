@@ -514,6 +514,9 @@ export default {
       forceDeleteTitle: '强制删除分支',
       forceDelete: '强制删除',
       forceDeleteFailed: '强制删除失败',
+      manage: '分支管理',
+      compareHint: '分支对比：{branch}（由 Diff 视图提供）',
+      checkedOut: '已切换到 {branch}',
     },
     clone: {
       failed: '克隆失败',

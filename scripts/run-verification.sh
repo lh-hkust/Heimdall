@@ -279,6 +279,10 @@ run_suite git-change-track-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy
 # pre-check/hook/amend、annotated tag、branch rename/scope、push 解析、merge squash/continue、
 # stash keep_index/clear、文件历史、check-ignore/target、A21/A22
 run_suite stage3-remaining 240s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/stage3-remaining-test.mjs
+# ---- 阶段 3 补充批次 3.4.19 / 3.4.20 ----
+# Store Dir ignore/全局 ignore/check-ignore 原因与批量、分支元信息/缓存/--track/1000 分支、
+# 分支管理对话框（三组树/子序列搜索/键盘/虚拟列表/DOM 数）、Tag 目标选择器、Gitignore 四 tab。
+run_suite stage3-19-20 240s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/stage3-19-20-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）

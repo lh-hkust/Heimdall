@@ -15,6 +15,7 @@ import {
   listSubmodules, updateSubmodules, addSubmodule,
   addRemote, patchRemote, removeRemote, deleteRemoteTag,
   getGitignore, putGitignore, addGitignoreRules,
+  setStoreDirGitignore, getGlobalGitignore, putGlobalGitignore,
   searchCommits,
 } from '../api'
 
@@ -358,6 +359,32 @@ export const useRepoStore = defineStore('repo', {
     async doDeleteRemoteTag(name, remote = 'origin') {
       const result = await deleteRemoteTag(this.id, name, remote)
       await this.loadTags()
+      return result
+    },
+    /** 3.4.20：分支管理对话框所需的全部 scope（local + remote）列表。 */
+    async loadBranchesAll() {
+      this.branches = await listBranches(this.id, 'all')
+      return this.branches
+    },
+    /** 3.4.20：显式 --track 创建分支（从远程分支建立本地跟踪）。 */
+    async doCreateBranchTracked(name, startPoint, checkout = true, track = true) {
+      const result = await createBranch(this.id, name, startPoint, checkout, track)
+      await this.loadAll(this.id)
+      return result
+    },
+    /** 3.4.19：Store Dir ignore 生成 / 移除。 */
+    async doSetStoreDirGitignore(enabled = true) {
+      const result = await setStoreDirGitignore(this.id, enabled)
+      await this.refreshStatus(true)
+      return result
+    },
+    /** 3.4.19：全局 ignore（core.excludesFile）。 */
+    async loadGlobalGitignore() {
+      return await getGlobalGitignore(this.id)
+    },
+    async saveGlobalGitignore(content) {
+      const result = await putGlobalGitignore(this.id, content)
+      await this.refreshStatus(true)
       return result
     },
     async loadGitignore(target = '') {

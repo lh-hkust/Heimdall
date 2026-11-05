@@ -96,7 +96,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/rebase/skip", post(rebase_skip_handler))
         .route("/repos/:id/stash/clear", post(clear_stash))
         .route("/repos/:id/file/history", get(file_history))
-        .route("/repos/:id/gitignore/check", get(check_gitignore))
+        .route(
+            "/repos/:id/gitignore/check",
+            get(check_gitignore).post(check_gitignore_batch),
+        )
         .route("/repos/:id/rebase/todo", get(rebase_todo))
         .route("/repos/:id/rebase", post(rebase_interactive))
         .route("/repos/:id/cherry-pick", post(cherry_pick))
@@ -123,6 +126,16 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/tags/:name/delete-remote", post(delete_remote_tag))
         .route("/repos/:id/gitignore", get(get_gitignore).put(put_gitignore))
         .route("/repos/:id/gitignore/add", post(add_gitignore))
+        // 3.4.19：Store Dir ignore + 全局 ignore（core.excludesFile）
+        .route("/repos/:id/gitignore/store-dir", post(set_store_dir_gitignore))
+        .route(
+            "/repos/:id/gitignore/global",
+            get(get_global_gitignore).put(put_global_gitignore),
+        )
+        .route(
+            "/gitignore/global",
+            get(get_global_gitignore_standalone).put(put_global_gitignore_standalone),
+        )
         .route("/repos/:id/search", get(search_commits))
         // 3.3.2 git-change-track：Editor Gutter 行级状态跟踪
         .route("/repos/:id/line-status", get(get_line_status))
@@ -1112,6 +1125,8 @@ async fn close_project(
     };
     // 3.3.1 git-repo-model：注销 GitRepository（D11 .git/ 删除处理时也用此接口）
     unregister_project_git_repos(&state, &id);
+    // 3.4.20：项目关闭后清理分支缓存（避免 repo_id 复用/无界残留）。
+    state.branch_cache.invalidate_all();
     // P0-1 修复（spec A6.7）：注销 ChangeListManager + GitStageTracker
     state.change_list_manager.unregister_project(&id).await;
     for repo_id in &repo_ids_to_unreg {
@@ -2311,17 +2326,50 @@ async fn repo_status(
     }
 }
 
+/// 3.4.4/3.4.20：分支列表。
+///
+/// 3.4.20 缓存：`(repo_id, refs_version)` 命中时直接返回（TTL 1s 兜底），
+/// 未命中才执行一次 `for-each-ref` 拉取全部 scope，再按 `scope` 过滤。
 async fn list_branches(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Result<Json<Vec<BranchInfo>>, AppError> {
+) -> Result<(HeaderMap, Json<Vec<BranchInfo>>), AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let git = state.git_executor.clone();
     let scope = params.get("scope").map(|s| s.as_str()).unwrap_or("local");
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    Ok(Json(git.branches_scoped(&root, scope).await?))
+    let version = crate::branch_cache::refs_version(&root);
+    let mut headers = HeaderMap::new();
+    if let Some(rows) = state.branch_cache.get(&id, version) {
+        // 诊断头：前端/验收可断言「缓存是否真的命中」（不影响响应体契约）。
+        headers.insert("X-Branch-Cache", axum::http::HeaderValue::from_static("hit"));
+        return Ok((headers, Json(filter_branch_scope(&rows, scope))));
+    }
+    let rows = git.branches_all(&root).await?;
+    // git 调用后再探测一次版本，避免把「读取期间发生的变化」缓存到旧版本键下。
+    let version_after = crate::branch_cache::refs_version(&root);
+    state.branch_cache.put(&id, version_after, rows.clone());
+    headers.insert("X-Branch-Cache", axum::http::HeaderValue::from_static("miss"));
+    Ok((headers, Json(filter_branch_scope(&rows, scope))))
+}
+
+/// 3.4.20：按 scope 过滤（local | remote | all），分支已按本地在前排序。
+fn filter_branch_scope(rows: &[BranchInfo], scope: &str) -> Vec<BranchInfo> {
+    match scope {
+        "all" => rows.to_vec(),
+        "remote" => rows
+            .iter()
+            .filter(|b| b.kind.as_deref() == Some("remote"))
+            .cloned()
+            .collect(),
+        _ => rows
+            .iter()
+            .filter(|b| b.kind.as_deref() != Some("remote"))
+            .cloned()
+            .collect(),
+    }
 }
 
 /// 3.4.4: POST /repos/:id/branches/rename { old, new }
@@ -2392,10 +2440,12 @@ async fn create_branch(
             &req.name,
             req.start_point.as_deref(),
             req.checkout.unwrap_or(false),
+            req.track,
         )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
+    state.branch_cache.invalidate(&id);
     result?;
     Ok(Json(
         serde_json::json!({ "created": true, "name": req.name }),
@@ -4483,6 +4533,7 @@ async fn delete_branch(
     };
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
+    state.branch_cache.invalidate(&id);
     result?;
     Ok(Json(serde_json::json!({ "deleted": true, "name": name })))
 }
@@ -5421,7 +5472,11 @@ async fn file_history(
     Ok(Json(git.file_history(&root, &path, follow, limit).await?))
 }
 
-/// 3.4.11: GET /repos/:id/gitignore/check?paths=a,b (verbose sources)
+/// 3.4.11/3.4.19: GET /repos/:id/gitignore/check?paths=a,b (verbose sources)
+///
+/// 3.4.19 扩展：每行增加 `tracked`（是否已被 Git 跟踪）与未忽略时的 `reason`
+/// （命中 `!` 否定规则 / 未匹配任何规则）。GET 保留以兼容既有调用方；
+/// 批量（1000 路径）建议用 POST 版本，避免 URL 长度上限。
 async fn check_gitignore(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -5429,11 +5484,33 @@ async fn check_gitignore(
 ) -> Result<Json<Vec<serde_json::Value>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let raw = params.get("paths").cloned().unwrap_or_default();
-    let paths: Vec<String> = raw
-        .split(',')
+    let paths = split_check_paths(&raw);
+    run_gitignore_check(&state, &root, &id, paths).await
+}
+
+/// 3.4.19: POST /repos/:id/gitignore/check { paths: [...] } —— 批量检查。
+async fn check_gitignore_batch(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<GitignoreCheckReq>,
+) -> Result<Json<Vec<serde_json::Value>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    run_gitignore_check(&state, &root, &id, req.paths).await
+}
+
+fn split_check_paths(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == ',' || c.is_whitespace())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .collect();
+        .collect()
+}
+
+async fn run_gitignore_check(
+    state: &AppState,
+    root: &Path,
+    id: &str,
+    paths: Vec<String>,
+) -> Result<Json<Vec<serde_json::Value>>, AppError> {
     if paths.is_empty() {
         return Err(AppError::bad_request("paths 参数必填"));
     }
@@ -5447,9 +5524,49 @@ async fn check_gitignore(
         }
     }
     let git = state.git_executor.clone();
-    let guard = state.locks.guard(&id).await;
+    let guard = state.locks.guard(id).await;
     let _read = guard.rw_lock.read().await;
-    Ok(Json(git.check_ignore(&root, &paths).await?))
+    let mut rows = git.check_ignore(root, &paths).await?;
+    // 性能：本机单个 git 子进程 170-250ms（Windows 实测），单文件检查必须只付一次 spawn。
+    // 仅在存在「已忽略」行时才做 ls-files（tracked 提示只对已忽略文件有意义）；
+    // 解释器不主动解析 core.excludesFile——用缓存窥视（peek）复用已知路径，
+    // 未命中时只读本地 .gitignore/info-exclude，不额外 spawn。
+    let any_ignored = rows
+        .iter()
+        .any(|r| r.get("ignored").and_then(|v| v.as_bool()).unwrap_or(false));
+    let tracked = if any_ignored {
+        git.tracked_paths(root, &paths).await.unwrap_or_default()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let cache_key = root.to_string_lossy().to_string();
+    let global = state.global_ignore_cache.peek(&cache_key);
+    let mut explainer = crate::gitignore_mgr::IgnoreExplainer::new(root, global);
+    for row in rows.iter_mut() {
+        let path = row
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let normalized = path.replace('\\', "/");
+        let ignored = row
+            .get("ignored")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert(
+                "tracked".to_string(),
+                serde_json::json!(tracked.contains(&normalized)),
+            );
+            if !ignored {
+                obj.insert(
+                    "reason".to_string(),
+                    serde_json::json!(explainer.explain(&path, &[])),
+                );
+            }
+        }
+    }
+    Ok(Json(rows))
 }
 
 /// 3.4.6: POST /projects/:id/update — pull every registered repo (Update Project).
@@ -5496,6 +5613,36 @@ async fn update_project(
     })))
 }
 
+/// 3.4.19：解析 ignore 目标路径（root | info-exclude | global）。
+///
+/// 返回值第二项是稳定标签，供前端/测试断言目标（`gitignore` / `info-exclude` / `global`）。
+async fn resolve_gitignore_path(
+    state: &AppState,
+    root: &Path,
+    target: &str,
+) -> AppResult<(std::path::PathBuf, &'static str)> {
+    match target.trim() {
+        "" | "root" | "gitignore" => Ok((root.join(".gitignore"), "gitignore")),
+        "info-exclude" | "info/exclude" => {
+            let gitdir = crate::git::worktree_gitdir(root).unwrap_or_else(|| root.join(".git"));
+            Ok((gitdir.join("info").join("exclude"), "info-exclude"))
+        }
+        "global" => {
+            // 3.4.19：core.excludesFile（未配置时回退平台默认路径）。
+            let info = crate::gitignore_mgr::resolve_global_ignore_cached(
+                &state.global_ignore_cache,
+                state.git_executor.as_ref(),
+                root,
+            )
+            .await?;
+            Ok((info.path, "global"))
+        }
+        other => Err(AppError::bad_request(format!(
+            "target 仅允许 root / info-exclude / global，收到: {other}"
+        ))),
+    }
+}
+
 async fn get_gitignore(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -5503,15 +5650,13 @@ async fn get_gitignore(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let target = params.get("target").map(|s| s.as_str()).unwrap_or("");
-    let path = if target == "info-exclude" {
-        root.join(".git").join("info").join("exclude")
-    } else if target.is_empty() {
-        root.join(".gitignore")
-    } else {
-        return Err(AppError::bad_request("target 仅允许 info-exclude"));
-    };
+    let (path, label) = resolve_gitignore_path(&state, &root, target).await?;
     let content = std::fs::read_to_string(&path).unwrap_or_default();
-    Ok(Json(serde_json::json!({ "content": content, "target": if target.is_empty() { "gitignore" } else { target } })))
+    Ok(Json(serde_json::json!({
+        "content": content,
+        "target": label,
+        "path": path.to_string_lossy(),
+    })))
 }
 
 async fn put_gitignore(
@@ -5524,20 +5669,14 @@ async fn put_gitignore(
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
     let target = params.get("target").map(|s| s.as_str()).unwrap_or("");
-    let path = if target == "info-exclude" {
-        root.join(".git").join("info").join("exclude")
-    } else if target.is_empty() {
-        root.join(".gitignore")
-    } else {
-        return Err(AppError::bad_request("target 仅允许 info-exclude"));
-    };
-    // Atomic write: temp file + rename.
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &req.content)
-        .map_err(|e| AppError::internal(format!("写入失败: {e}")))?;
-    std::fs::rename(&tmp, &path).map_err(|e| AppError::internal(format!("替换失败: {e}")))?;
+    let (path, label) = resolve_gitignore_path(&state, &root, target).await?;
+    crate::gitignore_mgr::write_atomic(&path, &req.content)?;
     locks::mark_dirty(&state.locks, &id).await;
-    Ok(Json(serde_json::json!({ "written": true })))
+    Ok(Json(serde_json::json!({
+        "written": true,
+        "target": label,
+        "path": path.to_string_lossy(),
+    })))
 }
 
 async fn add_gitignore(
@@ -5560,6 +5699,15 @@ async fn add_gitignore(
         if target == "info-exclude" || target == "info/exclude" {
             let gitdir = crate::git::worktree_gitdir(&root).unwrap_or_else(|| root.join(".git"));
             (gitdir.join("info").join("exclude"), Some(gitdir.join("info")))
+        } else if target == "global" {
+            // 3.4.19：全局 ignore（core.excludesFile / 平台默认路径）。
+            let info = crate::gitignore_mgr::resolve_global_ignore_cached(
+                &state.global_ignore_cache,
+                state.git_executor.as_ref(),
+                &root,
+            )
+            .await?;
+            (info.path, None)
         } else if target.is_empty() || target == "root" {
             (root.join(".gitignore"), None)
         } else {
@@ -5603,17 +5751,215 @@ async fn add_gitignore(
         out.push_str(eol);
         added += 1;
     }
-    if added > 0 {
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, &out).map_err(|e| AppError::internal(format!("写入失败: {e}")))?;
-        std::fs::rename(&tmp, &path).map_err(|e| AppError::internal(format!("替换失败: {e}")))?;
+if added > 0 {
+        crate::gitignore_mgr::write_atomic(&path, &out)?;
     }
+    // 3.4.19：已跟踪文件加进 .gitignore 不会生效，显式提示 `git rm --cached`。
+    let tracked = tracked_rules(state.git_executor.as_ref(), &root, &req.rules).await;
+    let hint = if tracked.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::json!({
+            "code": "TRACKED_FILE_IGNORED",
+            "message": "以下路径已被 Git 跟踪，忽略规则不会自动生效；如需忽略请先执行 git rm --cached <path>",
+            "paths": tracked,
+        })
+    };
     locks::mark_dirty(&state.locks, &id).await;
     Ok(Json(serde_json::json!({
         "added": added > 0,
         "rules": added,
         "skipped": skipped,
         "target": target,
+        "path": path.to_string_lossy(),
+        "tracked": tracked,
+        "hint": hint,
+    })))
+}
+
+/// 3.4.19：判定规则中「已被 Git 跟踪」的路径（目录规则按前缀匹配）。
+async fn tracked_rules(git: &GitExecutor, root: &Path, rules: &[String]) -> Vec<String> {
+    let candidates: Vec<String> = rules
+        .iter()
+        .map(|r| r.trim().trim_start_matches('/').trim_end_matches('/').to_string())
+        .filter(|r| {
+            !r.is_empty()
+                && !r.starts_with('!')
+                && !r.contains('*')
+                && !r.contains('?')
+                && !r.contains('[')
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Ok(set) = git.tracked_paths(root, &candidates).await else {
+        return Vec::new();
+    };
+    rules
+        .iter()
+        .filter(|rule| {
+            let c = rule
+                .trim()
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .to_string();
+            !c.is_empty()
+                && !c.contains('*')
+                && !c.contains('?')
+                && set
+                    .iter()
+                    .any(|t| t == &c || t.starts_with(&format!("{c}/")))
+        })
+        .cloned()
+        .collect()
+}
+
+/// 3.4.19: POST /repos/:id/gitignore/store-dir { enabled } —— 维护 Store Dir ignore。
+///
+/// 仅配置中心化模式（`store_project_settings_in_project_root=false`）有意义：
+/// Store Dir 为 `<config_dir>/.idea/<project_key>/`，其内 `.gitignore` 用于避免
+/// 用户误提交本地配置。生成幂等；项目根 `.gitignore` 已忽略 `.idea/` 时跳过。
+async fn set_store_dir_gitignore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<StoreDirIgnoreReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let centralized = !state.store_project_settings_in_project_root();
+    if !centralized {
+        return Err(AppError::bad_request(
+            "仅配置中心化模式支持 Store Dir ignore（当前项目配置存储在项目根 .idea/）",
+        ));
+    }
+    let config_dir = crate::config::AppConfig::config_dir();
+    let desc = crate::project::store::ProjectStoreDescriptor::new(&root, false, &config_dir);
+    let path = desc.dot_idea.join(".gitignore");
+    if req.enabled {
+        if crate::gitignore_mgr::root_ignores_idea(&root) {
+            return Ok(Json(serde_json::json!({
+                "enabled": true,
+                "centralized": true,
+                "created": false,
+                "skipped": true,
+                "added": 0,
+                "path": path.to_string_lossy(),
+                "ignored": crate::gitignore_mgr::STORE_DIR_RULES,
+                "reason": "项目根 .gitignore 已忽略 .idea/，无需在 Store Dir 重复生成",
+            })));
+        }
+        tokio::fs::create_dir_all(&desc.dot_idea).await.map_err(|e| {
+            AppError::internal(format!(
+                "创建 Store Dir 失败: {}: {e}",
+                desc.dot_idea.display()
+            ))
+        })?;
+        let outcome = crate::gitignore_mgr::ensure_store_dir_ignore(&path)?;
+        locks::mark_dirty(&state.locks, &id).await;
+        return Ok(Json(serde_json::json!({
+            "enabled": true,
+            "centralized": true,
+            "created": outcome.created,
+            "skipped": outcome.added == 0,
+            "added": outcome.added,
+            "path": path.to_string_lossy(),
+            "ignored": crate::gitignore_mgr::STORE_DIR_RULES,
+        })));
+    }
+    let removed = crate::gitignore_mgr::remove_store_dir_ignore(&path)?;
+    locks::mark_dirty(&state.locks, &id).await;
+    Ok(Json(serde_json::json!({
+        "enabled": false,
+        "centralized": true,
+        "removed": removed,
+        "path": path.to_string_lossy(),
+    })))
+}
+
+/// 3.4.19：全局 ignore 状态载荷（路径 / 是否存在 / 内容 / 来源）。
+async fn global_ignore_payload(state: &AppState, cwd: &Path) -> AppResult<serde_json::Value> {
+    let info = crate::gitignore_mgr::resolve_global_ignore_cached(
+        &state.global_ignore_cache,
+        state.git_executor.as_ref(),
+        cwd,
+    )
+    .await?;
+    let exists = info.path.exists();
+    let content = if exists {
+        std::fs::read_to_string(&info.path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(serde_json::json!({
+        "path": info.path.to_string_lossy(),
+        "exists": exists,
+        "content": content,
+        "source": info.source,
+    }))
+}
+
+/// 3.4.19: GET /repos/:id/gitignore/global —— 仓库视角解析 core.excludesFile。
+async fn get_global_gitignore(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    Ok(Json(global_ignore_payload(&state, &root).await?))
+}
+
+/// 3.4.19: PUT /repos/:id/gitignore/global { content } —— 原子写入全局 ignore。
+async fn put_global_gitignore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<GitignoreGlobalWriteReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let info = crate::gitignore_mgr::resolve_global_ignore_cached(
+        &state.global_ignore_cache,
+        state.git_executor.as_ref(),
+        &root,
+    )
+    .await?;
+    crate::gitignore_mgr::write_atomic(&info.path, &req.content)?;
+    locks::mark_dirty(&state.locks, &id).await;
+    Ok(Json(serde_json::json!({
+        "written": true,
+        "path": info.path.to_string_lossy(),
+        "source": info.source,
+    })))
+}
+
+/// 3.4.19: GET /gitignore/global —— 无仓库视角（设置页），按全局 git config 解析。
+async fn get_global_gitignore_standalone(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let cwd = crate::config::AppConfig::config_dir();
+    Ok(Json(global_ignore_payload(&state, &cwd).await?))
+}
+
+/// 3.4.19: PUT /gitignore/global { content } —— 无仓库视角写入。
+async fn put_global_gitignore_standalone(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitignoreGlobalWriteReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let cwd = crate::config::AppConfig::config_dir();
+    let info = crate::gitignore_mgr::resolve_global_ignore_cached(
+        &state.global_ignore_cache,
+        state.git_executor.as_ref(),
+        &cwd,
+    )
+    .await?;
+    crate::gitignore_mgr::write_atomic(&info.path, &req.content)?;
+    Ok(Json(serde_json::json!({
+        "written": true,
+        "path": info.path.to_string_lossy(),
+        "source": info.source,
     })))
 }
 
@@ -6526,6 +6872,9 @@ fn unregister_project_git_repos(state: &AppState, project_id: &str) {
 ///
 /// 21 个关键命令 handler 成功路径末尾调用，**仅在成功路径追加**（失败路径不追加避免无意义刷新）。
 async fn refresh_state_after_command(state: &AppState, project_id: &str, repo_root: &Path) {
+    // 3.4.20：任何写命令（checkout/merge/rebase/cherry-pick/reset/fetch/...）后
+    // 主动失效分支缓存，保证「操作后列表/状态栏立即更新」；TTL 1s 只是兜底。
+    state.branch_cache.invalidate(project_id);
     if let Some(repo) = state
         .git_repo_manager
         .find_repo_for_path(project_id, repo_root)
