@@ -255,6 +255,12 @@ export default {
   },
 
   vcsLog: {
+    ctx: {
+      cherryPick: 'Cherry-pick',
+      cherryPickMany: 'Cherry-pick {count} 个提交',
+      revert: 'Revert',
+      revertMany: 'Revert {count} 个提交',
+    },
     copiedSha: '已复制 SHA',
     cherryPickDone: 'Cherry-pick 完成',
     revertDone: 'Revert 完成',
@@ -453,6 +459,14 @@ export default {
       saveFailed: '保存冲突解决失败',
       resolved: '冲突已解决',
       resolveFailed: '解决失败',
+      markersRemaining: '仍有冲突标记，未标记解决（剩余 {count} 个冲突文件）',
+    },
+    skip: {
+      title: '跳过当前 {op} 提交',
+      confirm: '将跳过 commit {detail}；该提交的内容不会出现在结果中。确认跳过？',
+      confirmBtn: '跳过该提交',
+      done: '已跳过当前提交',
+      unknown: '（未知 commit）',
     },
     ops: {
       abortedCherryPick: '已中止 Cherry-pick',
@@ -479,6 +493,11 @@ export default {
       done: 'Cherry-pick 完成',
       conflict: 'Cherry-pick 产生冲突，请在变更面板处理',
       failed: 'Cherry-pick 失败',
+      doneCount: '已 Cherry-pick {count} 个提交',
+      confirm: '开始 Cherry-pick',
+      multiConfirmTitle: '批量 Cherry-pick',
+      multiConfirmMessage: '将按提交时间旧→新应用 {count} 个提交，确认继续？',
+      partialConflict: '已应用 {applied} / {total} 个提交；第 {hash} {subject} 产生冲突，请在变更面板解决后继续。',
     },
     revert: {
       done: 'Revert 完成',

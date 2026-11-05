@@ -55,8 +55,9 @@
           :key="node.hash"
           class="vcslog-graph-row"
           data-testid="vcslog-row"
-          :class="{ 'vcslog-current': node.isCurrent }"
-          @click="onRowClick(node)"
+          :class="{ 'vcslog-current': node.isCurrent, 'vcslog-selected-row': isSelected(node) }"
+          :data-selected="isSelected(node) ? 'true' : 'false'"
+          @click="onRowClick(node, $event)"
           @contextmenu.prevent="onContextMenu($event, node)"
           @mouseenter="onRowHover($event, node)"
           @mouseleave="onRowLeave"
@@ -139,7 +140,7 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['select-commit', 'load-more', 'context-menu', 'hover', 'hover-end'])
+const emit = defineEmits(['select-commit', 'load-more', 'context-menu', 'hover', 'hover-end', 'selection-change'])
 
 // 固定行高 28px（对齐 IntelliJ 经典 VcsLog A17）
 const ROW_H = 28
@@ -278,6 +279,25 @@ const visibleNodes = computed(() => {
   })
 })
 
+// 选择集在 graph 变化时剔除不存在项（过滤/刷新后不残留幽灵选中）
+watch(
+  () => props.visibleGraph,
+  () => {
+    const existing = new Set(nodeElements.value.map((el) => el.commit_hash || '').filter(Boolean))
+    let changed = false
+    for (const h of selectedHashes.value) {
+      if (!existing.has(h)) {
+        selectedHashes.value.delete(h)
+        changed = true
+      }
+    }
+    if (changed) {
+      selectedHashes.value = new Set(selectedHashes.value)
+      emitSelection()
+    }
+  },
+)
+
 // 边按 child_node / parent_node 建索引，避免每行全量遍历
 const edgesByChild = computed(() => {
   const index = new Map()
@@ -385,19 +405,82 @@ function commitPayload(node) {
   }
 }
 
+// ---- 3.4.14：多选（Ctrl/Cmd 切换、Shift 连选），顺序按 Log 旧→新 ----
+const selectedHashes = ref(new Set())
+const anchorHash = ref('')
+
+function nodeIndex(hash) {
+  return nodeElements.value.findIndex((el) => (el.commit_hash || '') === hash)
+}
+
+function isSelected(node) {
+  return selectedHashes.value.has(node.hash)
+}
+
+function orderedSelection() {
+  const entries = [...selectedHashes.value]
+    .map((hash) => ({ hash, idx: nodeIndex(hash) }))
+    .filter((e) => e.idx >= 0)
+    .sort((a, b) => b.idx - a.idx)
+  return entries.map((e) => e.hash)
+}
+
+function emitSelection() {
+  emit('selection-change', orderedSelection())
+}
+
+function selectOnly(hash) {
+  selectedHashes.value = new Set([hash])
+  anchorHash.value = hash
+  emitSelection()
+}
+
 // 行点击
-function onRowClick(node) {
+function onRowClick(node, event = {}) {
+  if (event.ctrlKey || event.metaKey) {
+    const next = new Set(selectedHashes.value)
+    if (next.has(node.hash)) next.delete(node.hash)
+    else next.add(node.hash)
+    selectedHashes.value = next
+    anchorHash.value = node.hash
+    emitSelection()
+  } else if (event.shiftKey && anchorHash.value) {
+    const from = nodeIndex(anchorHash.value)
+    const to = nodeIndex(node.hash)
+    if (from >= 0 && to >= 0) {
+      const lo = Math.min(from, to)
+      const hi = Math.max(from, to)
+      const next = new Set(selectedHashes.value)
+      for (let i = lo; i <= hi; i++) {
+        const el = nodeElements.value[i]
+        const h = el.commit_hash || ''
+        if (h) next.add(h)
+      }
+      selectedHashes.value = next
+      emitSelection()
+    }
+  } else {
+    selectOnly(node.hash)
+  }
   emit('select-commit', commitPayload(node))
+}
+
+// 右键：未选中的行先单选；随后携带多选 hashes
+function selectedForContext(node) {
+  if (!selectedHashes.value.has(node.hash)) selectOnly(node.hash)
+  return orderedSelection()
 }
 
 // 右键菜单：选中 commit 并交由 VcsLogPanel 弹出 VcsLogContextMenu
 function onContextMenu(event, node) {
   emit('select-commit', commitPayload(node))
+  const hashes = selectedForContext(node)
   emit('context-menu', {
     x: event.clientX,
     y: event.clientY,
     hash: node.hash,
     isMerge: node.isMerge,
+    hashes,
   })
 }
 
@@ -488,6 +571,9 @@ onBeforeUnmount(function () {
   background: var(--ide-hover-bg, #f0f0f0);
 }
 
+.vcslog-graph-row.vcslog-selected-row {
+  background: var(--ide-accent-bg, #e6f3ff);
+}
 .vcslog-graph-row.vcslog-current {
   background: var(--ide-accent-bg, #e6f3ff);
 }

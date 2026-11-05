@@ -540,6 +540,12 @@ impl GitExecutor {
         let (header, body) = split_status_branch_header(&out.stdout);
         let info = parse_status_branch_header(header.as_deref());
         let mut resp = parse_status(body, repo_root).await?;
+    // 3.4.15：冲突文件的二进制判定需要看 stage2/stage3（工作区可能只剩一侧且无 NUL）。
+    for entry in resp.conflicted.iter_mut() {
+        if !entry.binary {
+            entry.binary = conflict_stages_binary(self, repo_root, &entry.path).await;
+        }
+    }
         resp.ahead = info.ahead;
         resp.behind = info.behind;
         resp.upstream = info.upstream;
@@ -1552,6 +1558,15 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         } else {
             None
         };
+        // 3.4.15：中栏初值 = 工作区当前文件（含冲突标记；二进制不读）。
+        let merged = if binary {
+            None
+        } else {
+            tokio::fs::read(repo_root.join(path))
+                .await
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        };
         Ok(crate::model::ConflictContent {
             path: path.to_string(),
             kind,
@@ -1560,6 +1575,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             theirs,
             binary,
             blocks,
+            merged,
         })
     }
 
@@ -2880,6 +2896,19 @@ async fn parse_status(raw: &[u8], repo_root: &Path) -> AppResult<StatusResponse>
         };
 
         // P0-3 修复：status 字段枚举化为 ChangeType（序列化为单字符保持 JSON 向后兼容）
+        // 3.4.15：冲突类型与两侧存在性（供冲突列表类型徽标/二进制提示）。
+        let (ours_exists, theirs_exists) = if !conflicted_flag {
+            (true, true)
+        } else {
+            match (x, y) {
+                ('D', 'D') => (false, false),
+                ('D', _) => (false, true),
+                (_, 'D') => (true, false),
+                ('A', 'U') => (true, false), // added by us
+                ('U', 'A') => (false, true), // added by them
+                _ => (true, true),
+            }
+        };
         let entry = ChangeEntry {
             path: path.clone(),
             status: crate::model::ChangeType::from_char(status_char)
@@ -2887,6 +2916,13 @@ async fn parse_status(raw: &[u8], repo_root: &Path) -> AppResult<StatusResponse>
             staged: x != ' ' && x != '?',
             conflicted: conflicted_flag,
             binary,
+            conflict_type: if conflicted_flag {
+                Some(format!("{x}{y}"))
+            } else {
+                None
+            },
+            ours_exists,
+            theirs_exists,
         };
 
         if conflicted_flag {
@@ -2922,6 +2958,24 @@ async fn parse_status(raw: &[u8], repo_root: &Path) -> AppResult<StatusResponse>
         upstream: None,
         truncated: false,
     })
+}
+
+/// 3.4.15：冲突文件二进制探测（工作区可能只留下某一侧内容且不含 NUL）。
+///
+/// 仅对 conflicted 条目调用：并行读取 stage2/stage3 前 8KB 之外的完整 blob
+/// （`git show :N:path`，raw 字节），任一含 NUL 即二进制。冲突文件通常极少，
+/// 两次子进程可接受；非冲突路径仍走文件头嗅探，不增加热路径成本。
+async fn conflict_stages_binary(git: &GitExecutor, repo_root: &Path, path: &str) -> bool {
+    let stage2 = format!(":2:{path}");
+    let stage3 = format!(":3:{path}");
+    let args2 = ["show", stage2.as_str()];
+    let args3 = ["show", stage3.as_str()];
+    let a = git.run_raw(repo_root, &args2, None, SIMPLE_OP_TIMEOUT);
+    let b = git.run_raw(repo_root, &args3, None, SIMPLE_OP_TIMEOUT);
+    let (a, b) = tokio::join!(a, b);
+    [a, b]
+        .iter()
+        .any(|r| matches!(r, Ok(o) if o.stdout.contains(&0)))
 }
 
 async fn is_binary(repo_root: &Path, path: &str) -> bool {
@@ -4616,6 +4670,296 @@ impl GitExecutor {
             });
         }
         Ok(updates)
+    }
+}
+
+
+// ============================================================================
+// 3.4.14 历史重写补全 / 3.4.15 冲突增强
+// ============================================================================
+
+/// 3.4.15：检测文本中的冲突标记（行首 `<<<<<<<` / `|||||||` / `=======` / `>>>>>>>`）。
+pub fn conflict_markers_remaining(content: &str) -> bool {
+    content.lines().any(|line| {
+        let l = line.trim_start();
+        l.starts_with("<<<<<<<")
+            || l.starts_with("|||||||")
+            || l.starts_with("=======")
+            || l.starts_with(">>>>>>>")
+    })
+}
+
+impl GitExecutor {
+    /// 3.4.15：未合并（冲突）文件数（`git ls-files -u` 去重路径）。
+    pub async fn unmerged_count(&self, repo_root: &Path) -> AppResult<usize> {
+        let out = self
+            .run_utf8(repo_root, &["ls-files", "-u", "-z"], false)
+            .await?;
+        if !out.success {
+            return Err(classify_git_error(&out));
+        }
+        let mut paths = std::collections::HashSet::new();
+        for record in out.stdout.split('\0') {
+            if record.is_empty() {
+                continue;
+            }
+            if let Some((_meta, path)) = record.split_once('\t') {
+                paths.insert(path.to_string());
+            }
+        }
+        Ok(paths.len())
+    }
+
+    /// 3.4.14：普通 rebase（无 todo 编辑），冲突时调用方负责返回 409。
+    pub async fn rebase_plain(&self, repo_root: &Path, upstream: &str) -> AppResult<GitOutput> {
+        if upstream.trim().is_empty() || upstream.starts_with('-') {
+            return Err(AppError::bad_request("upstream 不能为空或以 - 开头"));
+        }
+        self.run_utf8(repo_root, &["rebase", upstream], true).await
+    }
+
+    /// 3.4.14：内存内 rebase 预览（只读、近似）。
+    ///
+    /// 算法（3 次子进程，100 commit 亦 <3s）：
+    /// 1. `git merge-base <upstream> HEAD` 求分叉点；
+    /// 2. `git diff --name-only <base> <upstream>` 得目标分支改动文件集合；
+    /// 3. 一次 `git log --reverse --name-only` 取待重放 commit 及其改动文件；
+    /// 4. 文件交集即“潜在冲突”（近似预览，不写 refs/index/worktree，不创建临时对象）。
+    pub async fn rebase_preview(
+        &self,
+        repo_root: &Path,
+        upstream: &str,
+    ) -> AppResult<crate::model::RebasePreview> {
+        if upstream.trim().is_empty() || upstream.starts_with('-') {
+            return Err(AppError::bad_request("upstream 不能为空或以 - 开头"));
+        }
+        let verify = self
+            .run_utf8(
+                repo_root,
+                &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")],
+                false,
+            )
+            .await?;
+        if !verify.success {
+            return Err(AppError::branch_not_found(format!(
+                "起点引用不存在: {upstream}"
+            )));
+        }
+        let base_out = self
+            .run_utf8(repo_root, &["merge-base", upstream, "HEAD"], false)
+            .await?;
+        let base = if base_out.success {
+            let b = base_out.stdout.trim();
+            if b.is_empty() { None } else { Some(b.to_string()) }
+        } else {
+            None
+        };
+        let Some(base_hash) = base.clone() else {
+            // 无共同祖先（如 unrelated histories）：全部待重放、无法估计冲突。
+            return Ok(crate::model::RebasePreview {
+                upstream: upstream.to_string(),
+                base: None,
+                commits: Vec::new(),
+                estimated_conflicts: Vec::new(),
+                can_apply: false,
+                approximate: true,
+                total: 0,
+            });
+        };
+        // 目标分支相对分叉点的改动文件
+        let upstream_diff = self
+            .run_utf8(
+                repo_root,
+                &["diff", "--name-only", &base_hash, upstream],
+                false,
+            )
+            .await?;
+        let upstream_files: std::collections::HashSet<String> = if upstream_diff.success {
+            upstream_diff
+                .stdout
+                .lines()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        let range = format!("{upstream}..HEAD");
+        let log = self
+            .run_utf8(
+                repo_root,
+                &[
+                    "log",
+                    "--reverse",
+                    "--topo-order",
+                    "--no-merges",
+                    "--name-only",
+                    "--format=%x00%H%x00%s",
+                    &range,
+                ],
+                false,
+            )
+            .await?;
+        if !log.success {
+            return Err(classify_git_error(&log));
+        }
+        let mut commits = Vec::new();
+        let mut estimated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // 输出以 NUL 分段：["", hash, "subject\nfile1\nfile2...", "", hash, ...]
+        let fields: Vec<&str> = log.stdout.split('\0').collect();
+        let mut i = 0usize;
+        while i < fields.len() {
+            // 输出以 NUL 分段：空串、hash、subject+文件列表、空串……，空分段时仅前进一步。
+            let hash = fields[i].trim();
+            if hash.is_empty() {
+                i += 1;
+                continue;
+            }
+            let rest = fields.get(i + 1).copied().unwrap_or("");
+            i += 2;
+            if rest.trim().is_empty() {
+                continue;
+            }
+            let mut lines = rest.split('\n');
+            let subject = lines.next().unwrap_or("").trim().to_string();
+            let mut conflicts_with: Vec<String> = Vec::new();
+            for file in lines {
+                let f = file.trim();
+                if f.is_empty() {
+                    continue;
+                }
+                if upstream_files.contains(f) {
+                    conflicts_with.push(f.to_string());
+                    estimated.insert(f.to_string());
+                }
+            }
+            commits.push(crate::model::RebasePreviewCommit {
+                old_hash: hash.to_string(),
+                subject,
+                action: "pick".to_string(),
+                conflicts_with,
+            });
+        }
+        let can_apply = estimated.is_empty();
+        Ok(crate::model::RebasePreview {
+            upstream: upstream.to_string(),
+            base,
+            total: commits.len(),
+            commits,
+            estimated_conflicts: estimated.into_iter().collect(),
+            can_apply,
+            approximate: true,
+        })
+    }
+
+    /// 3.4.14：把任意顺序的 commit 选择归一化为 git 语义的旧→新（按 committer time）。
+    pub async fn order_commits_old_to_new(
+        &self,
+        repo_root: &Path,
+        commits: &[String],
+    ) -> AppResult<Vec<String>> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args: Vec<&str> = vec!["log", "--no-walk", "--format=%ct%x09%H"];
+        args.extend(commits.iter().map(|s| s.as_str()));
+        let out = self.run_utf8(repo_root, &args, false).await?;
+        if !out.success {
+            return Err(classify_git_error(&out));
+        }
+        let mut timed: Vec<(i64, usize, String)> = Vec::new();
+        for (idx, line) in out.stdout.lines().enumerate() {
+            let Some((ts, hash)) = line.split_once('\t') else {
+                continue;
+            };
+            if let Ok(t) = ts.trim().parse::<i64>() {
+                timed.push((t, idx, hash.trim().to_string()));
+            }
+        }
+        if timed.is_empty() {
+            // 无法解析时间（如 shallow/对象缺失）：保守保持输入顺序。
+            return Ok(commits.to_vec());
+        }
+        timed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        // 同一秒创建的 commit（时间戳相同）无法用时间排序：用 topo-order 的祖先后代
+        // 关系确定旧→新（一次 rev-list；该组通常只有 2 个提交）。
+        let mut ordered: Vec<(i64, usize, String)> = Vec::with_capacity(timed.len());
+        let mut idx = 0usize;
+        while idx < timed.len() {
+            let mut end = idx + 1;
+            while end < timed.len() && timed[end].0 == timed[idx].0 {
+                end += 1;
+            }
+            let mut group = timed[idx..end].to_vec();
+            if group.len() > 1 && group.len() <= 16 {
+                let mut args: Vec<&str> = vec!["rev-list", "--reverse", "--topo-order"];
+                args.extend(group.iter().map(|(_, _, h)| h.as_str()));
+                if let Ok(topo) = self.run_utf8(repo_root, &args, false).await {
+                    if topo.success {
+                        let pos: std::collections::HashMap<&str, usize> = topo
+                            .stdout
+                            .lines()
+                            .filter(|l| !l.trim().is_empty())
+                            .enumerate()
+                            .map(|(i, l)| (l.trim(), i))
+                            .collect();
+                        group.sort_by_key(|(_, _, h)| {
+                            pos.get(h.as_str()).copied().unwrap_or(usize::MAX)
+                        });
+                    }
+                }
+            }
+            ordered.extend(group);
+            idx = end;
+        }
+        Ok(ordered.into_iter().map(|(_, _, h)| h).collect())
+    }
+
+    /// 3.4.14：逐个 cherry-pick（用于返回已应用数量与冲突 commit）。
+    pub async fn cherry_pick_one(&self, repo_root: &Path, hash: &str) -> AppResult<GitOutput> {
+        if hash.trim().is_empty() || hash.starts_with('-') {
+            return Err(AppError::bad_request("commit hash 无效"));
+        }
+        self.run_utf8(repo_root, &["cherry-pick", hash], true).await
+    }
+
+    /// 3.4.15：Skip 前展示将跳过的 commit（按操作类型读取 *_HEAD）。
+    pub async fn skip_preview(&self, repo_root: &Path) -> serde_json::Value {
+        let gitdir = crate::git::worktree_gitdir(repo_root)
+            .unwrap_or_else(|| repo_root.join(".git"));
+        let (op, head_file) = if crate::git::is_rebase_in_progress(repo_root) {
+            ("rebase", gitdir.join("REBASE_HEAD"))
+        } else if gitdir.join("CHERRY_PICK_HEAD").exists() {
+            ("cherry-pick", gitdir.join("CHERRY_PICK_HEAD"))
+        } else if gitdir.join("REVERT_HEAD").exists() {
+            ("revert", gitdir.join("REVERT_HEAD"))
+        } else if gitdir.join("MERGE_HEAD").exists() {
+            ("merge", gitdir.join("MERGE_HEAD"))
+        } else {
+            return serde_json::json!({ "op": null, "commit": null });
+        };
+        let hash = std::fs::read_to_string(&head_file)
+            .ok()
+            .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+            .filter(|s| !s.is_empty());
+        let commit = match hash {
+            Some(h) => {
+                let subject = self
+                    .run_utf8(
+                        repo_root,
+                        &["log", "-1", "--format=%s", &h],
+                        false,
+                    )
+                    .await
+                    .ok()
+                    .filter(|o| o.success)
+                    .map(|o| o.stdout.trim().to_string())
+                    .unwrap_or_default();
+                serde_json::json!({ "hash": h, "subject": subject })
+            }
+            None => serde_json::Value::Null,
+        };
+        serde_json::json!({ "op": op, "commit": commit })
     }
 }
 

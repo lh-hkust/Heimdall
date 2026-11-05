@@ -55,6 +55,7 @@
           @select-commit="onSelectCommit"
           @load-more="onLoadMore"
           @context-menu="onContextMenu"
+          @selection-change="onSelectionChange"
           @hover="onHover"
           @hover-end="onHoverEnd"
         />
@@ -76,6 +77,7 @@
       :x="ctxMenu.x"
       :y="ctxMenu.y"
       :is-merge-commit="ctxMenu.isMerge"
+      :selection-count="selectedHashes.length"
       @action="onContextAction"
       @close="closeContextMenu"
     />
@@ -209,6 +211,12 @@ const ctxMenu = reactive({
   hash: null,
   isMerge: false,
 })
+// 3.4.14：多选（旧→新顺序由 GraphTable 归一化）
+const selectedHashes = ref([])
+
+function onSelectionChange(hashes) {
+  selectedHashes.value = Array.isArray(hashes) ? hashes : []
+}
 
 function onContextMenu(payload) {
   // 右键时关闭 tooltip，避免两个浮层重叠
@@ -217,6 +225,9 @@ function onContextMenu(payload) {
   ctxMenu.y = payload.y
   ctxMenu.hash = payload.hash
   ctxMenu.isMerge = payload.isMerge === true
+  if (Array.isArray(payload.hashes) && payload.hashes.length) {
+    selectedHashes.value = payload.hashes
+  }
   ctxMenu.visible = true
 }
 
@@ -226,7 +237,7 @@ function closeContextMenu() {
 
 // 菜单动作：当前仅选中 commit 并由父层处理，后续 3.4.2 接入真实 git 操作
 function onContextAction(action) {
-  emit('context-action', action, ctxMenu.hash)
+  emit('context-action', action, ctxMenu.hash, [...selectedHashes.value])
   closeContextMenu()
 }
 

@@ -25,6 +25,50 @@
       </div>
     </div>
     <div v-else class="merge-body">
+      <!-- 3.4.15：三栏 Merge 编辑（Ours / Merged 可编辑 / Theirs） -->
+      <div class="three-pane-editor" data-testid="conflict-three-pane">
+        <div class="tp-toolbar">
+          <span class="tp-title">三栏合并：左 Ours · 中 Merged（可编辑） · 右 Theirs</span>
+          <el-button size="small" text data-testid="conflict-prev-marker" @click="jumpMarker(-1)">上一处</el-button>
+          <el-button size="small" text data-testid="conflict-next-marker" @click="jumpMarker(1)">下一处</el-button>
+          <el-tag
+            size="small"
+            :type="markersRemaining ? 'danger' : 'success'"
+            data-testid="conflict-marker-status"
+          >{{ markersRemaining ? `仍有 ${markerCount} 处冲突标记` : '无冲突标记' }}</el-tag>
+          <el-button
+            size="small"
+            type="primary"
+            data-testid="conflict-three-save"
+            :disabled="!mergedText"
+            @click="saveThreePane"
+          >保存中栏</el-button>
+        </div>
+        <div class="three-cols">
+          <div class="tp-col">
+            <div class="tp-col-title">ours{{ rebaseNote }}</div>
+            <pre class="tp-content">{{ conflict.ours ?? '（已删除）' }}</pre>
+          </div>
+          <div class="tp-col merged-col">
+            <div class="tp-col-title">merged（可编辑）</div>
+            <textarea
+              ref="mergedEl"
+              v-model="mergedText"
+              class="tp-textarea"
+              spellcheck="false"
+              data-testid="conflict-merged-editor"
+            ></textarea>
+          </div>
+          <div class="tp-col">
+            <div class="tp-col-title">theirs</div>
+            <pre class="tp-content">{{ conflict.theirs ?? '（已删除）' }}</pre>
+          </div>
+        </div>
+        <div class="tp-hint">
+          保存时若仍存在 <<<<<<< / ======= / >>>>>>> / ||||||| 标记，将不会 git add（保持未解决）。
+        </div>
+      </div>
+
       <!-- Block-level aligned view: each block shows ours/base/theirs for the same line range -->
       <div v-if="blocks.length" class="block-list">
         <div
@@ -130,14 +174,67 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, nextTick, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import MainAreaHeader from './MainAreaHeader.vue'
 
 const props = defineProps({
   conflict: Object,
 })
-const emit = defineEmits(['save', 'resolve-binary'])
+const emit = defineEmits(['save', 'resolve-binary', 'save-content'])
+
+const mergedEl = ref(null)
+const mergedText = ref('')
+const markerCursor = ref(-1)
+
+// 3.4.15：中栏初值 = 工作区当前文件（后端新增 merged 字段）。
+watch(
+  () => props.conflict,
+  (c) => {
+    mergedText.value = c && !c.binary ? (c.merged ?? c.ours ?? c.theirs ?? '') : ''
+    markerCursor.value = -1
+  },
+  { immediate: true },
+)
+const markerPositions = computed(() => {
+  const positions = []
+  const text = mergedText.value || ''
+  const re = /^(<{7}|\|{7}|={7}|>{7})/gm
+  let m
+  while ((m = re.exec(text)) !== null) {
+    positions.push(m.index)
+    if (positions.length > 5000) break
+  }
+  return positions
+})
+const markerCount = computed(
+  () => (mergedText.value || '').split(String.fromCharCode(10)).filter((l) => l.trimStart().startsWith('<<<<<<<')).length,
+)
+const markersRemaining = computed(() => markerPositions.value.length > 0)
+
+function jumpMarker(direction) {
+  const positions = markerPositions.value
+  if (!positions.length || !mergedEl.value) {
+    ElMessage.info('当前没有冲突标记')
+    return
+  }
+  let idx = markerCursor.value
+  if (idx < 0) idx = direction > 0 ? -1 : positions.length
+  idx += direction
+  if (idx < 0) idx = positions.length - 1
+  if (idx >= positions.length) idx = 0
+  markerCursor.value = idx
+  const el = mergedEl.value
+  el.focus()
+  el.setSelectionRange(positions[idx], positions[idx] + 7)
+  // 滚动到可见位置（按行号粗略估算）
+  const line = mergedText.value.slice(0, positions[idx]).split(String.fromCharCode(10)).length - 1
+  el.scrollTop = Math.max(0, line * 18 - el.clientHeight / 2)
+}
+
+function saveThreePane() {
+  emit('save-content', { content: mergedText.value })
+}
 
 const baseVisible = ref(true)
 const legacyChoice = ref('ours') // whole-file choice for legacy fallback
@@ -247,7 +344,15 @@ function save() {
 function discardLocal() {
   ElMessage.info('已放弃修改，工作区未变动')
 }
-function resolveBinary(side) {
+async function resolveBinary(side) {
+  const label = side === 'ours' ? '当前分支(ours)' : '对方(theirs)'
+  try {
+    await ElMessageBox.confirm(
+      `将用「${label}」整体覆盖该二进制文件，另一侧内容会丢失。确认？`,
+      '二进制冲突',
+      { type: 'warning', confirmButtonText: '覆盖并标记解决', cancelButtonText: '取消' },
+    )
+  } catch { return }
   emit('resolve-binary', side)
 }
 </script>
@@ -283,4 +388,40 @@ function resolveBinary(side) {
 .resolved-summary { padding: 4px 8px; font-size: 12px; color: var(--ide-diff-text-secondary); text-align: right; }
 .legacy-columns { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
 .legacy-columns .columns { display: flex; gap: 8px; flex: 1; min-height: 0; }
+.three-pane-editor {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  padding: 8px;
+  margin-bottom: 12px;
+}
+.tp-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.tp-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); }
+.three-cols { display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 8px; }
+.tp-col { min-width: 0; display: flex; flex-direction: column; }
+.tp-col-title { font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 4px; }
+.tp-content {
+  margin: 0;
+  height: 260px;
+  overflow: auto;
+  padding: 6px;
+  font-size: 12px;
+  white-space: pre;
+  background: var(--el-fill-color-lighter);
+  border-radius: 4px;
+}
+.tp-textarea {
+  width: 100%;
+  height: 260px;
+  resize: vertical;
+  padding: 6px;
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  outline: none;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-primary);
+}
+.tp-hint { margin-top: 6px; font-size: 12px; color: var(--el-text-color-secondary); }
 </style>
