@@ -234,8 +234,7 @@ export function registerBuiltinActions() {
       order: 50,
       enabled: (ctx) => ctx.hasRepo() && ctx.hasRemote(),
       disabledReason: '未配置远程仓库',
-      // 拉取需要选择远程分支/策略，尚无对话框：显式未实现，不静默
-      implemented: false,
+      run: (ctx) => ctx.openPull?.(),
     },
     {
       id: 'git.push',
@@ -245,7 +244,7 @@ export function registerBuiltinActions() {
       order: 60,
       enabled: (ctx) => ctx.hasRepo() && ctx.hasRemote(),
       disabledReason: '未配置远程仓库',
-      implemented: false,
+      run: (ctx) => ctx.openPush?.(),
     },
     {
       id: 'git.branches',
@@ -256,8 +255,7 @@ export function registerBuiltinActions() {
       separatorBefore: true,
       enabled: (ctx) => ctx.hasRepo(),
       disabledReason: '需要先打开 Git 仓库',
-      // 分支管理依赖现有对话框（BranchSelector 下拉组件），尚无独立入口：显式未实现
-      implemented: false,
+      run: (ctx) => ctx.openBranches?.(),
     },
     {
       id: 'git.stash',
@@ -267,7 +265,37 @@ export function registerBuiltinActions() {
       order: 80,
       enabled: (ctx) => ctx.hasRepo(),
       disabledReason: '需要先打开 Git 仓库',
-      implemented: false,
+      run: (ctx) => ctx.openStash?.(),
+    },
+    {
+      id: 'git.merge',
+      title: '合并分支...',
+      place: 'main-menu:Git',
+      menuOrder: M.GIT,
+      order: 90,
+      enabled: (ctx) => ctx.hasRepo(),
+      disabledReason: '需要先打开 Git 仓库',
+      run: (ctx) => ctx.openMerge?.(),
+    },
+    {
+      id: 'git.rebase',
+      title: '交互式变基...',
+      place: 'main-menu:Git',
+      menuOrder: M.GIT,
+      order: 100,
+      enabled: (ctx) => ctx.hasRepo(),
+      disabledReason: '需要先打开 Git 仓库',
+      run: (ctx) => ctx.openRebase?.(),
+    },
+    {
+      id: 'git.update-project',
+      title: 'Update Project（拉取所有仓库）',
+      place: 'main-menu:Git',
+      menuOrder: M.GIT,
+      order: 110,
+      enabled: (ctx) => ctx.hasRepo() && ctx.hasRemote(),
+      disabledReason: '未配置远程仓库',
+      run: (ctx) => ctx.updateProject?.(),
     },
 
     // ---------------- Help ----------------

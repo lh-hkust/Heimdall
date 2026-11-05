@@ -327,39 +327,28 @@ pub struct GitLogProvider {
     manager: Arc<git_repo::GitRepositoryManager>,
     /// 命令执行器（具体类型：log_stream 用 trait 方法，get_current_user 用 run_utf8 固有方法）
     runner: Arc<GitExecutor>,
-    /// GitLogParser（解析 log_stream 产出 → TimedVcsCommit + VcsCommitMetadata）
-    #[allow(dead_code)]
-    parser: Arc<GitLogParser>,
     /// GitRefManager（for-each-ref 加载 + ref 查询）
     ref_manager: Arc<GitRefManager>,
     /// GitLogIndexer（全量 hash 流式加载 + 内存缓存，D4 决策）
     indexer: Arc<GitLogIndexer>,
-    /// GitLogDiffHandler（复用 DiffManager 生成 commit Diff，D7+D8 决策）
-    #[allow(dead_code)]
-    diff_handler: Arc<GitLogDiffHandler>,
-    /// GitCommitSignatureLoader（异步加载 GPG 签名状态，D5 决策）
-    #[allow(dead_code)]
-    signature_loader: Arc<GitCommitSignatureLoader>,
 }
 
 impl GitLogProvider {
     /// 创建 GitLogProvider（注入 5 个子组件的 Arc 引用）。
+    /// 审计 L-14：移除了 `parser` / `diff_handler` / `signature_loader` 三个
+    /// 从未被 provider 使用的死字段（Diff 与签名由 AppState 直接调用各自的
+    /// handler，provider 只负责 Log 数据本身）。
     pub fn new(
         manager: Arc<git_repo::GitRepositoryManager>,
         runner: Arc<GitExecutor>,
         ref_manager: Arc<GitRefManager>,
         indexer: Arc<GitLogIndexer>,
-        diff_handler: Arc<GitLogDiffHandler>,
-        signature_loader: Arc<GitCommitSignatureLoader>,
     ) -> Self {
         Self {
             manager,
             runner,
-            parser: Arc::new(GitLogParser::new()),
             ref_manager,
             indexer,
-            diff_handler,
-            signature_loader,
         }
     }
 }
@@ -911,17 +900,7 @@ mod tests {
             runner.clone(),
             Arc::new(crate::vcslog::TopCommitsCache::new()),
         ));
-        let diff_manager = Arc::new(crate::diff::DiffManager::new(runner.clone()));
-        let diff_handler = Arc::new(GitLogDiffHandler::new(diff_manager, runner.clone()));
-        let signature_loader = Arc::new(GitCommitSignatureLoader::new(runner.clone()));
-        GitLogProvider::new(
-            manager,
-            runner,
-            ref_manager,
-            indexer,
-            diff_handler,
-            signature_loader,
-        )
+        GitLogProvider::new(manager, runner, ref_manager, indexer)
     }
 
     #[test]
@@ -1096,22 +1075,7 @@ mod tests {
             runner.clone(),
             top_commits_cache,
         ));
-        let diff_manager = Arc::new(crate::diff::DiffManager::new(runner.clone()));
-        let diff_handler = Arc::new(crate::git_log_diff_handler::GitLogDiffHandler::new(
-            diff_manager,
-            runner.clone(),
-        ));
-        let signature_loader = Arc::new(
-            crate::git_commit_signature_loader::GitCommitSignatureLoader::new(runner.clone()),
-        );
-        let provider = GitLogProvider::new(
-            manager.clone(),
-            runner,
-            ref_manager,
-            indexer,
-            diff_handler,
-            signature_loader,
-        );
+        let provider = GitLogProvider::new(manager.clone(), runner, ref_manager, indexer);
 
         // 注册项目（GitRepositoryManager::register_project 需 discovered repos）
         let discovered = git_discovery::discover(&[repo_root.to_path_buf()]);

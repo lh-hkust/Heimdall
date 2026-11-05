@@ -56,6 +56,9 @@ pub struct BranchInfo {
     pub last_commit: Option<String>,
     pub last_author: Option<String>,
     pub last_date: Option<String>,
+    /// 3.4.4：分支来源（local | remote），供前端分组展示
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +103,26 @@ pub struct StashEntry {
     pub id: u32, // numeric id (0,1,2...) to avoid stash@{n} path encoding
     pub message: String,
     pub date: Option<String>,
+    /// 3.4.8：stash 对应 commit hash（git stash list %H）
+    #[serde(default)]
+    pub commit_hash: Option<String>,
+    /// 3.4.8：stash 创建时所在分支（从 "WIP on <branch>:" 解析）
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// 3.4.9：文件历史条目（git log --follow --name-status）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileHistoryEntry {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub date: String,
+    pub message: String,
+    /// A/M/D/R/C/T（相对该文件的变更类型）
+    pub change_type: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,6 +284,17 @@ pub struct DiscardReq {
 pub struct CommitReq {
     pub message: String,
     pub description: Option<String>,
+    // 3.4.3 提交工作流：amend / fixup / 签名 / signoff / 跳过 hooks
+    #[serde(default)]
+    pub amend: Option<bool>,
+    #[serde(default)]
+    pub fixup: Option<String>,
+    #[serde(default)]
+    pub sign: Option<bool>,
+    #[serde(default)]
+    pub signoff: Option<bool>,
+    #[serde(default)]
+    pub no_verify: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -295,7 +329,10 @@ pub struct PushReq {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MergeReq {
     pub branch: String,
-    pub mode: Option<String>, // ff | no_ff | ff_only
+    pub mode: Option<String>, // ff | no_ff | ff_only | squash
+    /// squash 后是否自动提交（默认 false：留在暂存区由用户确认提交消息）
+    #[serde(default)]
+    pub autocommit: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -314,6 +351,9 @@ pub struct CloneReq {
 pub struct StashReq {
     pub message: Option<String>,
     pub include_untracked: Option<bool>,
+    /// 3.4.8：保留暂存区（git stash push --keep-index）
+    #[serde(default)]
+    pub keep_index: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,6 +373,11 @@ pub struct TagInfo {
 pub struct TagCreateReq {
     pub name: String,
     pub r#ref: Option<String>,
+    /// 3.4.4：annotated tag（需要 message）
+    #[serde(default)]
+    pub annotated: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -548,6 +593,9 @@ pub struct GitignoreWriteReq {
 #[derive(Debug, Clone, Deserialize)]
 pub struct GitignoreAddReq {
     pub rules: Vec<String>,
+    /// 3.4.11: root | info-exclude | <relative subdir>
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

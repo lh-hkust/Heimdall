@@ -221,8 +221,6 @@ impl AppState {
                 git_executor.clone(),
                 git_ref_manager.clone(),
                 git_log_indexer.clone(),
-                git_log_diff_handler.clone(),
-                git_commit_signature_loader.clone(),
             ),
         );
         let vcslog_filterer = Arc::new(crate::vcslog::VcsLogFilterer::new_shared(
@@ -504,13 +502,6 @@ mod tests {
                 Arc::new(crate::git_log_indexer::GitLogIndexer::new(
                     git_executor.clone(),
                     vcslog_top_commits_cache.clone(),
-                )),
-                Arc::new(crate::git_log_diff_handler::GitLogDiffHandler::new(
-                    Arc::new(crate::diff::DiffManager::new(git_executor.clone())),
-                    git_executor.clone(),
-                )),
-                Arc::new(crate::git_commit_signature_loader::GitCommitSignatureLoader::new(
-                    git_executor.clone(),
                 )),
             )),
             vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogDataStore::new())),

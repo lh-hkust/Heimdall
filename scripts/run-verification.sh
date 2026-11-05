@@ -275,6 +275,11 @@ run_suite git-log-integration-test 180s env NO_PROXY="localhost,127.0.0.1" no_pr
 #   改为 run_suite 以获得 chromium 清理与统一失败记录（对齐其他套件）。
 run_suite git-change-track-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/git-change-track-test.mjs
 
+# ---- 阶段 3 剩余提案（3.4.3~3.4.11）新增能力 ----
+# pre-check/hook/amend、annotated tag、branch rename/scope、push 解析、merge squash/continue、
+# stash keep_index/clear、文件历史、check-ignore/target、A21/A22
+run_suite stage3-remaining 240s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/stage3-remaining-test.mjs
+
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）
 #   + AS-port-leak（update_settings 后端口未泄漏）+ AS-B-err（update_settings save 失败 500 对照基线）

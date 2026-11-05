@@ -6,10 +6,23 @@
       </el-button>
       <template #dropdown>
         <el-dropdown-menu>
-          <el-dropdown-item v-for="b in branches" :key="b.name" :command="b.name" :disabled="b.current">
-            {{ b.name }}<el-tag v-if="b.current" size="small" type="success" style="margin-left: 8px">当前</el-tag>
+          <!-- 3.4.4: fuzzy filter (subsequence) + local/remote grouping -->
+          <el-dropdown-item :disabled="true">
+            <el-input
+              v-model="filter"
+              size="small"
+              placeholder="搜索分支（支持简写，如 frt）"
+              @click.stop
+              @keydown.stop
+            />
+          </el-dropdown-item>
+          <el-dropdown-item v-for="b in filteredBranches" :key="b.name" :command="b.name" :disabled="b.current">
+            <span>{{ b.name }}</span>
+            <el-tag v-if="b.current" size="small" type="success" style="margin-left: 8px">当前</el-tag>
+            <el-tag v-else-if="b.kind === 'remote'" size="small" type="info" style="margin-left: 8px">远程</el-tag>
           </el-dropdown-item>
           <el-dropdown-item divided command="__create__"><el-icon><Plus /></el-icon> 新建分支...</el-dropdown-item>
+          <el-dropdown-item command="__rename__">重命名当前分支...</el-dropdown-item>
           <el-dropdown-item command="__delete__"><el-icon><Delete /></el-icon> 删除分支...</el-dropdown-item>
         </el-dropdown-menu>
       </template>
@@ -33,6 +46,9 @@
         <el-form-item label="分支名" required>
           <el-input v-model="newBranchName" placeholder="feature/my-branch" />
         </el-form-item>
+        <el-form-item label="起点">
+          <el-input v-model="startPoint" placeholder="HEAD / 分支 / commit（可选）" />
+        </el-form-item>
         <el-form-item label="创建后切换">
           <el-switch v-model="createAndCheckout" />
         </el-form-item>
@@ -42,11 +58,22 @@
         <el-button type="primary" :loading="creating" @click="doCreate">创建</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="renameDialog" title="重命名分支" width="420px">
+      <el-form>
+        <el-form-item label="新名称" required>
+          <el-input v-model="renameTo" placeholder="new-branch-name" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="renameDialog = false">取消</el-button>
+        <el-button type="primary" :loading="renaming" @click="doRename">重命名</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
 const props = defineProps({
@@ -63,8 +90,28 @@ const checkoutStrategy = ref('smart')
 const switching = ref(false)
 const createDialog = ref(false)
 const newBranchName = ref('')
+const startPoint = ref('')
 const createAndCheckout = ref(true)
 const creating = ref(false)
+const filter = ref('')
+const renameDialog = ref(false)
+const renameTo = ref('')
+const renaming = ref(false)
+
+/** 3.4.4: subsequence fuzzy match (frt -> feature/refactor-tool). */
+function fuzzyMatch(name, query) {
+  if (!query) return true
+  let i = 0
+  const q = query.toLowerCase()
+  const n = name.toLowerCase()
+  for (let j = 0; j < n.length && i < q.length; j++) {
+    if (n[j] === q[i]) i++
+  }
+  return i === q.length
+}
+const filteredBranches = computed(() =>
+  (props.branches || []).filter((b) => fuzzyMatch(b.name, filter.value.trim())),
+)
 
 function handleCommand(cmd) {
   if (props.disabled) return
@@ -74,6 +121,11 @@ function handleCommand(cmd) {
   }
   if (cmd === '__delete__') {
     emit('delete-branch')
+    return
+  }
+  if (cmd === '__rename__') {
+    renameTo.value = props.currentBranch
+    renameDialog.value = true
     return
   }
   targetBranch.value = cmd
@@ -101,11 +153,31 @@ async function doCreate() {
   }
   creating.value = true
   try {
-    await emit('create', { name: newBranchName.value.trim(), checkout: createAndCheckout.value })
+    await emit('create', {
+      name: newBranchName.value.trim(),
+      checkout: createAndCheckout.value,
+      start_point: startPoint.value.trim() || null,
+    })
     createDialog.value = false
     newBranchName.value = ''
+    startPoint.value = ''
   } finally {
     creating.value = false
+  }
+}
+
+async function doRename() {
+  const next = renameTo.value.trim()
+  if (!next) {
+    ElMessage.warning('请输入新分支名')
+    return
+  }
+  renaming.value = true
+  try {
+    await emit('rename-branch', { old: props.currentBranch, new: next })
+    renameDialog.value = false
+  } finally {
+    renaming.value = false
   }
 }
 </script>

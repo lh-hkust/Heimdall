@@ -66,6 +66,10 @@ pub struct NodePrintElement {
     /// 前端原实现 `parents: []` 硬编码导致父提交信息恒空）
     #[serde(default)]
     pub parents: Vec<String>,
+    /// 审计 L-10/A22：行内签名状态（Verified/Unverified/Unknown/None）。
+    /// 来自 `git log %G?` 同进程解析快照，前端据此在 commit 行显示徽章。
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
 /// 节点展示元数据（可选注入，供 build 填充 NodePrintElement 的展示字段）。
@@ -78,6 +82,8 @@ pub struct NodeDisplayMeta {
     /// 父 commit hash 列表（P2-5 修复：前端曾把 `parents` 硬编码为 `[]`，
     /// 导致 CommitDetailDrawer 的父提交行恒空、merge 徽标恒 false）。
     pub parents: Vec<String>,
+    /// 行内签名状态（审计 L-10/A22）。
+    pub signature: Option<String>,
 }
 
 use serde::{Deserialize, Serialize};
@@ -143,6 +149,7 @@ impl VisibleGraph {
                     relative_date: m.map(|x| x.relative_date.clone()).unwrap_or_default(),
                     is_merge,
                     parents: m.map(|x| x.parents.clone()).unwrap_or_default(),
+                    signature: m.and_then(|x| x.signature.clone()),
                 }
             })
             .collect();

@@ -2,7 +2,8 @@ import { defineStore } from 'pinia'
 import {
   repoStatus, listBranches, currentBranch, checkoutBranch, createBranch,
   stageFiles, unstageFiles, commit, discardFiles, repoLog, repoHead,
-  resetRepo, mergeBranch, mergeAbort, listStash, createStash, applyStash, dropStash,
+  resetRepo, mergeBranch, mergeAbort, mergeContinue, rebaseSkip, updateProject,
+  listStash, createStash, applyStash, dropStash, clearStash, renameBranch,
   initRepo, listRemotes, lineStage, repoGraph, repoBlame, listTags,
   createTag, deleteTag, pushTag, getConflict, resolveConflict, rebaseAbort,
   rebaseContinue, deleteBranch,
@@ -104,8 +105,8 @@ export const useRepoStore = defineStore('repo', {
       await this.refreshStatus()
       return result
     },
-    async commitChanges(message, description = '') {
-      const result = await commit(this.id, message, description)
+    async commitChanges(message, description = '', options = {}) {
+      const result = await commit(this.id, message, description, options)
       await this.loadAll(this.id)
       return result
     },
@@ -129,12 +130,37 @@ export const useRepoStore = defineStore('repo', {
       await this.loadAll(this.id)
       return result
     },
+    async mergeContinue() {
+      const result = await mergeContinue(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async rebaseSkip() {
+      const result = await rebaseSkip(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async updateProject() {
+      const result = await updateProject(this.id)
+      await this.loadAll(this.id)
+      return result
+    },
+    async renameBranch(oldName, newName) {
+      const result = await renameBranch(this.id, oldName, newName)
+      await this.loadAll(this.id)
+      return result
+    },
+    async clearStash() {
+      const result = await clearStash(this.id)
+      this.stash = []
+      return result
+    },
     async stashList() {
       this.stash = await listStash(this.id)
       return this.stash
     },
-    async createStash(message = '', include_untracked = true) {
-      const result = await createStash(this.id, message, include_untracked)
+    async createStash(message = '', include_untracked = true, keep_index = false) {
+      const result = await createStash(this.id, message, include_untracked, keep_index)
       await this.stashList()
       return result
     },
@@ -179,8 +205,8 @@ export const useRepoStore = defineStore('repo', {
       this.tags = await listTags(this.id)
       return this.tags
     },
-    async createTag(name, ref) {
-      const result = await createTag(this.id, name, ref)
+    async createTag(name, ref, annotated = false, message = null) {
+      const result = await createTag(this.id, name, ref, annotated, message)
       await this.loadTags()
       return result
     },
@@ -342,8 +368,8 @@ export const useRepoStore = defineStore('repo', {
       await this.refreshStatus(true)
       return result
     },
-    async doAddGitignoreRules(rules) {
-      const result = await addGitignoreRules(this.id, rules)
+    async doAddGitignoreRules(rules, target = 'root') {
+      const result = await addGitignoreRules(this.id, rules, target)
       await this.refreshStatus(true)
       return result
     },

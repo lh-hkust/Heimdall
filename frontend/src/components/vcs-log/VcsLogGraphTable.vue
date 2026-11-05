@@ -96,6 +96,14 @@
             <span v-if="node.author || node.relativeDate" class="vcslog-meta">
               {{ [node.author, node.relativeDate].filter(Boolean).join(' · ') }}
             </span>
+            <!-- 审计 L-10/A22：签名 commit 行显示徽章（Verified/Unverified/Unknown） -->
+            <span
+              v-if="node.signature && node.signature !== 'None'"
+              class="vcslog-sig-badge"
+              :class="'vcslog-sig-' + node.signature.toLowerCase()"
+              :title="sigTitle(node.signature)"
+              data-testid="vcslog-row-signature"
+            >{{ sigBadge(node.signature) }}</span>
             <span v-if="node.isCurrent" class="vcslog-current-chip" data-testid="vcslog-current-chip">{{ t('vcsLog.graph.current') }}</span>
           </div>
         </div>
@@ -232,6 +240,18 @@ const mergeNodeIds = computed(() => {
   return ids
 })
 
+/** 审计 L-10/A22：行内签名徽章文案（None 不显示）。 */
+function sigBadge(sig) {
+  if (sig === 'Verified') return 'GPG ✓'
+  if (sig === 'Unverified') return 'GPG ✗'
+  return 'GPG ?'
+}
+function sigTitle(sig) {
+  if (sig === 'Verified') return t('vcsLog.graph.sigVerified')
+  if (sig === 'Unverified') return t('vcsLog.graph.sigUnverified')
+  return t('vcsLog.graph.sigUnknown')
+}
+
 // 可见节点列表（虚拟滚动 slice，从 node_elements 读取真实字段）
 const visibleNodes = computed(() => {
   return nodeElements.value.slice(startIdx.value, endIdx.value).map((el) => {
@@ -252,6 +272,8 @@ const visibleNodes = computed(() => {
       // P2-5 修复：真实父提交列表（后端 NodePrintElement.parents），
       // 原实现不做传递 → commitPayload 里只能硬编码 []，合并徽标恒 false
       parents: Array.isArray(el.parents) ? el.parents : [],
+      // 审计 L-10/A22：行内签名状态（后端 %G? 快照，Verified/Unverified/Unknown/None）
+      signature: el.signature || null,
     }
   })
 })
@@ -530,6 +552,30 @@ onBeforeUnmount(function () {
   color: var(--ide-text-secondary, #999);
   font-size: 12px;
   flex-shrink: 0;
+}
+
+/* 审计 L-10/A22：commit 行内签名徽章 */
+.vcslog-sig-badge {
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 4px;
+  margin-left: 6px;
+  border-radius: 3px;
+  border: 1px solid var(--ide-border, #444);
+  color: var(--ide-text-secondary, #aaa);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.vcslog-sig-verified {
+  color: #4caf50;
+  border-color: #4caf50;
+}
+.vcslog-sig-unverified {
+  color: #e6a23c;
+  border-color: #e6a23c;
+}
+.vcslog-sig-unknown {
+  color: var(--ide-text-secondary, #999);
 }
 
 .vcslog-current-chip {

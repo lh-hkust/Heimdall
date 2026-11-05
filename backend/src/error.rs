@@ -88,6 +88,19 @@ impl AppError {
     pub fn push_rejected(msg: impl Into<String>) -> Self {
         Self::new("PUSH_REJECTED", msg, StatusCode::CONFLICT)
     }
+    /// 3.4.3：提交前检查失败（无暂存/冲突未解决等），HTTP 409。
+    pub fn pre_check_failed(msg: impl Into<String>) -> Self {
+        Self::new("PRE_CHECK_FAILED", msg, StatusCode::CONFLICT)
+    }
+    /// 3.4.3：Git Hook（pre-commit/commit-msg）拒绝提交，HTTP 409。
+    /// `detail` 保留 hook 的 stderr，供前端“详情”展示。
+    pub fn hook_failed(msg: impl Into<String>) -> Self {
+        let msg = msg.into();
+        let mut err = Self::new("HOOK_FAILED", msg.clone(), StatusCode::CONFLICT);
+        // Hook output is the actionable detail: keep it in `detail`, not just `message`.
+        err.detail = Some(msg);
+        err
+    }
     pub fn git_timeout(msg: impl Into<String>) -> Self {
         Self::new("GIT_TIMEOUT", msg, StatusCode::GATEWAY_TIMEOUT)
     }

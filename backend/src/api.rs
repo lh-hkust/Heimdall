@@ -30,6 +30,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/projects/:id", get(get_project).delete(close_project))
         // 3.2.4 配置中心化：注销清理全局配置子目录
         .route("/projects/:id/config", delete(delete_project_config))
+        .route("/projects/:id/update", post(update_project))
         // 项目树右键菜单的文件操作（create/delete/rename）
         .route("/projects/:id/file", post(create_file).delete(delete_file))
         .route("/projects/:id/file/rename", post(rename_file))
@@ -90,6 +91,12 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/rebase/abort", post(rebase_abort))
         .route("/repos/:id/rebase/continue", post(rebase_continue))
         .route("/repos/:id/branches/delete", post(delete_branch))
+        .route("/repos/:id/branches/rename", post(rename_branch))
+        .route("/repos/:id/merge/continue", post(merge_continue_handler))
+        .route("/repos/:id/rebase/skip", post(rebase_skip_handler))
+        .route("/repos/:id/stash/clear", post(clear_stash))
+        .route("/repos/:id/file/history", get(file_history))
+        .route("/repos/:id/gitignore/check", get(check_gitignore))
         .route("/repos/:id/rebase/todo", get(rebase_todo))
         .route("/repos/:id/rebase", post(rebase_interactive))
         .route("/repos/:id/cherry-pick", post(cherry_pick))
@@ -431,6 +438,8 @@ async fn vcslog_commits(
                     relative_date: relative_time(c.timestamp),
                     // P2-5：真实 parents（不再由前端硬编码 []）
                     parents: c.parents.iter().map(|p| p.0.clone()).collect(),
+                    // 审计 L-10/A22：行内签名徽章数据（零额外子进程，来自 %G? 快照）
+                    signature: crate::git_log_provider::signature_for(&repo_key, &c.id.0),
                 },
             );
         }
@@ -717,15 +726,11 @@ async fn vcslog_commit_diff(
         }
     }
     let highlight = parse_highlight_policy(params.get("highlight"));
-    let guard = state.locks.guard(&project_id).await;
-    let _read = guard.rw_lock.read().await;
-    // P2-5 修复：持读锁 await git 子进程会阻塞其他写操作——drop 读锁后再调 diff_commit
-    drop(_read);
-    drop(guard);
-    // D8 决策：复用 DiffManager::diff_commit（既有 /repos/:id/diff/commit/:sha 逻辑）
+    // 审计 L-15：删除“取读锁后立刻 drop”的死代码（纯开销、无保护语义）。
+    // A21：`?parent=<sha>` 现在真正生效（两个 commit 之间的 Diff）。
     let results = state
         .git_log_diff_handler
-        .diff_commit(&root, &hash, highlight)
+        .diff_commit(&root, &hash, parent.as_deref(), highlight)
         .await
         .map_err(|e| map_commit_read_error(e, &hash))?;
     Ok(Json(results))
@@ -2309,12 +2314,39 @@ async fn repo_status(
 async fn list_branches(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Vec<BranchInfo>>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let git = state.git_executor.clone();
+    let scope = params.get("scope").map(|s| s.as_str()).unwrap_or("local");
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
-    Ok(Json(git.branches(&root).await?))
+    Ok(Json(git.branches_scoped(&root, scope).await?))
+}
+
+/// 3.4.4: POST /repos/:id/branches/rename { old, new }
+async fn rename_branch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let old = req.get("old").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let new = req.get("new").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = state.git_executor.clone();
+    let result = git.branch_rename(&root, &old, &new).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    drop(_write);
+    refresh_state_after_command(&state, &id, &root).await;
+    Ok(Json(serde_json::json!({ "renamed": true, "old": old, "new": new })))
 }
 
 async fn get_current_branch(
@@ -2679,8 +2711,40 @@ async fn commit(
     if req.message.trim().is_empty() {
         return Err(AppError::bad_request("提交消息不能为空"));
     }
+    if req.message.chars().count() > 5000 {
+        return Err(AppError::bad_request("提交消息过长（上限 5000 字符）"));
+    }
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
+    let git_pre = state.git_executor.clone();
+    // 3.4.3: Pre-check chain (conflicts / staged changes / in-progress op warnings).
+    // 显式可测试的前置规则，错误码 PRE_CHECK_FAILED(409)。
+    let status = git_pre.status(&root).await?;
+    if !status.conflicted.is_empty() {
+        return Err(AppError::pre_check_failed(format!(
+            "存在 {} 个未解决的冲突文件，请先解决冲突",
+            status.conflicted.len()
+        )));
+    }
+    let amend = req.amend.unwrap_or(false);
+    let mut warnings: Vec<String> = Vec::new();
+    if !amend && req.fixup.is_none() {
+        let staged = git_pre
+            .run_utf8(&root, &["diff", "--cached", "--quiet"], false)
+            .await?;
+        // exit 0 => no staged changes; exit 1 => staged changes exist
+        if staged.success {
+            return Err(AppError::pre_check_failed(
+                "暂存区为空：请先暂存要提交的文件",
+            ));
+        }
+    }
+    if let Some(op) = git_pre.op_in_progress(&root).await {
+        warnings.push(format!(
+            "{op} 进行中：本次提交将作为该操作的一部分（{}）",
+            if amend { "amend" } else { "continue" }
+        ));
+    }
     let guard = state.locks.guard(&id).await;
     let _write_guard = guard.rw_lock.write().await;
     let ip_lock = locks::InterProcessLock::new(&root, &id);
@@ -2699,7 +2763,16 @@ async fn commit(
         ));
     }
     let result = git
-        .commit(&root, req.message.trim(), req.description.as_deref())
+        .commit_opts(
+            &root,
+            req.message.trim(),
+            req.description.as_deref(),
+            amend,
+            req.fixup.as_deref(),
+            req.sign.unwrap_or(false),
+            req.signoff.unwrap_or(false),
+            req.no_verify.unwrap_or(false),
+        )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -2708,7 +2781,7 @@ async fn commit(
     // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
     drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
-    Ok(Json(serde_json::json!({ "committed": true })))
+    Ok(Json(serde_json::json!({ "committed": true, "warnings": warnings })))
 }
 
 async fn discard(
@@ -3271,6 +3344,12 @@ async fn pull(
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
     let remote = req.remote.as_deref().unwrap_or("origin");
+    // 3.4.5: no explicit branch (or HEAD) -> pull the current upstream
+    let use_upstream = req
+        .branch
+        .as_deref()
+        .map(|b| b.is_empty() || b == "HEAD")
+        .unwrap_or(true);
     let branch = req.branch.as_deref().unwrap_or("HEAD");
     let guard = state.locks.guard(&id).await;
     let _write_guard = guard.rw_lock.write().await;
@@ -3290,9 +3369,12 @@ async fn pull(
             "工作区有未提交改动，请先提交或暂存后再拉取",
         ));
     }
-    let result = git
-        .pull(&root, remote, branch, req.strategy.as_deref())
-        .await;
+    let result = if use_upstream {
+        git.pull_default(&root, req.strategy.as_deref()).await
+    } else {
+        git.pull(&root, remote, branch, req.strategy.as_deref())
+            .await
+    };
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
@@ -3346,12 +3428,17 @@ async fn push(
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
-    result?;
+    let outcome = result?;
     // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
     // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
     drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
-    Ok(Json(serde_json::json!({ "pushed": true })))
+    Ok(Json(serde_json::json!({
+        "pushed": true,
+        "refs": outcome.refs,
+        "remote_messages": outcome.remote_messages,
+        "forced": outcome.forced,
+    })))
 }
 
 async fn merge(
@@ -3375,7 +3462,8 @@ async fn merge(
     // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
     drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
-    Ok(Json(serde_json::json!({ "merged": true })))
+    let squash = req.mode.as_deref() == Some("squash");
+    Ok(Json(serde_json::json!({ "merged": true, "squash": squash })))
 }
 
 async fn merge_abort(
@@ -3627,16 +3715,81 @@ async fn create_stash(
     ip_lock.acquire().await?;
     let git = state.git_executor.clone();
     let result = git
-        .stash_push(
+        .stash_push_opts(
             &root,
             req.message.as_deref(),
             req.include_untracked.unwrap_or(false),
+            req.keep_index.unwrap_or(false),
         )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     result?;
     Ok(Json(serde_json::json!({ "stashed": true })))
+}
+
+/// 3.4.8: clear all stash entries.
+async fn clear_stash(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = state.git_executor.clone();
+    let result = git.stash_clear(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    Ok(Json(serde_json::json!({ "cleared": true })))
+}
+
+/// 3.4.6: continue merge after conflicts resolved.
+async fn merge_continue_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = state.git_executor.clone();
+    let result = git.merge_continue(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    drop(_write);
+    refresh_state_after_command(&state, &id, &root).await;
+    Ok(Json(serde_json::json!({ "continued": true })))
+}
+
+/// 3.4.6: skip current rebase commit.
+async fn rebase_skip_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    let guard = state.locks.guard(&id).await;
+    let _write = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let git = state.git_executor.clone();
+    let result = git.rebase_skip(&root).await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    drop(_write);
+    refresh_state_after_command(&state, &id, &root).await;
+    Ok(Json(serde_json::json!({ "skipped": true })))
 }
 
 async fn apply_stash(
@@ -3927,6 +4080,10 @@ async fn create_tag(
     if req.name.trim().is_empty() {
         return Err(AppError::bad_request("Tag 名称不能为空"));
     }
+    let annotated = req.annotated.unwrap_or(false);
+    if annotated && req.message.as_deref().unwrap_or("").trim().is_empty() {
+        return Err(AppError::bad_request("annotated Tag 必须提供 message"));
+    }
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
     let guard = state.locks.guard(&id).await;
@@ -3935,7 +4092,13 @@ async fn create_tag(
     ip_lock.acquire().await?;
     let git = state.git_executor.clone();
     let result = git
-        .tag_create(&root, req.name.trim(), req.r#ref.as_deref())
+        .tag_create_opts(
+            &root,
+            req.name.trim(),
+            req.r#ref.as_deref(),
+            annotated,
+            req.message.as_deref(),
+        )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -5229,6 +5392,110 @@ async fn delete_remote_tag(
 
 // ---- gitignore ----
 
+/// 3.4.9: GET /repos/:id/file/history?path=&follow=1&limit=100
+async fn file_history(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<crate::model::FileHistoryEntry>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let path = params.get("path").cloned().unwrap_or_default();
+    if path.trim().is_empty() {
+        return Err(AppError::bad_request("path 参数必填"));
+    }
+    let _ = crate::sanitize_path(&path)?;
+    if std::path::Path::new(&path).is_absolute() {
+        return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+    }
+    let follow = params
+        .get("follow")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(true);
+    let limit = params
+        .get("limit")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(100);
+    let git = state.git_executor.clone();
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    Ok(Json(git.file_history(&root, &path, follow, limit).await?))
+}
+
+/// 3.4.11: GET /repos/:id/gitignore/check?paths=a,b (verbose sources)
+async fn check_gitignore(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<serde_json::Value>>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let raw = params.get("paths").cloned().unwrap_or_default();
+    let paths: Vec<String> = raw
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return Err(AppError::bad_request("paths 参数必填"));
+    }
+    if paths.len() > 1000 {
+        return Err(AppError::bad_request("paths 数量上限 1000"));
+    }
+    for p in &paths {
+        let _ = crate::sanitize_path(p)?;
+        if std::path::Path::new(p).is_absolute() {
+            return Err(AppError::invalid_path("paths 必须是项目内相对路径"));
+        }
+    }
+    let git = state.git_executor.clone();
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    Ok(Json(git.check_ignore(&root, &paths).await?))
+}
+
+/// 3.4.6: POST /projects/:id/update — pull every registered repo (Update Project).
+async fn update_project(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    write_guard_no_repo(&state, &headers).await?;
+    let repo_infos: Vec<(String, std::path::PathBuf)> = {
+        let repos = state.git_repo_manager.list_repos(&id);
+        let mut out = Vec::new();
+        for repo_arc in &repos {
+            let repo = repo_arc.lock().await;
+            out.push((repo.id.clone(), repo.root.clone()));
+        }
+        out
+    };
+    if repo_infos.is_empty() {
+        return Err(AppError::not_found("项目未打开或没有 Git 仓库"));
+    }
+    let git = state.git_executor.clone();
+    let mut results: Vec<serde_json::Value> = Vec::new();
+    let mut failed = 0usize;
+    for (repo_id, root) in &repo_infos {
+        match git.pull_default(root, None).await {
+            Ok(()) => results.push(serde_json::json!({ "repo_id": repo_id, "ok": true })),
+            Err(e) => {
+                failed += 1;
+                results.push(serde_json::json!({
+                    "repo_id": repo_id,
+                    "ok": false,
+                    "code": e.code(),
+                    "message": e.message(),
+                }));
+            }
+        }
+    }
+    locks::mark_dirty(&state.locks, &id).await;
+    Ok(Json(serde_json::json!({
+        "updated": results,
+        "total": repo_infos.len(),
+        "failed": failed,
+    })))
+}
+
 async fn get_gitignore(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -5287,7 +5554,26 @@ async fn add_gitignore(
             return Err(AppError::bad_request("规则不能包含换行"));
         }
     }
-    let path = root.join(".gitignore");
+    // 3.4.11: target selection (root .gitignore | .git/info/exclude | subdir)
+    let target = req.target.as_deref().unwrap_or("root").trim();
+    let (path, parent): (std::path::PathBuf, Option<std::path::PathBuf>) =
+        if target == "info-exclude" || target == "info/exclude" {
+            let gitdir = crate::git::worktree_gitdir(&root).unwrap_or_else(|| root.join(".git"));
+            (gitdir.join("info").join("exclude"), Some(gitdir.join("info")))
+        } else if target.is_empty() || target == "root" {
+            (root.join(".gitignore"), None)
+        } else {
+            let _ = crate::sanitize_path(target)?;
+            if std::path::Path::new(target).is_absolute() {
+                return Err(AppError::invalid_path("target 必须是项目内相对目录"));
+            }
+            let dir = root.join(target);
+            (dir.join(".gitignore"), Some(dir))
+        };
+    if let Some(dir) = parent {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::internal(format!("创建目录失败: {e}")))?;
+    }
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     // Detect existing line ending style.
     let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
@@ -5298,15 +5584,37 @@ async fn add_gitignore(
     } else {
         out.push_str(&existing);
     }
+    let mut existing_lines: std::collections::HashSet<String> =
+        existing.lines().map(|l| l.trim_end().to_string()).collect();
+    let mut added = 0usize;
+    let mut skipped = 0usize;
     for rule in &req.rules {
-        out.push_str(rule.trim_end());
+        let rule_trimmed = rule.trim_end();
+        if rule_trimmed.is_empty() {
+            continue;
+        }
+        // Dedupe both against the existing file and within this request.
+        if existing_lines.contains(rule_trimmed) {
+            skipped += 1;
+            continue;
+        }
+        existing_lines.insert(rule_trimmed.to_string());
+        out.push_str(rule_trimmed);
         out.push_str(eol);
+        added += 1;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &out).map_err(|e| AppError::internal(format!("写入失败: {e}")))?;
-    std::fs::rename(&tmp, &path).map_err(|e| AppError::internal(format!("替换失败: {e}")))?;
+    if added > 0 {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &out).map_err(|e| AppError::internal(format!("写入失败: {e}")))?;
+        std::fs::rename(&tmp, &path).map_err(|e| AppError::internal(format!("替换失败: {e}")))?;
+    }
     locks::mark_dirty(&state.locks, &id).await;
-    Ok(Json(serde_json::json!({ "added": true, "rules": req.rules.len() })))
+    Ok(Json(serde_json::json!({
+        "added": added > 0,
+        "rules": added,
+        "skipped": skipped,
+        "target": target,
+    })))
 }
 
 // ---- commit search ----

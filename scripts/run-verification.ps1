@@ -375,6 +375,9 @@ Invoke-Suite 'git4idea-cmd-test.mjs' 360 -NoProxy
 #   ChangeListManager/Refresh 触发/crate 接入/跨平台/性能）
 # R1 对齐：此前 ps1 缺此套件（sh 已有），Windows 用户走 ps1 时 A1-A10 从不执行（孤儿套件）。
 Invoke-Suite 'git-change-track-test.mjs' 180 -NoProxy
+
+# ---- 阶段 3 剩余提案（3.4.3~3.4.11）新增能力 ----
+Invoke-Suite 'stage3-remaining-test.mjs' 240 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）
