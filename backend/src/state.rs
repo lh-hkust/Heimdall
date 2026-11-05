@@ -55,6 +55,8 @@ pub struct AppState {
     pub branch_cache: Arc<crate::branch_cache::BranchListCache>,
     /// 3.4.19 全局 ignore 路径解析缓存（core.excludesFile，TTL 5s）。
     pub global_ignore_cache: Arc<crate::gitignore_mgr::GlobalIgnoreCache>,
+    /// 3.4.12 签名配置缓存（user.signingkey/gpg.format，TTL 5s）。
+    pub signing_config_cache: Arc<crate::signing::SigningConfigCache>,
     /// ChangeListManager（3.3.2 git-change-track）—— 维护 ProjectId → LocalChangeList 映射。
     pub change_list_manager: Arc<git_changes::ChangeListManager>,
     /// GitStageTracker（3.3.2 git-change-track）—— 项目级 Staging Area 状态跟踪（三方投影）。
@@ -197,6 +199,7 @@ impl AppState {
         // 3.4.19：全局 ignore 路径缓存（避免每次 git config 子进程）
         let global_ignore_cache =
             Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new());
+        let signing_config_cache = Arc::new(crate::signing::SigningConfigCache::new());
         // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
         let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
         let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
@@ -301,6 +304,7 @@ impl AppState {
             git_repo_manager,
             branch_cache,
             global_ignore_cache,
+            signing_config_cache,
             change_list_manager,
             git_stage_tracker,
             vcslog_provider,
@@ -504,6 +508,7 @@ mod tests {
             git_repo_manager: Arc::new(git_repo::GitRepositoryManager::new()),
             branch_cache: Arc::new(crate::branch_cache::BranchListCache::new()),
             global_ignore_cache: Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new()),
+            signing_config_cache: Arc::new(crate::signing::SigningConfigCache::new()),
             change_list_manager: Arc::new(git_changes::ChangeListManager::new()),
             git_stage_tracker: Arc::new(git_changes::GitStageTracker::new()),
             // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）

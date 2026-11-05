@@ -380,6 +380,8 @@ Invoke-Suite 'git-change-track-test.mjs' 180 -NoProxy
 Invoke-Suite 'stage3-remaining-test.mjs' 240 -NoProxy
 # 3.4.19 / 3.4.20：Store Dir ignore + 全局 ignore + check-ignore 原因 + 分支管理对话框/缓存/--track
 Invoke-Suite 'stage3-19-20-test.mjs' 240 -NoProxy
+# 3.4.12 / 3.4.13：签名提交 + Hook 矩阵 + HTTP 认证挑战 + Push 预检/Fetch 分类
+Invoke-Suite 'stage3-12-13-test.mjs' 420 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

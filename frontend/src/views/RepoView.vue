@@ -134,7 +134,15 @@
               :can-commit="canCommit"
               :merge-in-progress="repo.status?.merge_in_progress"
               :detached="repo.head?.detached"
+              :signing-config="signingConfig"
               @commit="handleCommit"
+            />
+            <CommitHooksPanel
+              :hooks="commitHooks"
+              :skipped="commitHooksSkipped"
+              :signed="commitSigned"
+              :original-message="commitOriginalMessage"
+              :final-message="commitFinalMessage"
             />
             <el-divider />
             <div class="history-head">
@@ -361,6 +369,19 @@
     <SubmoduleDialog v-model="submoduleVisible" />
     <RemoteManageDialog v-model="remoteManageVisible" />
     <GitignoreDialog v-model="gitignoreVisible" :initial-paths="gitignoreInitialPaths" />
+    <AuthDialog
+      v-model="authVisible"
+      :challenge="authChallenge"
+      :submitting="authSubmitting"
+      @submit="handleAuthSubmit"
+    />
+    <PushPreviewDialog
+      v-model="pushPreviewVisible"
+      :preview="pushPreviewData"
+      :branch="pushPreviewBranch"
+      :pushing="pushing"
+      @confirm="handlePushPreviewConfirm"
+    />
     <BranchManagerDialog
       v-model="branchManagerVisible"
       @changed="refresh"
@@ -413,7 +434,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
-import { reportError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent, fileHistory, updateProject } from '../api'
+import {
+  reportError, getViewState, putViewState, getProject, initRepo,
+  searchFilename, searchContent, fileHistory, updateProject,
+  getSigningConfig, pushPreview, storeHttpCredential, storeSshPassphrase,
+} from '../api'
 // N2-06 迁移：错误「归一化但不提示」的场景（先判断再决定提示方式）直接用 error.js 原语，
 // 避免继续依赖 deprecated 的 handleError 兼容层。
 import { normalizeError, isCancelled } from '../api/error.js'
@@ -453,6 +478,9 @@ import WorktreeDialog from '../components/WorktreeDialog.vue'
 import SubmoduleDialog from '../components/SubmoduleDialog.vue'
 import RemoteManageDialog from '../components/RemoteManageDialog.vue'
 import GitignoreDialog from '../components/GitignoreDialog.vue'
+import CommitHooksPanel from '../components/CommitHooksPanel.vue'
+import AuthDialog from '../components/AuthDialog.vue'
+import PushPreviewDialog from '../components/PushPreviewDialog.vue'
 import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
 import FileHistoryDialog from '../components/FileHistoryDialog.vue'
 
@@ -538,6 +566,24 @@ const gitignoreVisible = ref(false)
 // 3.4.19：从 Changes 右键「检查忽略原因」带入的路径；3.4.20：分支管理对话框
 const gitignoreInitialPaths = ref([])
 const branchManagerVisible = ref(false)
+// 3.4.12：签名配置 / 最近一次提交的 hook 结果
+const signingConfig = ref(null)
+const commitHooks = ref([])
+const commitHooksSkipped = ref(false)
+const commitSigned = ref(false)
+const commitOriginalMessage = ref('')
+const commitFinalMessage = ref('')
+// 3.4.13：认证挑战 / Push 预检
+const authVisible = ref(false)
+const authChallenge = ref(null)
+const authSubmitting = ref(false)
+const pushPreviewVisible = ref(false)
+const pushPreviewData = ref(null)
+const pushPreviewBranch = ref('')
+const pushing = ref(false)
+let pendingAuth = null
+let pendingAuthRemote = 'origin'
+let pendingPushRemote = 'origin' 
 const commitDetailVisible = ref(false)
 const commitDetailData = ref(null)
 const opActionLoading = ref(false)
@@ -1620,25 +1666,106 @@ async function discardSelected() {
   }
 }
 
-async function handleCommit({ message, description, amend, sign, signoff, no_verify }) {
+async function handleCommit({ message, description, amend, sign, signoff, no_verify, signing_key }) {
+  commitOriginalMessage.value = message
+  commitHooks.value = []
+  commitHooksSkipped.value = false
+  commitSigned.value = false
+  commitFinalMessage.value = ''
   try {
     const result = await repo.commitChanges(message, description, {
       amend: !!amend,
       sign: !!sign,
       signoff: !!signoff,
       no_verify: !!no_verify,
+      signing_key: signing_key || undefined,
     })
+    commitHooks.value = Array.isArray(result?.hooks) ? result.hooks : []
+    commitHooksSkipped.value = !!result?.hooks_skipped
+    commitSigned.value = !!result?.signed
+    commitFinalMessage.value = result?.message || message
     ElMessage.success(t('repo.commitAction.success'))
     if (Array.isArray(result?.warnings) && result.warnings.length) {
       ElMessage.info(result.warnings.join('；'))
     }
+    // 签名配置可能在本次提交后仍保持；刷新以反映 commit.gpgsign 等变化（缓存 5s）。
+    loadSigningConfig()
   } catch (e) {
     const err = normalizeError(e, t('repo.commitAction.failed'))
-    if (err.code === 'HOOK_FAILED') {
-      ElMessageBox.alert(err.detail || err.message, 'Git Hook 拒绝提交', { type: 'error' })
+    if (Array.isArray(err.hooks)) {
+      commitHooks.value = err.hooks
+      commitHooksSkipped.value = false
+      commitSigned.value = false
+      commitFinalMessage.value = ''
+    }
+    if (err.code === 'HOOK_FAILED' || err.code === 'HOOK_TIMEOUT'
+        || err.code === 'HOOK_INTERPRETER_MISSING') {
+      ElMessageBox.alert(err.detail || err.message, t('repo.hookRejectedTitle'), { type: 'error' })
+      return
+    }
+    if (String(err.code || '').startsWith('SIGNING_')) {
+      ElMessageBox.alert(
+        `${err.message}
+
+${signingConfig.value?.config_hint || ''}`,
+        t('repo.signingFailedTitle'),
+        { type: 'error' },
+      )
       return
     }
     reportError(e, t('repo.commitAction.failed'))
+  }
+}
+
+/// 3.4.12：加载签名配置（缓存命中 <5ms；缺失时前端仍可提交，只是 sign 会被后端拒绝）。
+async function loadSigningConfig() {
+  if (!repo.id) return
+  try {
+    signingConfig.value = await getSigningConfig(repo.id)
+  } catch {
+    signingConfig.value = null
+  }
+}
+
+/// 打开仓库/切换仓库时加载签名配置（repo.id 由 loadAll 异步写入）。
+watch(() => repo.id, (v) => {
+  if (v) loadSigningConfig()
+}, { immediate: true })
+
+/// 3.4.13：识别 AUTHENTICATION_REQUIRED → 弹认证框，并在保存凭证后重试一次。
+async function maybeAuthChallenge(e, retry, remoteName) {
+  const err = normalizeError(e, '')
+  if (err.code === 'AUTHENTICATION_REQUIRED' && err.challenge) {
+    authChallenge.value = err.challenge
+    pendingAuth = retry
+    pendingAuthRemote = remoteName || (repo.remotes[0]?.name || 'origin')
+    authVisible.value = true
+    return true
+  }
+  return false
+}
+
+async function handleAuthSubmit(payload) {
+  authSubmitting.value = true
+  try {
+    if (payload.kind === 'http-basic') {
+      await storeHttpCredential(repo.id, pendingAuthRemote, payload.username, payload.password)
+    } else {
+      await storeSshPassphrase(
+        repo.id,
+        payload.key_path || authChallenge.value?.key_path || '',
+        payload.passphrase,
+      )
+    }
+    authVisible.value = false
+    const retry = pendingAuth
+    pendingAuth = null
+    authChallenge.value = null
+    if (retry) await retry()
+  } catch (e) {
+    reportError(e, t('repo.auth.saveFailed'))
+  } finally {
+    authSubmitting.value = false
   }
 }
 
@@ -1685,86 +1812,134 @@ async function loadMoreLog() {
   hasMoreLog.value = entries.length === 50
 }
 
-async function handleFetch({ remote: name }) {
+async function handleFetch({ remote: name, all = false, prune = false, auth_retry = false, _fromAuth = false }) {
   try {
-    await remote.fetchRemote(repo.id, name)
-    ElMessage.success(t('repo.remotePanel.fetchDone'))
+    const result = await remote.fetchRemote(repo.id, name, { all, prune, auth_retry })
+    await repo.loadAll(repo.id)
+    const count = Array.isArray(result?.fetched) ? result.fetched.length : 0
+    ElMessage.success(
+      count
+        ? t('repo.remotePanel.fetchUpdated', { count })
+        : t('repo.remotePanel.fetchDone'),
+    )
   } catch (e) {
-    if (handleAuthError(e)) return
+    if (!_fromAuth && await maybeAuthChallenge(
+      e,
+      () => handleFetch({ remote: name, all, prune, auth_retry: true, _fromAuth: true }),
+      name,
+    )) return
     reportError(e, t('repo.remotePanel.fetchFailed'))
   }
 }
 
-async function handlePull({ remote: name, strategy }) {
+async function handlePull({ remote: name, strategy, auth_retry = false, _fromAuth = false }) {
   try {
-    await remote.pull(repo.id, name, 'HEAD', strategy)
+    await remote.pull(repo.id, name, 'HEAD', strategy, { auth_retry })
     await repo.loadAll(repo.id)
     ElMessage.success(t('repo.remotePanel.pullDone'))
   } catch (e) {
-    if (handleAuthError(e)) return
+    if (!_fromAuth && await maybeAuthChallenge(
+      e,
+      () => handlePull({ remote: name, strategy, auth_retry: true, _fromAuth: true }),
+      name,
+    )) return
     const err = normalizeError(e, t('repo.remotePanel.pullFailed'))
     if (err.code === 'CONFLICT') {
       leftTab.value = 'changes'
       await repo.refreshStatus(true)
-      ElMessage.warning('Pull 产生冲突：请在「变更」页解决冲突后继续')
+      ElMessage.warning(t('repo.remotePanel.pullConflict'))
       return
     }
     reportError(e, t('repo.remotePanel.pullFailed'))
   }
 }
 
-async function handlePush({ remote: name, force, force_with_lease }) {
+async function handlePush({
+  remote: name,
+  force = false,
+  force_with_lease = false,
+  confirm_force = false,
+  auth_retry = false,
+  skip_preview = false,
+  _fromAuth = false,
+}) {
+  // 3.4.13：禁止裸 --force，只允许 --force-with-lease。
+  if (force && !force_with_lease) {
+    ElMessage.warning(t('repo.remotePanel.forceLeaseOnly'))
+    force_with_lease = true
+  }
+  const remoteName = name || (repo.remotes[0]?.name || 'origin')
+  // 第一次点击 Push：先拉取预检并让用户确认（ahead commits / 大文件 / 受保护分支）。
+  if (!skip_preview) {
+    try {
+      const preview = await pushPreview(repo.id, remoteName, repo.current)
+      pushPreviewData.value = preview
+      pushPreviewBranch.value = preview?.branch || repo.current
+      pendingPushRemote = remoteName
+      pushPreviewVisible.value = true
+    } catch (e) {
+      reportError(e, t('repo.remotePanel.previewFailed'))
+    }
+    return
+  }
+  pushing.value = true
   try {
-    const result = await remote.push(repo.id, name, repo.current, force, force_with_lease)
+    const result = await remote.push(
+      repo.id, remoteName, repo.current, false, !!force_with_lease,
+      { auth_retry, confirm_force },
+    )
     const msgs = Array.isArray(result?.remote_messages) ? result.remote_messages : []
-    ElMessage.success(msgs.length ? `推送成功：${msgs.join('；')}` : t('repo.remotePanel.pushDone'))
+    ElMessage.success(msgs.length ? `${t('repo.remotePanel.pushDone')}：${msgs.join('；')}` : t('repo.remotePanel.pushDone'))
   } catch (e) {
-    if (handleAuthError(e)) return
+    if (!_fromAuth && await maybeAuthChallenge(
+      e,
+      () => handlePush({
+        remote: remoteName, force_with_lease, confirm_force, auth_retry: true,
+        skip_preview: true, _fromAuth: true,
+      }),
+      remoteName,
+    )) return
     const err = normalizeError(e, t('repo.remotePanel.pushFailed'))
     if (err.code === 'PUSH_REJECTED') {
       ElMessageBox.confirm(
-        `${err.message}\n\n选择「先拉取」会自动 Pull 后重试；选择「强制推送」使用 --force-with-lease。`,
-        '推送被拒绝（远程有新提交）',
+        t('repo.remotePanel.pushRejectedMessage', { message: err.message }),
+        t('repo.remotePanel.pushRejectedTitle'),
         {
-          confirmButtonText: '先拉取',
-          cancelButtonText: '强制推送（force-with-lease）',
+          confirmButtonText: t('repo.remotePanel.pullThenRetry'),
+          cancelButtonText: t('repo.remotePanel.forceLease'),
           distinguishCancelAndClose: true,
           type: 'warning',
         },
       ).then(async () => {
-        await handlePull({ remote: name })
+        await handlePull({ remote: remoteName })
       }).catch(async (action) => {
         if (action === 'cancel') {
-          await remote.push(repo.id, name, repo.current, false, true)
-          ElMessage.success('已使用 force-with-lease 推送')
+          await handlePush({
+            remote: remoteName, force_with_lease: true,
+            confirm_force: true, skip_preview: true,
+          })
         }
       })
       return
     }
+    if (err.code === 'CONFIRM_REQUIRED' || err.code === 'FORCE_NOT_ALLOWED') {
+      ElMessage.warning(err.message)
+      return
+    }
     reportError(e, t('repo.remotePanel.pushFailed'))
+  } finally {
+    pushing.value = false
   }
 }
 
-// T0: 3.1.5 凭证存储——认证失败检测（A11）
-function handleAuthError(e) {
-  // 归一化但不提示（本函数只负责判定是否需要引导用户去补凭证）
-  if (isCancelled(e)) return false
-  const msg = normalizeError(e, '').message
-  if (
-    msg.includes(t('repo.auth.markerFailed')) ||
-    msg.includes(t('repo.auth.markerExpired')) ||
-    msg.includes('AUTHENTICATION_FAILED')
-  ) {
-    ElMessageBox.confirm(
-      t('repo.auth.message'),
-      t('repo.auth.title'),
-      { confirmButtonText: t('repo.auth.goSettings'), cancelButtonText: t('common.cancel'), type: 'warning' },
-    ).then(() => {
-      emit('open-settings')
-    }).catch(() => {})
-    return true
-  }
-  return false
+async function handlePushPreviewConfirm({ force_with_lease, confirm_force }) {
+  pushPreviewVisible.value = false
+  await handlePush({
+    remote: pendingPushRemote,
+    force_with_lease,
+    confirm_force,
+    skip_preview: true,
+  })
 }
 
 async function handleMerge({ branch, mode }) {

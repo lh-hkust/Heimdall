@@ -31,6 +31,10 @@ pub const COMPLEX_OP_TIMEOUT: Duration = Duration::from_secs(120);
 pub const NETWORK_OP_TIMEOUT: Duration = Duration::from_secs(300);
 /// `log_stream` 流式读取超时（审计 G-05：纳入 `GitCommandBudget`，不再是 adapter 私有常量）。
 pub const LOG_STREAM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 3.4.12：签名提交超时（gpg/ssh 可能需要 pinentry/passphrase，30s）。
+/// 与 Local(15s) 区分，避免正常签名被误判超时；与 Network(300s) 区分，避免挂死。
+pub const SIGNING_OP_TIMEOUT: Duration = Duration::from_secs(30);
 /// 二进制文件检测前缀长度（NUL 字节存在性嗅探）。
 pub const BINARY_SNIFF_SIZE: usize = 8192;
 
@@ -51,6 +55,8 @@ pub enum GitCommandBudget {
     Network,
     /// 日志流式读取：30s 空闲超时（= LOG_STREAM_TIMEOUT）。
     LogStream,
+    /// 3.4.12 签名提交：30s（gpg/ssh pinentry 等待）。
+    Signing,
     /// 长操作：无超时（clone，靠 kill_on_drop + 应用退出清理）。
     LongRunning,
 }
@@ -67,6 +73,7 @@ impl GitCommandBudget {
             GitCommandBudget::Local => Some(SIMPLE_OP_TIMEOUT),
             GitCommandBudget::Network => Some(NETWORK_OP_TIMEOUT),
             GitCommandBudget::LogStream => Some(LOG_STREAM_TIMEOUT),
+            GitCommandBudget::Signing => Some(SIGNING_OP_TIMEOUT),
             GitCommandBudget::LongRunning => None,
         }
     }
@@ -178,9 +185,12 @@ impl GitOutput {
 /// 从 `LockRegistry` 迁移到 `GitExecutor` 独立字段（D5 兑现）。
 pub(crate) const GIT_ENV_SETS: &[(&str, &str)] = &[
     ("GIT_TERMINAL_PROMPT", "0"),
+    // 3.4.13：BatchMode=no + SSH_ASKPASS（见 askpass_envs）允许带 passphrase 的
+    // SSH key 在非交互环境完成认证；无缓存 passphrase 时 askpass exit 1，
+    // ssh 立即失败而不是挂起等待 tty。
     (
         "GIT_SSH_COMMAND",
-        "ssh -o BatchMode=yes -o ConnectTimeout=5",
+        "ssh -o BatchMode=no -o ConnectTimeout=5",
     ),
     // T0: 3.1.5——忽略系统级 /etc/gitconfig 中的 credential.helper 配置，
     // 避免与 Heimdall 的 GIT_ASKPASS 机制冲突导致弹窗。
@@ -207,11 +217,26 @@ pub(crate) fn askpass_envs() -> Vec<(String, String)> {
     std::env::current_exe()
         .ok()
         .map(|exe| {
+            // 注意：GIT_ASKPASS/SSH_ASKPASS 由 git/ssh 直接 exec（不经 shell），
+            // 传入带引号的路径在 Windows 上会被当成文件名 → "cannot spawn ... Permission denied"。
+            // 因此这里传原始路径（含空格也安全，因为它是一个 argv）。
             let exe_str = exe.to_string_lossy().into_owned();
-            let quoted = format!("\"{}\"", exe_str);
+            let quoted = exe_str;
             vec![
-                ("GIT_ASKPASS".to_string(), quoted),
+                ("GIT_ASKPASS".to_string(), quoted.clone()),
                 ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                // 3.4.13：SSH passphrase 与 HTTPS 共用 Heimdall 二进制作为 askpass。
+                // SSH_ASKPASS 的 argv[1] 是 prompt（无子命令），main.rs 按 prompt 特征路由。
+                ("SSH_ASKPASS".to_string(), quoted),
+                ("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                // ASKPASS 子进程必须使用同一配置目录（凭证索引 credentials.json 在
+                // config_dir 下；内存降级后端尤其依赖它）。否则 fallback 列表看不到条目。
+                (
+                    "HEIMDALL_CONFIG_PATH".to_string(),
+                    crate::config::AppConfig::config_file_path()
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
             ]
         })
         .into_iter()

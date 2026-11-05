@@ -16,6 +16,10 @@ pub struct AppError {
     /// 显式携带的排障细节（与 `message` 分离）。未设置时由响应层从
     /// 原始 `message` 推导（见 [`AppError::response_detail`]）。
     detail: Option<String>,
+    /// 结构化附加字段（3.4.12/3.4.13）：`{ "challenge": {...} }`（认证挑战）、
+    /// `{ "hooks": [...] }`（hook 执行结果）。序列化时并入 `error` 对象，
+    /// 不改变既有 `code/message/detail` 契约。
+    extra: Option<serde_json::Value>,
     status: StatusCode,
 }
 
@@ -25,8 +29,21 @@ impl AppError {
             code,
             message: message.into(),
             detail: None,
+            extra: None,
             status,
         }
+    }
+
+    /// 附加结构化字段（合并进 `error` 对象）。
+    pub fn with_extra(mut self, extra: serde_json::Value) -> Self {
+        self.extra = Some(extra);
+        self
+    }
+
+    /// 显式设置诊断 detail（响应层仍会脱敏 URL userinfo/超长截断）。
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     pub fn invalid_path(msg: impl Into<String>) -> Self {
@@ -136,6 +153,65 @@ impl AppError {
         Self::new("AUTHENTICATION_FAILED", msg, StatusCode::UNAUTHORIZED)
     }
 
+    /// 3.4.13：需要交互式认证。响应体额外携带 `challenge{kind,host,...}`，
+    /// 前端写凭证后带 `auth_retry=1` 重试一次；再失败返回 `AUTHENTICATION_FAILED`。
+    pub fn authentication_required(
+        msg: impl Into<String>,
+        challenge: serde_json::Value,
+    ) -> Self {
+        Self::new("AUTHENTICATION_REQUIRED", msg, StatusCode::UNAUTHORIZED)
+            .with_extra(serde_json::json!({ "challenge": challenge }))
+    }
+
+    /// 3.4.12：签名已开启但未配置 `user.signingkey`（400 + 配置指引）。
+    pub fn signing_not_configured(msg: impl Into<String>) -> Self {
+        Self::new("SIGNING_NOT_CONFIGURED", msg, StatusCode::BAD_REQUEST)
+    }
+
+    /// 3.4.12：当前 git/签名格式不支持（如 git <2.34 的 SSH 签名）。
+    pub fn signing_not_supported(msg: impl Into<String>) -> Self {
+        Self::new("SIGNING_NOT_SUPPORTED", msg, StatusCode::BAD_REQUEST)
+    }
+
+    /// 3.4.12：签名失败（key 缺失/passphrase/gpg 程序错误），detail 保留原始 stderr。
+    pub fn signing_failed(msg: impl Into<String>) -> Self {
+        let msg = msg.into();
+        let mut err = Self::new("SIGNING_FAILED", msg.clone(), StatusCode::BAD_REQUEST);
+        err.detail = Some(msg);
+        err
+    }
+
+    /// 3.4.12：签名超时（gpg/ssh 等待 pinentry/passphrase）。
+    pub fn signing_timeout(msg: impl Into<String>) -> Self {
+        Self::new("SIGNING_TIMEOUT", msg, StatusCode::GATEWAY_TIMEOUT)
+    }
+
+    /// 3.4.12：Hook 超时（60s），不残留子进程。
+    pub fn hook_timeout(msg: impl Into<String>) -> Self {
+        let msg = msg.into();
+        let mut err = Self::new("HOOK_TIMEOUT", msg.clone(), StatusCode::CONFLICT);
+        err.detail = Some(msg);
+        err
+    }
+
+    /// 3.4.12：Hook 解释器缺失（python/pwsh/cmd 不存在），不得静默跳过。
+    pub fn hook_interpreter_missing(msg: impl Into<String>) -> Self {
+        let msg = msg.into();
+        let mut err = Self::new("HOOK_INTERPRETER_MISSING", msg.clone(), StatusCode::CONFLICT);
+        err.detail = Some(msg);
+        err
+    }
+
+    /// 3.4.13：受保护分支/强制推送需要显式确认。
+    pub fn confirm_required(msg: impl Into<String>) -> Self {
+        Self::new("CONFIRM_REQUIRED", msg, StatusCode::CONFLICT)
+    }
+
+    /// 3.4.13：拒绝非 lease 的强制推送（只允许 --force-with-lease）。
+    pub fn force_not_allowed(msg: impl Into<String>) -> Self {
+        Self::new("FORCE_NOT_ALLOWED", msg, StatusCode::BAD_REQUEST)
+    }
+
     /// git-cmd-framework：子进程被信号终止（exit_code=None）。
     /// 与 `git_error`（exit_code != 0）分离，表达 `status.code()` 返回 `None`
     /// 的场景（SIGKILL/SIGTERM/Windows TerminateProcess）。
@@ -233,6 +309,13 @@ impl AppError {
         });
         if let Some(detail) = self.response_detail() {
             error["detail"] = serde_json::Value::String(detail);
+        }
+        if let Some(extra) = &self.extra {
+            if let Some(obj) = extra.as_object() {
+                for (k, v) in obj {
+                    error[k] = v.clone();
+                }
+            }
         }
         serde_json::json!({ "error": error })
     }

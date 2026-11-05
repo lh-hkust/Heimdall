@@ -104,3 +104,35 @@ pub fn run_askpass(prompt: &str) -> ! {
         }
     }
 }
+
+/// 3.4.13 SSH_ASKPASS 子进程入口。
+///
+/// ssh 调用格式：`<exe> "Enter passphrase for key '/path/to/key':"`
+/// —— argv[1] 是 prompt 文本（无子命令前缀），由 main.rs 按 prompt 特征路由到本函数。
+///
+/// 行为：解析 prompt 中的 key 路径 → 归一化 → `ssh:key:<sha256[..16]>` 索引
+/// → keyring 读取 passphrase → stdout 输出；未命中 exit 1（ssh 立即失败，不挂死）。
+pub fn run_ssh_askpass(prompt: &str) -> ! {
+    use std::io::Write;
+
+    let Some(key_path) = crate::auth::key_path_from_prompt(prompt) else {
+        eprintln!("Heimdall SSH ASKPASS: 无法从 prompt 解析 key 路径: {prompt}");
+        std::process::exit(1);
+    };
+    let normalized = crate::auth::normalize_key_path(&key_path);
+    let account = CredentialStoreManager::ssh_account(&normalized);
+    let manager = CredentialStoreManager::new();
+    match manager.get(CREDENTIAL_SERVICE, &account) {
+        Some((_user, passphrase)) if !passphrase.is_empty() => {
+            let stdout = std::io::stdout();
+            let mut lock = stdout.lock();
+            let _ = lock.write_all(passphrase.as_bytes());
+            let _ = lock.flush();
+            std::process::exit(0);
+        }
+        _ => {
+            // 未缓存 passphrase：exit 1（不阻塞网络操作）。
+            std::process::exit(1);
+        }
+    }
+}

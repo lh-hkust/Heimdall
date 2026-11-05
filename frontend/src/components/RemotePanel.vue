@@ -4,11 +4,16 @@
       <el-select v-model="remote" size="small" style="width: 120px" :disabled="!remotes.length">
         <el-option v-for="r in remotes" :key="r.name" :label="r.name" :value="r.name" />
       </el-select>
-      <el-tooltip :disabled="remotes.length > 0" content="请先添加远程" placement="top">
-        <span style="display: inline-block;">
-          <el-button size="small" :loading="operating" :disabled="!remotes.length" @click="doFetch">Fetch</el-button>
-        </span>
-      </el-tooltip>
+      <el-popover placement="bottom" width="240" trigger="click" :disabled="!remotes.length">
+        <template #reference>
+          <el-button size="small" :loading="operating" :disabled="!remotes.length" data-testid="remote-fetch">Fetch ▾</el-button>
+        </template>
+        <el-checkbox v-model="fetchAll" data-testid="remote-fetch-all">全部远程（--all）</el-checkbox>
+        <el-checkbox v-model="fetchPrune" data-testid="remote-fetch-prune">清理已删除远程分支（--prune）</el-checkbox>
+        <div style="margin-top: 8px">
+          <el-button size="small" type="primary" data-testid="remote-fetch-run" @click="doFetch">执行 Fetch</el-button>
+        </div>
+      </el-popover>
       <el-popover placement="bottom" width="260" trigger="click" :disabled="!remotes.length">
         <template #reference>
           <el-button size="small" :loading="operating" :disabled="!remotes.length">Pull ▾</el-button>
@@ -24,12 +29,13 @@
       </el-popover>
       <el-popover placement="bottom" width="280" trigger="click" :disabled="!remotes.length">
         <template #reference>
-          <el-button size="small" :loading="operating" :disabled="!remotes.length">Push ▾</el-button>
+          <el-button size="small" :loading="operating" :disabled="!remotes.length" data-testid="remote-push">Push ▾</el-button>
         </template>
-        <el-checkbox v-model="force">强制推送 (--force)</el-checkbox>
-        <el-checkbox v-model="forceWithLease" style="margin-left: 8px">--force-with-lease</el-checkbox>
+        <el-checkbox v-model="forceWithLease" data-testid="remote-push-lease">
+          安全强制推送（--force-with-lease）
+        </el-checkbox>
         <div style="margin-top: 8px">
-          <el-button size="small" type="primary" @click="doPush">执行 Push</el-button>
+          <el-button size="small" type="primary" data-testid="remote-push-run" @click="doPush">执行 Push</el-button>
         </div>
       </el-popover>
       <el-button size="small" text @click="$emit('manage')">管理远程</el-button>
@@ -60,7 +66,7 @@
 
 <script setup>
 import { ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 const props = defineProps({
   remotes: { type: Array, default: () => [] },
@@ -71,35 +77,19 @@ const emit = defineEmits(['fetch', 'pull', 'push', 'manage'])
 
 const remote = ref('origin')
 const pullStrategy = ref('merge')
-const force = ref(false)
 const forceWithLease = ref(false)
+const fetchAll = ref(false)
+const fetchPrune = ref(false)
 
 function doFetch() {
-  emit('fetch', { remote: remote.value })
+  emit('fetch', { remote: remote.value, all: fetchAll.value, prune: fetchPrune.value })
 }
 function doPull() {
   emit('pull', { remote: remote.value, strategy: pullStrategy.value })
 }
 async function doPush() {
-  if (force.value && forceWithLease.value) {
-    ElMessage.warning('force 与 force-with-lease 不能同时启用')
-    return
-  }
-  // Force push is destructive: require a second strong confirmation.
-  if (force.value) {
-    try {
-      await ElMessageBox.confirm(
-        '强制推送将覆盖远程历史，此操作不可恢复！确认继续？',
-        '确认强制推送',
-        { type: 'warning', confirmButtonText: '强制推送', cancelButtonText: '取消' },
-      )
-    } catch {
-      force.value = false
-      return
-    }
-  }
-  emit('push', { remote: remote.value, force: force.value, force_with_lease: forceWithLease.value })
-  force.value = false
+  // 3.4.13：只允许 --force-with-lease；第二轮确认由 PushPreviewDialog 统一承担。
+  emit('push', { remote: remote.value, force: false, force_with_lease: forceWithLease.value })
   forceWithLease.value = false
 }
 </script>
