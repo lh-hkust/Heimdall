@@ -130,7 +130,7 @@ Then `TimedVcsCommit.timestamp` 为真实 epoch 秒（非 0 占位）
 
 ### Scenario: 使用固定格式串 + NUL 分隔
 When GitLogProvider 构造 `git log` 命令
-Then 命令使用 `--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e` 格式且使用 `--no-color` 固化且使用 `--no-pager` 固化
+Then 命令使用 `--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x00%G?%x1e` 格式（12 字段 NUL 分隔）且使用 `--no-color` 固化（不使用 `--no-pager`——它是 git 全局选项须在 `log` 前，子进程无 TTY 时默认不分页）
 
 ### Scenario: 父 commit hash 用于构建 Graph
 Given commit 有 2 个 parent（merge commit）
@@ -274,10 +274,10 @@ Then 三种类型均支持
 ## Decisions
 
 ### D1: 代码组织——backend 内模块（非新 crate）+ 跨 crate 改 git-cmd
-6 组件均在 backend 内（`backend/src/git_log_*.rs`），不新建 crate。但 `log_stream` 格式改造 + `LogCommitEntry` 字段扩展属跨 crate 改 `git-cmd`（`crates/git-cmd/src/lib.rs` + `backend/src/git_cmd_adapter.rs`）。理由：6 组件高度耦合共享 `GitExecutor` + `GitRepositoryManager` + `VcsLogProvider` trait（定义在 backend），新建 crate 会引入循环依赖；`log_stream` 改造不可避免（既有 5 字段 TAB 格式无法产出 11 字段 NUL 格式数据）。
+6 组件均在 backend 内（`backend/src/git_log_*.rs`），不新建 crate。但 `log_stream` 格式改造 + `LogCommitEntry` 字段扩展属跨 crate 改 `git-cmd`（`crates/git-cmd/src/lib.rs` + `backend/src/git_cmd_adapter.rs`）。理由：6 组件高度耦合共享 `GitExecutor` + `GitRepositoryManager` + `VcsLogProvider` trait（定义在 backend），新建 crate 会引入循环依赖；`log_stream` 改造不可避免（既有 5 字段 TAB 格式无法产出 12 字段 NUL 格式数据）。
 
 ### D2: 输出格式——文本格式 + NUL 分隔（改造 log_stream + 扩展 LogCommitEntry）
-改造 `log_stream` 格式串为 `--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e`（NUL 分隔字段，RS 分隔 commit），固化 `--no-color`（不使用 `--no-pager`——git 全局选项须在 `log` 前，子进程无 TTY 默认不分页）。扩展 `LogCommitEntry` 加 `author_email` / `committer` / `committer_email` / `commit_time`（epoch）/ `body` / `decoration` 字段。`%ct` 修复 MVP timestamp=0 占位。**核心假设**：git 内部 commit object 不允许 NUL/RS，`%B` 不会输出 NUL/RS——须单测验证，若假设错误则降级为按行解析。**`read_metadata` / `read_full_details` 必须实现**（调 `git log --no-walk --format=...` 按 hash 列表查询），否则 timestamp 修复对 UI 不可见（UI 渲染 `author_time/commit_time` 来自 `read_metadata`），且 filter 链断（`vcslog_top_commits_cache` 不填 → filter 降级到 VCS 阶段也空）。
+改造 `log_stream` 格式串为 `--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x00%G?%x1e`（12 字段 NUL 分隔，RS 分隔 commit），固化 `--no-color`（不使用 `--no-pager`——git 全局选项须在 `log` 前，子进程无 TTY 默认不分页）。扩展 `LogCommitEntry` 加 `author_email` / `committer` / `committer_email` / `commit_time`（epoch）/ `body` / `decoration` / `signature` 字段。`%ct` 修复 MVP timestamp=0 占位。**核心假设**：git 内部 commit object 不允许 NUL/RS，`%B` 不会输出 NUL/RS——须单测验证，若假设错误则降级为按行解析。**`read_metadata` / `read_full_details` 必须实现**（调 `git log --no-walk --format=...` 按 hash 列表查询），否则 timestamp 修复对 UI 不可见（UI 渲染 `author_time/commit_time` 来自 `read_metadata`），且 filter 链断（`vcslog_top_commits_cache` 不填 → filter 降级到 VCS 阶段也空）。
 
 ### D3: Ref 监听——订阅 VFS sink（VFS 框架已归档，非 stale claim）
 VFS 框架（nio-fs）已归档（2026-10-22）且 `notify = "6"` 已在 Cargo.toml + `backend/src/vfs/mod.rs` 已用 PollWatcher。本 change `subscribe_to_root_refresh_events` 应注册 VFS sink（监听 `.git/refs` 变化触发 ref 重新加载），命令完成 hook 作为补充而非主路径。修正原 spec D3 的"notify 留给 VFS 框架"stale claim。

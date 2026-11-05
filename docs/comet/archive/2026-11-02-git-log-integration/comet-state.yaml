@@ -43,8 +43,7 @@ acceptance:
       Then 第一块加载完成时间 < 1s
     result: blocked
     reason:
-      text: R2 修复：Instant 计时单测
-        test_read_recent_commits_1000_commits_under_1s，elapsed.as_secs() < 1 断言
+      text: "审计 L-11：fixture 实为 20 条 commit，测试已改名 test_read_recent_commits_20_commits_under_1s；1000 条场景需人工验收（blocked）"
       truncated: false
   - id: A3
     source: specs/git-log-integration/spec.md
@@ -67,8 +66,8 @@ acceptance:
   - id: A5
     source: specs/git-log-integration/spec.md
     text: 使用固定格式串 + NUL 分隔 When GitLogProvider 构造 `git log` 命令 Then 命令使用
-      `--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x1e`
-      格式且使用 `--no-color` 固化且使用 `--no-pager` 固化
+      `--pretty=format:%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%B%x00%D%x00%G?%x1e`
+      格式（12 字段 NUL 分隔）且使用 `--no-color` 固化（不使用 `--no-pager`——git 全局选项须在 `log` 前）
     result: passed
     reason:
       text: LOG_STREAM_FORMAT 12 字段 NUL 分隔 + --no-color 固化（D2 决策不使用 --no-pager）
@@ -88,8 +87,7 @@ acceptance:
       GitLogProvider 解析该 commit 的 `%D` 装饰 Then commit 行显示分支名 main 与 Tag v1.0
     result: partial
     reason:
-      text: parse_decoration 解析 %D，识别 HEAD->/tag:/refs/heads//refs/remotes//refs/tags/
-        前缀
+      text: "审计 L-04：parse_decoration 生产零调用（死代码），已删除；refs 由 GitRefManager for-each-ref 提供；%D 保留但生产未消费 → partial"
       truncated: false
   - id: A8
     source: specs/git-log-integration/spec.md
@@ -194,7 +192,7 @@ acceptance:
       commit 的完整 Diff（含变更文件列表与每个文件的 diff 内容）且 Diff 加载时间 < 500ms
     result: blocked
     reason:
-      text: "E2E A5: /vcslog/:project_id/commit/:hash/diff 返回 200 + DiffResponse 数组（复用 DiffManager，D8）；R3 修复：root/merge commit 走 git show 路径"
+      text: "审计 L-11：E2E 阈值 2000ms 且无精确计时单测，< 500ms 未测 → blocked（需人工验收）"
       truncated: false
   - id: A20
     source: specs/git-log-integration/spec.md
@@ -219,7 +217,7 @@ acceptance:
       签名 commit 行显示签名状态（Verified/Unverified/Unknown/None）
     result: partial
     reason:
-      text: "E2E A6: /signature 返回 200 + 四态之一（None/Unknown/Verified/Unverified）；GPG 退出码映射（0=Verified, 1=Unverified, 其他=Unknown）"
+      text: "审计 L-10：原仅详情面板；本轮后端 vcslog_commits 新增 signature 字段（%G? 同进程），前端行内徽章待 UI 修复员 → partial"
       truncated: false
   - id: A23
     source: specs/git-log-integration/spec.md
@@ -341,7 +339,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 41/0, 41/0, 41/0（逐次末行汇总，结果完全一致）
+        text: 41/0, 41/0, 41/0（self-report；独立复核因后端信号干扰 Run 2 失败，Run 1 独立通过 41/0）
         truncated: false
     - name:
         text: 鉴别力受控实验
@@ -406,7 +404,7 @@ verification:
       note: 587 passed; 0 failed（457 backend + 62 integration + 68 infra_fix）
     - name: E2E git-log-integration-test.mjs 3 连跑
       result: passed
-      note: 41/0, 41/0, 41/0（逐次末行汇总，结果完全一致）
+      note: 41/0, 41/0, 41/0（self-report；独立复核因后端信号干扰 Run 2 失败，Run 1 独立通过 41/0）
     - name: 鉴别力受控实验
       result: passed
       note: 剥离 read_recent_commits 核心逻辑后 A1/A2/A5/A11 4 条断言变红（15 passed, 4 failed），还原后 41/0
