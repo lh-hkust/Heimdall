@@ -17,6 +17,46 @@ pub(crate) use crate::process::event::CONFLICT_SIGNALS;
 use crate::process::event::ConflictDetector;
 use crate::process::event::EventDetector;
 
+/// 还原 `git` 引用路径（`"..."` + `\\`/八进制转义，core.quotePath 行为）。
+fn unquote_git_path(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() < 2 || !s.starts_with('"') || !s.ends_with('"') {
+        return s.to_string();
+    }
+    let inner = &s.as_bytes()[1..s.len() - 1];
+    let mut out: Vec<u8> = Vec::with_capacity(inner.len());
+    let mut i = 0usize;
+    while i < inner.len() {
+        if inner[i] == b'\\' && i + 1 < inner.len() {
+            let n = inner[i + 1];
+            if (b'0'..=b'7').contains(&n) {
+                let mut val = 0u32;
+                let mut k = i + 1;
+                while k < inner.len() && k < i + 4 && (b'0'..=b'7').contains(&inner[k]) {
+                    val = val * 8 + (inner[k] - b'0') as u32;
+                    k += 1;
+                }
+                out.push(val as u8);
+                i = k;
+                continue;
+            }
+            match n {
+                b'\\' => out.push(b'\\'),
+                b'"' => out.push(b'"'),
+                b't' => out.push(b'\t'),
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                other => out.push(other),
+            }
+            i += 2;
+            continue;
+        }
+        out.push(inner[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 // P0-2 R1 整改：op_in_progress 委托 crates/git-repo/src/state.rs::detect_state,
 // 统一优先级为 spec A3.7。detect_state 是纯 fs 检测函数,返回 GitRepositoryState,
 // 由 op_in_progress 转换为 Option<String>（向后兼容 13 处 api.rs 调用点）。
@@ -602,47 +642,80 @@ impl GitExecutor {
 
     // ---- branches ----
 
+    /// 3.4.4/3.4.20: 列出本地分支（一次 `for-each-ref` 携带元信息）。
     pub async fn branches(&self, repo_root: &Path) -> AppResult<Vec<BranchInfo>> {
+        self.branches_scoped(repo_root, "local").await
+    }
+
+    /// 3.4.20：一次 `for-each-ref` 拉取本地 + 远程分支及元信息（禁止 N+1）。
+    ///
+    /// 元信息（`last_commit` / `last_author` / `last_date`）与分支名同批返回，
+    /// 1000 分支仍只有一次子进程；字段用 `	` 分隔，subject 理论上可能含制表符，
+    /// 故 `splitn(7)` 截断，subject 不参与响应。
+    pub async fn branches_all(&self, repo_root: &Path) -> AppResult<Vec<BranchInfo>> {
         let out = self
             .run_utf8(
                 repo_root,
                 &[
                     "for-each-ref",
-                    "--format=%(refname:short)%09%(HEAD)%09%(upstream:short)",
+                    "--format=%(refname)%09%(HEAD)%09%(upstream:short)%09%(objectname:short)%09%(authorname)%09%(committerdate:relative)%09%(subject)",
                     "refs/heads",
+                    "refs/remotes",
                 ],
                 false,
             )
             .await?;
         if !out.success {
             return Err(AppError::git_error(format!(
-                "git branch 失败: {}",
+                "git branch 列表失败: {}",
                 stderr_detail(&out)
             )));
         }
-        let mut branches = Vec::new();
+        let mut result = Vec::new();
         for line in out.stdout.lines() {
-            let mut parts = line.split('\t');
-            let name = parts.next().unwrap_or("").to_string();
-            let is_current = parts.next().unwrap_or("") == "*";
-            let remote = parts
-                .next()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            branches.push(BranchInfo {
+            let mut parts = line.splitn(7, '\t');
+            let full = parts.next().unwrap_or("").trim();
+            if full.is_empty() || full.ends_with("/HEAD") {
+                continue;
+            }
+            let (kind, name, remote) = if let Some(short) = full.strip_prefix("refs/heads/") {
+                ("local", short.to_string(), None)
+            } else if let Some(short) = full.strip_prefix("refs/remotes/") {
+                let remote = short.split('/').next().map(|s| s.to_string());
+                ("remote", short.to_string(), remote)
+            } else {
+                continue;
+            };
+            let current = parts.next().unwrap_or("") == "*";
+            let upstream = parts.next().unwrap_or("").trim();
+            let commit = parts.next().unwrap_or("").trim();
+            let author = parts.next().unwrap_or("").trim();
+            let date = parts.next().unwrap_or("").trim();
+            let remote_field = if kind == "local" {
+                if upstream.is_empty() { None } else { Some(upstream.to_string()) }
+            } else {
+                remote
+            };
+            result.push(BranchInfo {
                 name,
-                current: is_current,
-                remote,
-                last_commit: None,
-                last_author: None,
-                last_date: None,
-                kind: Some("local".to_string()),
+                current,
+                remote: remote_field,
+                last_commit: if commit.is_empty() { None } else { Some(commit.to_string()) },
+                last_author: if author.is_empty() { None } else { Some(author.to_string()) },
+                last_date: if date.is_empty() { None } else { Some(date.to_string()) },
+                kind: Some(kind.to_string()),
             });
         }
-        Ok(branches)
+        // 本地在前、远程在后；组内按名称排序（UTF-8 字节序，稳定可预期）。
+        result.sort_by(|a, b| {
+            let ka = if a.kind.as_deref() == Some("local") { 0 } else { 1 };
+            let kb = if b.kind.as_deref() == Some("local") { 0 } else { 1 };
+            ka.cmp(&kb).then_with(|| a.name.cmp(&b.name))
+        });
+        Ok(result)
     }
 
-    /// 3.4.4: list branches by scope (local | remote | all).
+    /// 3.4.4/3.4.20: list branches by scope (local | remote | all).
     pub async fn branches_scoped(
         &self,
         repo_root: &Path,
@@ -652,52 +725,11 @@ impl GitExecutor {
             "remote" | "all" => scope,
             _ => "local",
         };
-        let mut result = Vec::new();
-        if scope != "remote" {
-            let mut local = self.branches(repo_root).await?;
-            for b in &mut local {
-                b.kind = Some("local".to_string());
-            }
-            result.extend(local);
+        let mut all = self.branches_all(repo_root).await?;
+        if scope != "all" {
+            all.retain(|b| b.kind.as_deref() == Some(scope));
         }
-        if scope != "local" {
-            let out = self
-                .run_utf8(
-                    repo_root,
-                    &[
-                        "for-each-ref",
-                        "--format=%(refname:short)\t%(HEAD)\t%(upstream:short)",
-                        "refs/remotes",
-                    ],
-                    false,
-                )
-                .await?;
-            if !out.success {
-                return Err(AppError::git_error(format!(
-                    "git branch -r failed: {}",
-                    stderr_detail(&out)
-                )));
-            }
-            for line in out.stdout.lines() {
-                let mut parts = line.split('\t');
-                let name = parts.next().unwrap_or("").trim().to_string();
-                if name.is_empty() || name.ends_with("/HEAD") {
-                    continue;
-                }
-                let is_current = parts.next().unwrap_or("") == "*";
-                let remote = name.split('/').next().map(|s| s.to_string());
-                result.push(BranchInfo {
-                    name,
-                    current: is_current,
-                    remote,
-                    last_commit: None,
-                    last_author: None,
-                    last_date: None,
-                    kind: Some("remote".to_string()),
-                });
-            }
-        }
-        Ok(result)
+        Ok(all)
     }
 
     /// 3.4.4: rename a local branch (git branch -m).
@@ -1299,6 +1331,28 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         if let Some(r) = reference {
             if r.starts_with('-') {
                 return Err(AppError::bad_request("ref 不能以 - 开头"));
+            }
+            // 3.4.20：Tag 目标即时校验（HEAD / 分支 / commit），非法 ref 不再交给
+            // git 产生难懂的 stderr（自由文本 ref 入口已由前端选择器替代）。
+            let trimmed = r.trim();
+            if !trimmed.is_empty() {
+                let verify = self
+                    .run_utf8(
+                        repo_root,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("{trimmed}^{{commit}}"),
+                        ],
+                        false,
+                    )
+                    .await?;
+                if !verify.success {
+                    return Err(AppError::bad_request(format!(
+                        "Tag 目标不存在或不是提交: {trimmed}"
+                    )));
+                }
             }
         }
         let mut args = vec!["tag"];
@@ -2034,16 +2088,51 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         Ok(())
     }
 
+    /// 3.4.20：创建分支，支持显式 upstream 跟踪。
+    ///
+    /// `track=Some(true)` → `--track`（仅接受远程分支起点，避免 `autoSetupMerge`
+    /// 配置差异让「从远程创建」时有时无 upstream）；`Some(false)` → `--no-track`。
     pub async fn create_branch(
         &self,
         repo_root: &Path,
         name: &str,
         start: Option<&str>,
         checkout: bool,
+        track: Option<bool>,
     ) -> AppResult<()> {
+        if track == Some(true) {
+            let start = start.ok_or_else(|| {
+                AppError::bad_request("--track 需要指定远程分支起点（如 origin/main）")
+            })?;
+            let verify = self
+                .run_utf8(
+                    repo_root,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/remotes/{}", start.trim_start_matches("refs/remotes/")),
+                    ],
+                    false,
+                )
+                .await?;
+            if !verify.success {
+                return Err(AppError::bad_request(format!(
+                    "远程分支不存在，无法建立跟踪: {start}"
+                )));
+            }
+        }
+        let track_flag = match track {
+            Some(true) => Some("--track"),
+            Some(false) if start.is_some() => Some("--no-track"),
+            _ => None,
+        };
         if checkout {
-            // `git checkout -b <name> [start]` creates and switches in one step.
+            // `git checkout -b <name> [--track] [start]` creates and switches in one step.
             let mut args = vec!["checkout", "-b", name];
+            if let Some(flag) = track_flag {
+                args.push(flag);
+            }
             if let Some(s) = start {
                 args.push(s);
             }
@@ -2052,8 +2141,12 @@ fn has_git_hooks(repo_root: &Path) -> bool {
                 return Err(classify_git_error(&out));
             }
         } else {
-            // `git branch <name> [start]` creates without switching.
-            let mut args = vec!["branch", name];
+            // `git branch [--track] <name> [start]` creates without switching.
+            let mut args = vec!["branch"];
+            if let Some(flag) = track_flag {
+                args.push(flag);
+            }
+            args.push(name);
             if let Some(s) = start {
                 args.push(s);
             }
@@ -2335,13 +2428,19 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             let mut parts = meta.rsplitn(3, ':');
             let pattern = parts.next().unwrap_or("").to_string();
             let line_no = parts.next().and_then(|v| v.parse::<u32>().ok());
-            let source = parts.next().unwrap_or("").to_string();
+            // `check-ignore -v` 会引用含特殊字符/非 ASCII 的路径（core.quotePath），
+            // 反引号包裹 + `\` 转义；还原成普通路径，前端/审计断言才能比对。
+            let source = unquote_git_path(parts.next().unwrap_or(""));
             if let Some(entry) = results.iter_mut().find(|e| {
                 e.get("path").and_then(|v| v.as_str()) == Some(path)
             }) {
+                // 3.4.19：`git check-ignore -v` 也会输出「命中否定规则」的行（`!pattern`），
+                // 此时路径并未被忽略（exit 0 但仍不是忽略）。必须显式区分为 ignored=false，
+                // 否则 UI/调用方会把 `!keep.log` 误判为被忽略。
+                let negated = pattern.starts_with('!');
                 *entry = serde_json::json!({
                     "path": path,
-                    "ignored": true,
+                    "ignored": !negated,
                     "source": source,
                     "pattern": pattern,
                     "line": line_no,
@@ -2349,6 +2448,36 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             }
         }
         Ok(results)
+    }
+
+    /// 3.4.19：批量判定哪些路径已被 Git 跟踪（`git ls-files`）。
+    ///
+    /// 用于「已跟踪文件加进 .gitignore 不生效」提示（需 `git rm --cached`）。
+    /// 分块调用避免 Windows 命令行长度上限；单块 200 路径。
+    pub async fn tracked_paths(
+        &self,
+        repo_root: &Path,
+        paths: &[String],
+    ) -> AppResult<std::collections::HashSet<String>> {
+        let mut tracked = std::collections::HashSet::new();
+        for chunk in paths.chunks(200) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let mut args: Vec<&str> = vec!["ls-files", "-z", "--"];
+            args.extend(chunk.iter().map(|s| s.as_str()));
+            let out = self.run_utf8(repo_root, &args, false).await?;
+            if !out.success {
+                // 非致命：单个路径非法不应让整批失败（返回已知结果）。
+                continue;
+            }
+            for item in out.stdout.split(' ') {
+                if !item.is_empty() {
+                    tracked.insert(item.replace('\\', "/"));
+                }
+            }
+        }
+        Ok(tracked)
     }
 
     // ---- merge/reset ----
@@ -4073,5 +4202,25 @@ mod line_staging_crlf_tests {
             "index 的修改已暂存（第一列 M）且工作区与 index 无差异（第二列空格）；\
              修复前为 \"MM a.txt\"（CLRF 写进 index 导致工作区仍显示修改）"
         );
+    }
+}
+
+#[cfg(test)]
+mod quote_path_tests {
+    use super::unquote_git_path;
+
+    #[test]
+    fn unquotes_plain_and_windows_paths() {
+        assert_eq!(unquote_git_path(".gitignore"), ".gitignore");
+        assert_eq!(
+            unquote_git_path(r#""D:\\Temp\\x\\global-ignore""#),
+            r"D:\Temp\x\global-ignore"
+        );
+    }
+
+    #[test]
+    fn unquotes_octal_encoded_unicode() {
+        // "文" = UTF-8 E6 96 87 → git 引用为 \346\226\207
+        assert_eq!(unquote_git_path(r#""\346\226\207.txt""#), "文.txt");
     }
 }

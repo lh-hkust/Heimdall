@@ -309,6 +309,10 @@ pub struct CreateBranchReq {
     pub name: String,
     pub start_point: Option<String>,
     pub checkout: Option<bool>,
+    /// 3.4.20：显式 upstream 跟踪（Some(true)=--track，Some(false)=--no-track，
+    /// None=沿用 git 的 autoSetupMerge 行为）。
+    #[serde(default)]
+    pub track: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -593,9 +597,28 @@ pub struct GitignoreWriteReq {
 #[derive(Debug, Clone, Deserialize)]
 pub struct GitignoreAddReq {
     pub rules: Vec<String>,
-    /// 3.4.11: root | info-exclude | <relative subdir>
+    /// 3.4.11: root | info-exclude | <relative subdir>；3.4.19 增加 global
     #[serde(default)]
     pub target: Option<String>,
+}
+
+/// 3.4.19：批量 check-ignore（POST /repos/:id/gitignore/check，避免 1000 路径撑爆 URL）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitignoreCheckReq {
+    pub paths: Vec<String>,
+}
+
+/// 3.4.19：Store Dir ignore 开关（POST /repos/:id/gitignore/store-dir）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct StoreDirIgnoreReq {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// 3.4.19：全局 ignore 写入（PUT /repos/:id/gitignore/global 或 PUT /gitignore/global）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitignoreGlobalWriteReq {
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

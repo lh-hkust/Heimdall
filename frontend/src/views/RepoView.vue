@@ -27,6 +27,7 @@
               @create="handleCreateBranch"
               @rename-branch="handleRenameBranch"
               @delete-branch="deleteBranchVisible = true"
+              @manage="branchManagerVisible = true"
             />
           </span>
         </el-tooltip>
@@ -106,6 +107,7 @@
               @stage-all="stageAll"
               @unstage-all="unstageAll"
               @ignore="handleIgnoreFile"
+              @check-ignore="openGitignoreCheck"
             />
             <div class="ops">
               <el-button size="small" data-testid="repo-stage-selected" :disabled="!selectedFiles.length" @click="stageSelected">{{ t('repo.stageSelected') }}</el-button>
@@ -358,7 +360,13 @@
     <WorktreeDialog v-model="worktreeVisible" />
     <SubmoduleDialog v-model="submoduleVisible" />
     <RemoteManageDialog v-model="remoteManageVisible" />
-    <GitignoreDialog v-model="gitignoreVisible" />
+    <GitignoreDialog v-model="gitignoreVisible" :initial-paths="gitignoreInitialPaths" />
+    <BranchManagerDialog
+      v-model="branchManagerVisible"
+      @changed="refresh"
+      @compare="handleCompareBranch"
+      @open-tags="tagVisible = true"
+    />
     <CommitDetailDrawer
       v-model="commitDetailVisible"
       :commit="commitDetailData"
@@ -379,6 +387,7 @@
     <TagDialog
       v-model="tagVisible"
       :tags="repo.tags"
+      :branches="repo.branches"
       :has-remote="(repo.remotes || []).length > 0"
       @create="handleCreateTag"
       @push="handlePushTag"
@@ -437,6 +446,7 @@ import BlameView from '../components/BlameView.vue'
 import StashDialog from '../components/StashDialog.vue'
 import TagDialog from '../components/TagDialog.vue'
 import BranchDeleteDialog from '../components/BranchDeleteDialog.vue'
+import BranchManagerDialog from '../components/BranchManagerDialog.vue'
 import OperationBanner from '../components/OperationBanner.vue'
 import RebaseDialog from '../components/RebaseDialog.vue'
 import WorktreeDialog from '../components/WorktreeDialog.vue'
@@ -525,6 +535,9 @@ async function doSearch() {
   }
 }
 const gitignoreVisible = ref(false)
+// 3.4.19：从 Changes 右键「检查忽略原因」带入的路径；3.4.20：分支管理对话框
+const gitignoreInitialPaths = ref([])
+const branchManagerVisible = ref(false)
 const commitDetailVisible = ref(false)
 const commitDetailData = ref(null)
 const opActionLoading = ref(false)
@@ -682,7 +695,7 @@ function onRepoAction(e) {
   } else if (action === 'update') {
     handleUpdateProject()
   } else if (action === 'branches') {
-    ElMessage.info('分支管理：使用顶部的当前分支下拉（支持搜索 / 新建 / 重命名 / 删除）')
+    branchManagerVisible.value = true
   }
 }
 
@@ -825,6 +838,17 @@ async function handleIgnoreFile(filePath) {
   } catch (e) {
     reportError(e, t('repo.gitignore.addFailed'))
   }
+}
+
+/** 3.4.19：从 Changes 未跟踪列表打开「检查忽略原因」，带入路径。 */
+function openGitignoreCheck(filePath) {
+  gitignoreInitialPaths.value = filePath ? [filePath] : []
+  gitignoreVisible.value = true
+}
+
+/** 3.4.20：分支对比入口（Diff 集成在 3.4.10 已交付，这里给出可发现提示）。 */
+function handleCompareBranch(name) {
+  ElMessage.info(t('repo.branch.compareHint', { branch: name }))
 }
 
 const diffView = computed(() => {

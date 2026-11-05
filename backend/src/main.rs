@@ -20,6 +20,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 mod api;
+mod branch_cache;
 mod brand;
 mod config;
 mod credential;
@@ -35,6 +36,7 @@ mod git_log_indexer;
 mod git_log_parser;
 mod git_log_provider;
 mod git_ref_manager;
+mod gitignore_mgr;
 mod indexing;
 mod lifecycle;
 mod locks;

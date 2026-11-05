@@ -24,6 +24,9 @@
           <el-dropdown-item divided command="__create__"><el-icon><Plus /></el-icon> 新建分支...</el-dropdown-item>
           <el-dropdown-item command="__rename__">重命名当前分支...</el-dropdown-item>
           <el-dropdown-item command="__delete__"><el-icon><Delete /></el-icon> 删除分支...</el-dropdown-item>
+          <el-dropdown-item divided command="__manage__" data-testid="branch-manager-open">
+            <el-icon><Menu /></el-icon> 管理分支...
+          </el-dropdown-item>
         </el-dropdown-menu>
       </template>
     </el-dropdown>
@@ -75,6 +78,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { Menu } from '@element-plus/icons-vue'
 
 const props = defineProps({
   branches: { type: Array, default: () => [] },
@@ -82,7 +86,7 @@ const props = defineProps({
   hasChanges: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
 })
-const emit = defineEmits(['checkout', 'create', 'delete-branch'])
+const emit = defineEmits(['checkout', 'create', 'delete-branch', 'manage'])
 
 const checkoutDialog = ref(false)
 const targetBranch = ref('')
@@ -121,6 +125,10 @@ function handleCommand(cmd) {
   }
   if (cmd === '__delete__') {
     emit('delete-branch')
+    return
+  }
+  if (cmd === '__manage__') {
+    emit('manage')
     return
   }
   if (cmd === '__rename__') {

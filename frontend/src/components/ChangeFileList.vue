@@ -55,7 +55,15 @@
     <div class="group">
       <div class="group-title"><span>未跟踪 ({{ untracked.length }})</span></div>
       <el-checkbox-group v-model="selectedUntracked" @change="emitSelection">
-        <div v-for="f in pagedUntracked" :key="f.path" class="file-row" data-test="change-file" @click="$emit('open-file', f.path, 'untracked')" @dblclick="$emit('open-editor', f.path)">
+        <div
+          v-for="f in pagedUntracked"
+          :key="f.path"
+          class="file-row"
+          data-test="change-file"
+          @click="$emit('open-file', f.path, 'untracked')"
+          @dblclick="$emit('open-editor', f.path)"
+          @contextmenu.prevent="$emit('check-ignore', f.path)"
+        >
           <el-checkbox :value="f.path" @click.stop @change="(val) => onFileChecked(f, val, 'untracked')">
             <span class="untracked">
               <el-icon v-if="statusIcon(f)"><component :is="statusIcon(f)" /></el-icon>
@@ -71,6 +79,14 @@
             title="追加到 .gitignore"
             @click.stop="$emit('ignore', f.path)"
           >忽略</el-button>
+          <el-button
+            size="small"
+            text
+            class="ignore-btn"
+            title="右键或点击查看忽略原因"
+            data-testid="change-check-ignore"
+            @click.stop="$emit('check-ignore', f.path)"
+          >原因</el-button>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!untracked.length" description="无未跟踪文件" :image-size="40" />
@@ -103,7 +119,7 @@ const props = defineProps({
   untracked: { type: Array, default: () => [] },
   conflicted: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['open-file', 'open-editor', 'selection', 'stage-all', 'unstage-all', 'ignore'])
+const emit = defineEmits(['open-file', 'open-editor', 'selection', 'stage-all', 'unstage-all', 'ignore', 'check-ignore'])
 
 const pageSize = 100
 

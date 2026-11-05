@@ -35,8 +35,8 @@ export const renameBranch = (id, oldName, newName) =>
 export const currentBranch = (id) => client.get(`/repos/${id}/branches/current`)
 export const checkoutBranch = (id, branch, strategy = 'smart', on_conflict = 'keep_stashed') =>
   client.post(`/repos/${id}/branches/checkout`, { branch, strategy, on_conflict })
-export const createBranch = (id, name, start_point = null, checkout = false) =>
-  client.post(`/repos/${id}/branches`, { name, start_point, checkout })
+export const createBranch = (id, name, start_point = null, checkout = false, track = null) =>
+  client.post(`/repos/${id}/branches`, { name, start_point, checkout, track })
 export const stageFiles = (id, files) => client.post(`/repos/${id}/stage`, { files })
 export const unstageFiles = (id, files) => client.post(`/repos/${id}/unstage`, { files })
 export const commit = (id, message, description = '', options = {}) =>
@@ -70,8 +70,9 @@ export const listStash = (id) => client.get(`/repos/${id}/stash`)
 export const clearStash = (id) => client.post(`/repos/${id}/stash/clear`)
 export const fileHistory = (id, path, follow = true, limit = 100) =>
   client.get(`/repos/${id}/file/history`, { params: { path, follow: follow ? 1 : 0, limit } })
+// 3.4.19：批量 check-ignore 改走 POST（1000 路径会超出 URL 长度；GET 仍保留兼容）
 export const checkIgnore = (id, paths) =>
-  client.get(`/repos/${id}/gitignore/check`, { params: { paths: paths.join(',') } })
+  client.post(`/repos/${id}/gitignore/check`, { paths })
 export const createStash = (id, message = '', include_untracked = true, keep_index = false) =>
   client.post(`/repos/${id}/stash`, { message, include_untracked, keep_index })
 export const applyStash = (id, stashId, drop = false) => client.post(`/repos/${id}/stash/${stashId}`, { drop })
@@ -146,6 +147,15 @@ export const putGitignore = (id, content, target = '') =>
   client.put(`/repos/${id}/gitignore`, { content }, { params: { target } })
 export const addGitignoreRules = (id, rules, target = 'root') =>
   client.post(`/repos/${id}/gitignore/add`, { rules, target })
+// 3.4.19：Store Dir ignore + 全局 ignore（core.excludesFile）
+export const setStoreDirGitignore = (id, enabled = true) =>
+  client.post(`/repos/${id}/gitignore/store-dir`, { enabled })
+export const getGlobalGitignore = (id) => client.get(`/repos/${id}/gitignore/global`)
+export const putGlobalGitignore = (id, content) =>
+  client.put(`/repos/${id}/gitignore/global`, { content })
+export const getGlobalGitignoreStandalone = () => client.get('/gitignore/global')
+export const putGlobalGitignoreStandalone = (content) =>
+  client.put('/gitignore/global', { content })
 export const searchCommits = (id, q, type = 'message', page = 1, per_page = 50) =>
   client.get(`/repos/${id}/search`, { params: { q, type, page, per_page } })
 
