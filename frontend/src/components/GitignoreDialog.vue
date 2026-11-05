@@ -20,7 +20,29 @@
         placeholder="追加规则，如 *.log"
         @keyup.enter="doAppend"
       />
+      <el-select v-model="target" size="small" style="width: 210px">
+        <el-option label="项目根 .gitignore" value="root" />
+        <el-option label=".git/info/exclude" value="info-exclude" />
+        <el-option label="子目录（下方填写）" value="subdir" />
+      </el-select>
+      <el-input
+        v-if="target === 'subdir'"
+        v-model="subdir"
+        size="small"
+        placeholder="src/foo"
+        style="width: 140px"
+      />
       <el-button size="small" :loading="appending" @click="doAppend">追加规则</el-button>
+    </div>
+    <div class="gi-check-row">
+      <el-input
+        v-model="checkPath"
+        size="small"
+        placeholder="检查文件是否被忽略，如 dist/app.js"
+        @keyup.enter="doCheck"
+      />
+      <el-button size="small" :loading="checking" @click="doCheck">检查 ignore</el-button>
+      <span v-if="checkResult" class="gi-check-result">{{ checkResult }}</span>
     </div>
 
     <template #footer>
@@ -43,6 +65,11 @@ const content = ref('')
 const newRule = ref('')
 const saving = ref(false)
 const appending = ref(false)
+const target = ref('root')
+const subdir = ref('')
+const checkPath = ref('')
+const checking = ref(false)
+const checkResult = ref('')
 
 async function load() {
   try {
@@ -77,7 +104,13 @@ async function doAppend() {
   if (!newRule.value.trim()) return
   appending.value = true
   try {
-    await repo.doAddGitignoreRules([newRule.value.trim()])
+    const addTarget = target.value === 'subdir' ? subdir.value.trim() : target.value
+    if (target.value === 'subdir' && !addTarget) {
+      ElMessage.warning('请填写子目录')
+      appending.value = false
+      return
+    }
+    await repo.doAddGitignoreRules([newRule.value.trim()], addTarget || 'root')
     ElMessage.success('规则已追加')
     newRule.value = ''
     await load()
@@ -85,6 +118,24 @@ async function doAppend() {
     ElMessage.error(e?.response?.data?.error?.message || '追加失败')
   } finally {
     appending.value = false
+  }
+}
+
+async function doCheck() {
+  const p = checkPath.value.trim()
+  if (!p) return
+  checking.value = true
+  try {
+    const { checkIgnore } = await import('../api')
+    const rows = await checkIgnore(repo.id, [p])
+    const row = rows && rows[0]
+    checkResult.value = row?.ignored
+      ? `已忽略（${row.source || ''}:${row.line || ''} ${row.pattern || ''}）`
+      : '未被忽略'
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.error?.message || '检查失败')
+  } finally {
+    checking.value = false
   }
 }
 
@@ -102,5 +153,15 @@ watch(() => props.modelValue, (v) => {
 .gi-append-row {
   display: flex;
   gap: 8px;
+}
+.gi-check-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  align-items: center;
+}
+.gi-check-result {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

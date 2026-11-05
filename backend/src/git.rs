@@ -5,7 +5,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::error::{AppError, AppResult};
 use crate::model::{
-    BranchInfo, ChangeEntry, CommitEntry, RemoteInfo, StashEntry,
+    BranchInfo, ChangeEntry, CommitEntry, FileHistoryEntry, RemoteInfo, StashEntry,
     StatusResponse,
 };
 // Re-export from process module for backward compatibility.
@@ -449,6 +449,17 @@ mod error_pattern_tests {
     }
 }
 
+/// 3.4.5: push outcome (porcelain ref lines + remote messages).
+#[derive(Debug, Clone, Default)]
+pub struct PushOutcome {
+    /// e.g. `*\trefs/heads/main:refs/heads/main\t[new branch]`
+    pub refs: Vec<String>,
+    /// `remote:` lines (PR links, hook output, server hints)
+    pub remote_messages: Vec<String>,
+    pub forced: bool,
+    pub rejected: bool,
+}
+
 impl GitExecutor {
     // ---- status ----
 
@@ -625,9 +636,98 @@ impl GitExecutor {
                 last_commit: None,
                 last_author: None,
                 last_date: None,
+                kind: Some("local".to_string()),
             });
         }
         Ok(branches)
+    }
+
+    /// 3.4.4: list branches by scope (local | remote | all).
+    pub async fn branches_scoped(
+        &self,
+        repo_root: &Path,
+        scope: &str,
+    ) -> AppResult<Vec<BranchInfo>> {
+        let scope = match scope {
+            "remote" | "all" => scope,
+            _ => "local",
+        };
+        let mut result = Vec::new();
+        if scope != "remote" {
+            let mut local = self.branches(repo_root).await?;
+            for b in &mut local {
+                b.kind = Some("local".to_string());
+            }
+            result.extend(local);
+        }
+        if scope != "local" {
+            let out = self
+                .run_utf8(
+                    repo_root,
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname:short)\t%(HEAD)\t%(upstream:short)",
+                        "refs/remotes",
+                    ],
+                    false,
+                )
+                .await?;
+            if !out.success {
+                return Err(AppError::git_error(format!(
+                    "git branch -r failed: {}",
+                    stderr_detail(&out)
+                )));
+            }
+            for line in out.stdout.lines() {
+                let mut parts = line.split('\t');
+                let name = parts.next().unwrap_or("").trim().to_string();
+                if name.is_empty() || name.ends_with("/HEAD") {
+                    continue;
+                }
+                let is_current = parts.next().unwrap_or("") == "*";
+                let remote = name.split('/').next().map(|s| s.to_string());
+                result.push(BranchInfo {
+                    name,
+                    current: is_current,
+                    remote,
+                    last_commit: None,
+                    last_author: None,
+                    last_date: None,
+                    kind: Some("remote".to_string()),
+                });
+            }
+        }
+        Ok(result)
+    }
+
+    /// 3.4.4: rename a local branch (git branch -m).
+    pub async fn branch_rename(&self, repo_root: &Path, old: &str, new: &str) -> AppResult<()> {
+        if old.trim().is_empty() || new.trim().is_empty() {
+            return Err(AppError::bad_request("branch name must not be empty"));
+        }
+        for name in [old, new] {
+            if name.starts_with('-')
+                || name.chars().any(char::is_whitespace)
+                || name.contains("..")
+                || name.ends_with('/')
+            {
+                return Err(AppError::bad_request(format!("invalid branch name: {name}")));
+            }
+        }
+        let out = self
+            .run_utf8(repo_root, &["branch", "-m", old, new], false)
+            .await?;
+        if !out.success {
+            let stderr = stderr_detail(&out);
+            if stderr.contains("not found") {
+                return Err(AppError::branch_not_found(format!("branch {old} not found")));
+            }
+            if stderr.contains("already exists") {
+                return Err(AppError::bad_request(format!("branch {new} already exists")));
+            }
+            return Err(classify_git_error(&out));
+        }
+        Ok(())
     }
 
     pub async fn current_branch(&self, repo_root: &Path) -> AppResult<String> {
@@ -694,13 +794,72 @@ impl GitExecutor {
         message: &str,
         description: Option<&str>,
     ) -> AppResult<()> {
-        let mut args = vec!["commit", "-m", message];
-        if let Some(desc) = description {
+        self.commit_opts(repo_root, message, description, false, None, false, false, false)
+            .await
+    }
+
+    /// 3.4.3: full commit options (amend / fixup / sign / signoff / skip hooks).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn commit_opts(
+        &self,
+        repo_root: &Path,
+        message: &str,
+        description: Option<&str>,
+        amend: bool,
+        fixup: Option<&str>,
+        sign: bool,
+        signoff: bool,
+        no_verify: bool,
+    ) -> AppResult<()> {
+        let mut args = vec!["commit"];
+        if amend {
+            args.push("--amend");
+        }
+        if let Some(target) = fixup {
+            if target.starts_with('-') || target.is_empty() {
+                return Err(AppError::bad_request("fixup target commit is invalid"));
+            }
+            args.push("--fixup");
+            args.push(target);
+        } else {
             args.push("-m");
-            args.push(desc);
+            args.push(message);
+            if let Some(desc) = description {
+                args.push("-m");
+                args.push(desc);
+            }
+        }
+        if sign {
+            args.push("-S");
+        }
+        if signoff {
+            args.push("--signoff");
+        }
+        if no_verify {
+            args.push("--no-verify");
         }
         let out = self.run_utf8(repo_root, &args, false).await?;
         if !out.success {
+            let stderr = stderr_detail(&out);
+            let combined = format!("{} {}", stderr, out.stdout.trim());
+            let lower = combined.to_lowercase();
+            // Hooks may exit quietly with custom output (e.g. "HOOK-BLOCKED") and
+            // no git "fatal:" line; detect hook presence + non-fatal failure.
+            let hook_signature = lower.contains("hook declined")
+                || lower.contains(".git/hooks/")
+                || lower.contains("pre-commit")
+                || lower.contains("commit-msg")
+                || lower.contains("prepare-commit-msg");
+            let hook_silent_failure = !no_verify
+                && !lower.contains("fatal:")
+                && !combined.trim().is_empty()
+                && Self::has_git_hooks(repo_root);
+            if hook_signature || hook_silent_failure {
+                return Err(AppError::hook_failed(format!(
+                    "Git Hook rejected the commit: {}",
+                    combined.trim()
+                )));
+            }
             return Err(classify_git_error(&out));
         }
         Ok(())
@@ -1106,6 +1265,32 @@ impl GitExecutor {
         name: &str,
         reference: Option<&str>,
     ) -> AppResult<()> {
+        self.tag_create_opts(repo_root, name, reference, false, None)
+            .await
+    }
+
+    /// 3.4.3: whether the repository has any active (non-.sample) hook scripts.
+fn has_git_hooks(repo_root: &Path) -> bool {
+    let gitdir = worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
+    let hooks = gitdir.join("hooks");
+    let Ok(entries) = std::fs::read_dir(&hooks) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        !name.ends_with(".sample") && e.path().is_file()
+    })
+}
+
+/// 3.4.4: create lightweight / annotated tag.
+    pub async fn tag_create_opts(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        reference: Option<&str>,
+        annotated: bool,
+        message: Option<&str>,
+    ) -> AppResult<()> {
         // git tag <name> [ref] 无 `--` 分隔符支持：name/ref 以 `-` 开头会被
         // 当作选项（审计 D10），显式拒绝。
         if name.starts_with('-') {
@@ -1116,7 +1301,15 @@ impl GitExecutor {
                 return Err(AppError::bad_request("ref 不能以 - 开头"));
             }
         }
-        let mut args = vec!["tag", name];
+        let mut args = vec!["tag"];
+        if annotated {
+            args.push("-a");
+        }
+        args.push(name);
+        if let Some(msg) = message {
+            args.push("-m");
+            args.push(msg);
+        }
         if let Some(r) = reference {
             args.push(r);
         }
@@ -1680,7 +1873,7 @@ impl GitExecutor {
         let out = self
             .run_utf8(
                 repo_root,
-                &["stash", "list", "--pretty=format:%gd%x09%ar%x09%s"],
+                &["stash", "list", "--pretty=format:%gd%x09%H%x09%ar%x09%s"],
                 false,
             )
             .await?;
@@ -1693,7 +1886,8 @@ impl GitExecutor {
                                               // time (previously the leading '\t' produced an empty first part,
                                               // leaving `message` empty and `date` holding the relative time).
             let rest = line[first_tab..].trim_start_matches('\t');
-            let mut rest_parts = rest.splitn(3, '\t');
+            let mut rest_parts = rest.splitn(4, '\t');
+            let commit_hash = rest_parts.next().unwrap_or("").trim().to_string();
             let relative = rest_parts.next().unwrap_or("").trim().to_string();
             let message = rest_parts.next().unwrap_or("").trim().to_string();
             let num = id_text
@@ -1701,10 +1895,19 @@ impl GitExecutor {
                 .trim_end_matches('}')
                 .parse::<u32>()
                 .unwrap_or(0);
+            // "WIP on <branch>:" / "On <branch>:" -> branch name
+            let branch = message
+                .strip_prefix("WIP on ")
+                .or_else(|| message.strip_prefix("On "))
+                .and_then(|s| s.split(':').next())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             stashes.push(StashEntry {
                 id: num,
                 message,
                 date: Some(relative),
+                commit_hash: (!commit_hash.is_empty()).then_some(commit_hash),
+                branch,
             });
         }
         Ok(stashes)
@@ -1716,9 +1919,24 @@ impl GitExecutor {
         message: Option<&str>,
         include_untracked: bool,
     ) -> AppResult<()> {
+        self.stash_push_opts(repo_root, message, include_untracked, false)
+            .await
+    }
+
+    /// 3.4.8: stash push with optional --keep-index.
+    pub async fn stash_push_opts(
+        &self,
+        repo_root: &Path,
+        message: Option<&str>,
+        include_untracked: bool,
+        keep_index: bool,
+    ) -> AppResult<()> {
         let mut args = vec!["stash", "push"];
         if include_untracked {
             args.push("-u");
+        }
+        if keep_index {
+            args.push("--keep-index");
         }
         if let Some(msg) = message {
             args.push("-m");
@@ -1730,6 +1948,15 @@ impl GitExecutor {
             if !out.stderr.contains("No local changes to save") {
                 return Err(classify_git_error(&out));
             }
+        }
+        Ok(())
+    }
+
+    /// 3.4.8: drop all stash entries (git stash clear).
+    pub async fn stash_clear(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self.run_utf8(repo_root, &["stash", "clear"], false).await?;
+        if !out.success {
+            return Err(classify_git_error(&out));
         }
         Ok(())
     }
@@ -1854,6 +2081,35 @@ impl GitExecutor {
         Ok(())
     }
 
+    /// 3.4.5: pull using the current branch upstream (no remote/branch args).
+    pub async fn pull_default(
+        &self,
+        repo_root: &Path,
+        strategy: Option<&str>,
+    ) -> AppResult<()> {
+        let mut args = vec!["pull"];
+        match strategy.unwrap_or("") {
+            "rebase" => args.push("--rebase"),
+            "ff_only" => args.push("--ff-only"),
+            _ => args.push("--no-rebase"),
+        }
+        let out = self
+            .run_utf8_with_budget(repo_root, &args, GitCommandBudget::Network)
+            .await?;
+        if !out.success {
+            let stderr = stderr_detail(&out);
+            let combined = format!("{} {}", stderr, out.stdout.trim());
+            let gitdir = worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
+            if gitdir.join("MERGE_HEAD").exists()
+                || ConflictDetector::detect_conflict(&combined).is_some()
+            {
+                return Err(AppError::conflict(format!("pull conflict: {stderr}")));
+            }
+            return Err(classify_git_error(&out));
+        }
+        Ok(())
+    }
+
     pub async fn pull(
         &self,
         repo_root: &Path,
@@ -1896,8 +2152,8 @@ impl GitExecutor {
         branch: &str,
         force: bool,
         force_with_lease: bool,
-    ) -> AppResult<()> {
-        let mut args = vec!["push"];
+    ) -> AppResult<PushOutcome> {
+        let mut args = vec!["push", "--porcelain"];
         if force_with_lease {
             args.push("--force-with-lease");
         } else if force {
@@ -1931,17 +2187,168 @@ impl GitExecutor {
                 &[remote_idx],
             )
             .await?;
+        // 3.4.5: parse porcelain ref lines + remote messages (PR links / hooks).
+        let mut outcome = PushOutcome::default();
+        for line in out.stdout.lines() {
+            let line = line.trim();
+            if line.is_empty() || line == "Done" || line.starts_with("To ") {
+                continue;
+            }
+            if line.starts_with('!') {
+                outcome.rejected = true;
+            }
+            if line.starts_with('+') || line.contains("forced update") {
+                outcome.forced = true;
+            }
+            if line.starts_with('=') || line.starts_with('*') || line.starts_with('!')
+                || line.starts_with('+') || line.starts_with('-')
+            {
+                outcome.refs.push(line.to_string());
+            }
+        }
+        for line in out.stderr.lines() {
+            let line = line.trim_end();
+            if let Some(rest) = line.strip_prefix("remote:") {
+                let rest = rest.trim();
+                if !rest.is_empty() {
+                    outcome.remote_messages.push(rest.to_string());
+                }
+            }
+        }
         if !out.success {
             let stderr = stderr_detail(&out);
-            if stderr.contains("non-fast-forward") || stderr.contains("rejected") {
+            if outcome.rejected
+                || stderr.contains("non-fast-forward")
+                || stderr.contains("rejected")
+                || out.stdout.contains("rejected")
+            {
                 return Err(AppError::push_rejected(
-                    "推送被拒绝，远程有新提交，请先 pull",
+                    "推送被拒绝，远程有新提交，请先 pull 或使用 force-with-lease",
                 ));
             }
             // git-cmd-framework P0 修复（D1/D5）：错误分类接线（替代笼统 git_error）
             return Err(classify_git_error(&out));
         }
-        Ok(())
+        Ok(outcome)
+    }
+
+    /// 3.4.9: file history (`git log --follow --name-status`).
+    pub async fn file_history(
+        &self,
+        repo_root: &Path,
+        path: &str,
+        follow: bool,
+        limit: u32,
+    ) -> AppResult<Vec<FileHistoryEntry>> {
+        let limit = limit.clamp(1, 500);
+        let mut args: Vec<String> = vec![
+            "log".to_string(),
+            format!("--max-count={limit}"),
+            "--name-status".to_string(),
+            "--format=%H%x09%an%x09%ar%x09%s".to_string(),
+        ];
+        if follow {
+            args.push("--follow".to_string());
+        }
+        args.push("--".to_string());
+        args.push(path.to_string());
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let out = self.run_utf8(repo_root, &arg_refs, false).await?;
+        if !out.success {
+            return Err(classify_git_error(&out));
+        }
+        let mut entries = Vec::new();
+        let mut current: Option<(String, String, String, String)> = None;
+        for line in out.stdout.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() >= 4 && fields[0].len() >= 7
+                && fields[0].chars().all(|c| c.is_ascii_hexdigit())
+            {
+                current = Some((
+                    fields[0].to_string(),
+                    fields[1].to_string(),
+                    fields[2].to_string(),
+                    fields[3..].join("\t"),
+                ));
+                continue;
+            }
+            let Some((hash, author, date, message)) = current.clone() else {
+                continue;
+            };
+            let change_type = fields[0].chars().next().unwrap_or('M').to_string();
+            let old_path = if change_type == "R" || change_type == "C" {
+                fields.get(1).map(|s| s.to_string())
+            } else {
+                None
+            };
+            entries.push(FileHistoryEntry {
+                short_hash: hash.chars().take(7).collect(),
+                hash,
+                author,
+                date,
+                message,
+                change_type,
+                old_path,
+            });
+            current = None;
+        }
+        Ok(entries)
+    }
+
+    /// 3.4.11: `git check-ignore -v` (single or batch).
+    pub async fn check_ignore(
+        &self,
+        repo_root: &Path,
+        paths: &[String],
+    ) -> AppResult<Vec<serde_json::Value>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut results: Vec<serde_json::Value> = paths
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "path": p,
+                    "ignored": false,
+                    "source": serde_json::Value::Null,
+                    "pattern": serde_json::Value::Null,
+                    "line": serde_json::Value::Null,
+                })
+            })
+            .collect();
+        let stdin = format!("{}\n", paths.join("\n"));
+        let out = self
+            .run_utf8_with_stdin(repo_root, &["check-ignore", "-v", "--stdin"], stdin.as_bytes(), false)
+            .await?;
+        // exit code 1 = none ignored (not an error)
+        if !out.success && out.exit_code != Some(1) {
+            return Err(classify_git_error(&out));
+        }
+        for line in out.stdout.lines() {
+            // <source>:<line>:<pattern>\t<path>
+            let Some((meta, path)) = line.split_once('\t') else {
+                continue;
+            };
+            let mut parts = meta.rsplitn(3, ':');
+            let pattern = parts.next().unwrap_or("").to_string();
+            let line_no = parts.next().and_then(|v| v.parse::<u32>().ok());
+            let source = parts.next().unwrap_or("").to_string();
+            if let Some(entry) = results.iter_mut().find(|e| {
+                e.get("path").and_then(|v| v.as_str()) == Some(path)
+            }) {
+                *entry = serde_json::json!({
+                    "path": path,
+                    "ignored": true,
+                    "source": source,
+                    "pattern": pattern,
+                    "line": line_no,
+                });
+            }
+        }
+        Ok(results)
     }
 
     // ---- merge/reset ----
@@ -1951,6 +2358,8 @@ impl GitExecutor {
         match mode.unwrap_or("no_ff") {
             "ff" => {}
             "ff_only" => args.push("--ff-only"),
+            // 3.4.6: squash leaves changes staged (no merge commit).
+            "squash" => args.push("--squash"),
             _ => args.push("--no-ff"),
         }
         args.push(branch);
@@ -1960,6 +2369,40 @@ impl GitExecutor {
             let combined = format!("{} {}", stderr, out.stdout.trim());
             if ConflictDetector::detect_conflict(&combined).is_some() {
                 return Err(AppError::conflict(format!("合并冲突: {stderr}")));
+            }
+            return Err(classify_git_error(&out));
+        }
+        Ok(())
+    }
+
+    /// 3.4.6: continue a merge after conflicts are resolved.
+    pub async fn merge_continue(&self, repo_root: &Path) -> AppResult<()> {
+        let gitdir = worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
+        if !gitdir.join("MERGE_HEAD").exists() {
+            return Err(AppError::bad_request("no merge in progress"));
+        }
+        let out = self
+            .run_utf8(repo_root, &["commit", "--no-edit"], false)
+            .await?;
+        if !out.success {
+            let stderr = stderr_detail(&out);
+            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+                return Err(AppError::conflict("merge continue still has conflicts"));
+            }
+            return Err(classify_git_error(&out));
+        }
+        Ok(())
+    }
+
+    /// 3.4.6: skip current rebase commit (git rebase --skip).
+    pub async fn rebase_skip(&self, repo_root: &Path) -> AppResult<()> {
+        let out = self
+            .run_utf8(repo_root, &["rebase", "--skip"], false)
+            .await?;
+        if !out.success {
+            let stderr = stderr_detail(&out);
+            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+                return Err(AppError::conflict("rebase skip still has conflicts"));
             }
             return Err(classify_git_error(&out));
         }

@@ -91,8 +91,22 @@ impl GitLogDiffHandler {
         &self,
         repo_root: &Path,
         hash: &str,
+        parent: Option<&str>,
         highlight: HighlightPolicy,
     ) -> AppResult<Vec<DiffResponse>> {
+        // 审计 L-15 / A21：显式 `parent` 即“两个 commit 之间的 Diff”
+        // （git diff <parent>..<hash>），直接复用 DiffManager 的 parent 形参，
+        // 不再像旧实现那样校验后丢弃。
+        if let Some(p) = parent {
+            let mut results = self
+                .diff_manager
+                .diff_commit(repo_root, hash, Some(p), highlight)
+                .await?;
+            if results.len() > MAX_DIFF_FILES {
+                results.truncate(MAX_DIFF_FILES);
+            }
+            return Ok(results);
+        }
         // B3/B4 修复：检测 root/merge commit，走 git show 路径
         if self.is_root_commit(repo_root, hash).await? {
             // root commit：用 git show <root>（禁止 <root>^..<root>，D7 spec）

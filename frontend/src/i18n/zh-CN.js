@@ -271,6 +271,10 @@ export default {
       current: '当前',
       emptyNoMatch: '无匹配提交',
       emptyProvider: 'VCS Log Provider 未就绪',
+      // 审计 L-10/A22：commit 行内签名徽章
+      sigVerified: '已验证签名',
+      sigUnverified: '未验证签名',
+      sigUnknown: '签名状态未知',
     },
     detail: {
       emptyPick: '选择一个 commit 查看详情',

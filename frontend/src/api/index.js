@@ -28,7 +28,10 @@ export const canonicalPath = (path) => client.get('/fs/canonical', { params: { p
 export const repoStatus = (id, force = false) => client.get(`/repos/${id}/status`, { params: force ? { force: 'true' } : {} })
 // 3.3.2 git-change-track：Editor Gutter 行级状态跟踪（GitStageLineStatusTracker 三方投影）
 export const lineStatus = (id, path) => client.get(`/repos/${id}/line-status`, { params: { path } })
-export const listBranches = (id) => client.get(`/repos/${id}/branches`)
+export const listBranches = (id, scope = 'local') =>
+  client.get(`/repos/${id}/branches`, { params: scope === 'local' ? {} : { scope } })
+export const renameBranch = (id, oldName, newName) =>
+  client.post(`/repos/${id}/branches/rename`, { old: oldName, new: newName })
 export const currentBranch = (id) => client.get(`/repos/${id}/branches/current`)
 export const checkoutBranch = (id, branch, strategy = 'smart', on_conflict = 'keep_stashed') =>
   client.post(`/repos/${id}/branches/checkout`, { branch, strategy, on_conflict })
@@ -36,7 +39,8 @@ export const createBranch = (id, name, start_point = null, checkout = false) =>
   client.post(`/repos/${id}/branches`, { name, start_point, checkout })
 export const stageFiles = (id, files) => client.post(`/repos/${id}/stage`, { files })
 export const unstageFiles = (id, files) => client.post(`/repos/${id}/unstage`, { files })
-export const commit = (id, message, description = '') => client.post(`/repos/${id}/commit`, { message, description })
+export const commit = (id, message, description = '', options = {}) =>
+  client.post(`/repos/${id}/commit`, { message, description, ...options })
 export const diffUnstaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff`, { params: { path, highlight } })
 export const diffStaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff/staged`, { params: { path, highlight } })
 // 3.3.3 DiffRequestChain 多文件浏览 + commit vs parent Diff
@@ -56,12 +60,20 @@ export const pullRemote = (id, remote = 'origin', branch = 'HEAD', strategy = un
 export const pushRemote = (id, remote = 'origin', branch = '', force = false, force_with_lease = false) =>
   client.post(`/repos/${id}/push`, { remote, branch, force, force_with_lease })
 export const mergeBranch = (id, branch, mode = 'no_ff') => client.post(`/repos/${id}/merge`, { branch, mode })
+export const mergeContinue = (id) => client.post(`/repos/${id}/merge/continue`)
+export const rebaseSkip = (id) => client.post(`/repos/${id}/rebase/skip`)
+export const updateProject = (id) => client.post(`/projects/${id}/update`)
 export const mergeAbort = (id) => client.post(`/repos/${id}/merge/abort`)
 export const resetRepo = (id, mode, ref = 'HEAD~1') => client.post(`/repos/${id}/reset`, { mode, ref })
 export const initRepo = (path) => client.post('/git/init', { path })
 export const listStash = (id) => client.get(`/repos/${id}/stash`)
-export const createStash = (id, message = '', include_untracked = true) =>
-  client.post(`/repos/${id}/stash`, { message, include_untracked })
+export const clearStash = (id) => client.post(`/repos/${id}/stash/clear`)
+export const fileHistory = (id, path, follow = true, limit = 100) =>
+  client.get(`/repos/${id}/file/history`, { params: { path, follow: follow ? 1 : 0, limit } })
+export const checkIgnore = (id, paths) =>
+  client.get(`/repos/${id}/gitignore/check`, { params: { paths: paths.join(',') } })
+export const createStash = (id, message = '', include_untracked = true, keep_index = false) =>
+  client.post(`/repos/${id}/stash`, { message, include_untracked, keep_index })
 export const applyStash = (id, stashId, drop = false) => client.post(`/repos/${id}/stash/${stashId}`, { drop })
 export const dropStash = (id, stashId) => client.delete(`/repos/${id}/stash/${stashId}`)
 export const showStash = (id, stashId) => client.get(`/repos/${id}/stash-show/${stashId}`)
@@ -75,7 +87,8 @@ export const repoGraph = (id, page = 1, per_page = 100) =>
 export const repoBlame = (id, path, from, to) =>
   client.get(`/repos/${id}/blame`, { params: { path, from, to } })
 export const listTags = (id) => client.get(`/repos/${id}/tags`)
-export const createTag = (id, name, ref = 'HEAD') => client.post(`/repos/${id}/tags`, { name, ref })
+export const createTag = (id, name, ref = 'HEAD', annotated = false, message = null) =>
+  client.post(`/repos/${id}/tags`, { name, ref, annotated, message })
 export const deleteTag = (id, name) => client.delete(`/repos/${id}/tags/${name}`)
 export const pushTag = (id, name) => client.post(`/repos/${id}/tags/${name}/push`, {}, { timeout: 120000 })
 export const getConflict = (id, path) => client.get(`/repos/${id}/conflict`, { params: { path } })
@@ -131,7 +144,8 @@ export const deleteRemoteTag = (id, name, remote = 'origin') =>
 export const getGitignore = (id, target = '') => client.get(`/repos/${id}/gitignore`, { params: { target } })
 export const putGitignore = (id, content, target = '') =>
   client.put(`/repos/${id}/gitignore`, { content }, { params: { target } })
-export const addGitignoreRules = (id, rules) => client.post(`/repos/${id}/gitignore/add`, { rules })
+export const addGitignoreRules = (id, rules, target = 'root') =>
+  client.post(`/repos/${id}/gitignore/add`, { rules, target })
 export const searchCommits = (id, q, type = 'message', page = 1, per_page = 50) =>
   client.get(`/repos/${id}/search`, { params: { q, type, page, per_page } })
 

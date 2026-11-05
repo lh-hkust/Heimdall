@@ -236,6 +236,15 @@ watch(currentProject, (val) => {
   }
 })
 
+/** 向当前仓库视图转发动作（无仓库视图时给出明确提示，不静默）。 */
+function dispatchRepoAction(action) {
+  if (!currentProject.value) {
+    ElMessage.info('需要先打开项目')
+    return
+  }
+  window.dispatchEvent(new CustomEvent('heimdall:repo-action', { detail: { action } }))
+}
+
 // ---------------- 打开 / 关闭项目 ----------------
 function onToggleTheme() {
   themeStore.next()
@@ -631,6 +640,14 @@ setActionContext({
   stageAll,
   unstageAll,
   fetchRemote,
+  // 3.4.3~3.4.11：Git 菜单动作转发给当前仓库视图（RepoView 监听自定义事件）
+  openPush: () => dispatchRepoAction('push'),
+  openPull: () => dispatchRepoAction('pull'),
+  openBranches: () => dispatchRepoAction('branches'),
+  openStash: () => dispatchRepoAction('stash'),
+  openMerge: () => dispatchRepoAction('merge'),
+  openRebase: () => dispatchRepoAction('rebase'),
+  updateProject: () => dispatchRepoAction('update'),
   reopenLastProject,
   nativeEditor: () => nativeEditor.value,
   toggleNativeEditor,

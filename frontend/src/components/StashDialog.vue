@@ -4,9 +4,11 @@
       <div class="create-area">
         <el-input v-model="message" placeholder="Stash 消息（可选）" size="small" style="flex: 1" />
         <el-checkbox v-model="includeUntracked" size="small">包含未跟踪文件</el-checkbox>
+        <el-checkbox v-model="keepIndex" size="small" title="保留暂存区（--keep-index）">保留暂存区</el-checkbox>
         <el-button size="small" type="primary" :disabled="!canStash" @click="doCreate">
           {{ canStash ? '暂存变更' : '无变更可暂存' }}
         </el-button>
+        <el-button size="small" type="danger" text :disabled="!stash.length" @click="doClearAll">清空全部</el-button>
       </div>
       <el-alert v-if="!canStash && stash.length > 0" type="info" :closable="false" title="工作区干净，无变更可暂存" style="margin: 8px 0" />
 
@@ -15,6 +17,7 @@
           <div class="stash-head">
             <span class="stash-name">{{ 'stash@{' + s.id + '}' }}</span>
             <span class="stash-msg">{{ s.message || '（无消息）' }}</span>
+            <span v-if="s.branch" class="stash-branch" :title="s.commit_hash || ''">{{ s.branch }}</span>
             <span class="stash-date">{{ s.date }}</span>
             <span class="stash-ops">
               <el-button size="small" text @click="doApply(s.id, false)">应用</el-button>
@@ -62,13 +65,18 @@ const emit = defineEmits(['update:modelValue', 'create', 'apply', 'drop'])
 
 const message = ref('')
 const includeUntracked = ref(true)
+const keepIndex = ref(false)
 const showId = ref(null)
 const showContent = ref(null)
 const droppingId = ref(null)
 
 async function doCreate() {
   try {
-    await emit('create', { message: message.value, include_untracked: includeUntracked.value })
+    await emit('create', {
+      message: message.value,
+      include_untracked: includeUntracked.value,
+      keep_index: keepIndex.value,
+    })
     message.value = ''
     ElMessage.success('Stash 创建成功')
   } catch (e) {
@@ -118,6 +126,24 @@ async function doDrop(id) {
   }
 }
 
+async function doClearAll() {
+  try {
+    await ElMessageBox.confirm('确定清空全部 stash？该操作不可恢复。', '清空 Stash', {
+      type: 'warning',
+      confirmButtonText: '清空',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  try {
+    await emit('clear')
+    ElMessage.success('Stash 已清空')
+  } catch (e) {
+    reportError(e, t('common.deleteFailed'))
+  }
+}
+
 async function toggleShow(id) {
   if (showId.value === id) {
     showId.value = null
@@ -143,6 +169,7 @@ async function toggleShow(id) {
 .stash-name { font-family: monospace; color: var(--el-color-primary); flex-shrink: 0; }
 .stash-msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stash-date { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }
+.stash-branch { font-size: 11px; color: var(--el-color-primary); flex-shrink: 0; }
 .stash-ops { flex-shrink: 0; }
 .stash-detail { margin-top: 8px; background: var(--el-fill-color-light); padding: 8px; border-radius: 4px; }
 .stat-list { margin-bottom: 8px; }

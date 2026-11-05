@@ -4,6 +4,14 @@
       <div class="create-area">
         <el-input v-model="name" :placeholder="t('tagDialog.namePlaceholder')" size="small" style="width: 180px" />
         <el-input v-model="refInput" :placeholder="t('tagDialog.refPlaceholder')" size="small" style="width: 140px" />
+        <el-checkbox v-model="annotated" size="small">annotated</el-checkbox>
+        <el-input
+          v-if="annotated"
+          v-model="tagMessage"
+          placeholder="Tag 说明（annotated 必填）"
+          size="small"
+          style="width: 180px"
+        />
         <el-button size="small" type="primary" :disabled="!name.trim()" @click="doCreate">{{ t('tagDialog.create') }}</el-button>
       </div>
       <el-alert v-if="name" type="info" :closable="false" :title="t('tagDialog.defaultRef', { ref: ref || 'HEAD' })" style="margin: 8px 0" />
@@ -44,16 +52,27 @@ const emit = defineEmits(['update:modelValue', 'create', 'push', 'delete', 'dele
 
 const name = ref('')
 const refInput = ref('HEAD')
+const annotated = ref(false)
+const tagMessage = ref('')
 
 async function doCreate() {
   if (!name.value.trim()) return
+  if (annotated.value && !tagMessage.value.trim()) {
+    ElMessage.error('annotated Tag 必须填写说明')
+    return
+  }
   // Client-side pre-validation of illegal tag chars.
   if (/[ ~^:?*[\\]/.test(name.value.trim())) {
     ElMessage.error(t('tagDialog.illegalChars'))
     return
   }
   try {
-    await emit('create', { name: name.value.trim(), ref: refInput.value || 'HEAD' })
+    await emit('create', {
+      name: name.value.trim(),
+      ref: refInput.value || 'HEAD',
+      annotated: annotated.value,
+      message: annotated.value ? tagMessage.value.trim() : null,
+    })
     name.value = ''
     ElMessage.success(t('tagDialog.createSuccess'))
   } catch (e) {

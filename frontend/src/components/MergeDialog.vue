@@ -11,6 +11,7 @@
           <el-radio value="no_ff">--no-ff（创建合并提交）</el-radio>
           <el-radio value="ff">Fast-forward</el-radio>
           <el-radio value="ff_only">--ff-only</el-radio>
+          <el-radio value="squash">Squash（--squash，改动留在暂存区）</el-radio>
         </el-radio-group>
       </el-form-item>
     </el-form>

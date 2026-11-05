@@ -25,6 +25,7 @@
               :disabled="!!opInProgress"
               @checkout="handleCheckout"
               @create="handleCreateBranch"
+              @rename-branch="handleRenameBranch"
               @delete-branch="deleteBranchVisible = true"
             />
           </span>
@@ -37,6 +38,8 @@
             <el-dropdown-menu>
               <el-dropdown-item command="worktree" data-testid="repo-manage-worktree">Worktree</el-dropdown-item>
               <el-dropdown-item command="submodule" data-testid="repo-manage-submodule">{{ t('repo.submodule') }}</el-dropdown-item>
+              <el-dropdown-item command="update" data-testid="repo-manage-update">Update Project（拉取所有仓库）</el-dropdown-item>
+              <el-dropdown-item command="history" data-testid="repo-manage-history">当前文件历史</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -371,6 +374,7 @@
       @create="handleCreateStash"
       @apply="handleApplyStash"
       @drop="handleDropStash"
+      @clear="handleClearStash"
     />
     <TagDialog
       v-model="tagVisible"
@@ -380,6 +384,12 @@
       @push="handlePushTag"
       @delete="handleDeleteTag"
       @delete-remote="handleDeleteRemoteTag"
+    />
+    <FileHistoryDialog
+      v-model="historyVisible"
+      :entries="historyEntries"
+      :path="historyPath"
+      @open-diff="handleHistoryDiff"
     />
     <BranchDeleteDialog
       v-model="deleteBranchVisible"
@@ -394,7 +404,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
-import { reportError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent } from '../api'
+import { reportError, getViewState, putViewState, getProject, initRepo, searchFilename, searchContent, fileHistory, updateProject } from '../api'
 // N2-06 迁移：错误「归一化但不提示」的场景（先判断再决定提示方式）直接用 error.js 原语，
 // 避免继续依赖 deprecated 的 handleError 兼容层。
 import { normalizeError, isCancelled } from '../api/error.js'
@@ -434,6 +444,7 @@ import SubmoduleDialog from '../components/SubmoduleDialog.vue'
 import RemoteManageDialog from '../components/RemoteManageDialog.vue'
 import GitignoreDialog from '../components/GitignoreDialog.vue'
 import CommitDetailDrawer from '../components/CommitDetailDrawer.vue'
+import FileHistoryDialog from '../components/FileHistoryDialog.vue'
 
 const props = defineProps({
   projectId: { type: String, default: '' },
@@ -465,6 +476,9 @@ function onLeftTabChange() {
 const mergeVisible = ref(false)
 const resetVisible = ref(false)
 const stashVisible = ref(false)
+const historyVisible = ref(false)
+const historyEntries = ref([])
+const historyPath = ref('')
 const tagVisible = ref(false)
 const deleteBranchVisible = ref(false)
 // Phase 3 dialogs / state.
@@ -598,9 +612,90 @@ function onRepoMgmt(cmd) {
   if (cmd === 'worktree') worktreeVisible.value = true
   else if (cmd === 'submodule') submoduleVisible.value = true
   else if (cmd === 'gitignore') gitignoreVisible.value = true
+  else if (cmd === 'update') handleUpdateProject()
+  else if (cmd === 'history') openFileHistory()
+}
+
+/** 3.4.6: Update Project — pull every registered repo of this project. */
+async function handleUpdateProject() {
+  try {
+    const res = await updateProject(repo.id)
+    const failed = res?.failed || 0
+    if (failed > 0) {
+      ElMessage.warning(`Update Project 完成，${failed} 个仓库拉取失败`)
+    } else {
+      ElMessage.success('Update Project 完成（全部仓库已是最新）')
+    }
+    await repo.loadAll(repo.id)
+    if (repo.graph?.length) await repo.loadGraph(1, 100)
+  } catch (e) {
+    reportError(e, 'Update Project 失败')
+  }
+}
+
+/** 3.4.9: open file history for the current editor file. */
+async function openFileHistory() {
+  const path = editorStore.activeTab?.path
+  if (!path) {
+    ElMessage.info('请先在编辑器中打开一个文件')
+    return
+  }
+  historyPath.value = path
+  try {
+    historyEntries.value = await fileHistory(repo.id, path, true, 100)
+    historyVisible.value = true
+  } catch (e) {
+    reportError(e, '读取文件历史失败')
+  }
+}
+
+/** 3.4.9: double-click history entry -> commit diff. */
+async function handleHistoryDiff(entry) {
+  if (!entry?.hash) return
+  commitDetailData.value = {
+    hash: entry.hash,
+    shortHash: entry.short_hash,
+    author: entry.author,
+    date: entry.date,
+    message: entry.message,
+    parents: [],
+  }
+  commitDetailVisible.value = true
+}
+
+/** 3.4.x：Git 菜单动作入口（App 转发）。 */
+function onRepoAction(e) {
+  const action = e?.detail?.action
+  if (!action) return
+  if (action === 'push') {
+    if (!(repo.remotes || []).length) { ElMessage.warning('未配置远程仓库'); return }
+    handlePush({ remote: repo.remotes[0]?.name || 'origin' })
+  } else if (action === 'pull') {
+    if (!(repo.remotes || []).length) { ElMessage.warning('未配置远程仓库'); return }
+    handlePull({ remote: repo.remotes[0]?.name || 'origin' })
+  } else if (action === 'stash') {
+    stashVisible.value = true
+  } else if (action === 'merge') {
+    mergeVisible.value = true
+  } else if (action === 'rebase') {
+    rebaseVisible.value = true
+  } else if (action === 'update') {
+    handleUpdateProject()
+  } else if (action === 'branches') {
+    ElMessage.info('分支管理：使用顶部的当前分支下拉（支持搜索 / 新建 / 重命名 / 删除）')
+  }
 }
 
 async function handleOpAbort() {
+  try {
+    await ElMessageBox.confirm(
+      `确定中止当前 ${opInProgress.value || ''} 操作？已解决的冲突与中间状态会丢失。`,
+      '中止操作',
+      { type: 'warning', confirmButtonText: '中止', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
   opActionLoading.value = true
   try {
     const op = opInProgress.value
@@ -623,6 +718,7 @@ async function handleOpContinue() {
     if (op === 'cherry-pick') { await repo.doCherryPickContinue(); ElMessage.success(t('repo.ops.continuedCherryPick')) }
     else if (op === 'revert') { await repo.doRevertContinue(); ElMessage.success(t('repo.ops.continuedRevert')) }
     else if (op === 'rebase') { await repo.rebaseContinue(); ElMessage.success(t('repo.ops.continuedRebase')) }
+    else if (op === 'merge') { await repo.mergeContinue(); ElMessage.success('Merge 已完成') }
     await repo.refreshStatus(true)
   } catch (e) {
     const code = e?.response?.data?.error?.code
@@ -648,6 +744,7 @@ async function handleOpSkip() {
     const op = opInProgress.value
     if (op === 'cherry-pick') { await repo.doCherryPickSkip(); ElMessage.success(t('repo.ops.skipped')) }
     else if (op === 'revert') { await repo.doRevertSkip(); ElMessage.success(t('repo.ops.skipped')) }
+    else if (op === 'rebase') { await repo.rebaseSkip(); ElMessage.success('已跳过当前 commit') }
     await repo.refreshStatus(true)
   } catch (e) {
     reportError(e, t('repo.ops.skipFailed'))
@@ -1155,8 +1252,17 @@ async function loadMoreBlame() {
 
 // ---- Phase 2: stash/tag/branch delete ----
 
-async function handleCreateStash({ message, include_untracked }) {
-  await repo.createStash(message, include_untracked)
+async function handleClearStash() {
+  try {
+    await repo.clearStash()
+    ElMessage.success('Stash 已清空')
+  } catch (e) {
+    reportError(e, t('common.deleteFailed'))
+  }
+}
+
+async function handleCreateStash({ message, include_untracked, keep_index }) {
+  await repo.createStash(message, include_untracked, !!keep_index)
 }
 
 async function handleApplyStash({ stashId, drop }) {
@@ -1177,9 +1283,9 @@ async function handleDropStash({ stashId }) {
   }
 }
 
-async function handleCreateTag({ name, ref }) {
+async function handleCreateTag({ name, ref, annotated, message }) {
   try {
-    await repo.createTag(name, ref)
+    await repo.createTag(name, ref, annotated, message)
     ElMessage.success(t('repo.tag.created', { name }))
   } catch (e) {
     reportError(e, t('repo.tag.createFailed'))
@@ -1351,6 +1457,7 @@ function onGlobalKeydown(e) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener('heimdall:repo-action', onRepoAction)
   await checkProjectGitState()
   // 非 Git 项目：跳过 Git 依赖接口加载，显示降级 UI
   if (isNonGitProject.value) return
@@ -1363,6 +1470,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('heimdall:repo-action', onRepoAction)
   saveViewState()
 })
 
@@ -1488,11 +1596,24 @@ async function discardSelected() {
   }
 }
 
-async function handleCommit({ message, description }) {
+async function handleCommit({ message, description, amend, sign, signoff, no_verify }) {
   try {
-    await repo.commitChanges(message, description)
+    const result = await repo.commitChanges(message, description, {
+      amend: !!amend,
+      sign: !!sign,
+      signoff: !!signoff,
+      no_verify: !!no_verify,
+    })
     ElMessage.success(t('repo.commitAction.success'))
+    if (Array.isArray(result?.warnings) && result.warnings.length) {
+      ElMessage.info(result.warnings.join('；'))
+    }
   } catch (e) {
+    const err = normalizeError(e, t('repo.commitAction.failed'))
+    if (err.code === 'HOOK_FAILED') {
+      ElMessageBox.alert(err.detail || err.message, 'Git Hook 拒绝提交', { type: 'error' })
+      return
+    }
     reportError(e, t('repo.commitAction.failed'))
   }
 }
@@ -1510,9 +1631,24 @@ async function handleCheckout({ branch, strategy }) {
   }
 }
 
-async function handleCreateBranch({ name, checkout }) {
+async function handleRenameBranch({ old: oldName, new: newName }) {
   try {
-    await repo.createBranchAndCheckout(name)
+    await repo.renameBranch(oldName, newName)
+    ElMessage.success(`分支已重命名为 ${newName}`)
+  } catch (e) {
+    reportError(e, '重命名分支失败')
+  }
+}
+
+async function handleCreateBranch({ name, checkout, start_point }) {
+  try {
+    if (start_point) {
+      const { createBranch } = await import('../api')
+      await createBranch(repo.id, name, start_point, !!checkout)
+      await repo.loadAll(repo.id)
+    } else {
+      await repo.createBranchAndCheckout(name)
+    }
     ElMessage.success(t('repo.branch.created', { name }))
   } catch (e) {
     reportError(e, t('repo.branch.createFailed'))
@@ -1542,16 +1678,45 @@ async function handlePull({ remote: name, strategy }) {
     ElMessage.success(t('repo.remotePanel.pullDone'))
   } catch (e) {
     if (handleAuthError(e)) return
+    const err = normalizeError(e, t('repo.remotePanel.pullFailed'))
+    if (err.code === 'CONFLICT') {
+      leftTab.value = 'changes'
+      await repo.refreshStatus(true)
+      ElMessage.warning('Pull 产生冲突：请在「变更」页解决冲突后继续')
+      return
+    }
     reportError(e, t('repo.remotePanel.pullFailed'))
   }
 }
 
 async function handlePush({ remote: name, force, force_with_lease }) {
   try {
-    await remote.push(repo.id, name, repo.current, force, force_with_lease)
-    ElMessage.success(t('repo.remotePanel.pushDone'))
+    const result = await remote.push(repo.id, name, repo.current, force, force_with_lease)
+    const msgs = Array.isArray(result?.remote_messages) ? result.remote_messages : []
+    ElMessage.success(msgs.length ? `推送成功：${msgs.join('；')}` : t('repo.remotePanel.pushDone'))
   } catch (e) {
     if (handleAuthError(e)) return
+    const err = normalizeError(e, t('repo.remotePanel.pushFailed'))
+    if (err.code === 'PUSH_REJECTED') {
+      ElMessageBox.confirm(
+        `${err.message}\n\n选择「先拉取」会自动 Pull 后重试；选择「强制推送」使用 --force-with-lease。`,
+        '推送被拒绝（远程有新提交）',
+        {
+          confirmButtonText: '先拉取',
+          cancelButtonText: '强制推送（force-with-lease）',
+          distinguishCancelAndClose: true,
+          type: 'warning',
+        },
+      ).then(async () => {
+        await handlePull({ remote: name })
+      }).catch(async (action) => {
+        if (action === 'cancel') {
+          await remote.push(repo.id, name, repo.current, false, true)
+          ElMessage.success('已使用 force-with-lease 推送')
+        }
+      })
+      return
+    }
     reportError(e, t('repo.remotePanel.pushFailed'))
   }
 }
@@ -1588,6 +1753,8 @@ async function handleMerge({ branch, mode }) {
     if (isCancelled(e)) return
     const msg = normalizeError(e, t('repo.merge.failed')).message
     if (msg.includes(t('repo.merge.conflictMarker'))) {
+      leftTab.value = 'changes'
+      await repo.refreshStatus(true)
       ElMessageBox.confirm(t('repo.merge.conflictMessage'), t('repo.merge.conflictTitle'), {
         confirmButtonText: t('repo.merge.abortMerge'),
         cancelButtonText: t('repo.merge.keepConflict'),

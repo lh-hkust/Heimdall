@@ -68,7 +68,10 @@ const OP_LABEL = {
 const title = computed(() => TITLES[props.op] || '')
 const alertType = computed(() => TYPES[props.op] || 'warning')
 const opLabel = computed(() => OP_LABEL[props.op] || '操作')
-const showSkip = computed(() => props.op === 'cherry-pick' || props.op === 'revert')
+// 3.4.6: rebase 也支持 skip（git rebase --skip）
+const showSkip = computed(
+  () => props.op === 'cherry-pick' || props.op === 'revert' || props.op === 'rebase',
+)
 </script>
 
 <style scoped>
