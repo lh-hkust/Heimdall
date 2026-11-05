@@ -19,6 +19,19 @@ pub struct ChangeEntry {
     pub staged: bool,
     pub conflicted: bool,
     pub binary: bool,
+    /// 3.4.15：冲突类型（`UU/AA/DU/UD/AU/UA/DD`），非冲突为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_type: Option<String>,
+    /// 3.4.15：ours 侧是否存在（冲突语义；非冲突恒 true）。
+    #[serde(default = "default_true")]
+    pub ours_exists: bool,
+    /// 3.4.15：theirs 侧是否存在。
+    #[serde(default = "default_true")]
+    pub theirs_exists: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Full status response.
@@ -441,6 +454,9 @@ pub struct ConflictContent {
     /// 行级三路对齐块（binary 或读取失败时为空）。前端按块渲染对齐视图 + 行级采纳。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<ConflictBlock>>,
+    /// 3.4.15：当前工作区中栏内容（含冲突标记；三栏编辑器初值）。二进制/读取失败为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<String>,
 }
 
 /// 三路合并的对齐块。type=context 时三侧行内容一致；
@@ -532,7 +548,48 @@ pub struct RebaseTodoEntry {
 #[derive(Debug, Clone, Deserialize)]
 pub struct RebaseReq {
     pub upstream: String,
+    #[serde(default)]
     pub entries: Vec<RebaseTodoEntry>,
+    /// 3.4.14：plain（直接 git rebase）| interactive（默认，沿用 entries）。
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+/// 3.4.14：内存内 rebase 预览提交项。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebasePreviewCommit {
+    pub old_hash: String,
+    pub subject: String,
+    pub action: String,
+    pub conflicts_with: Vec<String>,
+}
+
+/// 3.4.14：内存内 rebase 预览结果（只读、近似）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebasePreview {
+    pub upstream: String,
+    pub base: Option<String>,
+    pub commits: Vec<RebasePreviewCommit>,
+    pub estimated_conflicts: Vec<String>,
+    pub can_apply: bool,
+    /// true 表示基于文件重叠的近似探测（非逐 commit merge-tree）。
+    pub approximate: bool,
+    pub total: usize,
+}
+
+/// 3.4.15：三栏编辑器保存请求（PUT /repos/:id/conflict/content）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConflictWriteReq {
+    pub path: String,
+    pub content: String,
+}
+
+/// 3.4.15：冲突内容校验请求。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConflictValidateReq {
+    #[serde(default)]
+    pub path: Option<String>,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -689,4 +746,10 @@ pub struct PushPreviewReq {
     pub remote: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
+}
+
+/// 3.4.14：内存内 rebase 预览请求。
+#[derive(Debug, Clone, Deserialize)]
+pub struct RebasePreviewReq {
+    pub upstream: String,
 }

@@ -8,7 +8,7 @@
     >
       <template #default>
         <span class="banner-actions">
-          <el-button size="small" type="danger" text :loading="loading" @click="$emit('abort')">
+          <el-button size="small" type="danger" text :loading="loading" data-testid="op-abort" @click="$emit('abort')">
             中止{{ opLabel }}
           </el-button>
           <el-button
@@ -16,6 +16,7 @@
             size="small"
             text
             :loading="loading"
+            data-testid="op-skip"
             @click="$emit('skip')"
           >
             跳过
@@ -25,6 +26,7 @@
             type="primary"
             :disabled="conflictedCount > 0"
             :loading="loading"
+            data-testid="op-continue"
             @click="$emit('continue')"
           >
             继续{{ opLabel }}

@@ -10,7 +10,8 @@ import {
   // Phase 3
   cherryPick, cherryPickAbort, cherryPickContinue, cherryPickSkip,
   revertCommits, revertAbort, revertContinue, revertSkip,
-  rebaseTodo, rebaseInteractive,
+  rebaseTodo, rebaseInteractive, rebasePlain, rebasePreview,
+  saveConflictContent, validateConflictContent, operationSkipPreview,
   listWorktrees, createWorktree, deleteWorktree, lockWorktree, unlockWorktree,
   listSubmodules, updateSubmodules, addSubmodule,
   addRemote, patchRemote, removeRemote, deleteRemoteTag,
@@ -294,6 +295,26 @@ export const useRepoStore = defineStore('repo', {
     },
     async loadRebaseTodo(upstream) {
       return await rebaseTodo(this.id, upstream)
+    },
+    async doRebasePlain(upstream) {
+      const result = await rebasePlain(this.id, upstream)
+      await this.loadAll(this.id)
+      if (this.graph?.length) await this.loadGraph(1, 100)
+      return result
+    },
+    async loadRebasePreview(upstream) {
+      return await rebasePreview(this.id, upstream)
+    },
+    async doSaveConflictContent(path, content) {
+      const result = await saveConflictContent(this.id, path, content)
+      await this.refreshStatus(true)
+      return result
+    },
+    async doValidateConflictContent(path, content) {
+      return await validateConflictContent(this.id, path, content)
+    },
+    async loadSkipPreview() {
+      return await operationSkipPreview(this.id)
     },
     async doRebaseInteractive(upstream, entries) {
       const result = await rebaseInteractive(this.id, upstream, entries)

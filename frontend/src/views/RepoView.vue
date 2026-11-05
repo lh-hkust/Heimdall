@@ -240,6 +240,7 @@
           <ConflictViewer
             :conflict="repo.conflict"
             @save="handleConflictSave"
+            @save-content="handleConflictSaveContent"
             @resolve-binary="handleResolveBinary"
           />
         </template>
@@ -253,6 +254,7 @@
             :log-id="graphLogId"
             :log-project-id="repo.id"
             :log-filter="graphLogFilter"
+            @context-action="handleVcsLogContextAction"
           />
           <div v-else class="graph-empty" data-testid="repo-graph-empty">{{ t('repo.graph.opening') }}</div>
         </template>
@@ -798,17 +800,94 @@ async function handleOpContinue() {
 }
 
 async function handleOpSkip() {
+  // 3.4.15：Skip 前展示将跳过的 commit（rebase -> REBASE_HEAD 等）。
+  let detail = ''
+  try {
+    const preview = await repo.loadSkipPreview()
+    if (preview?.commit?.hash) {
+      detail = `${preview.commit.hash.slice(0, 7)} ${preview.commit.subject || ''}`.trim()
+    }
+  } catch { /* 读取失败不阻塞，但会在确认框标注未知 */ }
+  try {
+    await ElMessageBox.confirm(
+      t('repo.skip.confirm', { detail: detail || t('repo.skip.unknown') }),
+      t('repo.skip.title', { op: opInProgress.value || '' }),
+      { type: 'warning', confirmButtonText: t('repo.skip.confirmBtn'), cancelButtonText: t('common.cancel') },
+    )
+  } catch { return }
   opActionLoading.value = true
   try {
     const op = opInProgress.value
     if (op === 'cherry-pick') { await repo.doCherryPickSkip(); ElMessage.success(t('repo.ops.skipped')) }
     else if (op === 'revert') { await repo.doRevertSkip(); ElMessage.success(t('repo.ops.skipped')) }
-    else if (op === 'rebase') { await repo.rebaseSkip(); ElMessage.success('已跳过当前 commit') }
+    else if (op === 'rebase') { await repo.rebaseSkip(); ElMessage.success(t('repo.skip.done')) }
     await repo.refreshStatus(true)
   } catch (e) {
     reportError(e, t('repo.ops.skipFailed'))
   } finally {
     opActionLoading.value = false
+  }
+}
+
+/** 3.4.14：VcsLog 多选右键动作（cherry-pick/revert 批量，顺序由后端归一化为旧→新）。 */
+async function handleVcsLogContextAction(action, hash, hashes) {
+  const list = Array.isArray(hashes) && hashes.length ? hashes : (hash ? [hash] : [])
+  if (!list.length) return
+  if (opInProgress.value) { ElMessage.warning(t('repo.ops.otherInProgress')); return }
+  if (action === 'cherry-pick') {
+    if (list.length > 1) {
+      try {
+        await ElMessageBox.confirm(
+          t('repo.cherryPick.multiConfirmMessage', { count: list.length }),
+          t('repo.cherryPick.multiConfirmTitle'),
+          { type: 'warning', confirmButtonText: t('repo.cherryPick.confirm'), cancelButtonText: t('common.cancel') },
+        )
+      } catch { return }
+    }
+    try {
+      await repo.doCherryPick(list)
+      ElMessage.success(t('repo.cherryPick.doneCount', { count: list.length }))
+    } catch (e) {
+      const payload = e?.response?.data?.error || {}
+      if (payload.code === 'CONFLICT') {
+        const at = payload.conflict_at
+        const applied = payload.applied_count ?? 0
+        ElMessageBox.alert(
+          t('repo.cherryPick.partialConflict', {
+            applied,
+            total: payload.total ?? list.length,
+            hash: at?.hash ? at.hash.slice(0, 7) : '',
+            subject: at?.subject || '',
+          }),
+          t('repo.conflictTitle'),
+          { type: 'warning' },
+        )
+        leftTab.value = 'changes'
+        await repo.refreshStatus(true)
+      } else if (payload.code === 'EMPTY_COMMIT') {
+        await handleCommitCherryPick({ hash: list[0] })
+      } else {
+        reportError(e, t('repo.cherryPick.failed'))
+      }
+    }
+    return
+  }
+  if (action === 'revert') {
+    try {
+      await repo.doRevert(list)
+      ElMessage.success(t('repo.revert.done'))
+    } catch (e) {
+      const payload = e?.response?.data?.error || {}
+      if (payload.code === 'CONFLICT') {
+        leftTab.value = 'changes'
+        await repo.refreshStatus(true)
+        ElMessageBox.alert(t('repo.revert.conflict'), t('repo.conflictTitle'), { type: 'warning' })
+      } else if (payload.code === 'EMPTY_COMMIT') {
+        await handleCommitRevert({ hash: list[0] })
+      } else {
+        reportError(e, t('repo.revert.failed'))
+      }
+    }
   }
 }
 
@@ -1220,6 +1299,28 @@ async function handleConflictSave(payload) {
       return
     }
     ElMessage.success(t('repo.conflict.resolvedMarked'))
+    mainView.value = 'diff'
+  } catch (e) {
+    reportError(e, t('repo.conflict.saveFailed'))
+  }
+}
+
+/** 3.4.15：三栏编辑器中栏保存（含冲突标记时保持未解决）。 */
+async function handleConflictSaveContent({ content }) {
+  const conflictPath = repo.conflict?.path || diffStore.currentPath
+  if (!conflictPath) {
+    ElMessage.error(t('repo.conflict.pathMissing'))
+    return
+  }
+  try {
+    const result = await repo.doSaveConflictContent(conflictPath, content)
+    if (result?.markers_remaining) {
+      ElMessage.warning(t('repo.conflict.markersRemaining', { count: result.conflicts_left ?? 0 }))
+      await repo.loadConflict(conflictPath)
+      return
+    }
+    ElMessage.success(t('repo.conflict.resolvedMarked'))
+    await repo.loadAll(repo.id)
     mainView.value = 'diff'
   } catch (e) {
     reportError(e, t('repo.conflict.saveFailed'))

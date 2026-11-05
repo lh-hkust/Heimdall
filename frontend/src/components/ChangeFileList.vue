@@ -101,8 +101,20 @@
 
     <div v-if="conflicted.length" class="group">
       <div class="group-title"><span>冲突 ({{ conflicted.length }})</span></div>
-      <div v-for="f in conflicted" :key="f.path" class="file-row conflict" @click="$emit('open-file', f.path, 'conflict')">
+      <div
+        v-for="f in conflicted"
+        :key="f.path"
+        class="file-row conflict"
+        data-testid="conflict-file-row"
+        @click="$emit('open-file', f.path, 'conflict')"
+      >
         <span class="conflict-text"><el-icon><Warning /></el-icon> {{ f.path }}</span>
+        <el-tag v-if="f.conflict_type" size="small" type="danger" data-testid="conflict-type">
+          {{ f.conflict_type }}
+        </el-tag>
+        <el-tag v-if="f.binary" size="small" type="warning">二进制</el-tag>
+        <span v-if="f.ours_exists === false" class="conflict-side">ours 已删除</span>
+        <span v-if="f.theirs_exists === false" class="conflict-side">theirs 已删除</span>
       </div>
     </div>
   </div>
@@ -190,5 +202,10 @@ function statusClass(f) {
 .added { color: var(--el-color-success); }
 .deleted { color: var(--el-color-danger); }
 .modified { color: var(--el-color-warning); }
+.conflict-side {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--el-color-warning);
+}
 .conflict-text { color: var(--el-color-danger); font-weight: 600; }
 </style>

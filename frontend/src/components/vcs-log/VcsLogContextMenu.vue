@@ -19,23 +19,35 @@
     <div class="vcslog-ctx-item" data-testid="vcslog-ctx-show-diff" @click="onAction('show-diff')">Show Diff with Local</div>
     <div class="vcslog-ctx-item" data-testid="vcslog-ctx-goto-parent" @click="onAction('goto-parent')">GoTo Parent</div>
     <div class="vcslog-ctx-item" data-testid="vcslog-ctx-goto-child" @click="onAction('goto-child')">GoTo Child</div>
-    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-cherry-pick" :class="{ 'vcslog-ctx-disabled': isDisabled('cherry-pick') }" @click="onAction('cherry-pick')">Cherry-pick</div>
-    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-revert" :class="{ 'vcslog-ctx-disabled': isDisabled('revert') }" @click="onAction('revert')">Revert</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-cherry-pick" :class="{ 'vcslog-ctx-disabled': isDisabled('cherry-pick') }" @click="onAction('cherry-pick')">{{ cherryLabel }}</div>
+    <div class="vcslog-ctx-item" data-testid="vcslog-ctx-revert" :class="{ 'vcslog-ctx-disabled': isDisabled('revert') }" @click="onAction('revert')">{{ revertLabel }}</div>
     <div class="vcslog-ctx-item" data-testid="vcslog-ctx-reset" :class="{ 'vcslog-ctx-disabled': isDisabled('reset') }" @click="onAction('reset')">Reset</div>
     <div class="vcslog-ctx-item" data-testid="vcslog-ctx-create-branch" @click="onAction('create-branch')">Create Branch From Here</div>
   </div>
 </template>
 
 <script setup>
+import { computed } from 'vue'
+import { t } from '../../i18n/index.js'
+
 const props = defineProps({
   visible: { type: Boolean, default: false },
   x: { type: Number, default: 0 },
   y: { type: Number, default: 0 },
   isMergeCommit: { type: Boolean, default: false },
   opInProgress: { type: Boolean, default: false },
+  /** 3.4.14：当前多选数量（>1 时显示批量文案） */
+  selectionCount: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['action', 'close'])
+
+const cherryLabel = computed(() =>
+  props.selectionCount > 1 ? t('vcsLog.ctx.cherryPickMany', { count: props.selectionCount }) : t('vcsLog.ctx.cherryPick'),
+)
+const revertLabel = computed(() =>
+  props.selectionCount > 1 ? t('vcsLog.ctx.revertMany', { count: props.selectionCount }) : t('vcsLog.ctx.revert'),
+)
 
 // 菜单项启用/禁用条件（对齐 D23 决策）
 function isDisabled(action) {

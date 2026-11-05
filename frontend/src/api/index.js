@@ -150,6 +150,17 @@ export const revertSkip = (id) => client.post(`/repos/${id}/revert/skip`)
 export const rebaseTodo = (id, upstream) => client.get(`/repos/${id}/rebase/todo`, { params: { upstream } })
 export const rebaseInteractive = (id, upstream, entries) =>
   client.post(`/repos/${id}/rebase`, { upstream, entries }, { timeout: 120000 })
+// 3.4.14：普通 rebase（自动 stash）与内存内预览
+export const rebasePlain = (id, upstream) =>
+  client.post(`/repos/${id}/rebase`, { upstream, mode: 'plain', entries: [] }, { timeout: 180000 })
+export const rebasePreview = (id, upstream) =>
+  client.post(`/repos/${id}/rebase/preview`, { upstream }, { timeout: 60000 })
+// 3.4.15：三栏冲突保存 / 校验 / Skip 预览
+export const saveConflictContent = (id, path, content) =>
+  client.put(`/repos/${id}/conflict/content`, { path, content })
+export const validateConflictContent = (id, path, content) =>
+  client.post(`/repos/${id}/conflict/validate`, { path, content })
+export const operationSkipPreview = (id) => client.get(`/repos/${id}/operation/skip-preview`)
 export const listWorktrees = (id) => client.get(`/repos/${id}/worktrees`)
 export const createWorktree = (id, path, ref, new_branch = false, branch_name = null) =>
   client.post(`/repos/${id}/worktrees`, { path, ref, new_branch, branch_name }, { timeout: 120000 })

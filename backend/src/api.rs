@@ -7,7 +7,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +107,11 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/repos/:id/rebase/todo", get(rebase_todo))
         .route("/repos/:id/rebase", post(rebase_interactive))
+        // 3.4.14/3.4.15：内存内 rebase 预览 / 三栏冲突保存与校验 / Skip 预览
+        .route("/repos/:id/rebase/preview", post(rebase_preview))
+        .route("/repos/:id/conflict/content", put(write_conflict_content))
+        .route("/repos/:id/conflict/validate", post(validate_conflict))
+        .route("/repos/:id/operation/skip-preview", get(operation_skip_preview))
         .route("/repos/:id/cherry-pick", post(cherry_pick))
         .route("/repos/:id/cherry-pick/abort", post(cherry_pick_abort))
         .route("/repos/:id/cherry-pick/continue", post(cherry_pick_continue))
@@ -4574,9 +4579,13 @@ async fn resolve_conflict(
                         .run_utf8(&root, &["show", &format!(":{stage}:{path}")], false)
                         .await?;
                     if !v.success {
-                        return Err(AppError::conflict("无法读取 ours 版本"));
+                        // 3.4.15 D-4 对称修复：stage 不存在 = 该侧删除了文件
+                        // （DU/UD 的删除方向）→ 接受删除，而非报「无法读取 ours」。
+                        remove_file = true;
+                        String::new()
+                    } else {
+                        v.stdout
                     }
-                    v.stdout
                 }
                 "theirs" => {
                     let stage = if rebase_reversed { 2 } else { 3 };
@@ -4793,42 +4802,86 @@ async fn cherry_pick(
         }
     }
 
-    let result = git.cherry_pick(&root, &req.commits).await;
-    let out = match result {
+    // 3.4.14：先归一化顺序（旧→新），再逐个应用，以便返回已应用数量与冲突 commit。
+    let ordered = match git.order_commits_old_to_new(&root, &req.commits).await {
         Ok(o) => o,
         Err(e) => {
             ip_lock.release().await;
-            locks::mark_dirty(&state.locks, &id).await;
             return Err(e);
         }
     };
-    if out.success {
+    let total = ordered.len();
+    let mut applied: Vec<String> = Vec::new();
+    for hash in &ordered {
+        let outcome = match git.cherry_pick_one(&root, hash).await {
+            Ok(o) => o,
+            Err(e) => {
+                ip_lock.release().await;
+                locks::mark_dirty(&state.locks, &id).await;
+                return Err(e);
+            }
+        };
+        if outcome.success {
+            applied.push(hash.clone());
+            continue;
+        }
+        let stderr = outcome.stderr.clone();
+        let stdout = outcome.stdout.clone();
+        let subject = git
+            .run_utf8(&root, &["log", "-1", "--format=%s", hash], false)
+            .await
+            .ok()
+            .filter(|o| o.success)
+            .map(|o| o.stdout.trim().to_string())
+            .unwrap_or_default();
+        let extra = serde_json::json!({
+            "applied": applied,
+            "applied_count": applied.len(),
+            "total": total,
+            "conflict_at": { "hash": hash, "subject": subject },
+        });
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
-        // P0-1 修复（D3 双保险）：关键命令后主动刷新 GitRepository 状态
-        // R2 N-1 修复：refresh 移到写锁释放后，避免 await 6 个 git 子进程阻塞读端点
         drop(_write_guard);
         refresh_state_after_command(&state, &id, &root).await;
-        Ok(Json(serde_json::json!({ "cherry_picked": true })))
-    } else {
-        let stderr = out.stderr.clone();
-        ip_lock.release().await;
-        locks::mark_dirty(&state.locks, &id).await;
-        // Empty-commit signals must be checked BEFORE conflict signals: git's
-        // empty cherry-pick message contains "possibly due to conflict
-        // resolution" which would otherwise be misclassified as CONFLICT.
-        // Note: git may print "nothing to commit" on stdout (e.g. empty
-        // revert/cherry-pick of an empty commit), so probe both streams.
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
-            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        if stderr.contains("is now empty")
+            || stderr.contains("nothing to commit")
+            || stdout.contains("is now empty")
+            || stdout.contains("nothing to commit")
         {
-            Err(AppError::empty_commit("cherry-pick 产生空提交，可跳过"))
-        } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
-            Err(AppError::conflict("cherry-pick 产生冲突"))
-        } else {
-            Err(AppError::git_error(format!("git cherry-pick 失败: {}", stderr.trim())))
+            return Err(AppError::empty_commit(format!(
+                "第 {} 个 cherry-pick（{}）产生空提交，可跳过",
+                applied.len() + 1,
+                hash
+            ))
+            .with_extra(extra));
         }
+        if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+            return Err(AppError::conflict(format!(
+                "第 {} 个 cherry-pick（{}）产生冲突；已应用 {} 个",
+                applied.len() + 1,
+                hash,
+                applied.len()
+            ))
+            .with_extra(extra));
+        }
+        return Err(AppError::git_error(format!(
+            "cherry-pick {} 失败: {}",
+            hash,
+            stderr.trim()
+        ))
+        .with_extra(extra));
     }
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    drop(_write_guard);
+    refresh_state_after_command(&state, &id, &root).await;
+    Ok(Json(serde_json::json!({
+        "cherry_picked": true,
+        "applied": applied,
+        "applied_count": applied.len(),
+        "total": total,
+    })))
 }
 
 async fn cherry_pick_abort(
@@ -5161,6 +5214,109 @@ async fn rebase_interactive(
         ip_lock.release().await;
         return Err(AppError::merge_in_progress(format!("{op} 操作进行中，不能发起 rebase")));
     }
+    let mode = req.mode.as_deref().unwrap_or("interactive");
+    if mode == "plain" {
+        // 3.4.14：普通 rebase（无需 todo），自动 stash 保护工作区。
+        let verify = git
+            .run_utf8(
+                &root,
+                &["rev-parse", "--verify", &format!("{}^{{commit}}", req.upstream)],
+                false,
+            )
+            .await;
+        match verify {
+            Ok(o) if o.success => {}
+            _ => {
+                ip_lock.release().await;
+                return Err(AppError::branch_not_found(format!(
+                    "起点引用不存在: {}",
+                    req.upstream
+                )));
+            }
+        }
+        let status = match git.status(&root).await {
+            Ok(s) => s,
+            Err(e) => {
+                ip_lock.release().await;
+                return Err(e);
+            }
+        };
+        let dirty = !status.staged.is_empty()
+            || !status.unstaged.is_empty()
+            || !status.untracked.is_empty();
+        let mut stashed = false;
+        if dirty {
+            let before = git.stash_list(&root).await.map(|v| v.len()).unwrap_or(0);
+            if let Err(e) = git
+                .stash_push_opts(&root, Some("heimdall: auto-stash before rebase"), true, false)
+                .await
+            {
+                ip_lock.release().await;
+                return Err(AppError::git_error(format!(
+                    "自动暂存工作区失败，已中止 rebase（未修改历史）: {}",
+                    e.message()
+                )));
+            }
+            let after = git.stash_list(&root).await.map(|v| v.len()).unwrap_or(0);
+            if after <= before {
+                ip_lock.release().await;
+                return Err(AppError::git_error(
+                    "自动暂存失败：未创建 stash 条目，已中止 rebase（未修改历史）",
+                ));
+            }
+            stashed = true;
+        }
+        let result = git.rebase_plain(&root, &req.upstream).await;
+        ip_lock.release().await;
+        locks::mark_dirty(&state.locks, &id).await;
+        let out = match result {
+            Ok(o) => o,
+            Err(e) => return Err(e),
+        };
+        if !out.success {
+            let stderr = out.stderr;
+            let extra = serde_json::json!({
+                "stashed": stashed,
+                "stash_ref": if stashed { Some("stash@{0}".to_string()) } else { None },
+            });
+            if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
+                return Err(AppError::conflict("rebase 产生冲突").with_extra(extra));
+            }
+            return Err(AppError::git_error(format!(
+                "git rebase 失败: {}",
+                stderr.trim()
+            ))
+            .with_extra(extra));
+        }
+        // 成功：恢复自动 stash（若存在）；恢复冲突则保留 stash 并返回警告。
+        let mut unstash = "none";
+        let mut stash_ref: Option<String> = None;
+        let mut warnings: Vec<String> = Vec::new();
+        if stashed {
+            match git.stash_pop(&root).await {
+                Ok(()) => unstash = "restored",
+                Err(_) => {
+                    unstash = "conflict";
+                    stash_ref = Some("stash@{0}".to_string());
+                    warnings.push(
+                        "rebase 成功，但自动恢复工作区变更时产生冲突；改动已保留在 stash@{0}"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        drop(_write_guard);
+        refresh_state_after_command(&state, &id, &root).await;
+        return Ok(Json(serde_json::json!({
+            "rebased": true,
+            "mode": "plain",
+            "stashed": stashed,
+            "unstash": unstash,
+            "stash_ref": stash_ref,
+            "warnings": warnings,
+        })));
+    }
+
     // Validate entries against actual todo set.
     let todo = match git.rebase_todo(&root, &req.upstream).await {
         Ok(t) => t,
@@ -7187,6 +7343,107 @@ async fn store_ssh_passphrase(
         "key_path": normalized,
         "account": account,
     })))
+}
+
+
+/// 3.4.14: POST /repos/:id/rebase/preview —— 内存内（只读、近似）rebase 预览。
+async fn rebase_preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RebasePreviewReq>,
+) -> Result<Json<crate::model::RebasePreview>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_repo_root(&state, &id).await?;
+    if req.upstream.trim().is_empty() {
+        return Err(AppError::bad_request("upstream 不能为空"));
+    }
+    let git = state.git_executor.clone();
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    Ok(Json(git.rebase_preview(&root, &req.upstream).await?))
+}
+
+/// 3.4.15: PUT /repos/:id/conflict/content —— 三栏编辑器中栏保存。
+///
+/// 语义：
+/// - 写入工作区文件；
+/// - **仍有冲突标记**：不做 `git add`（保持未解决），返回 `markers_remaining=true`；
+/// - 无标记：`git add` 标记解决，返回剩余冲突数。
+async fn write_conflict_content(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ConflictWriteReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    write_guard(&state, &headers, &root).await?;
+    if req.path.trim().is_empty() {
+        return Err(AppError::bad_request("path 不能为空"));
+    }
+    let _ = crate::sanitize_path(&req.path)?;
+    if std::path::Path::new(&req.path).is_absolute() {
+        return Err(AppError::invalid_path("path 必须是项目内相对路径"));
+    }
+    let full = root.join(&req.path);
+    crate::ensure_within(&root, &full)?;
+    let git = state.git_executor.clone();
+    let markers_remaining = crate::git::conflict_markers_remaining(&req.content);
+    let guard = state.locks.guard(&id).await;
+    let _write = guard.rw_lock.write().await;
+    let ip_lock = locks::InterProcessLock::new(&root, &id);
+    ip_lock.acquire().await?;
+    let result = async {
+        if markers_remaining {
+            // 只写工作区：保留 unmerged 状态，Continue 门禁仍生效。
+            if let Some(parent) = full.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| AppError::internal(format!("创建目录失败: {e}")))?;
+            }
+            tokio::fs::write(&full, req.content.as_bytes())
+                .await
+                .map_err(|e| AppError::internal(format!("写入冲突内容失败: {e}")))?;
+            Ok::<(), AppError>(())
+        } else {
+            git.conflict_resolve(&root, &req.path, &req.content).await
+        }
+    }
+    .await;
+    ip_lock.release().await;
+    locks::mark_dirty(&state.locks, &id).await;
+    result?;
+    let conflicts_left = git.unmerged_count(&root).await.unwrap_or(0);
+    Ok(Json(serde_json::json!({
+        "saved": true,
+        "markers_remaining": markers_remaining,
+        "conflicts_left": conflicts_left,
+    })))
+}
+
+/// 3.4.15: POST /repos/:id/conflict/validate —— 冲突标记校验（不落盘）。
+async fn validate_conflict(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(_id): AxumPath<String>,
+    Json(req): Json<ConflictValidateReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    check_csrf_and_host(&state, &headers)?;
+    let markers_remaining = crate::git::conflict_markers_remaining(&req.content);
+    Ok(Json(serde_json::json!({
+        "markers_remaining": markers_remaining,
+        "path": req.path,
+    })))
+}
+
+/// 3.4.15: GET /repos/:id/operation/skip-preview —— Skip 前展示将跳过的 commit。
+async fn operation_skip_preview(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let git = state.git_executor.clone();
+    Ok(Json(git.skip_preview(&root).await))
 }
 
 #[cfg(test)]
