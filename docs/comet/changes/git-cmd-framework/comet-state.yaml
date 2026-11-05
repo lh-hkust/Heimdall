@@ -405,7 +405,7 @@ builder_handoff:
     text: Build 完成：实现 5 项修复（AppError 5 新变体 / 错误模式匹配表扩展 / GitCommandBudget 三档 / DEBUG
       args 脱敏 / spawn_log_stream P0 修复 GitStream 持 child 句柄）。cargo build
       --release 成功（0 error），cargo test --release --test
-      git_cmd_framework_integration 48 passed 0 failed。接入
+      git_cmd_framework_integration 62 passed 0 failed。接入
       run-verification.sh（孤儿测试防护 grep 返回 1 行）。
     truncated: false
   addressed_acceptance_ids:
@@ -429,7 +429,7 @@ builder_handoff:
         truncated: false
       result: passed
       note:
-        text: 48 passed; 0 failed; 0 ignored（含 AppError 5 变体
+        text: 62 passed; 0 failed; 0 ignored（含 AppError 5 变体
           code/status、GitCommandBudget 三档、sanitize_args 脱敏、GitExecutor 真实执行 git
           --version/nonsense、run_with_budget 三档）
         truncated: false
