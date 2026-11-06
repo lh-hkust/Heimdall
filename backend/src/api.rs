@@ -195,6 +195,9 @@ pub fn router() -> Router<Arc<AppState>> {
         // VcsLog 框架（3.3.4-a）—— Log 数据模型 + VcsLogProvider 抽象 + PermanentGraph/VisibleGraph
         // 6 个新端点（对齐 D24 决策）：commits/refs/commit/changes/containing-branches/cache-invalidate
         .route("/vcslog/:project_id/commits", get(vcslog_commits))
+        // 3.4.18：持久化 Log 索引状态与重建
+        .route("/vcslog/:project_id/index-status", get(vcslog_index_status))
+        .route("/vcslog/:project_id/index/rebuild", post(vcslog_index_rebuild))
         .route("/vcslog/:project_id/refs", get(vcslog_refs))
         .route("/vcslog/:project_id/commit/:hash", get(vcslog_commit_detail))
         .route("/vcslog/:project_id/commit/:hash/changes", get(vcslog_commit_changes))
@@ -224,6 +227,13 @@ async fn vcslog_commits(
     let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
     // P0-3b：数据层按 repo_id 分片，串扰隔离（原全局单例）。
     let repo_key = repo_id.as_str().to_string();
+    // 3.4.18：持久化索引（懒加载/后台增量）；状态用于 read_all_hashes 与索引分页。
+    let repo_root = vcslog_project_root(&state, &project_id).await?;
+    let index_snapshot = state
+        .log_index_manager
+        .ensure(&repo_key, &repo_root, state.git_executor.clone())
+        .await;
+    let index_ready = index_snapshot.status == "ready";
     // 分页：page 从 1 开始，per_page 默认 100（审计 L-01：真·服务端分页 + 显式上限契约）
     let requested_per_page = params.per_page.unwrap_or(100);
     let truncated = requested_per_page as usize > crate::git_log_provider::MAX_PER_PAGE;
@@ -266,10 +276,35 @@ async fn vcslog_commits(
     // 并发读互相取消，部分请求 refresh_stale 跳过写）。只读取当前版本，
     // 仅当显式 refresh（cache invalidate / VFS 事件）推进版本时才丢弃本次写入。
     let refresh_version = state.vcslog_refresher.current_version();
-    let data = state
+    let mut data = state
         .vcslog_provider
         .read_recent_commits(repo_id.clone(), requirements, refs_policy)
         .await?;
+
+    // 3.4.18：索引 ready 且无过滤时，深分页（page>1）直接走索引（ORDER BY commit_time DESC LIMIT/OFFSET）。
+    // page=1 仍走 provider（refs/current_branch 已由其返回，避免额外子进程）；索引页用于证明
+    // 第 100 页不再依赖 `--skip` 后的在线扫描结果。
+    let mut index_page_meta: Vec<crate::log_index::IndexedCommit> = Vec::new();
+    let mut index_total: Option<usize> = None;
+    if index_ready && !filter_active {
+        if let Some((rows, total)) = state.log_index_manager.query_page(&repo_key, page, per_page) {
+            index_total = Some(total);
+            data.commits = rows
+                .iter()
+                .map(|c| {
+                    crate::vcslog::TimedVcsCommit::new(
+                        crate::vcslog::CommitHash(c.hash.clone()),
+                        c.parents
+                            .iter()
+                            .map(|p| crate::vcslog::CommitHash(p.clone()))
+                            .collect(),
+                        c.commit_time,
+                    )
+                })
+                .collect();
+            index_page_meta = rows;
+        }
+    }
 
     // P0-2/P1-6：增量对齐（D17）——新增/变更/删除 ref 合计超 10% 判定为全量重建。
     let incremental = state
@@ -296,14 +331,47 @@ async fn vcslog_commits(
     // 审计 L-03：metadata 解析失败计数（provider warn + 计数，api 显式返回，不静默降级）
     let mut metadata_parse_failures = 0usize;
     if !data.commits.is_empty() {
-        let hashes: Vec<crate::vcslog::CommitHash> =
-            data.commits.iter().map(|c| c.id.clone()).collect();
-        let metadata = state
-            .vcslog_provider
-            .read_metadata(repo_id.clone(), &hashes)
-            .await?;
-        metadata_parse_failures =
-            crate::git_log_provider::take_metadata_parse_failures(&repo_key);
+        let metadata: Vec<crate::vcslog::VcsCommitMetadata> = if !index_page_meta.is_empty() {
+            // 索引页：元数据直接来自索引，零额外子进程
+            index_page_meta
+                .iter()
+                .map(|c| crate::vcslog::VcsCommitMetadata {
+                    short: crate::vcslog::VcsShortCommitDetails {
+                        commit: crate::vcslog::TimedVcsCommit::new(
+                            crate::vcslog::CommitHash(c.hash.clone()),
+                            c.parents
+                                .iter()
+                                .map(|p| crate::vcslog::CommitHash(p.clone()))
+                                .collect(),
+                            c.commit_time,
+                        ),
+                        repo_id: repo_id.clone(),
+                        subject: c.subject.clone(),
+                        author: crate::vcslog::VcsUser {
+                            name: c.author.clone(),
+                            email: c.email.clone(),
+                        },
+                        committer: crate::vcslog::VcsUser {
+                            name: c.author.clone(),
+                            email: c.email.clone(),
+                        },
+                        author_time: c.author_time,
+                        commit_time: c.commit_time,
+                    },
+                    full_message: c.subject.clone(),
+                })
+                .collect()
+        } else {
+            let hashes: Vec<crate::vcslog::CommitHash> =
+                data.commits.iter().map(|c| c.id.clone()).collect();
+            let metadata = state
+                .vcslog_provider
+                .read_metadata(repo_id.clone(), &hashes)
+                .await?;
+            metadata_parse_failures =
+                crate::git_log_provider::take_metadata_parse_failures(&repo_key);
+            metadata
+        };
         // 仅当本次请求的全部 commit 都拿到 metadata 且不超过缓存容量时，
         // Memory 阶段结果才可安全使用（避免上次请求残留/本次 FIFO 淘汰导致 commit 被误过滤）。
         // 有坏记录时本次不把 cache 视为完整（计数已可见，且不影响后续请求）。
@@ -421,10 +489,17 @@ async fn vcslog_commits(
     // P0-2：拓扑序 + 日期序排序（Kahn BFS）
     // 注意：过滤/排序作用于 provider 已加载的窗口（3.4.2 GitLogProvider 实现全量扫描后
     // 由 provider 下推，本提案 Mock 窗口即全部数据）。
-    let commits = state.vcslog_sorter.sort_by_date_topo_order(commits);
+    // 索引页已按 commit_time DESC 全局排序；不要再按页内拓扑重排（分页顺序会与 git 不一致）。
+    let commits = if index_page_meta.is_empty() {
+        state.vcslog_sorter.sort_by_date_topo_order(commits)
+    } else {
+        commits
+    };
     // 审计 L-01：provider 只返回「当前页 + 1 条探测记录」，has_more 由取到数量正确计算，
     // 不再用 page*per_page 前缀切片（那会导致 provider 忽略 page + 1000 条静默死路）。
-    let has_more = commits.len() > per_page;
+    let has_more = index_total
+        .map(|total| page.saturating_mul(per_page) < total)
+        .unwrap_or(commits.len() > per_page);
     let page_commits: Vec<_> = commits.iter().take(per_page).cloned().collect();
     // 累积窗口（不含 has_more 探测用的第 N+1 条）
     let window_len = commits.len().min(per_page);
@@ -490,16 +565,32 @@ async fn vcslog_commits(
     );
     let (node_elements, edge_elements) = (visible.node_elements, visible.edge_elements);
 
-    // 审计 L-05：read_all_hashes 为显式 non-goal（A18 blocked）——参数被接收但明确返回
-    // not_implemented，不再让调用方误以为全量 hash 能力可用。
-    let read_all_hashes_status = read_all_hashes.then_some("not_implemented");
+    // 3.4.18：read_all_hashes 真正接线——索引 ready 返回全量 hash；
+    // 后台构建中返回 building；索引不可用（错误/超限）才显式 not_implemented。
+    let (read_all_hashes_status, all_hashes, total_commits) = if !read_all_hashes {
+        (None, None, None)
+    } else if index_ready {
+        (
+            Some("ready"),
+            state.log_index_manager.all_hashes(&repo_key),
+            Some(index_snapshot.indexed_commits),
+        )
+    } else if index_snapshot.status == "building" {
+        (Some("building"), None, None)
+    } else {
+        (Some("not_implemented"), None, None)
+    };
 
     Ok(Json(VcsLogCommitsResponse {
         commits: page_commits
             .into_iter()
             .map(|c| {
                 // 审计 L-10：行内签名状态来自 provider 的 %G? 快照（零额外子进程）
-                let signature = crate::git_log_provider::signature_for(&repo_key, &c.id.0);
+                let signature = index_page_meta
+                    .iter()
+                    .find(|row| row.hash == c.id.0)
+                    .and_then(|row| row.signature.clone())
+                    .or_else(|| crate::git_log_provider::signature_for(&repo_key, &c.id.0));
                 VcsLogCommitSummary {
                     hash: c.id.0,
                     parents: c.parents.into_iter().map(|p| p.0).collect(),
@@ -526,10 +617,56 @@ async fn vcslog_commits(
         metadata_parse_failures,
         /// 审计 L-05：read_all_hashes=1 时显式返回 not_implemented（A18 blocked，非静默）
         read_all_hashes_status,
+        all_hashes,
+        total_commits,
+        index_status: Some(index_snapshot.status.clone()),
+        commit_source: Some(if index_page_meta.is_empty() { "git" } else { "index" }),
         cursor: None,
         node_elements,
         edge_elements,
     }))
+}
+
+/// 3.4.18：项目根路径（project_id == repo_id）。
+async fn vcslog_project_root(state: &AppState, project_id: &str) -> AppResult<PathBuf> {
+    let projects = state.read_projects().await;
+    projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .map(|p| PathBuf::from(&p.path))
+        .ok_or_else(|| AppError::not_found("项目不存在或未打开"))
+}
+
+/// GET /api/vcslog/:project_id/index-status
+async fn vcslog_index_status(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Result<Json<crate::log_index::IndexSnapshot>, AppError> {
+    check_host(&headers)?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let root = vcslog_project_root(&state, &project_id).await?;
+    let snapshot = state
+        .log_index_manager
+        .ensure(repo_id.as_str(), &root, state.git_executor.clone())
+        .await;
+    Ok(Json(snapshot))
+}
+
+/// POST /api/vcslog/:project_id/index/rebuild
+async fn vcslog_index_rebuild(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Result<Json<crate::log_index::IndexSnapshot>, AppError> {
+    check_host(&headers)?;
+    let repo_id = resolve_vcslog_repo_id(&state, &project_id).await?;
+    let root = vcslog_project_root(&state, &project_id).await?;
+    let snapshot = state
+        .log_index_manager
+        .rebuild(repo_id.as_str(), &root, state.git_executor.clone())
+        .await;
+    Ok(Json(snapshot))
 }
 
 /// GET /api/vcslog/:project_id/refs
@@ -852,6 +989,18 @@ struct VcsLogCommitsResponse {
     /// 审计 L-05：`read_all_hashes=1` 显式返回 `"not_implemented"`（A18 blocked）；
     /// 未请求该参数时为 null。
     pub read_all_hashes_status: Option<&'static str>,
+    /// 3.4.18：read_all_hashes=ready 时返回全量 hash（其他状态为 None）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all_hashes: Option<Vec<String>>,
+    /// 3.4.18：索引总 commit 数（ready 时）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_commits: Option<usize>,
+    /// 3.4.18：索引状态（missing/building/ready/error）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_status: Option<String>,
+    /// 3.4.18：本页数据来源（`index` / `git`），用于分页性能与鉴别力断言。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_source: Option<&'static str>,
     pub cursor: Option<String>,
     /// VisibleGraph 打印元素（供前端 VcsLogGraphTable 渲染真实图表行，D4/D38）
     pub node_elements: Vec<crate::vcslog::NodePrintElement>,

@@ -59,6 +59,8 @@ pub struct AppState {
     pub signing_config_cache: Arc<crate::signing::SigningConfigCache>,
     /// 3.4.17 Revision 内容缓存（内容寻址 LRU 32MB）。
     pub revision_cache: Arc<crate::revision::RevisionContentCache>,
+    /// 3.4.18 持久化 Log 索引（后台构建/增量/损坏重建）。
+    pub log_index_manager: Arc<crate::log_index::LogIndexManager>,
     /// ChangeListManager（3.3.2 git-change-track）—— 维护 ProjectId → LocalChangeList 映射。
     pub change_list_manager: Arc<git_changes::ChangeListManager>,
     /// GitStageTracker（3.3.2 git-change-track）—— 项目级 Staging Area 状态跟踪（三方投影）。
@@ -203,6 +205,7 @@ impl AppState {
             Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new());
         let signing_config_cache = Arc::new(crate::signing::SigningConfigCache::new());
         let revision_cache = Arc::new(crate::revision::RevisionContentCache::new());
+        let log_index_manager = Arc::new(crate::log_index::LogIndexManager::with_config_dir());
         // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
         let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
         let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
@@ -309,6 +312,7 @@ impl AppState {
             global_ignore_cache,
             signing_config_cache,
             revision_cache,
+            log_index_manager,
             change_list_manager,
             git_stage_tracker,
             vcslog_provider,
@@ -514,6 +518,7 @@ mod tests {
             global_ignore_cache: Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new()),
             signing_config_cache: Arc::new(crate::signing::SigningConfigCache::new()),
             revision_cache: Arc::new(crate::revision::RevisionContentCache::new()),
+            log_index_manager: Arc::new(crate::log_index::LogIndexManager::with_config_dir()),
             change_list_manager: Arc::new(git_changes::ChangeListManager::new()),
             git_stage_tracker: Arc::new(git_changes::GitStageTracker::new()),
             // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）
