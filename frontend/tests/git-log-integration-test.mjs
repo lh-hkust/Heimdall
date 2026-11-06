@@ -168,13 +168,24 @@ async function listRepositories(projectId) {
     check('L-01: page=2 首条 hash 与 page=1 不同',
       (page1Resp.body?.commits?.[0]?.hash || '') !== (page2Resp.body?.commits?.[0]?.hash || ''));
 
-    // A18（blocked / non-goal）：read_all_hashes 参数被接收，但能力未实现，必须显式返回
-    // not_implemented（审计 L-05：原断言名为"A18 可用"、内容只检查 200，属恒真断言）。
-    // 断言 response.read_all_hashes_status === 'not_implemented'——把该字段从响应移除后本断言变红。
+    // A18（3.4.18 解除 blocked）：read_all_hashes=1 真正接线——
+    // 首次请求可能正在后台建索引（building），轮询 index-status 至 ready 后应返回全量 hash。
+    let indexSnapshot = null
+    for (let i = 0; i < 30; i++) {
+      const st = await nodeApi(BASE, 'GET', `vcslog/${project.id}/index-status`, undefined, CSRF)
+      indexSnapshot = st.body
+      if (indexSnapshot?.status === 'ready') break
+      await new Promise((r) => setTimeout(r, 300))
+    }
+    check('A18: 持久化索引最终 ready（building 不阻塞首屏）',
+      indexSnapshot?.status === 'ready' && indexSnapshot?.indexed_commits >= 5,
+      JSON.stringify(indexSnapshot))
     const allHashesResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&read_all_hashes=1`, undefined, CSRF);
     check('A18: read_all_hashes=1 请求返回 200（参数被接收）', allHashesResp.status === 200);
-    check('A18: read_all_hashes 显式标记 not_implemented（A18 blocked，非静默可用）',
-      allHashesResp.body?.read_all_hashes_status === 'not_implemented');
+    check('A18: 索引 ready 时 read_all_hashes=ready 且返回全量 hash',
+      allHashesResp.body?.read_all_hashes_status === 'ready'
+        && Array.isArray(allHashesResp.body?.all_hashes)
+        && allHashesResp.body.all_hashes.length === indexSnapshot.indexed_commits);
 
     // A27: 过滤 Log 按 message（filter 下推 git log --grep）
     const filterResp = await nodeApi(BASE, 'GET', `vcslog/${project.id}/commits?page=1&per_page=10&filter=${encodeURIComponent(JSON.stringify({ text: { pattern: 'commit 3', regex: false, case_sensitive: false } }))}`, undefined, CSRF);

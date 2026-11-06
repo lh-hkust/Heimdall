@@ -35,6 +35,13 @@
       >
         {{ isClearingCache ? t('vcsLog.panel.clearing') : t('vcsLog.panel.clearCache') }}
       </button>
+      <span
+        v-if="indexStatus"
+        class="vcslog-index-status"
+        :class="`vcslog-index-${indexStatus}`"
+        data-testid="vcslog-index-status"
+        :title="t('vcsLog.panel.indexHint', { count: indexedCommits })"
+      >{{ indexStatusText }}</span>
     </div>
 
     <!-- 过滤栏 -->
@@ -102,7 +109,7 @@ import { useVcsLogStore } from '../../stores/vcsLog'
 import { useEditorStore } from '../../stores/editor'
 // R2 接线：Panel 主动拉取 commits（含 VisibleGraph）+ refs
 // R3 P2-12：vcslogCacheInvalidate 用于「清除缓存」同时清空后端三层缓存
-import { vcslogCommits, vcslogRefs, vcslogCacheInvalidate } from '../../api'
+import { vcslogCommits, vcslogRefs, vcslogCacheInvalidate, vcslogIndexStatus } from '../../api'
 import { t } from '../../i18n/index.js'
 import VcsLogGraphTable from './VcsLogGraphTable.vue'
 import VcsLogFilterBar from './VcsLogFilterBar.vue'
@@ -369,6 +376,7 @@ async function loadLogData({ reset = false } = {}) {
 }
 
 onMounted(function () {
+  refreshIndexStatus()
   document.addEventListener('mousedown', onDocumentMouseDown)
   document.addEventListener('keydown', onDocumentKeyDown)
   // 兜底自建（双保险）：正常路径由 editor.openVcsLogTab 调 createLogTab，
@@ -382,6 +390,7 @@ onMounted(function () {
 
 // 组件卸载时清理定时器与全局监听（前端规范 G.MEM.01：先注销监听/定时器再销毁）
 onBeforeUnmount(function () {
+  if (indexPollTimer) clearTimeout(indexPollTimer)
   clearTooltipTimers()
   document.removeEventListener('mousedown', onDocumentMouseDown)
   document.removeEventListener('keydown', onDocumentKeyDown)
@@ -414,6 +423,31 @@ watch(
 // 再清空前端 store（logTabs + PermanentGraph），最后关闭所有 stale 的 VcsLog Tab，
 // 避免"缓存已清但 UI 仍展示 stale 数据"。
 const isClearingCache = ref(false)
+// 3.4.18：持久化索引状态（building 时轮询，避免 UI 显示"空 Log"误解）
+const indexStatus = ref('')
+const indexedCommits = ref(0)
+let indexPollTimer = null
+
+const indexStatusText = computed(() => {
+  if (indexStatus.value === 'building') return t('vcsLog.panel.indexBuilding')
+  if (indexStatus.value === 'ready') return t('vcsLog.panel.indexReady', { count: indexedCommits.value })
+  if (indexStatus.value === 'error') return t('vcsLog.panel.indexDegraded')
+  return ''
+})
+
+async function refreshIndexStatus() {
+  try {
+    const snapshot = await vcslogIndexStatus(props.logProjectId)
+    indexStatus.value = snapshot?.status || ''
+    indexedCommits.value = snapshot?.indexed_commits || 0
+    if (indexStatus.value === 'building' || indexStatus.value === 'missing') {
+      if (indexPollTimer) clearTimeout(indexPollTimer)
+      indexPollTimer = setTimeout(refreshIndexStatus, 1000)
+    }
+  } catch {
+    indexStatus.value = ''
+  }
+}
 
 async function onClearCaches() {
   if (isClearingCache.value) return
@@ -503,4 +537,17 @@ async function onClearCaches() {
   overflow: auto;
   background: var(--ide-bg, #fff);
 }
+
+/* 3.4.18 索引状态 */
+.vcslog-index-status {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--ide-border);
+  color: var(--ide-fg-secondary, #888);
+}
+.vcslog-index-ready { color: var(--ide-success, #2e7d32); border-color: currentColor; }
+.vcslog-index-building { color: var(--ide-warning, #b26a00); border-color: currentColor; }
+.vcslog-index-error { color: var(--ide-error, #c62828); border-color: currentColor; }
 </style>

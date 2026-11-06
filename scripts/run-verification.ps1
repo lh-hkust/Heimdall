@@ -386,6 +386,8 @@ Invoke-Suite 'stage3-12-13-test.mjs' 420 -NoProxy
 Invoke-Suite 'stage3-14-15-test.mjs' 420 -NoProxy
 # 3.4.16 / 3.4.17：Annotate Gutter + Revision 四态内容 + 子模块 Diff
 Invoke-Suite 'stage3-16-17-test.mjs' 420 -NoProxy
+# 3.4.18：持久化 Log 索引 / 100k 首屏 / A14 刷新预算（含独立后端重启）
+Invoke-Suite 'stage3-18-test.mjs' 600 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

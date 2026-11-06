@@ -282,6 +282,10 @@ export default {
 
     // ---- R2-03 第二程：vcs-log 组件用户可见文案（逐字保留迁移前原文）----
     panel: {
+      indexBuilding: '正在建立索引…',
+      indexReady: '索引就绪（{count} 条）',
+      indexDegraded: '索引不可用，已降级在线分页',
+      indexHint: '持久化 Log 索引：{count} 条 commit',
       clearCache: '清除缓存',
       clearing: '清除中...',
       cacheCleared: '缓存已清除（{count} 个 Log Tab 已关闭）',

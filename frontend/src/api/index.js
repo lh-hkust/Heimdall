@@ -110,6 +110,10 @@ export const lineStage = (id, path, action, ranges) =>
   client.post(`/repos/${id}/diff/lines`, { path, action, ranges })
 export const repoGraph = (id, page = 1, per_page = 100) =>
   client.get(`/repos/${id}/graph`, { params: { page, per_page } })
+// 3.4.18：持久化 Log 索引状态 / 重建
+export const vcslogIndexStatus = (id) => client.get(`/vcslog/${id}/index-status`)
+export const vcslogIndexRebuild = (id) => client.post(`/vcslog/${id}/index/rebuild`)
+
 export const repoBlame = (id, path, from, to) =>
   client.get(`/repos/${id}/blame`, { params: { path, from, to } })
 // 3.4.17：Revision 四态内容 + 子模块 Diff
