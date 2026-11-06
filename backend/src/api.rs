@@ -3828,7 +3828,9 @@ async fn push(
     Ok(Json(serde_json::json!({
         "pushed": true,
         "refs": outcome.refs,
+        "ref_updates": outcome.ref_updates,
         "remote_messages": outcome.remote_messages,
+        "pull_request_links": outcome.pull_request_links,
         "forced": outcome.forced,
     })))
 }

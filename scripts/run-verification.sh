@@ -299,6 +299,10 @@ run_suite stage3-16-17 420s env NO_PROXY="localhost,127.0.0.1" no_proxy="localho
 # 持久化 Log 索引（后台构建/增量/100k/重启持久化/重建）+ 分页/全量 hash + A14 刷新预算。
 # 运行时间较长（100k fast-import + 独立后端重启），超时放宽到 600s。
 run_suite stage3-18 600s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/stage3-18-test.mjs
+# ---- R3 审计回归（3.4.3/3.4.7/3.4.2 工具窗路径）----
+# A1 工具窗提交选项透传、A2 fixup UI、E1 工具窗冲突三栏、H2 工具窗 VcsLog 右键动作
+# + A3/A4 错误文案、B1 tag peel、F1/G2 中文时间、C1 push 结构化。
+run_suite stage3-r3-regressions 240s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/stage3-r3-regressions-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）

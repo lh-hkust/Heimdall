@@ -353,21 +353,29 @@ fn present_user_message(raw: &str) -> String {
 
 /// 判定是否为 git 原始输出直通（而非应用层已整理的中文摘要）。
 fn looks_like_raw_git_output(raw: &str) -> bool {
-    let lower = raw.to_lowercase();
-    let has_stderr_marker = lower.contains("fatal:")
-        || lower.contains("error:")
-        || lower.contains("hint:")
-        || lower.contains("does not appear to be a git repository");
-    if !has_stderr_marker {
+    // 应用层已构造的中文摘要（含 CJK）不得被英文 stderr 分类器二次改写；
+    // 典型：HOOK_FAILED 的 "Git Hook rejected ... error: ..." 曾被误判为「文件不存在」。
+    if raw
+        .chars()
+        .take(64)
+        .any(|c| (0x4e00..=0x9fff).contains(&(c as u32)))
+    {
         return false;
     }
-    // 应用层摘要（如「git rebase --continue 失败」）同样会带 stderr；
-    // 两者都属于“stderr 直通”，统一归类。纯中文摘要不含 fatal/error 标记，不会进入此分支。
-    lower.contains("git ")
-        || lower.starts_with("fatal:")
+    let trimmed = raw.trim_start();
+    let lower = trimmed.to_lowercase();
+    // 只有**以 git 标记开头**的原始 stderr 才进入二次分类；
+    // 应用层摘要（"Git Hook rejected ..."、"合并冲突：..."、"git rebase 失败: ..."）保持原文。
+    let starts_with_marker = lower.starts_with("fatal:")
         || lower.starts_with("error:")
-        || lower.contains("失败:")
-        || lower.contains("失败：")
+        || lower.starts_with("hint:")
+        || lower.starts_with("warning:")
+        || lower.starts_with("remote:")
+        || lower.starts_with("git:");
+    if !starts_with_marker {
+        return false;
+    }
+    true
 }
 
 /// git stderr → 稳定中文摘要（按特异性排序）。
@@ -622,4 +630,18 @@ mod tests {
         );
         assert_eq!(err.user_message(), "不是 Git 仓库");
     }
+    #[test]
+    fn app_summary_not_reclassified_as_git_output() {
+        let msg = "Git Hook rejected the commit: error: cannot spawn .git/hooks/pre-commit: No such file or directory";
+        assert_eq!(present_user_message(msg), msg);
+        let err = AppError::hook_failed(msg);
+        assert_eq!(err.user_message(), msg);
+    }
+
+    #[test]
+    fn raw_git_stderr_is_classified() {
+        assert_eq!(present_user_message("fatal: No such file or directory"), "文件不存在");
+        assert_eq!(present_user_message("fatal: Authentication failed"), "认证失败");
+    }
+
 }

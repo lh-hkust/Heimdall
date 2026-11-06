@@ -23,7 +23,6 @@
       :log-filter="tab.logFilter"
       @close="$emit('close', tab.path)"
       @activate="$emit('activate', tab.path)"
-      @context-action="onVcsLogContextAction"
     />
 
     <template v-else>
@@ -472,59 +471,6 @@ async function refreshGitGutter() {
  * RepoView 既有 API；Compare / Show Diff / GoTo Parent / GoTo Child 暂无直接
  * 后端支持，给可见“尚未实现”反馈（禁止静默无响应）。
  */
-async function onVcsLogContextAction(action, hash) {
-  const projectId = props.tab?.logProjectId || repoStore.id
-  if (!hash || !projectId) return
-  try {
-    if (action === 'copy-sha') {
-      await navigator.clipboard.writeText(hash)
-      ElMessage.success(t('vcsLog.copiedSha'))
-      return
-    }
-    if (action === 'cherry-pick') {
-      await cherryPick(projectId, [hash])
-      ElMessage.success(t('vcsLog.cherryPickDone'))
-      await repoStore.loadAll(projectId, true)
-      return
-    }
-    if (action === 'revert') {
-      await revertCommits(projectId, [hash])
-      ElMessage.success(t('vcsLog.revertDone'))
-      await repoStore.loadAll(projectId, true)
-      return
-    }
-    if (action === 'reset') {
-      const { value } = await ElMessageBox.prompt(
-        t('vcsLog.resetPromptMessage'),
-        t('vcsLog.resetPromptTitle'),
-        { inputValue: hash, confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel') },
-      )
-      if (!value) return
-      await resetRepo(projectId, 'hard', value)
-      ElMessage.success(t('vcsLog.resetDone'))
-      await repoStore.loadAll(projectId, true)
-      return
-    }
-    if (action === 'create-branch') {
-      const { value } = await ElMessageBox.prompt(
-        t('vcsLog.branchPromptMessage'),
-        t('vcsLog.branchPromptTitle'),
-        { inputValue: '', confirmButtonText: t('common.create'), cancelButtonText: t('common.cancel') },
-      )
-      if (!value) return
-      await createBranch(projectId, value, hash, true)
-      ElMessage.success(t('vcsLog.branchCreated', { name: value }))
-      await repoStore.loadAll(projectId, true)
-      return
-    }
-    // compare / show-diff / goto-parent / goto-child：无现成后端接口
-    ElMessage.info(t('vcsLog.actionUnavailable'))
-  } catch (e) {
-    if (e === 'cancel' || e === 'close') return
-    reportError(e, t('vcsLog.actionFailed'))
-  }
-}
-
 /** 创建 CodeMirror 编辑器 */
 async function createEditor() {
   if (!props.tab || !editorHost.value) return

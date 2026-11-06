@@ -39,8 +39,8 @@
             <el-dropdown-menu>
               <el-dropdown-item command="worktree" data-testid="repo-manage-worktree">Worktree</el-dropdown-item>
               <el-dropdown-item command="submodule" data-testid="repo-manage-submodule">{{ t('repo.submodule') }}</el-dropdown-item>
-              <el-dropdown-item command="update" data-testid="repo-manage-update">Update Project（拉取所有仓库）</el-dropdown-item>
-              <el-dropdown-item command="history" data-testid="repo-manage-history">当前文件历史</el-dropdown-item>
+              <el-dropdown-item command="update" data-testid="repo-manage-update">{{ t('r3.updateLabel') }}</el-dropdown-item>
+              <el-dropdown-item command="history" data-testid="repo-manage-history">{{ t('r3.historyLabel') }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -254,7 +254,6 @@
             :log-id="graphLogId"
             :log-project-id="repo.id"
             :log-filter="graphLogFilter"
-            @context-action="handleVcsLogContextAction"
           />
           <div v-else class="graph-empty" data-testid="repo-graph-empty">{{ t('repo.graph.opening') }}</div>
         </template>
@@ -708,14 +707,14 @@ async function handleUpdateProject() {
     const res = await updateProject(repo.id)
     const failed = res?.failed || 0
     if (failed > 0) {
-      ElMessage.warning(`Update Project 完成，${failed} 个仓库拉取失败`)
+      ElMessage.warning(t('r3.updatePartial', { count: failed }))
     } else {
-      ElMessage.success('Update Project 完成（全部仓库已是最新）')
+      ElMessage.success(t('r3.updateDoneAll'))
     }
     await repo.loadAll(repo.id)
     if (repo.graph?.length) await repo.loadGraph(1, 100)
   } catch (e) {
-    reportError(e, 'Update Project 失败')
+    reportError(e, t('r3.updateError'))
   }
 }
 
@@ -723,7 +722,7 @@ async function handleUpdateProject() {
 async function openFileHistory() {
   const path = editorStore.activeTab?.path
   if (!path) {
-    ElMessage.info('请先在编辑器中打开一个文件')
+    ElMessage.info(t('r3.noOpenFile'))
     return
   }
   historyPath.value = path
@@ -731,7 +730,7 @@ async function openFileHistory() {
     historyEntries.value = await fileHistory(repo.id, path, true, 100)
     historyVisible.value = true
   } catch (e) {
-    reportError(e, '读取文件历史失败')
+    reportError(e, t('r3.historyError'))
   }
 }
 
@@ -754,10 +753,10 @@ function onRepoAction(e) {
   const action = e?.detail?.action
   if (!action) return
   if (action === 'push') {
-    if (!(repo.remotes || []).length) { ElMessage.warning('未配置远程仓库'); return }
+    if (!(repo.remotes || []).length) { ElMessage.warning(t('r3.noRemote')); return }
     handlePush({ remote: repo.remotes[0]?.name || 'origin' })
   } else if (action === 'pull') {
-    if (!(repo.remotes || []).length) { ElMessage.warning('未配置远程仓库'); return }
+    if (!(repo.remotes || []).length) { ElMessage.warning(t('r3.noRemote')); return }
     handlePull({ remote: repo.remotes[0]?.name || 'origin' })
   } else if (action === 'stash') {
     stashVisible.value = true
@@ -775,9 +774,9 @@ function onRepoAction(e) {
 async function handleOpAbort() {
   try {
     await ElMessageBox.confirm(
-      `确定中止当前 ${opInProgress.value || ''} 操作？已解决的冲突与中间状态会丢失。`,
-      '中止操作',
-      { type: 'warning', confirmButtonText: '中止', cancelButtonText: '取消' },
+      t('r3.abortConfirm', { op: opInProgress.value || '' }),
+      t('r3.abortTitle'),
+      { type: 'warning', confirmButtonText: t('r3.abortBtn'), cancelButtonText: t('common.cancel') },
     )
   } catch {
     return
@@ -804,7 +803,7 @@ async function handleOpContinue() {
     if (op === 'cherry-pick') { await repo.doCherryPickContinue(); ElMessage.success(t('repo.ops.continuedCherryPick')) }
     else if (op === 'revert') { await repo.doRevertContinue(); ElMessage.success(t('repo.ops.continuedRevert')) }
     else if (op === 'rebase') { await repo.rebaseContinue(); ElMessage.success(t('repo.ops.continuedRebase')) }
-    else if (op === 'merge') { await repo.mergeContinue(); ElMessage.success('Merge 已完成') }
+    else if (op === 'merge') { await repo.mergeContinue(); ElMessage.success(t('r3.mergeDone')) }
     await repo.refreshStatus(true)
   } catch (e) {
     const code = e?.response?.data?.error?.code
@@ -854,67 +853,6 @@ async function handleOpSkip() {
   }
 }
 
-/** 3.4.14：VcsLog 多选右键动作（cherry-pick/revert 批量，顺序由后端归一化为旧→新）。 */
-async function handleVcsLogContextAction(action, hash, hashes) {
-  const list = Array.isArray(hashes) && hashes.length ? hashes : (hash ? [hash] : [])
-  if (!list.length) return
-  if (opInProgress.value) { ElMessage.warning(t('repo.ops.otherInProgress')); return }
-  if (action === 'cherry-pick') {
-    if (list.length > 1) {
-      try {
-        await ElMessageBox.confirm(
-          t('repo.cherryPick.multiConfirmMessage', { count: list.length }),
-          t('repo.cherryPick.multiConfirmTitle'),
-          { type: 'warning', confirmButtonText: t('repo.cherryPick.confirm'), cancelButtonText: t('common.cancel') },
-        )
-      } catch { return }
-    }
-    try {
-      await repo.doCherryPick(list)
-      ElMessage.success(t('repo.cherryPick.doneCount', { count: list.length }))
-    } catch (e) {
-      const payload = e?.response?.data?.error || {}
-      if (payload.code === 'CONFLICT') {
-        const at = payload.conflict_at
-        const applied = payload.applied_count ?? 0
-        ElMessageBox.alert(
-          t('repo.cherryPick.partialConflict', {
-            applied,
-            total: payload.total ?? list.length,
-            hash: at?.hash ? at.hash.slice(0, 7) : '',
-            subject: at?.subject || '',
-          }),
-          t('repo.conflictTitle'),
-          { type: 'warning' },
-        )
-        leftTab.value = 'changes'
-        await repo.refreshStatus(true)
-      } else if (payload.code === 'EMPTY_COMMIT') {
-        await handleCommitCherryPick({ hash: list[0] })
-      } else {
-        reportError(e, t('repo.cherryPick.failed'))
-      }
-    }
-    return
-  }
-  if (action === 'revert') {
-    try {
-      await repo.doRevert(list)
-      ElMessage.success(t('repo.revert.done'))
-    } catch (e) {
-      const payload = e?.response?.data?.error || {}
-      if (payload.code === 'CONFLICT') {
-        leftTab.value = 'changes'
-        await repo.refreshStatus(true)
-        ElMessageBox.alert(t('repo.revert.conflict'), t('repo.conflictTitle'), { type: 'warning' })
-      } else if (payload.code === 'EMPTY_COMMIT') {
-        await handleCommitRevert({ hash: list[0] })
-      } else {
-        reportError(e, t('repo.revert.failed'))
-      }
-    }
-  }
-}
 
 async function afterOp() {
   await repo.refreshStatus(true)
@@ -1027,7 +965,7 @@ const submoduleChange = computed(() => {
   const minus = pick(d.left_lines, '-')
   const plus = pick(d.right_lines, '+')
   if (!minus && !plus) return null
-  const short = (line) => (line ? String(line.text).replace('Subproject commit ', '').trim().slice(0, 12) : '（无）')
+  const short = (line) => (line ? String(line.text).replace('Subproject commit ', '').trim().slice(0, 12) : t('r3.none'))
   return {
     path: diffStore.currentPath,
     old: short(minus),
@@ -1493,7 +1431,7 @@ async function loadMoreBlame() {
 async function handleClearStash() {
   try {
     await repo.clearStash()
-    ElMessage.success('Stash 已清空')
+    ElMessage.success(t('r3.stashCleared'))
   } catch (e) {
     reportError(e, t('common.deleteFailed'))
   }
@@ -1834,7 +1772,7 @@ async function discardSelected() {
   }
 }
 
-async function handleCommit({ message, description, amend, sign, signoff, no_verify, signing_key }) {
+async function handleCommit({ message, description, amend, sign, signoff, no_verify, signing_key, fixup }) {
   commitOriginalMessage.value = message
   commitHooks.value = []
   commitHooksSkipped.value = false
@@ -1846,6 +1784,7 @@ async function handleCommit({ message, description, amend, sign, signoff, no_ver
       sign: !!sign,
       signoff: !!signoff,
       no_verify: !!no_verify,
+      fixup: fixup || undefined,
       signing_key: signing_key || undefined,
     })
     commitHooks.value = Array.isArray(result?.hooks) ? result.hooks : []
@@ -1854,7 +1793,7 @@ async function handleCommit({ message, description, amend, sign, signoff, no_ver
     commitFinalMessage.value = result?.message || message
     ElMessage.success(t('repo.commitAction.success'))
     if (Array.isArray(result?.warnings) && result.warnings.length) {
-      ElMessage.info(result.warnings.join('；'))
+      ElMessage.info(result.warnings.join(t('r3.warningSep')))
     }
     // 签名配置可能在本次提交后仍保持；刷新以反映 commit.gpgsign 等变化（缓存 5s）。
     loadSigningConfig()
@@ -1953,9 +1892,9 @@ async function handleCheckout({ branch, strategy }) {
 async function handleRenameBranch({ old: oldName, new: newName }) {
   try {
     await repo.renameBranch(oldName, newName)
-    ElMessage.success(`分支已重命名为 ${newName}`)
+    ElMessage.success(t('r3.renameDone', { name: newName }))
   } catch (e) {
-    reportError(e, '重命名分支失败')
+    reportError(e, t('r3.renameError'))
   }
 }
 
@@ -2057,7 +1996,7 @@ async function handlePush({
       { auth_retry, confirm_force },
     )
     const msgs = Array.isArray(result?.remote_messages) ? result.remote_messages : []
-    ElMessage.success(msgs.length ? `${t('repo.remotePanel.pushDone')}：${msgs.join('；')}` : t('repo.remotePanel.pushDone'))
+    ElMessage.success(msgs.length ? t('r3.pushDoneWithMessages', { done: t('repo.remotePanel.pushDone'), messages: msgs.join(t('r3.warningSep')) }) : t('repo.remotePanel.pushDone'))
   } catch (e) {
     if (!_fromAuth && await maybeAuthChallenge(
       e,
