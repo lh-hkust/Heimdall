@@ -330,7 +330,7 @@ impl GitRepository {
         let gitdir = self.gitdir.clone();
         let state = tokio::task::spawn_blocking(move || detect_state(&gitdir))
             .await
-            .map_err(|e| format!("detect_state join 失败: {}", e))?;
+            .map_err(|e| format!("detect_state join 失败: {e}"))?;
         self.state = state;
 
         // 阶段 2 之 2：获取当前分支（三态语义，P1-7）
@@ -418,7 +418,7 @@ impl GitRepository {
                 std::fs::read_to_string(&gitmodules_path).ok()
             })
             .await
-            .map_err(|e| format!(".gitmodules spawn_blocking join 失败: {}", e))?;
+            .map_err(|e| format!(".gitmodules spawn_blocking join 失败: {e}"))?;
         match gitmodules_content {
             Some(content) => {
                 let discovered_submodules = git_discovery::parse_gitmodules_content(&content);
@@ -460,7 +460,7 @@ pub fn is_git_path(path: &Path) -> bool {
 /// 多仓库管理器（对齐 Rebased `GitRepositoryManager`）。
 ///
 /// 维护 `HashMap<ProjectId, HashMap<RepoId, Arc<tokio::sync::Mutex<GitRepository>>>>` 双层 map
-/// + 路径索引 `HashMap<ProjectId, Vec<(canonical_root, RepoId)>>`（R2 N-3 修复）。
+/// 以及路径索引 `HashMap<ProjectId, Vec<(canonical_root, RepoId)>>`（R2 N-3 修复）。
 /// 一个项目可含多个 Git root（多内容根 + 子模块 + linked worktree）。
 ///
 /// # P0-5 修复：双层 map 替代 Vec + try_lock
@@ -497,16 +497,14 @@ pub fn is_git_path(path: &Path) -> bool {
 ///
 /// 增量合并：已存在同 `repo_id` 的不重建（保留旧 state/current_branch），新 `repo_id` 直接 insert。
 /// 消失的 repo 不主动 remove（由 `unregister_repo` 显式调用，避免误删）。
+type RepoMap = std::collections::HashMap<String, Arc<tokio::sync::Mutex<GitRepository>>>;
+type ProjectRepoMap = std::sync::Mutex<std::collections::HashMap<String, RepoMap>>;
+
 pub struct GitRepositoryManager {
     /// ProjectId → (RepoId → GitRepository) 双层 map
     /// 外层 `std::sync::Mutex` 保护 HashMap（同步访问，不跨 await）
     /// 内层 `Arc<tokio::sync::Mutex<GitRepository>>` 由调用方按需 await lock
-    repos: std::sync::Mutex<
-        std::collections::HashMap<
-            String,
-            std::collections::HashMap<String, Arc<tokio::sync::Mutex<GitRepository>>>,
-        >,
-    >,
+    repos: ProjectRepoMap,
     /// 路径索引：ProjectId → Vec<(canonical_root, RepoId)>，用于 find_repo_for_path 无锁查找
     /// （R2 N-3 修复：避免 try_lock 在热路径静默跳过）。
     /// root 在 repo 生命周期内不变，缓存 canonical_root 避免每次查找都 try_lock 读 root。
@@ -898,8 +896,7 @@ pub async fn refresh_repo_state_external(
     let mut guard = repo.lock().await;
     if let Err(e) = guard.refresh_state(runner).await {
         eprintln!(
-            "warning: refresh_repo_state_external 失败: {}（D8 保留旧 state，定期刷新兜底）",
-            e
+            "warning: refresh_repo_state_external 失败: {e}（D8 保留旧 state，定期刷新兜底）"
         );
     }
 }
@@ -1513,8 +1510,7 @@ mod tests {
         // dunce 应剥离 \\?\ 前缀（除非长路径必须保留）
         assert!(
             !canon_str.starts_with(r"\\?\"),
-            r"dunce::canonicalize 不应含 \\?\ UNC 前缀,实际: {}",
-            canon_str
+            r"dunce::canonicalize 不应含 \\?\ UNC 前缀,实际: {canon_str}"
         );
     }
 
@@ -1528,7 +1524,7 @@ mod tests {
         // 构造长路径子目录
         let mut long_path = root.to_path_buf();
         for i in 0..20 {
-            long_path = long_path.join(format!("subdir_{:03}", i));
+            long_path = long_path.join(format!("subdir_{i:03}"));
         }
         fs::create_dir_all(&long_path).unwrap();
         // 验证 canonicalize 不 panic（长路径可能保留 \\?\ 前缀）

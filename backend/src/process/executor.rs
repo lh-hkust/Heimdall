@@ -321,8 +321,7 @@ impl ProcessExecutor {
                 // git_timeout 错误消息改用 sanitized_args，避免 push 超时时凭证经 504 响应泄漏。
                 let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
                 return Err(AppError::git_timeout(format!(
-                    "命令超时: {:?}",
-                    sanitized_timeout_args
+                    "命令超时: {sanitized_timeout_args:?}"
                 )));
             }
         };
@@ -381,7 +380,7 @@ mod tests {
         let out = executor.execute(&config).await.unwrap();
         assert!(out.success, "git --version should succeed");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("git version"), "stdout should contain 'git version': {}", stdout);
+        assert!(stdout.contains("git version"), "stdout should contain 'git version': {stdout}");
     }
 
     /// V2: 命令执行超时后进程被终止

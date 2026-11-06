@@ -40,9 +40,9 @@ impl AppInfo {
     pub const fn const_instance() -> Self {
         Self {
             product_name: "Heimdall",
-            company: "detachhead",
-            company_url: "https://github.com/detachhead",
-            motto: "A git client based on the Intellij platform",
+            company: "Heimdall Project",
+            company_url: "https://github.com/heimdall-project",
+            motto: "Local-first Git client by Heimdall",
             version: env!("CARGO_PKG_VERSION"),
             show_splash: false,
             show_ai_promotion: false,
@@ -61,9 +61,9 @@ mod tests {
     fn app_info_constants_align_with_rebased_brand_spec() {
         let info = APP_INFO;
         assert_eq!(info.product_name, "Heimdall");
-        assert_eq!(info.company, "detachhead");
-        assert_eq!(info.company_url, "https://github.com/detachhead");
-        assert_eq!(info.motto, "A git client based on the Intellij platform");
+        assert_eq!(info.company, "Heimdall Project");
+        assert_eq!(info.company_url, "https://github.com/heimdall-project");
+        assert_eq!(info.motto, "Local-first Git client by Heimdall");
         // version 从 CARGO_PKG_VERSION 编译期注入，与 Cargo.toml 一致
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         // 对齐 Rebased useSplash=false

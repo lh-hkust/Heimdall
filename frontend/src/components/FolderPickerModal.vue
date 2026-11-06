@@ -2,7 +2,7 @@
   <el-dialog :model-value="modelValue" title="打开项目" width="620px" @update:model-value="$emit('update:modelValue', $event)" @open="init">
     <div class="picker">
       <div class="toolbar">
-        <el-select v-if="drives.length > 1" v-model="currentDrive" size="small" style="width: 90px" @change="goDrive">
+        <el-select v-if="drives.length > 1" v-model="currentDrive" size="small" style="width: 90px" data-testid="folder-drives" @change="goDrive">
           <el-option v-for="d in drives" :key="d" :label="d" :value="d" />
         </el-select>
         <el-button size="small" @click="goUp"><el-icon><ArrowUp /></el-icon> 上一级</el-button>
@@ -22,8 +22,23 @@
         </el-breadcrumb>
       </div>
       <el-input v-model="filter" size="small" placeholder="搜索目录..." clearable style="margin: 8px 0" />
-      <el-scrollbar height="320px">
-        <el-table :data="filteredEntries" size="small" highlight-current-row @row-dblclick="enterDir">
+      <el-alert
+        v-if="loadError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="picker-error"
+        data-testid="folder-picker-error"
+        :title="loadError"
+      />
+      <el-scrollbar height="320px" v-loading="loading">
+        <el-table
+          :data="filteredEntries"
+          size="small"
+          highlight-current-row
+          data-testid="folder-entries"
+          @row-dblclick="enterDir"
+        >
           <el-table-column label="名称">
             <template #default="{ row }">
               <span :class="{ 'is-dir': row.is_dir }"><el-icon v-if="row.is_dir"><Folder /></el-icon> {{ row.name }}</span>
@@ -55,6 +70,10 @@ const currentDrive = ref('')
 const drives = ref([])
 const entries = ref([])
 const filter = ref('')
+// R4 P0-2：懒挂载（v-if）下 @open 不再触发；必须 onMounted 初始化，并显式暴露加载/错误态。
+const loading = ref(false)
+const loadError = ref('')
+let initialized = false
 
 const crumbs = computed(() => {
   // Build breadcrumb from path (Windows: C:\Users\foo → [C:\, Users, foo])
@@ -82,22 +101,37 @@ const filteredEntries = computed(() => {
 })
 
 async function init() {
+  if (loading.value) return
+  if (initialized && !loadError.value) {
+    if (currentPath.value) await load(currentPath.value)
+    return
+  }
+  loading.value = true
+  loadError.value = ''
   try {
     drives.value = await listDrives()
-    currentDrive.value = drives.value[0] || 'C:\\'
+    currentDrive.value = drives.value[0] || 'C:/'
     await load(currentDrive.value)
+    initialized = true
   } catch (e) {
-    ElMessage.error('无法获取驱动器列表')
+    loadError.value = e?.heimdall?.message || e?.response?.data?.error?.message || '无法获取驱动器列表'
+    ElMessage.error(loadError.value)
+  } finally {
+    loading.value = false
   }
 }
+
+onMounted(init)
 
 async function load(path) {
   try {
     const res = await browseDir(path)
     currentPath.value = res.path
-    entries.value = res.entries
+    entries.value = res.entries || []
+    loadError.value = ''
   } catch (e) {
-    ElMessage.error('无法浏览该目录')
+    loadError.value = e?.heimdall?.message || e?.response?.data?.error?.message || '无法浏览该目录'
+    ElMessage.error(loadError.value)
   }
 }
 
@@ -144,4 +178,6 @@ function onPathInput(value) {
 .crumbs { margin-bottom: 4px; }
 .footer-hint { color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px; }
 .is-dir { font-weight: 500; }
+
+.picker-error { margin-bottom: 8px; }
 </style>

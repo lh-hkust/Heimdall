@@ -412,8 +412,7 @@ mod tests {
         ] {
             assert!(
                 LOG_STREAM_FORMAT.contains(placeholder),
-                "格式串应含 {}",
-                placeholder
+                "格式串应含 {placeholder}"
             );
         }
     }
