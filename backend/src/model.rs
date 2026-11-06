@@ -61,6 +61,22 @@ pub struct StatusResponse {
     pub truncated: bool,
 }
 
+/// R5 U3：每文件 +/- 统计（ChangeFileList 展示，triage 用）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DiffStatEntry {
+    pub path: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub binary: bool,
+    /// 工作区文件字节数（删除文件为 0；超大文件摘要展示用）。
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DiffStatResponse {
+    pub files: std::collections::HashMap<String, DiffStatEntry>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BranchInfo {
     pub name: String,
@@ -266,7 +282,10 @@ mod tests {
             default_module: None,
         };
         let json = serde_json::to_string(&p).expect("序列化");
-        assert!(json.contains("\"dot_idea\""), "应输出新字段名 dot_idea: {json}");
+        assert!(
+            json.contains("\"dot_idea\""),
+            "应输出新字段名 dot_idea: {json}"
+        );
         assert!(
             !json.contains("\"config_dir\""),
             "不应输出旧字段名 config_dir: {json}"

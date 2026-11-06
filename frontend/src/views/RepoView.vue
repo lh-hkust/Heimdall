@@ -101,6 +101,7 @@
               :unstaged="repo.status?.unstaged || []"
               :untracked="repo.status?.untracked || []"
               :conflicted="repo.status?.conflicted || []"
+              :stats="repo.fileStats || {}"
               @open-file="openFile"
               @open-editor="openInEditor"
               @selection="onSelection"
@@ -371,6 +372,37 @@
               </el-button>
             </template>
           </el-alert>
+          <div v-else-if="hugeFile" class="huge-diff" data-testid="huge-diff-panel">
+            <el-alert
+              type="warning"
+              show-icon
+              :closable="false"
+              :title="t('repo.hugeDiff.title')"
+              :description="t('repo.hugeDiff.description', { path: hugeFile.path })"
+            />
+            <div class="huge-diff-summary" data-testid="huge-diff-summary">
+              <span>{{ t('repo.hugeDiff.lines', { add: hugeFile.stats?.additions || 0, del: hugeFile.stats?.deletions || 0 }) }}</span>
+              <span>{{ t('repo.hugeDiff.size', { size: formatBytes(hugeFile.stats?.size || 0) }) }}</span>
+            </div>
+            <el-button
+              v-if="!hugeFile.diff"
+              size="small"
+              type="primary"
+              data-testid="huge-diff-load"
+              :loading="hugeFile.loading"
+              @click="loadHugeChanges"
+            >
+{{ t('repo.hugeDiff.showChanges') }}
+</el-button>
+            <SimpleDiffViewer
+              v-if="hugeFile.diff"
+              :diff="hugeFile.diff"
+              :empty-text="t('repo.hugeDiff.empty')"
+              :selectable="false"
+              :highlight="diffHighlight"
+              :collapse-threshold="0"
+            />
+          </div>
           <SimpleDiffViewer
             v-else
             :diff="diffView"
@@ -466,6 +498,7 @@ import {
   reportError, getViewState, putViewState, getProject, initRepo,
   searchFilename, searchContent, fileHistory, updateProject,
   getSigningConfig, pushPreview, storeHttpCredential, storeSshPassphrase,
+  vfsFile, diffUnstaged, diffStaged,
 } from '../api'
 // N2-06 迁移：错误「归一化但不提示」的场景（先判断再决定提示方式）直接用 error.js 原语，
 // 避免继续依赖 deprecated 的 handleError 兼容层。
@@ -478,6 +511,7 @@ import { useRemoteStore } from '../stores/remote'
 import { useEditorStore } from '../stores/editor'
 // 3.3.4-a VcsLog 框架：vcsLog store 为 Log Tab 的唯一数据源（D13 决策，避免双路径）
 import { useVcsLogStore } from '../stores/vcsLog'
+import { subscribeProjectEvents } from '../stores/events'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
 import CommitHistory from '../components/CommitHistory.vue'
@@ -990,14 +1024,17 @@ function openSubmoduleDiff() {
 const diffView = computed(() => {
   // A15: 链式浏览态下返回当前索引对应的 diff（懒加载未完成时为 null，走空态）
   if (diffStore.mode === 'chain') return diffStore.chainDiffs[diffStore.chainIndex] || null
-  // F-02: 未跟踪文件无 diff，交给 DiffViewer 显示"新文件"空态
-  if (diffStore.mode === 'untracked') return null
+  // R5 U2：未跟踪文件用 VFS 内容构造“全为新增”的只读 Diff
+  if (diffStore.mode === 'untracked') return untrackedPreview.value
   if (diffStore.mode === 'staged') return diffStore.staged
   return diffStore.unstaged
 })
 
 // 3.3.3：HighlightPolicy 切换（by_line / by_word / by_char / none）
 const diffHighlight = ref('by_word')
+// R5 U2/U4：未跟踪文件预览 / 超大文件降级
+const untrackedPreview = ref(null)
+const hugeFile = ref(null)
 
 // A15: chain 态下展示当前文件的实际模式（未暂存/已暂存/提交），避免 header 显示 "chain"
 const headerMode = computed(() => {
@@ -1202,8 +1239,28 @@ async function openFile(path, mode) {
 
 // 加载单文件 diff（沿用原有 unstaged/staged/untracked 三分支语义）。
 async function loadSingleDiff({ path, mode }) {
+  hugeFile.value = null
+  untrackedPreview.value = null
   if (mode === 'untracked') {
     diffStore.setUntracked(path)
+    try {
+      const resp = await vfsFile(repo.id, path)
+      if (resp?.encoding && resp.encoding !== 'text') {
+        untrackedPreview.value = { path, binary: true, left_lines: [], right_lines: [] }
+        return
+      }
+      const lines = String(resp?.content || '').split(String.fromCharCode(10))
+      untrackedPreview.value = {
+        path,
+        binary: false,
+        left_lines: [],
+        right_lines: lines.map((text, i) => ({
+          kind: '+', left_number: null, right_number: i + 1, text, inner_fragments: [],
+        })),
+      }
+    } catch (e) {
+      reportError(e, t('repo.diff.loadFailed'))
+    }
     return
   }
   try {
@@ -1213,11 +1270,46 @@ async function loadSingleDiff({ path, mode }) {
       await diffStore.loadUnstaged(repo.id, path, diffHighlight.value)
     }
   } catch (e) {
-    // A25（R3 独立验收）：413 DIFF_TOO_BIG 等错误在此捕获并展示，
-    // 避免 unhandled rejection；文案沿用后端 payload.message（含 50000 阈值）。
+    const err = e?.response?.data?.error || {}
+    const msg = String(err.message || '')
+    // R5 U4：超大文件 413 不再只弹裸 DIFF_TOO_BIG —— 进入降级视图（摘要 + 仅变更行）。
+    if (err.code === 'PAYLOAD_TOO_LARGE' || msg.includes('DIFF_TOO_BIG')) {
+      diffStore.setUntracked(path)
+      hugeFile.value = {
+        path,
+        mode,
+        stats: repo.fileStats?.[path] || null,
+        diff: null,
+        loading: false,
+        error: msg,
+      }
+      return
+    }
     reportError(e, t('repo.diff.loadFailed'))
     diffStore.setUntracked(path) // 清空视图，避免残留上一个文件内容
   }
+}
+
+async function loadHugeChanges() {
+  if (!hugeFile.value || hugeFile.value.loading) return
+  hugeFile.value.loading = true
+  try {
+    const d = hugeFile.value.mode === 'staged'
+      ? await diffStaged(repo.id, hugeFile.value.path, diffHighlight.value, 'changes-only')
+      : await diffUnstaged(repo.id, hugeFile.value.path, diffHighlight.value, 'changes-only')
+    hugeFile.value.diff = d
+  } catch (e) {
+    reportError(e, t('repo.diff.loadFailed'))
+  } finally {
+    hugeFile.value.loading = false
+  }
+}
+
+function formatBytes(n) {
+  if (!n) return '0 B'
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
 }
 
 // A15：多选后构建的链候选（按 ChangeFileList 分组顺序：已暂存 → 已修改）。
@@ -1619,9 +1711,20 @@ function onGlobalKeydown(e) {
   }
 }
 
+let unsubscribeProjectEvents = null
+let projectEventTimer = null
+
 onMounted(async () => {
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('heimdall:repo-action', onRepoAction)
+  // R5 U9：兼容视图（RepoView）此前没有 SSE 订阅，外部保存后 Changes 不自动刷新。
+  unsubscribeProjectEvents = subscribeProjectEvents(() => {
+    // project_key 是仓库路径而非 project id；RepoView 只显示当前项目，保守刷新即可。
+    if (projectEventTimer) clearTimeout(projectEventTimer)
+    projectEventTimer = setTimeout(() => {
+      repo.refreshStatus(true).catch(() => {})
+    }, 150)
+  })
   await checkProjectGitState()
   // 非 Git 项目：跳过 Git 依赖接口加载，显示降级 UI
   if (isNonGitProject.value) return
@@ -1635,6 +1738,8 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('heimdall:repo-action', onRepoAction)
+  if (unsubscribeProjectEvents) unsubscribeProjectEvents()
+  if (projectEventTimer) clearTimeout(projectEventTimer)
   saveViewState()
 })
 
@@ -2102,4 +2207,6 @@ async function handleReset({ mode, ref }) {
 .result-path { font-size: 13px; color: var(--el-text-color-primary); }
 .result-line { font-size: 12px; color: var(--el-color-primary); }
 .result-snippet { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
+.huge-diff { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.huge-diff-summary { display: flex; gap: 16px; font-size: 12px; color: var(--el-text-color-secondary); }
 </style>

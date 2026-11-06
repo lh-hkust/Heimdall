@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import {
   repoStatus, listBranches, currentBranch, checkoutBranch, createBranch,
-  stageFiles, unstageFiles, commit, discardFiles, repoLog, repoHead,
+  stageFiles, unstageFiles, commit, discardFiles, repoLog, repoHead, diffStat,
   resetRepo, mergeBranch, mergeAbort, mergeContinue, rebaseSkip, updateProject,
   listStash, createStash, applyStash, dropStash, clearStash, renameBranch,
   initRepo, listRemotes, lineStage, repoGraph, repoBlame, listTags,
@@ -45,6 +45,8 @@ export const useRepoStore = defineStore('repo', {
     searchResults: [],
     searchHasMore: false,
     searchPage: 1,
+    // R5 U3：每文件 +/-
+    fileStats: {},
   }),
   actions: {
     async loadAll(id, force = false) {
@@ -72,6 +74,8 @@ export const useRepoStore = defineStore('repo', {
         this.stash = results[4].status === 'fulfilled' ? results[4].value : []
         this.remotes = results[5].status === 'fulfilled' ? results[5].value : []
         this.log = results[6].status === 'fulfilled' ? results[6].value : []
+        // 统计失败不应影响主状态加载（降级为不显示 +/-）。
+        await this.loadDiffStat().catch(() => {})
         return this.status
       } finally {
         this.loading = false
@@ -80,7 +84,14 @@ export const useRepoStore = defineStore('repo', {
     async refreshStatus(force = false) {
       if (!this.id) return null
       this.status = await repoStatus(this.id, force)
+      await this.loadDiffStat().catch(() => {})
       return this.status
+    },
+    async loadDiffStat() {
+      if (!this.id) return {}
+      const resp = await diffStat(this.id)
+      this.fileStats = resp?.files || {}
+      return this.fileStats
     },
     async loadLog(page = 1, perPage = 50, append = false) {
       const entries = await repoLog(this.id, page, perPage)

@@ -41,8 +41,10 @@ export const stageFiles = (id, files) => client.post(`/repos/${id}/stage`, { fil
 export const unstageFiles = (id, files) => client.post(`/repos/${id}/unstage`, { files })
 export const commit = (id, message, description = '', options = {}) =>
   client.post(`/repos/${id}/commit`, { message, description, ...options })
-export const diffUnstaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff`, { params: { path, highlight } })
-export const diffStaged = (id, path, highlight = 'by_word') => client.get(`/repos/${id}/diff/staged`, { params: { path, highlight } })
+export const diffUnstaged = (id, path, highlight = 'by_word', mode = '') => client.get(`/repos/${id}/diff`, { params: { path, highlight, ...(mode ? { mode } : {}) } })
+export const diffStaged = (id, path, highlight = 'by_word', mode = '') => client.get(`/repos/${id}/diff/staged`, { params: { path, highlight, ...(mode ? { mode } : {}) } })
+// R5 U3：每文件 +/- 统计
+export const diffStat = (id) => client.get(`/repos/${id}/diff/stat`)
 // 3.3.3 DiffRequestChain 多文件浏览 + commit vs parent Diff
 export const diffChain = (id, paths, mode = 'unstaged', highlight = 'by_word') =>
   client.post(`/repos/${id}/diff/chain`, { paths, mode, highlight })

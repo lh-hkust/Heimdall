@@ -417,6 +417,14 @@ export default {
     back: '← 返回',
     repoManage: '仓库管理',
     submodule: '子模块',
+    hugeDiff: {
+      title: '文件过大，已切换为可查看模式',
+      description: '{path} 超过 Diff 阈值；可仅查看变更行（不含上下文）。',
+      lines: '变更统计：+{add} / -{del}',
+      size: '文件大小：{size}',
+      showChanges: '仅显示变更行',
+      empty: '该文件在此模式下无变更行',
+    },
     submoduleDiff: {
       summary: '子模块 {path} 变更：{old} → {new}',
       open: '查看子模块提交',

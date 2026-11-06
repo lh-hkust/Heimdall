@@ -155,10 +155,7 @@ impl AppError {
 
     /// 3.4.13：需要交互式认证。响应体额外携带 `challenge{kind,host,...}`，
     /// 前端写凭证后带 `auth_retry=1` 重试一次；再失败返回 `AUTHENTICATION_FAILED`。
-    pub fn authentication_required(
-        msg: impl Into<String>,
-        challenge: serde_json::Value,
-    ) -> Self {
+    pub fn authentication_required(msg: impl Into<String>, challenge: serde_json::Value) -> Self {
         Self::new("AUTHENTICATION_REQUIRED", msg, StatusCode::UNAUTHORIZED)
             .with_extra(serde_json::json!({ "challenge": challenge }))
     }
@@ -197,7 +194,11 @@ impl AppError {
     /// 3.4.12：Hook 解释器缺失（python/pwsh/cmd 不存在），不得静默跳过。
     pub fn hook_interpreter_missing(msg: impl Into<String>) -> Self {
         let msg = msg.into();
-        let mut err = Self::new("HOOK_INTERPRETER_MISSING", msg.clone(), StatusCode::CONFLICT);
+        let mut err = Self::new(
+            "HOOK_INTERPRETER_MISSING",
+            msg.clone(),
+            StatusCode::CONFLICT,
+        );
         err.detail = Some(msg);
         err
     }
@@ -255,11 +256,7 @@ impl AppError {
     /// 3.3.4-a VcsLog 框架——ref 解析失败（404 Not Found）。
     /// resolve_reference 无法解析 ref 名称到 commit hash 时触发。
     pub fn vcs_log_ref_resolution_failed(msg: impl Into<String>) -> Self {
-        Self::new(
-            "VCS_LOG_REF_RESOLUTION_FAILED",
-            msg,
-            StatusCode::NOT_FOUND,
-        )
+        Self::new("VCS_LOG_REF_RESOLUTION_FAILED", msg, StatusCode::NOT_FOUND)
     }
 
     pub fn code(&self) -> &'static str {
@@ -310,6 +307,10 @@ impl AppError {
         if let Some(detail) = self.response_detail() {
             error["detail"] = serde_json::Value::String(detail);
         }
+        // R5 U7：给用户下一步动作（前端优先展示，避免只看到裸错误码）。
+        if let Some(action) = action_for_code(self.code()) {
+            error["action"] = serde_json::Value::String(action.to_string());
+        }
         if let Some(extra) = &self.extra {
             if let Some(obj) = extra.as_object() {
                 for (k, v) in obj {
@@ -319,6 +320,31 @@ impl AppError {
         }
         serde_json::json!({ "error": error })
     }
+}
+
+/// R5 U7：稳定错误码 → 可执行的下一步动作。
+fn action_for_code(code: &str) -> Option<&'static str> {
+    if code.starts_with("SIGNING_") {
+        return Some("检查 GPG/SSH 签名配置后重试，或取消签名再提交");
+    }
+    Some(match code {
+        "PAYLOAD_TOO_LARGE" => "点击「仅显示变更行」查看变更，或缩小文件后重试",
+        "CONFLICT" => "在变更面板解决冲突后点击继续",
+        "AUTHENTICATION_REQUIRED" | "AUTHENTICATION_FAILED" => "在认证对话框输入凭据后重试",
+        "HOOK_FAILED" | "HOOK_TIMEOUT" | "HOOK_INTERPRETER_MISSING" => {
+            "修复 Git Hook 或勾选「跳过 Git Hooks」后重试"
+        }
+        "PUSH_REJECTED" => "先 Pull 或使用 force-with-lease 后重试",
+        "NETWORK_RESET" | "NETWORK_ERROR" | "GIT_TIMEOUT" => "检查网络/远程地址后重试",
+        "PERMISSION_DENIED" => "检查目录权限或以有权限的用户运行后重试",
+        "INDEX_LOCKED" => "关闭占用 Git 的进程（或删除 index.lock）后重试",
+        "DISK_FULL" => "清理磁盘空间后重试",
+        "NOT_FOUND" | "BRANCH_NOT_FOUND" => "刷新列表并确认目标仍存在后重试",
+        "WORKSPACE_DIRTY" => "先提交/暂存或丢弃工作区改动后重试",
+        "EMPTY_COMMIT" => "选择「跳过」或补充变更后重试",
+        "INVALID_PATH" | "BAD_REQUEST" => "检查输入后重试",
+        _ => return None,
+    })
 }
 
 /// 用户可见文案上限（字符数，非字节，避免截断 UTF-8）。
@@ -417,7 +443,10 @@ fn classify_git_summary(raw: &str) -> &'static str {
     if lower.contains("pathspec") && lower.contains("did not match") {
         return "文件未匹配到任何路径";
     }
-    if lower.contains("no such path") || lower.contains("no such file") || lower.contains("does not exist") {
+    if lower.contains("no such path")
+        || lower.contains("no such file")
+        || lower.contains("does not exist")
+    {
         return "文件不存在";
     }
     if lower.contains("conflict") {
@@ -472,11 +501,7 @@ fn redact_abs_paths(input: &str) -> String {
             continue;
         }
         // UNC：\\server\share
-        if boundary_before
-            && chars[i] == '\\'
-            && i + 1 < chars.len()
-            && chars[i + 1] == '\\'
-        {
+        if boundary_before && chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\\' {
             out.push_str("<path>");
             i = consume_path(&chars, i);
             continue;
@@ -484,9 +509,18 @@ fn redact_abs_paths(input: &str) -> String {
         // 常见 POSIX 绝对路径前缀
         if boundary_before && chars[i] == '/' {
             let tail: String = chars[i..chars.len().min(i + 12)].iter().collect();
-            if ["/home/", "/Users/", "/root/", "/tmp/", "/var/", "/opt/", "/mnt/", "/private/"]
-                .iter()
-                .any(|p| tail.starts_with(p))
+            if [
+                "/home/",
+                "/Users/",
+                "/root/",
+                "/tmp/",
+                "/var/",
+                "/opt/",
+                "/mnt/",
+                "/private/",
+            ]
+            .iter()
+            .any(|p| tail.starts_with(p))
             {
                 out.push_str("<path>");
                 i = consume_path(&chars, i);
@@ -500,7 +534,11 @@ fn redact_abs_paths(input: &str) -> String {
 }
 
 fn is_path_boundary(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\'' | '"' | '(' | '[' | '{' | '=' | ',' | ';' | '，' | '。' | '：' | '（')
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\'' | '"' | '(' | '[' | '{' | '=' | ',' | ';' | '，' | '。' | '：' | '（'
+        )
 }
 
 /// 消费一个路径 token（遇到空白/引号/中文标点/右括号结束），返回下一字符下标。
@@ -607,8 +645,14 @@ mod tests {
         let message = err.user_message();
         assert!(!message.contains("C:\\Users"), "实际: {message}");
         assert!(message.contains("<path>"));
-        assert!(!message.contains("token"), "凭证不得进入用户可见文案: {message}");
-        assert!(message.contains("https://***@example.com/x.git"), "实际: {message}");
+        assert!(
+            !message.contains("token"),
+            "凭证不得进入用户可见文案: {message}"
+        );
+        assert!(
+            message.contains("https://***@example.com/x.git"),
+            "实际: {message}"
+        );
         // detail 保留路径（凭证仍脱敏）
         let detail = err.response_detail().unwrap();
         assert!(detail.contains("C:\\Users\\alice\\secret\\repo"));
@@ -640,8 +684,13 @@ mod tests {
 
     #[test]
     fn raw_git_stderr_is_classified() {
-        assert_eq!(present_user_message("fatal: No such file or directory"), "文件不存在");
-        assert_eq!(present_user_message("fatal: Authentication failed"), "认证失败");
+        assert_eq!(
+            present_user_message("fatal: No such file or directory"),
+            "文件不存在"
+        );
+        assert_eq!(
+            present_user_message("fatal: Authentication failed"),
+            "认证失败"
+        );
     }
-
 }

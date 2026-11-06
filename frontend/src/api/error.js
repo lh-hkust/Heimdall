@@ -141,6 +141,8 @@ export function normalizeError(e, fallback) {
   return {
     code,
     message: message || t('errors.unknown'),
+    // R5 U7：后端给出的下一步动作（无则 null）。
+    action: typeof payload?.action === 'string' ? payload.action : null,
     detail,
     // 3.4.12/3.4.13：结构化附加字段（认证 challenge / hook 结果）
     challenge: payload?.challenge || null,

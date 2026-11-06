@@ -94,7 +94,8 @@ export function reportError(e, fallback) {
   if (e && typeof e === 'object') {
     e.heimdall = normalized
     if (!e.__heimdallNotified) {
-      ElMessage.error(normalized.message)
+      ElMessage.error(normalized.action ? `${normalized.message}
+${normalized.action}` : normalized.message)
       e.__heimdallNotified = true
     }
   } else {
@@ -111,8 +112,13 @@ export function reportError(e, fallback) {
  */
 export function handleError(e, fallback) {
   if (isCancelled(e)) return null
-  if (e && typeof e === 'object' && e.heimdall) return e.heimdall.message
-  return normalizeError(e, fallback).message
+  if (e && typeof e === 'object' && e.heimdall) {
+    return e.heimdall.action ? `${e.heimdall.message}
+${e.heimdall.action}` : e.heimdall.message
+  }
+  const normalized = normalizeError(e, fallback)
+  return normalized.action ? `${normalized.message}
+${normalized.action}` : normalized.message
 }
 
 /** 网络错误统一文案（供离线状态条等非请求场景复用）。 */

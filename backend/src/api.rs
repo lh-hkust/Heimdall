@@ -12,10 +12,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::check_host;
+use crate::credential::{CredentialEntry, CredentialStore, CREDENTIAL_SERVICE};
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
 use crate::git::{is_allowed_clone_url, GitExecutor, CONFLICT_SIGNALS};
-use crate::credential::{CredentialStore, CREDENTIAL_SERVICE, CredentialEntry};
 use crate::locks;
 use crate::model::*;
 use crate::state::AppState;
@@ -54,6 +54,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/commit", post(commit))
         .route("/repos/:id/diff", get(diff_unstaged))
         .route("/repos/:id/diff/staged", get(diff_staged))
+        // R5 U3：每文件 +/- 统计
+        .route("/repos/:id/diff/stat", get(diff_stat))
         .route("/repos/:id/diff/chain", post(diff_chain))
         .route("/repos/:id/diff/commit/:sha", get(diff_commit))
         .route("/repos/:id/diff/cache-stats", get(diff_cache_stats))
@@ -86,7 +88,10 @@ pub fn router() -> Router<Arc<AppState>> {
         // 3.4.12/3.4.13：签名配置 / Push 预检 / 认证凭证
         .route("/repos/:id/signing-config", get(get_signing_config))
         .route("/repos/:id/push/preview", get(push_preview))
-        .route("/repos/:id/auth/http-credential", post(store_http_credential))
+        .route(
+            "/repos/:id/auth/http-credential",
+            post(store_http_credential),
+        )
         .route("/repos/:id/auth/ssh-passphrase", post(store_ssh_passphrase))
         // Conflict endpoints use ?path= query params (Axum 0.7 `:path` only
         // matches a single segment, so subdirectory conflict files like
@@ -114,10 +119,16 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/submodule-diff", get(submodule_diff))
         .route("/repos/:id/conflict/content", put(write_conflict_content))
         .route("/repos/:id/conflict/validate", post(validate_conflict))
-        .route("/repos/:id/operation/skip-preview", get(operation_skip_preview))
+        .route(
+            "/repos/:id/operation/skip-preview",
+            get(operation_skip_preview),
+        )
         .route("/repos/:id/cherry-pick", post(cherry_pick))
         .route("/repos/:id/cherry-pick/abort", post(cherry_pick_abort))
-        .route("/repos/:id/cherry-pick/continue", post(cherry_pick_continue))
+        .route(
+            "/repos/:id/cherry-pick/continue",
+            post(cherry_pick_continue),
+        )
         .route("/repos/:id/cherry-pick/skip", post(cherry_pick_skip))
         .route("/repos/:id/revert", post(revert))
         .route("/repos/:id/revert/abort", post(revert_abort))
@@ -125,22 +136,36 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/revert/skip", post(revert_skip))
         .route(
             "/repos/:id/worktrees",
-            get(list_worktrees).post(create_worktree).delete(delete_worktree),
+            get(list_worktrees)
+                .post(create_worktree)
+                .delete(delete_worktree),
         )
         .route("/repos/:id/worktrees/lock", post(lock_worktree))
         .route("/repos/:id/worktrees/unlock", post(unlock_worktree))
-        .route("/repos/:id/submodules", get(list_submodules).post(add_submodule))
+        .route(
+            "/repos/:id/submodules",
+            get(list_submodules).post(add_submodule),
+        )
         .route("/repos/:id/submodules/update", post(update_submodules))
         .route("/repos/:id/remotes", post(add_remote))
         .route(
             "/repos/:id/remotes/:name",
             delete(delete_remote).patch(patch_remote),
         )
-        .route("/repos/:id/tags/:name/delete-remote", post(delete_remote_tag))
-        .route("/repos/:id/gitignore", get(get_gitignore).put(put_gitignore))
+        .route(
+            "/repos/:id/tags/:name/delete-remote",
+            post(delete_remote_tag),
+        )
+        .route(
+            "/repos/:id/gitignore",
+            get(get_gitignore).put(put_gitignore),
+        )
         .route("/repos/:id/gitignore/add", post(add_gitignore))
         // 3.4.19：Store Dir ignore + 全局 ignore（core.excludesFile）
-        .route("/repos/:id/gitignore/store-dir", post(set_store_dir_gitignore))
+        .route(
+            "/repos/:id/gitignore/store-dir",
+            post(set_store_dir_gitignore),
+        )
         .route(
             "/repos/:id/gitignore/global",
             get(get_global_gitignore).put(put_global_gitignore),
@@ -158,10 +183,16 @@ pub fn router() -> Router<Arc<AppState>> {
         // T0: 3.1.5 凭证存储——凭证管理 CRUD
         .route("/git/credentials/stored", get(list_stored_credentials))
         .route("/git/credentials/store", post(store_credential))
-        .route("/git/credentials/stored/:account", get(get_credential).delete(delete_credential))
+        .route(
+            "/git/credentials/stored/:account",
+            get(get_credential).delete(delete_credential),
+        )
         .route("/system", get(system_info))
         .route("/system/shutdown", post(system_shutdown))
-        .route("/ui/window-bounds", get(get_window_bounds).put(save_window_bounds))
+        .route(
+            "/ui/window-bounds",
+            get(get_window_bounds).put(save_window_bounds),
+        )
         // 审计 R6：VFS 变更事件出口（SSE）+ 轮询降级序号端点
         .route("/events", get(events_sse))
         .route("/events/seq", get(events_seq))
@@ -175,7 +206,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/search/content", get(search_content))
         // 设置（3.2.3）—— 运行时可改设置（indexing 开关）
         .route("/settings", get(get_settings).put(update_settings))
-// 通用设置（3.3.4-a P0-3）—— vcslog_show_in_editor + indexing（保留 /settings 兼容）
+        // 通用设置（3.3.4-a P0-3）—— vcslog_show_in_editor + indexing（保留 /settings 兼容）
         .route(
             "/settings/general",
             get(get_general_settings).put(update_general_settings),
@@ -185,9 +216,18 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repositories", get(list_repositories))
         .route("/repositories/:repo_id", get(get_repository))
         .route("/repositories/:repo_id/state", get(get_repository_state))
-        .route("/repositories/:repo_id/remotes", get(get_repository_remotes))
-        .route("/repositories/:repo_id/branches", get(get_repository_branches))
-        .route("/repositories/:repo_id/worktrees", get(get_repository_worktrees))
+        .route(
+            "/repositories/:repo_id/remotes",
+            get(get_repository_remotes),
+        )
+        .route(
+            "/repositories/:repo_id/branches",
+            get(get_repository_branches),
+        )
+        .route(
+            "/repositories/:repo_id/worktrees",
+            get(get_repository_worktrees),
+        )
         // 3.4.1 + 3.4.2 git4idea-cmd-framework：新增 /repositories/:repo_id/log + /head 路由
         // 基于 GitRepository.current_head / current_branch，既有 /repos/:id/log + /head 保留兼容
         .route("/repositories/:repo_id/log", get(repository_log))
@@ -197,13 +237,28 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/vcslog/:project_id/commits", get(vcslog_commits))
         // 3.4.18：持久化 Log 索引状态与重建
         .route("/vcslog/:project_id/index-status", get(vcslog_index_status))
-        .route("/vcslog/:project_id/index/rebuild", post(vcslog_index_rebuild))
+        .route(
+            "/vcslog/:project_id/index/rebuild",
+            post(vcslog_index_rebuild),
+        )
         .route("/vcslog/:project_id/refs", get(vcslog_refs))
-        .route("/vcslog/:project_id/commit/:hash", get(vcslog_commit_detail))
-        .route("/vcslog/:project_id/commit/:hash/changes", get(vcslog_commit_changes))
+        .route(
+            "/vcslog/:project_id/commit/:hash",
+            get(vcslog_commit_detail),
+        )
+        .route(
+            "/vcslog/:project_id/commit/:hash/changes",
+            get(vcslog_commit_changes),
+        )
         // 3.4.2 Git Log 集成：新增 /signature + /diff 端点（D5 + D8 决策）
-        .route("/vcslog/:project_id/commit/:hash/signature", get(vcslog_commit_signature))
-        .route("/vcslog/:project_id/commit/:hash/diff", get(vcslog_commit_diff))
+        .route(
+            "/vcslog/:project_id/commit/:hash/signature",
+            get(vcslog_commit_signature),
+        )
+        .route(
+            "/vcslog/:project_id/commit/:hash/diff",
+            get(vcslog_commit_diff),
+        )
         .route(
             "/vcslog/:project_id/containing-branches/:hash",
             get(vcslog_containing_branches),
@@ -237,7 +292,8 @@ async fn vcslog_commits(
     // 分页：page 从 1 开始，per_page 默认 100（审计 L-01：真·服务端分页 + 显式上限契约）
     let requested_per_page = params.per_page.unwrap_or(100);
     let truncated = requested_per_page as usize > crate::git_log_provider::MAX_PER_PAGE;
-    let per_page = requested_per_page.clamp(1, crate::git_log_provider::MAX_PER_PAGE as u32) as usize;
+    let per_page =
+        requested_per_page.clamp(1, crate::git_log_provider::MAX_PER_PAGE as u32) as usize;
     let page = params.page.unwrap_or(1).max(1) as usize;
     // P1-E/P3 修复：`filter=<JSON>` 解析失败不再静默降级为空 filter（会伪装成"无过滤"），
     // 记 warning 并返回 400，让调用方感知参数错误。
@@ -287,7 +343,10 @@ async fn vcslog_commits(
     let mut index_page_meta: Vec<crate::log_index::IndexedCommit> = Vec::new();
     let mut index_total: Option<usize> = None;
     if index_ready && !filter_active {
-        if let Some((rows, total)) = state.log_index_manager.query_page(&repo_key, page, per_page) {
+        if let Some((rows, total)) = state
+            .log_index_manager
+            .query_page(&repo_key, page, per_page)
+        {
             index_total = Some(total);
             data.commits = rows
                 .iter()
@@ -375,8 +434,12 @@ async fn vcslog_commits(
         // 仅当本次请求的全部 commit 都拿到 metadata 且不超过缓存容量时，
         // Memory 阶段结果才可安全使用（避免上次请求残留/本次 FIFO 淘汰导致 commit 被误过滤）。
         // 有坏记录时本次不把 cache 视为完整（计数已可见，且不影响后续请求）。
+        // R5 U8：只有“已加载完全部 commit”时 Memory 过滤才可信；分页窗口（has_more）
+        // 只含最近 N 条，误当完整缓存会让深历史文本搜索恒 0。
+        let loaded_all_commits = data.commits.len() <= per_page;
         cache_filled_for_this_request = metadata_parse_failures == 0
             && metadata.len() == data.commits.len()
+            && loaded_all_commits
             && data.commits.len() <= state.vcslog_top_commits_cache.capacity();
         for m in metadata {
             state.vcslog_top_commits_cache.add(m);
@@ -413,9 +476,28 @@ async fn vcslog_commits(
                     .await?,
             );
         }
-        let allowed: std::collections::HashSet<&crate::vcslog::CommitHash> =
-            matching.as_ref().unwrap().iter().collect();
-        commits.retain(|c| allowed.contains(&c.id));
+        // R5 U8：过滤结果必须按“匹配 hash”重新取页并补 metadata；
+        // 修复前只 retain 当前未过滤页，深历史匹配（不在最近 N 条）永远返回 0。
+        let matched = matching.as_ref().unwrap();
+        let skip = (page.saturating_sub(1)).saturating_mul(per_page);
+        let window: Vec<crate::vcslog::CommitHash> = matched
+            .iter()
+            .skip(skip)
+            .take(per_page + 1)
+            .cloned()
+            .collect();
+        if window.is_empty() {
+            commits.clear();
+        } else {
+            let metas = state
+                .vcslog_provider
+                .read_metadata(repo_id.clone(), &window)
+                .await?;
+            for m in &metas {
+                state.vcslog_top_commits_cache.add(m.clone());
+            }
+            commits = metas.iter().map(|m| m.short.commit.clone()).collect();
+        }
     }
 
     // P1-H 修复：分支头节点集合（refs 中所有分支类型 ref 的 commit_hash → node_id）。
@@ -424,9 +506,7 @@ async fn vcslog_commits(
         .refs
         .iter()
         .filter(|r| r.ref_type.is_branch())
-        .map(|r| {
-            crate::vcslog::CommitId::new(r.commit_hash.clone(), repo_id.clone())
-        })
+        .map(|r| crate::vcslog::CommitId::new(r.commit_hash.clone(), repo_id.clone()))
         .collect();
     // 当前 HEAD：current_branch 对应分支 ref 的 commit_hash
     let current_head_commit_id: Option<crate::vcslog::CommitId> = data
@@ -465,10 +545,7 @@ async fn vcslog_commits(
                 if old.node_count() > new_graph.node_count()
                     && commits.iter().all(|c| {
                         old.commits_info
-                            .get_node(&crate::vcslog::CommitId::new(
-                                c.id.clone(),
-                                repo_id.clone(),
-                            ))
+                            .get_node(&crate::vcslog::CommitId::new(c.id.clone(), repo_id.clone()))
                             .is_some()
                     }) =>
             {
@@ -520,10 +597,8 @@ async fn vcslog_commits(
             cached_by_hash.insert(&m.short.commit.id, m);
         }
     }
-    let mut meta: std::collections::HashMap<
-        crate::vcslog::NodeId,
-        crate::vcslog::NodeDisplayMeta,
-    > = std::collections::HashMap::new();
+    let mut meta: std::collections::HashMap<crate::vcslog::NodeId, crate::vcslog::NodeDisplayMeta> =
+        std::collections::HashMap::new();
     let mut visible_nodes: Vec<crate::vcslog::NodeId> = Vec::with_capacity(window_len);
     for c in commits.iter().take(window_len) {
         let commit_id = crate::vcslog::CommitId::new(c.id.clone(), repo_id.clone());
@@ -620,7 +695,11 @@ async fn vcslog_commits(
         all_hashes,
         total_commits,
         index_status: Some(index_snapshot.status.clone()),
-        commit_source: Some(if index_page_meta.is_empty() { "git" } else { "index" }),
+        commit_source: Some(if index_page_meta.is_empty() {
+            "git"
+        } else {
+            "index"
+        }),
         cursor: None,
         node_elements,
         edge_elements,
@@ -1180,7 +1259,10 @@ async fn open_project(
     state.upsert_recent_project(project.clone()).await?;
     // 启动 VFS 监听器（best-effort——失败记录 stderr 不阻塞项目打开）
     if let Err(e) = state.vfs.start_watcher(&root) {
-        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+        eprintln!(
+            "Heimdall VFS: 启动监听器失败（项目 {}）: {:?}",
+            project.id, e
+        );
     }
     // 启动索引扫描（仅当 indexing=true 时——VFS 刷新无论 indexing 值都执行）
     if state.indexing_service.is_enabled() {
@@ -1296,7 +1378,7 @@ async fn close_project(
     for repo_id in &repo_ids_to_unreg {
         state.git_stage_tracker.unregister_project(repo_id).await;
     }
-// P0-3b：清理该项目的 VcsLog 分片数据（避免关闭后 PermanentGraph 无界残留）
+    // P0-3b：清理该项目的 VcsLog 分片数据（避免关闭后 PermanentGraph 无界残留）
     state.vcslog_data.write().await.remove(&id);
     Ok(Json(serde_json::json!({
         "closed": true,
@@ -1322,8 +1404,11 @@ async fn close_project(
 async fn compute_dot_idea(state: &AppState, project_root: &Path) -> Option<PathBuf> {
     let store_in_root = state.store_project_settings_in_project_root();
     let config_dir = crate::config::AppConfig::config_dir();
-    let desc =
-        crate::project::store::ProjectStoreDescriptor::new(project_root, store_in_root, &config_dir);
+    let desc = crate::project::store::ProjectStoreDescriptor::new(
+        project_root,
+        store_in_root,
+        &config_dir,
+    );
     if store_in_root {
         // 默认模式：dot_idea 指向项目根 .idea，不做创建（IDEA 管理）
         return Some(desc.dot_idea);
@@ -1404,7 +1489,9 @@ async fn delete_project_config(
     }
     // 二次确认：路径不能等于 config_dir 本身或 allowed_root（避免删除整个 .idea 根）
     if path == allowed_root || path == config_dir {
-        return Err(AppError::bad_request("拒绝删除：不能删除配置目录根或全局 .idea 根"));
+        return Err(AppError::bad_request(
+            "拒绝删除：不能删除配置目录根或全局 .idea 根",
+        ));
     }
     // 第二层：canonicalize 后再次校验白名单（防符号链接逃逸）
     let canonical_allowed = allowed_root.canonicalize().unwrap_or(allowed_root.clone());
@@ -1425,7 +1512,9 @@ async fn delete_project_config(
     // 「等值」也返回 true——因此必须在此处显式拦截，否则会删掉整个全局 .idea 根。
     let canonical_config_dir = config_dir.canonicalize().unwrap_or(config_dir.clone());
     if canonical_path == canonical_allowed || canonical_path == canonical_config_dir {
-        return Err(AppError::bad_request("拒绝删除：不能删除配置目录根或全局 .idea 根"));
+        return Err(AppError::bad_request(
+            "拒绝删除：不能删除配置目录根或全局 .idea 根",
+        ));
     }
     match tokio::fs::remove_dir_all(&canonical_path).await {
         Ok(_) => Ok(Json(serde_json::json!({ "cleaned": true }))),
@@ -1559,7 +1648,8 @@ fn nearest_existing_ancestor(target: &Path) -> Option<PathBuf> {
 async fn ensure_within_project(root: &Path, target: &Path) -> AppResult<()> {
     reject_parent_dir_components(target)?;
     // 语义防护：canonicalize 后比较真实路径
-    let canon_root = dunce::canonicalize(root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_root =
+        dunce::canonicalize(root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
     let canon_target = dunce::canonicalize(target)
         .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
     if !canon_target.starts_with(&canon_root) {
@@ -1608,7 +1698,8 @@ async fn create_file(
     // 新建目标不存在——用最近存在祖先做 canonicalize 语义校验（允许逐级创建父目录）
     let ancestor = nearest_existing_ancestor(&raw_target)
         .ok_or_else(|| AppError::bad_request("目标路径无法解析"))?;
-    let canon_root = dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_root =
+        dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
     let canon_ancestor =
         dunce::canonicalize(&ancestor).map_err(|_| AppError::bad_request("目标路径无法解析"))?;
     if !canon_ancestor.starts_with(&canon_root) {
@@ -1640,7 +1731,9 @@ async fn create_file(
             .await
             .map_err(|e| AppError::internal(format!("创建文件失败: {e}")))?;
     }
-    Ok(Json(serde_json::json!({ "created": true, "path": body.path })))
+    Ok(Json(
+        serde_json::json!({ "created": true, "path": body.path }),
+    ))
 }
 
 /// DELETE /projects/:id/file —— 删除项目根内的文件或目录。
@@ -1672,7 +1765,8 @@ async fn delete_file(
     ensure_within_project(&root, &target).await?;
     // 链接绕过防护：上一步的词法比对看不到 junction/符号链接（`link -> .git`）。
     // canonicalize 解析到真实目标后再查一次保护名单。
-    let canon_root = dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_root =
+        dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
     let canon_target = dunce::canonicalize(&target)
         .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
     if let Some(protected) = protected_dir_in(&canon_root, &canon_target) {
@@ -1689,7 +1783,9 @@ async fn delete_file(
             .await
             .map_err(|e| AppError::internal(format!("删除文件失败: {e}")))?;
     }
-    Ok(Json(serde_json::json!({ "deleted": true, "path": body.path })))
+    Ok(Json(
+        serde_json::json!({ "deleted": true, "path": body.path }),
+    ))
 }
 
 /// POST /projects/:id/file/rename —— 重命名项目根内的文件或目录。
@@ -1711,7 +1807,8 @@ async fn rename_file(
     }
     ensure_within_project(&root, &old_path).await?;
     // 链接绕过防护：词法检查看不到 junction/符号链接（`link -> .git`）
-    let canon_root = dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_root =
+        dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
     let canon_old = dunce::canonicalize(&old_path)
         .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
     if let Some(protected) = protected_dir_in(&canon_root, &canon_old) {
@@ -1727,9 +1824,7 @@ async fn rename_file(
         // 同名真实目录/文件）；Unix 上 `foo:bar` 是合法文件名，不能一刀切拒绝。
         || (cfg!(windows) && body.new_name.contains(':'));
     if new_name_invalid {
-        return Err(AppError::bad_request(
-            "新名称不能包含路径分隔符或 ':'",
-        ));
+        return Err(AppError::bad_request("新名称不能包含路径分隔符或 ':'"));
     }
     let parent = old_path.parent().unwrap_or(&root);
     let new_path = parent.join(&body.new_name);
@@ -1787,8 +1882,8 @@ async fn get_project_tree(
     };
 
     // 路径穿越防护：拒绝 .. 组件
-    let sub_clean = crate::sanitize_path(sub_path)
-        .map_err(|_| AppError::invalid_path("路径包含非法组件"))?;
+    let sub_clean =
+        crate::sanitize_path(sub_path).map_err(|_| AppError::invalid_path("路径包含非法组件"))?;
 
     // 拒绝绝对路径（必须相对路径）
     if sub_clean.is_absolute() {
@@ -1911,7 +2006,8 @@ fn status_response_to_map(
         map.insert(norm_path(&e.path), "staged".to_string());
     }
     for e in &status.unstaged {
-        map.entry(norm_path(&e.path)).or_insert_with(|| "unstaged".to_string());
+        map.entry(norm_path(&e.path))
+            .or_insert_with(|| "unstaged".to_string());
     }
     let mut untracked_paths = std::collections::HashSet::new();
     for e in &status.untracked {
@@ -2061,7 +2157,10 @@ async fn save_window_bounds(
 async fn events_sse(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Sse<impl futures::stream::Stream<Item = Result<Event, std::convert::Infallible>>>, AppError> {
+) -> Result<
+    Sse<impl futures::stream::Stream<Item = Result<Event, std::convert::Infallible>>>,
+    AppError,
+> {
     // 与其它 GET 端点一致的 Host 校验（防 DNS rebinding）。EventSource 同源请求天然带 Host。
     check_host(&headers)?;
     let mut rx = state.vfs_events.subscribe();
@@ -2096,9 +2195,7 @@ async fn events_sse(
 ///
 /// 前端若不便使用 SSE，可轮询此端点比对 `seq`；`subscribers` 暴露当前 SSE 连接数
 /// （用于验证"断开清理"：客户端断开后应回落）。
-async fn events_seq(
-    State(state): State<Arc<AppState>>,
-) -> Json<serde_json::Value> {
+async fn events_seq(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "seq": state.change_seq.load(std::sync::atomic::Ordering::SeqCst),
         "subscribers": state.vfs_events.receiver_count(),
@@ -2274,9 +2371,10 @@ async fn vfs_file_put(
     // 显式行尾覆盖：非法值直接 400（避免静默忽略导致"以为切换了但没生效"）。
     let eol_override = match req.eol.as_deref() {
         None => None,
-        Some(s) => Some(crate::vfs::LineEnding::parse(s).ok_or_else(|| {
-            AppError::bad_request("eol 只能是 lf / crlf / mixed")
-        })?),
+        Some(s) => Some(
+            crate::vfs::LineEnding::parse(s)
+                .ok_or_else(|| AppError::bad_request("eol 只能是 lf / crlf / mixed"))?,
+        ),
     };
     // 读取现有内容以保真 BOM/行尾。仅在合理大小内读取（编辑器本身 ≤1MiB 才可打开，
     // 这里给 4MiB 余量；超限则放弃保真、按显式/编辑器内容写，避免无界读）。
@@ -2285,13 +2383,11 @@ async fn vfs_file_put(
     } else {
         None
     };
-    let bytes = crate::vfs::encode_text_for_save(
-        &req.content,
-        existing.as_deref(),
-        req.bom,
-        eol_override,
-    );
-    let parent = abs.parent().ok_or_else(|| AppError::invalid_path("路径无父目录"))?;
+    let bytes =
+        crate::vfs::encode_text_for_save(&req.content, existing.as_deref(), req.bom, eol_override);
+    let parent = abs
+        .parent()
+        .ok_or_else(|| AppError::invalid_path("路径无父目录"))?;
     let tmp_path = parent.join(format!(
         ".heimdall-tmp-{}-{}",
         std::process::id(),
@@ -2313,7 +2409,9 @@ async fn vfs_file_put(
         return Err(AppError::internal(format!("替换文件失败: {e}")));
     }
     state.vfs.refresh(&root, relative)?;
-    Ok(Json(serde_json::json!({ "saved": true, "path": params.path })))
+    Ok(Json(
+        serde_json::json!({ "saved": true, "path": params.path }),
+    ))
 }
 
 /// `POST /api/vfs/:project_id/refresh`
@@ -2387,7 +2485,10 @@ async fn collect_project_changes(
     }
     let merged = git_changes::merge_repo_changes(all);
     // 用 project_id 作为 ChangeListManager key（与 register_project 一致）
-    state.change_list_manager.update_changes(project_id, merged).await;
+    state
+        .change_list_manager
+        .update_changes(project_id, merged)
+        .await;
 }
 
 async fn repo_status(
@@ -2444,9 +2545,8 @@ async fn repo_status(
         };
         drop(inflight);
 
-    // get_or_init runs the closure only once; waiters share the same result.
-    cell
-        .get_or_init(|| async {
+        // get_or_init runs the closure only once; waiters share the same result.
+        cell.get_or_init(|| async {
             let git = state.git_executor.clone();
             let _read = guard.rw_lock.read().await;
             let status_resp = git.status_with_branch(&root).await;
@@ -2508,14 +2608,20 @@ async fn list_branches(
     let mut headers = HeaderMap::new();
     if let Some(rows) = state.branch_cache.get(&id, version) {
         // 诊断头：前端/验收可断言「缓存是否真的命中」（不影响响应体契约）。
-        headers.insert("X-Branch-Cache", axum::http::HeaderValue::from_static("hit"));
+        headers.insert(
+            "X-Branch-Cache",
+            axum::http::HeaderValue::from_static("hit"),
+        );
         return Ok((headers, Json(filter_branch_scope(&rows, scope))));
     }
     let rows = git.branches_all(&root).await?;
     // git 调用后再探测一次版本，避免把「读取期间发生的变化」缓存到旧版本键下。
     let version_after = crate::branch_cache::refs_version(&root);
     state.branch_cache.put(&id, version_after, rows.clone());
-    headers.insert("X-Branch-Cache", axum::http::HeaderValue::from_static("miss"));
+    headers.insert(
+        "X-Branch-Cache",
+        axum::http::HeaderValue::from_static("miss"),
+    );
     Ok((headers, Json(filter_branch_scope(&rows, scope))))
 }
 
@@ -2543,8 +2649,16 @@ async fn rename_branch(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let old = req.get("old").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let new = req.get("new").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let old = req
+        .get("old")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let new = req
+        .get("new")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
     let guard = state.locks.guard(&id).await;
@@ -2558,7 +2672,9 @@ async fn rename_branch(
     result?;
     drop(_write);
     refresh_state_after_command(&state, &id, &root).await;
-    Ok(Json(serde_json::json!({ "renamed": true, "old": old, "new": new })))
+    Ok(Json(
+        serde_json::json!({ "renamed": true, "old": old, "new": new }),
+    ))
 }
 
 async fn get_current_branch(
@@ -2965,12 +3081,8 @@ async fn commit(
     let mut signing_format: Option<String> = None;
     let mut signing_key: Option<String> = None;
     if sign {
-        let cfg = crate::signing::read_cached(
-            &state.signing_config_cache,
-            git_pre.as_ref(),
-            &root,
-        )
-        .await?;
+        let cfg = crate::signing::read_cached(&state.signing_config_cache, git_pre.as_ref(), &root)
+            .await?;
         let key = crate::signing::resolve_commit_key(&cfg, req.signing_key.as_deref())?;
         signing_format = Some(cfg.format.as_str().to_string());
         signing_key = Some(key);
@@ -3226,7 +3338,21 @@ async fn diff_unstaged(
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     // 3.3.3：通过 DiffManager 调用算法层 + 缓存，向后兼容返回 DiffResponse
-    let result = state.diff_manager.diff_unstaged(&root, &path, highlight).await?;
+    let changes_only = params
+        .get("mode")
+        .map(|m| m == "changes-only")
+        .unwrap_or(false);
+    let result = if changes_only {
+        state
+            .diff_manager
+            .diff_changes_only(&root, &path, highlight, false)
+            .await?
+    } else {
+        state
+            .diff_manager
+            .diff_unstaged(&root, &path, highlight)
+            .await?
+    };
     Ok(Json(result))
 }
 
@@ -3254,7 +3380,21 @@ async fn diff_staged(
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     // 3.3.3：通过 DiffManager 调用算法层 + 缓存，向后兼容返回 DiffResponse
-    let result = state.diff_manager.diff_staged(&root, &path, highlight).await?;
+    let changes_only = params
+        .get("mode")
+        .map(|m| m == "changes-only")
+        .unwrap_or(false);
+    let result = if changes_only {
+        state
+            .diff_manager
+            .diff_changes_only(&root, &path, highlight, true)
+            .await?
+    } else {
+        state
+            .diff_manager
+            .diff_staged(&root, &path, highlight)
+            .await?
+    };
     Ok(Json(result))
 }
 
@@ -3262,6 +3402,24 @@ async fn diff_staged(
 ///
 /// 接收 `{ "paths": [...], "mode": "unstaged" | "staged", "highlight": "by_line" | ... }`，
 /// 返回每个文件的 `DiffResponse` 列表。
+/// R5 U3：GET /api/repos/:id/diff/stat
+async fn diff_stat(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<crate::model::DiffStatResponse>, AppError> {
+    let root = resolve_repo_root(&state, &id).await?;
+    let guard = state.locks.guard(&id).await;
+    let _read = guard.rw_lock.read().await;
+    let status = state.git_executor.status(&root).await?;
+    let untracked: Vec<String> = status.untracked.iter().map(|e| e.path.clone()).collect();
+    let entries = state.diff_manager.diff_stat(&root, &untracked).await?;
+    let mut files = std::collections::HashMap::new();
+    for entry in entries {
+        files.insert(entry.path.clone(), entry);
+    }
+    Ok(Json(crate::model::DiffStatResponse { files }))
+}
+
 async fn diff_chain(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3292,7 +3450,9 @@ async fn diff_chain(
     } else {
         "unstaged"
     };
-    let highlight = body.highlight.unwrap_or(crate::diff::HighlightPolicy::ByWord);
+    let highlight = body
+        .highlight
+        .unwrap_or(crate::diff::HighlightPolicy::ByWord);
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     let results = state
@@ -3480,14 +3640,12 @@ async fn log(
     // 3.4.1 git4idea-cmd-framework：既有 /repos/:id/log 标记 deprecated，
     // 建议迁移到 /api/repositories/:repo_id/log（基于 GitRepository.current_head）
     let mut response = Json(commits).into_response();
-    response.headers_mut().insert(
-        "deprecation",
-        "true".parse().unwrap(),
-    );
-    response.headers_mut().insert(
-        "sunset",
-        "v0.4.0".parse().unwrap(),
-    );
+    response
+        .headers_mut()
+        .insert("deprecation", "true".parse().unwrap());
+    response
+        .headers_mut()
+        .insert("sunset", "v0.4.0".parse().unwrap());
     Ok(response)
 }
 
@@ -3531,14 +3689,12 @@ async fn head(
     // 3.4.1 git4idea-cmd-framework：既有 /repos/:id/head 标记 deprecated，
     // 建议迁移到 /api/repositories/:repo_id/head（复用 GitRepository.current_branch/current_head）
     let mut response = Json(body).into_response();
-    response.headers_mut().insert(
-        "deprecation",
-        "true".parse().unwrap(),
-    );
-    response.headers_mut().insert(
-        "sunset",
-        "v0.4.0".parse().unwrap(),
-    );
+    response
+        .headers_mut()
+        .insert("deprecation", "true".parse().unwrap());
+    response
+        .headers_mut()
+        .insert("sunset", "v0.4.0".parse().unwrap());
     Ok(response)
 }
 
@@ -3654,7 +3810,13 @@ async fn fetch(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "origin".to_string());
-    if all && req.remote.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+    if all
+        && req
+            .remote
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    {
         return Err(AppError::bad_request(
             "remote 与 all 互斥：全量拉取请只传 all=true",
         ));
@@ -3803,13 +3965,7 @@ async fn push(
         )));
     }
     let result = git
-        .push(
-            &root,
-            remote,
-            &branch,
-            false,
-            force_with_lease,
-        )
+        .push(&root, remote, &branch, false, force_with_lease)
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -3857,7 +4013,9 @@ async fn merge(
     drop(_write_guard);
     refresh_state_after_command(&state, &id, &root).await;
     let squash = req.mode.as_deref() == Some("squash");
-    Ok(Json(serde_json::json!({ "merged": true, "squash": squash })))
+    Ok(Json(
+        serde_json::json!({ "merged": true, "squash": squash }),
+    ))
 }
 
 async fn merge_abort(
@@ -3980,7 +4138,10 @@ async fn init_repo(
     // 旧实现只 upsert_recent_project，无 watcher / 无 register，导致 init 后
     // `GET /api/repositories?project_id=` 返回空（A4 即时路径完全失效）。
     if let Err(e) = state.vfs.start_watcher(&root) {
-        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+        eprintln!(
+            "Heimdall VFS: 启动监听器失败（项目 {}）: {:?}",
+            project.id, e
+        );
     }
     if state.indexing_service.is_enabled() {
         let pk = crate::config::project_key(&root);
@@ -4037,7 +4198,10 @@ async fn init_standalone(
     // 旧实现只 upsert_recent_project，无 watcher / 无 register，导致 init 后
     // `GET /api/repositories?project_id=` 返回空（A4 即时路径完全失效）。
     if let Err(e) = state.vfs.start_watcher(&root) {
-        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+        eprintln!(
+            "Heimdall VFS: 启动监听器失败（项目 {}）: {:?}",
+            project.id, e
+        );
     }
     if state.indexing_service.is_enabled() {
         let pk = crate::config::project_key(&root);
@@ -4072,7 +4236,9 @@ async fn system_shutdown(
     #[cfg(target_os = "windows")]
     {
         crate::tray::signal_quit();
-        Ok(Json(serde_json::json!({ "shutdown": true, "via": "tray_signal" })))
+        Ok(Json(
+            serde_json::json!({ "shutdown": true, "via": "tray_signal" }),
+        ))
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -4080,7 +4246,9 @@ async fn system_shutdown(
         // 主要用于在 CI（Linux/macOS）上跑测试时该端点不被期待触发退出。
         let _ = state;
         let _ = headers;
-        Ok(Json(serde_json::json!({ "shutdown": false, "reason": "no_tray_on_non_windows" })))
+        Ok(Json(
+            serde_json::json!({ "shutdown": false, "reason": "no_tray_on_non_windows" }),
+        ))
     }
 }
 
@@ -4281,7 +4449,10 @@ async fn clone_repo(
     // 旧实现只 upsert_recent_project，无 watcher / 无 register，导致 clone 后
     // `GET /api/repositories?project_id=` 返回空（A4 即时路径完全失效）。
     if let Err(e) = state.vfs.start_watcher(&target) {
-        eprintln!("Heimdall VFS: 启动监听器失败（项目 {}）: {:?}", project.id, e);
+        eprintln!(
+            "Heimdall VFS: 启动监听器失败（项目 {}）: {:?}",
+            project.id, e
+        );
     }
     if state.indexing_service.is_enabled() {
         let pk = crate::config::project_key(&target);
@@ -4351,7 +4522,9 @@ async fn list_stored_credentials(
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::credential::CredentialEntry>>, AppError> {
     check_host(&headers)?;
-    let entries = state.credential_store.list(crate::credential::CREDENTIAL_SERVICE);
+    let entries = state
+        .credential_store
+        .list(crate::credential::CREDENTIAL_SERVICE);
     Ok(Json(entries))
 }
 
@@ -4385,7 +4558,9 @@ async fn store_credential(
             &req.password,
         )
         .map_err(|e| AppError::internal(format!("存储凭证失败: {e}")))?;
-    Ok(Json(serde_json::json!({ "stored": true, "account": req.account })))
+    Ok(Json(
+        serde_json::json!({ "stored": true, "account": req.account }),
+    ))
 }
 
 /// 获取指定凭证（含密码明文，仅供本地复制 passphrase 使用）。
@@ -4420,7 +4595,9 @@ async fn delete_credential(
         .credential_store
         .delete(crate::credential::CREDENTIAL_SERVICE, &account)
         .map_err(|e| AppError::internal(format!("删除凭证失败: {e}")))?;
-    Ok(Json(serde_json::json!({ "deleted": true, "account": account })))
+    Ok(Json(
+        serde_json::json!({ "deleted": true, "account": account }),
+    ))
 }
 
 // ---- Phase 2: line staging ----
@@ -4675,17 +4852,23 @@ async fn resolve_conflict(
             return Err(AppError::bad_request("缺少解决选择"));
         }
         // Detect per-block choices: entries contain a numeric `block` field.
-        let has_block = choices.iter().any(|c| c.get("block").and_then(|v| v.as_u64()).is_some());
+        let has_block = choices
+            .iter()
+            .any(|c| c.get("block").and_then(|v| v.as_u64()).is_some());
         if has_block {
             // Per-block reconstruction. Read the current conflict versions
             // (with rebase swap applied) to obtain the blocks, then rebuild
             // the file by walking the blocks and applying each choice.
-            let mut cv = git.conflict_versions(&root, &path).await
+            let mut cv = git
+                .conflict_versions(&root, &path)
+                .await
                 .map_err(|e| AppError::git_error(format!("读取冲突版本失败: {:?}", e)))?;
             if rebase_reversed {
                 apply_rebase_orientation(&mut cv);
             }
-            let blocks = cv.blocks.as_ref()
+            let blocks = cv
+                .blocks
+                .as_ref()
                 .ok_or_else(|| AppError::conflict("冲突文件无行级块结构（可能为二进制）"))?;
             // D-3 修复：无块结构（已解决/非冲突文件）时拒绝，绝不写入空内容。
             if blocks.is_empty() {
@@ -4696,15 +4879,18 @@ async fn resolve_conflict(
             // Collect (block_index, choice, manual_text) tuples.
             let mut parsed: Vec<(usize, String, Option<String>)> = Vec::new();
             for entry in &choices {
-                let block_idx = entry.get("block")
+                let block_idx = entry
+                    .get("block")
                     .and_then(|v| v.as_u64())
                     .ok_or_else(|| AppError::bad_request("choices 缺少 block 字段"))?
                     as usize;
-                let choice = entry.get("choice")
+                let choice = entry
+                    .get("choice")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let manual = entry.get("manual")
+                let manual = entry
+                    .get("manual")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
                 parsed.push((block_idx, choice, manual));
@@ -4830,7 +5016,9 @@ async fn rebase_continue(
         .git_dir(&root)
         .await
         .unwrap_or_else(|| root.join(".git").to_string_lossy().to_string());
-    let result = git.rebase_continue_with_queue(&root, Path::new(&git_dir)).await;
+    let result = git
+        .rebase_continue_with_queue(&root, Path::new(&git_dir))
+        .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     let out = result?;
@@ -4845,7 +5033,10 @@ async fn rebase_continue(
         if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("rebase 继续后再次产生冲突"))
         } else {
-            Err(AppError::git_error(format!("git rebase --continue 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git rebase --continue 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -4927,7 +5118,9 @@ async fn cherry_pick(
     // Pre-checks: op in progress, empty repo, commits exist, no merge commits.
     if let Some(op) = git.op_in_progress(&root).await {
         ip_lock.release().await;
-        return Err(AppError::merge_in_progress(format!("{op} 操作进行中，不能执行 cherry-pick")));
+        return Err(AppError::merge_in_progress(format!(
+            "{op} 操作进行中，不能执行 cherry-pick"
+        )));
     }
     let head_ok = git
         .run_utf8(&root, &["rev-parse", "--verify", "HEAD"], false)
@@ -5021,12 +5214,10 @@ async fn cherry_pick(
             ))
             .with_extra(extra));
         }
-        return Err(AppError::git_error(format!(
-            "cherry-pick {} 失败: {}",
-            hash,
-            stderr.trim()
-        ))
-        .with_extra(extra));
+        return Err(
+            AppError::git_error(format!("cherry-pick {} 失败: {}", hash, stderr.trim()))
+                .with_extra(extra),
+        );
     }
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -5098,14 +5289,19 @@ async fn cherry_pick_continue(
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
         let stderr = out.stderr;
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
-            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        if stderr.contains("is now empty")
+            || stderr.contains("nothing to commit")
+            || out.stdout.contains("is now empty")
+            || out.stdout.contains("nothing to commit")
         {
             Err(AppError::empty_commit("cherry-pick 继续后为空提交，可跳过"))
         } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("cherry-pick 继续后再次产生冲突"))
         } else {
-            Err(AppError::git_error(format!("git cherry-pick --continue 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git cherry-pick --continue 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5137,7 +5333,10 @@ async fn cherry_pick_skip(
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "skipped": true })))
     } else {
-        Err(AppError::git_error(format!("git cherry-pick --skip 失败: {}", out.stderr.trim())))
+        Err(AppError::git_error(format!(
+            "git cherry-pick --skip 失败: {}",
+            out.stderr.trim()
+        )))
     }
 }
 
@@ -5159,7 +5358,9 @@ async fn revert(
 
     if let Some(op) = git.op_in_progress(&root).await {
         ip_lock.release().await;
-        return Err(AppError::merge_in_progress(format!("{op} 操作进行中，不能执行 revert")));
+        return Err(AppError::merge_in_progress(format!(
+            "{op} 操作进行中，不能执行 revert"
+        )));
     }
     let head_ok = git
         .run_utf8(&root, &["rev-parse", "--verify", "HEAD"], false)
@@ -5190,7 +5391,9 @@ async fn revert(
         }
         if *n == 0 {
             ip_lock.release().await;
-            return Err(AppError::root_commit(format!("提交 {h} 是 root commit，不可 Revert")));
+            return Err(AppError::root_commit(format!(
+                "提交 {h} 是 root commit，不可 Revert"
+            )));
         }
     }
 
@@ -5215,14 +5418,19 @@ async fn revert(
         let stderr = out.stderr.clone();
         ip_lock.release().await;
         locks::mark_dirty(&state.locks, &id).await;
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
-            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        if stderr.contains("is now empty")
+            || stderr.contains("nothing to commit")
+            || out.stdout.contains("is now empty")
+            || out.stdout.contains("nothing to commit")
         {
             Err(AppError::empty_commit("revert 产生空提交，可跳过"))
         } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("revert 产生冲突"))
         } else {
-            Err(AppError::git_error(format!("git revert 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git revert 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5284,14 +5492,19 @@ async fn revert_continue(
         Ok(Json(serde_json::json!({ "continued": true })))
     } else {
         let stderr = out.stderr;
-        if stderr.contains("is now empty") || stderr.contains("nothing to commit")
-            || out.stdout.contains("is now empty") || out.stdout.contains("nothing to commit")
+        if stderr.contains("is now empty")
+            || stderr.contains("nothing to commit")
+            || out.stdout.contains("is now empty")
+            || out.stdout.contains("nothing to commit")
         {
             Err(AppError::empty_commit("revert 继续后为空提交，可跳过"))
         } else if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("revert 继续后再次产生冲突"))
         } else {
-            Err(AppError::git_error(format!("git revert --continue 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git revert --continue 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5323,7 +5536,10 @@ async fn revert_skip(
         refresh_state_after_command(&state, &id, &root).await;
         Ok(Json(serde_json::json!({ "skipped": true })))
     } else {
-        Err(AppError::git_error(format!("git revert --skip 失败: {}", out.stderr.trim())))
+        Err(AppError::git_error(format!(
+            "git revert --skip 失败: {}",
+            out.stderr.trim()
+        )))
     }
 }
 
@@ -5345,7 +5561,9 @@ async fn rebase_todo(
     }
     let git = state.git_executor.clone();
     let entries = git.rebase_todo(&root, upstream).await?;
-    Ok(Json(serde_json::json!({ "entries": entries, "upstream": upstream })))
+    Ok(Json(
+        serde_json::json!({ "entries": entries, "upstream": upstream }),
+    ))
 }
 
 async fn rebase_interactive(
@@ -5368,7 +5586,9 @@ async fn rebase_interactive(
     }
     if let Some(op) = git.op_in_progress(&root).await {
         ip_lock.release().await;
-        return Err(AppError::merge_in_progress(format!("{op} 操作进行中，不能发起 rebase")));
+        return Err(AppError::merge_in_progress(format!(
+            "{op} 操作进行中，不能发起 rebase"
+        )));
     }
     let mode = req.mode.as_deref().unwrap_or("interactive");
     if mode == "plain" {
@@ -5376,7 +5596,11 @@ async fn rebase_interactive(
         let verify = git
             .run_utf8(
                 &root,
-                &["rev-parse", "--verify", &format!("{}^{{commit}}", req.upstream)],
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{}^{{commit}}", req.upstream),
+                ],
                 false,
             )
             .await;
@@ -5404,7 +5628,12 @@ async fn rebase_interactive(
         if dirty {
             let before = git.stash_list(&root).await.map(|v| v.len()).unwrap_or(0);
             if let Err(e) = git
-                .stash_push_opts(&root, Some("heimdall: auto-stash before rebase"), true, false)
+                .stash_push_opts(
+                    &root,
+                    Some("heimdall: auto-stash before rebase"),
+                    true,
+                    false,
+                )
                 .await
             {
                 ip_lock.release().await;
@@ -5438,11 +5667,10 @@ async fn rebase_interactive(
             if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
                 return Err(AppError::conflict("rebase 产生冲突").with_extra(extra));
             }
-            return Err(AppError::git_error(format!(
-                "git rebase 失败: {}",
-                stderr.trim()
-            ))
-            .with_extra(extra));
+            return Err(
+                AppError::git_error(format!("git rebase 失败: {}", stderr.trim()))
+                    .with_extra(extra),
+            );
         }
         // 成功：恢复自动 stash（若存在）；恢复冲突则保留 stash 并返回警告。
         let mut unstash = "none";
@@ -5509,10 +5737,14 @@ async fn rebase_interactive(
         let stderr = out.stderr;
         if CONFLICT_SIGNALS.iter().any(|s| stderr.contains(s)) {
             Err(AppError::conflict("rebase 产生冲突"))
-        } else if stderr.contains("cannot 'squash'") || stderr.contains("without a previous commit") {
+        } else if stderr.contains("cannot 'squash'") || stderr.contains("without a previous commit")
+        {
             Err(AppError::bad_request("squash/fixup 前驱必须是 pick/reword"))
         } else {
-            Err(AppError::git_error(format!("git rebase -i 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git rebase -i 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5566,7 +5798,13 @@ async fn create_worktree(
         }
     }
     let result = git
-        .worktree_add(&root, &target, reference, new_branch, req.branch_name.as_deref())
+        .worktree_add(
+            &root,
+            &target,
+            reference,
+            new_branch,
+            req.branch_name.as_deref(),
+        )
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -5575,13 +5813,18 @@ async fn create_worktree(
         Err(e) => return Err(e),
     };
     if out.success {
-        Ok(Json(serde_json::json!({ "created": true, "path": req.path })))
+        Ok(Json(
+            serde_json::json!({ "created": true, "path": req.path }),
+        ))
     } else {
         let stderr = out.stderr;
         if stderr.contains("already checked out") || stderr.contains("is already used by") {
             Err(AppError::branch_in_use("分支已在其他 worktree 检出"))
         } else {
-            Err(AppError::git_error(format!("git worktree add 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git worktree add 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5595,7 +5838,9 @@ async fn delete_worktree(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
-    let path_str = params.get("path").ok_or_else(|| AppError::bad_request("path 参数必填"))?;
+    let path_str = params
+        .get("path")
+        .ok_or_else(|| AppError::bad_request("path 参数必填"))?;
     let target = PathBuf::from(path_str);
     // Never allow deleting the main worktree (path == repo root).
     if crate::fsutil::canonicalize_quiet(&target) == crate::fsutil::canonicalize_quiet(&root) {
@@ -5625,11 +5870,16 @@ async fn delete_worktree(
         if stderr.contains("modified or untracked files") || stderr.contains("contains modified") {
             Err(AppError::workspace_dirty("该 worktree 有未提交变更"))
         } else if stderr.contains("locked") {
-            Err(AppError::worktree_locked("该 worktree 已锁定，请先解锁或强制删除"))
+            Err(AppError::worktree_locked(
+                "该 worktree 已锁定，请先解锁或强制删除",
+            ))
         } else if stderr.contains("Permission denied") || stderr.contains("unable to remove") {
             Err(AppError::conflict("删除失败，目录可能被其他程序占用"))
         } else {
-            Err(AppError::git_error(format!("git worktree remove 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git worktree remove 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5667,7 +5917,10 @@ async fn lock_worktree(
     if out.success {
         Ok(Json(serde_json::json!({ "locked": true })))
     } else {
-        Err(AppError::git_error(format!("git worktree lock 失败: {}", out.stderr.trim())))
+        Err(AppError::git_error(format!(
+            "git worktree lock 失败: {}",
+            out.stderr.trim()
+        )))
     }
 }
 
@@ -5692,7 +5945,10 @@ async fn unlock_worktree(
     if out.success {
         Ok(Json(serde_json::json!({ "unlocked": true })))
     } else {
-        Err(AppError::git_error(format!("git worktree unlock 失败: {}", out.stderr.trim())))
+        Err(AppError::git_error(format!(
+            "git worktree unlock 失败: {}",
+            out.stderr.trim()
+        )))
     }
 }
 
@@ -5726,7 +5982,10 @@ async fn update_submodules(
     if out.success {
         Ok(Json(serde_json::json!({ "updated": true })))
     } else {
-        Err(AppError::git_error(format!("git submodule update 失败: {}", out.stderr.trim())))
+        Err(AppError::git_error(format!(
+            "git submodule update 失败: {}",
+            out.stderr.trim()
+        )))
     }
 }
 
@@ -5739,7 +5998,8 @@ async fn add_submodule(
     let root = resolve_repo_root(&state, &id).await?;
     write_guard(&state, &headers, &root).await?;
     // URL protocol whitelist (ext:: etc.) — allow relative URLs for submodules.
-    if !is_allowed_clone_url(&req.url) && !req.url.starts_with("./") && !req.url.starts_with("../") {
+    if !is_allowed_clone_url(&req.url) && !req.url.starts_with("./") && !req.url.starts_with("../")
+    {
         return Err(AppError::bad_request("子模块 URL 不被允许的协议"));
     }
     let guard = state.locks.guard(&id).await;
@@ -5761,7 +6021,10 @@ async fn add_submodule(
         if stderr.contains("already exists in the index") || stderr.contains("already exists") {
             Err(AppError::invalid_path("子模块路径已存在"))
         } else {
-            Err(AppError::git_error(format!("git submodule add 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git submodule add 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5783,7 +6046,9 @@ async fn add_remote(
         || name.contains('/')
         || name.starts_with('-')
     {
-        return Err(AppError::bad_request("远程名不合法（非空、无空格、不含 /、不以 - 开头）"));
+        return Err(AppError::bad_request(
+            "远程名不合法（非空、无空格、不含 /、不以 - 开头）",
+        ));
     }
     if !is_allowed_clone_url(&req.url) {
         return Err(AppError::bad_request("远程 URL 不被允许的协议"));
@@ -5807,7 +6072,10 @@ async fn add_remote(
         if stderr.contains("already exists") {
             Err(AppError::remote_exists(format!("远程 {name} 已存在")))
         } else {
-            Err(AppError::git_error(format!("git remote add 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git remote add 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5849,7 +6117,10 @@ async fn patch_remote(
         let out = git.remote_set_url(&root, &name, url).await?;
         if !out.success {
             ip_lock.release().await;
-            return Err(AppError::git_error(format!("git remote set-url 失败: {}", out.stderr.trim())));
+            return Err(AppError::git_error(format!(
+                "git remote set-url 失败: {}",
+                out.stderr.trim()
+            )));
         }
     }
     if let Some(new_name) = &req.new_name {
@@ -5898,7 +6169,10 @@ async fn delete_remote(
         if stderr.contains("does not exist") {
             Err(AppError::not_found(format!("远程 {name} 不存在")))
         } else {
-            Err(AppError::git_error(format!("git remote remove 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git remote remove 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -5931,7 +6205,10 @@ async fn delete_remote_tag(
         if stderr.contains("remote ref does not exist") || stderr.contains("does not appear") {
             Err(AppError::not_found(format!("远程 tag {name} 不存在")))
         } else {
-            Err(AppError::git_error(format!("git push 删除远程 tag 失败: {}", stderr.trim())))
+            Err(AppError::git_error(format!(
+                "git push 删除远程 tag 失败: {}",
+                stderr.trim()
+            )))
         }
     }
 }
@@ -6193,7 +6470,10 @@ async fn add_gitignore(
     let (path, parent): (std::path::PathBuf, Option<std::path::PathBuf>) =
         if target == "info-exclude" || target == "info/exclude" {
             let gitdir = crate::git::worktree_gitdir(&root).unwrap_or_else(|| root.join(".git"));
-            (gitdir.join("info").join("exclude"), Some(gitdir.join("info")))
+            (
+                gitdir.join("info").join("exclude"),
+                Some(gitdir.join("info")),
+            )
         } else if target == "global" {
             // 3.4.19：全局 ignore（core.excludesFile / 平台默认路径）。
             let info = crate::gitignore_mgr::resolve_global_ignore_cached(
@@ -6219,7 +6499,11 @@ async fn add_gitignore(
     }
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     // Detect existing line ending style.
-    let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+    let eol = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut out = String::new();
     if !existing.is_empty() && !existing.ends_with('\n') && !existing.ends_with('\r') {
         out.push_str(&existing);
@@ -6246,7 +6530,7 @@ async fn add_gitignore(
         out.push_str(eol);
         added += 1;
     }
-if added > 0 {
+    if added > 0 {
         crate::gitignore_mgr::write_atomic(&path, &out)?;
     }
     // 3.4.19：已跟踪文件加进 .gitignore 不会生效，显式提示 `git rm --cached`。
@@ -6276,7 +6560,12 @@ if added > 0 {
 async fn tracked_rules(git: &GitExecutor, root: &Path, rules: &[String]) -> Vec<String> {
     let candidates: Vec<String> = rules
         .iter()
-        .map(|r| r.trim().trim_start_matches('/').trim_end_matches('/').to_string())
+        .map(|r| {
+            r.trim()
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .to_string()
+        })
         .filter(|r| {
             !r.is_empty()
                 && !r.starts_with('!')
@@ -6345,12 +6634,14 @@ async fn set_store_dir_gitignore(
                 "reason": "项目根 .gitignore 已忽略 .idea/，无需在 Store Dir 重复生成",
             })));
         }
-        tokio::fs::create_dir_all(&desc.dot_idea).await.map_err(|e| {
-            AppError::internal(format!(
-                "创建 Store Dir 失败: {}: {e}",
-                desc.dot_idea.display()
-            ))
-        })?;
+        tokio::fs::create_dir_all(&desc.dot_idea)
+            .await
+            .map_err(|e| {
+                AppError::internal(format!(
+                    "创建 Store Dir 失败: {}: {e}",
+                    desc.dot_idea.display()
+                ))
+            })?;
         let outcome = crate::gitignore_mgr::ensure_store_dir_ignore(&path)?;
         locks::mark_dirty(&state.locks, &id).await;
         return Ok(Json(serde_json::json!({
@@ -6473,7 +6764,10 @@ async fn search_commits(
     if q.chars().count() > 256 || q.chars().any(|c| c.is_control()) {
         return Err(AppError::bad_request("关键词过长或含控制字符"));
     }
-    let search_type = params.get("type").cloned().unwrap_or_else(|| "message".to_string());
+    let search_type = params
+        .get("type")
+        .cloned()
+        .unwrap_or_else(|| "message".to_string());
     let page: u32 = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
     let per_page: u32 = params
         .get("per_page")
@@ -6481,7 +6775,9 @@ async fn search_commits(
         .unwrap_or(50)
         .max(1);
     let git = state.git_executor.clone();
-    Ok(Json(git.search(&root, &q, &search_type, page, per_page).await?))
+    Ok(Json(
+        git.search(&root, &q, &search_type, page, per_page).await?,
+    ))
 }
 
 /// GET /repos/:id/line-status?path=<path> —— 获取 Editor Gutter 行级状态（3.3.2 git-change-track）。
@@ -6532,8 +6828,8 @@ async fn get_line_status(
     reject_parent_dir_components(&local_path)?;
     // 语义防护：canonicalize 后比较真实路径（与 ensure_within_project 同策略，
     // 但此处允许 target == root 的子文件，故不调用 ensure_within_project 的「拒绝等于 root」分支）
-    let canon_root = dunce::canonicalize(&root)
-        .map_err(|_| AppError::internal("项目根目录无法解析"))?;
+    let canon_root =
+        dunce::canonicalize(&root).map_err(|_| AppError::internal("项目根目录无法解析"))?;
     let canon_target = dunce::canonicalize(&local_path)
         .map_err(|_| AppError::bad_request("目标路径无法解析或不存在"))?;
     if !canon_target.starts_with(&canon_root) {
@@ -6694,7 +6990,9 @@ async fn search_content(
                 })
             })
             .collect();
-        Ok(Json(serde_json::json!({ "results": json_results, "mode": "indexed" })))
+        Ok(Json(
+            serde_json::json!({ "results": json_results, "mode": "indexed" }),
+        ))
     } else {
         // 索引禁用——遍历 VFS 文件树逐文件搜索
         let tree = crate::vfs::collect_tree(&state.vfs, &root, 5)?;
@@ -6740,7 +7038,9 @@ async fn search_content(
             // 每文件 yield 确保不饿死 reactor
             tokio::task::yield_now().await;
         }
-        Ok(Json(serde_json::json!({ "results": results, "mode": "traversal" })))
+        Ok(Json(
+            serde_json::json!({ "results": results, "mode": "traversal" }),
+        ))
     }
 }
 
@@ -6895,8 +7195,12 @@ async fn update_general_settings(
         indexing: req.indexing,
         vcslog_show_in_editor: req.vcslog_show_in_editor,
     };
-    apply_general_settings(state.as_ref(), patch, req.store_project_settings_in_project_root)
-        .await?;
+    apply_general_settings(
+        state.as_ref(),
+        patch,
+        req.store_project_settings_in_project_root,
+    )
+    .await?;
     Ok(Json(current_general_settings(&state)))
 }
 
@@ -6974,7 +7278,9 @@ async fn get_repository(
         let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
         if let Some(r) = repo {
             let g = r.lock().await;
-            return Ok(Json(serde_json::to_value(&*g).unwrap_or(serde_json::Value::Null)));
+            return Ok(Json(
+                serde_json::to_value(&*g).unwrap_or(serde_json::Value::Null),
+            ));
         }
     }
     Err(AppError::not_found("GitRepository 不存在"))
@@ -7014,9 +7320,9 @@ async fn get_repository_remotes(
         let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
         if let Some(r) = repo {
             let g = r.lock().await;
-            return Ok(Json(serde_json::to_value(&g.remotes).unwrap_or(
-                serde_json::Value::Array(vec![]),
-            )));
+            return Ok(Json(
+                serde_json::to_value(&g.remotes).unwrap_or(serde_json::Value::Array(vec![])),
+            ));
         }
     }
     Err(AppError::not_found("GitRepository 不存在"))
@@ -7034,9 +7340,9 @@ async fn get_repository_branches(
         let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
         if let Some(r) = repo {
             let g = r.lock().await;
-            return Ok(Json(serde_json::to_value(&g.branches).unwrap_or(
-                serde_json::Value::Array(vec![]),
-            )));
+            return Ok(Json(
+                serde_json::to_value(&g.branches).unwrap_or(serde_json::Value::Array(vec![])),
+            ));
         }
     }
     Err(AppError::not_found("GitRepository 不存在"))
@@ -7055,9 +7361,9 @@ async fn get_repository_worktrees(
         let repo = state.git_repo_manager.get_repo(&project.id, &repo_id);
         if let Some(r) = repo {
             let g = r.lock().await;
-            return Ok(Json(serde_json::to_value(&g.worktrees).unwrap_or(
-                serde_json::Value::Array(vec![]),
-            )));
+            return Ok(Json(
+                serde_json::to_value(&g.worktrees).unwrap_or(serde_json::Value::Array(vec![])),
+            ));
         }
     }
     Err(AppError::not_found("GitRepository 不存在"))
@@ -7090,9 +7396,10 @@ async fn repository_log(
             let root = g.root.clone();
             // 非 detached 时 current_head 为 None（git-repo-model D1 设计），
             // 从 current_branch.hash 获取 HEAD commit hash 作为 current_head 返回。
-            let current_head = g.current_head.clone().or_else(|| {
-                g.current_branch.as_ref().map(|b| b.hash.clone())
-            });
+            let current_head = g
+                .current_head
+                .clone()
+                .or_else(|| g.current_branch.as_ref().map(|b| b.hash.clone()));
             drop(g);
             // 调用 GitExecutor::log（内部使用 log_stream 流式收集，D6 流式改造）
             let commits = state.git_executor.log(&root, page, per_page).await?;
@@ -7132,9 +7439,10 @@ async fn repository_head(
             // 非 detached 时 current_head 为 None（git-repo-model D1 设计：current_head 仅 detached 时填充），
             // 从 current_branch.hash 获取 HEAD commit hash 作为 current_head 返回。
             let detached = g.current_branch.is_none();
-            let current_head = g.current_head.clone().or_else(|| {
-                g.current_branch.as_ref().map(|b| b.hash.clone())
-            });
+            let current_head = g
+                .current_head
+                .clone()
+                .or_else(|| g.current_branch.as_ref().map(|b| b.hash.clone()));
             let current_branch = g.current_branch.as_ref().map(|b| b.name.clone());
             let op_in_progress = match g.state {
                 git_repo::GitRepositoryState::Normal => None,
@@ -7172,39 +7480,37 @@ async fn repository_head(
 /// 启动 VFS GitDir watcher 监听 `.git/` 元数据变化，触发 `on_git_change` 调用
 /// `refresh_state`（D8：失败不重试 + 保留旧 state）。best-effort：失败降级到仅关键命令后
 /// 主动刷新（A4.4 容错降级）。
-async fn register_project_git_repos(
-    state: &AppState,
-    project_id: &str,
-    project_root: &Path,
-) {
+async fn register_project_git_repos(state: &AppState, project_id: &str, project_root: &Path) {
     // 审计 F2-03：内容根以项目模型为准（`default_module.content_roots`），不再硬编码
-// 单内容根；模型缺省/为空时回退项目根，保持既有单 root 行为完全不变。
-// 多 root 的实际发现由 `git_discovery::discover` 的有界递归完成。
-let declared_roots: Vec<PathBuf> = state
-    .read_projects()
-    .await
-    .into_iter()
-    .find(|p| p.id == project_id)
-    .and_then(|p| p.default_module)
-    .map(|m| {
-        m.content_roots
-            .into_iter()
-            .map(|c| PathBuf::from(c.path))
-            .collect()
-    })
-    .unwrap_or_default();
-let content_roots = if declared_roots.is_empty() {
-    vec![project_root.to_path_buf()]
-} else {
-    declared_roots
-};
+    // 单内容根；模型缺省/为空时回退项目根，保持既有单 root 行为完全不变。
+    // 多 root 的实际发现由 `git_discovery::discover` 的有界递归完成。
+    let declared_roots: Vec<PathBuf> = state
+        .read_projects()
+        .await
+        .into_iter()
+        .find(|p| p.id == project_id)
+        .and_then(|p| p.default_module)
+        .map(|m| {
+            m.content_roots
+                .into_iter()
+                .map(|c| PathBuf::from(c.path))
+                .collect()
+        })
+        .unwrap_or_default();
+    let content_roots = if declared_roots.is_empty() {
+        vec![project_root.to_path_buf()]
+    } else {
+        declared_roots
+    };
     // P0-4: 用 spawn_blocking 包裹同步 discover（含 std::fs I/O），避免冻结 current_thread reactor
     // R2 N-6: 区分 JoinError（panic）与正常空结果，避免静默吞没 panic
     //   原实现 `.unwrap_or_default()` 在 JoinError（panic）时静默返回空 Vec，无日志，
     //   导致 discover 失败时项目不注册 GitRepository 但调用方无感知。
     //   改用 match 显式区分：JoinError 时 eprintln 记录并 return；正常空 Vec 也 return。
-    let discovered = match tokio::task::spawn_blocking(move || git_discovery::discover(&content_roots))
-        .await
+    let discovered = match tokio::task::spawn_blocking(move || {
+        git_discovery::discover(&content_roots)
+    })
+    .await
     {
         Ok(d) => d,
         Err(e) => {
@@ -7219,7 +7525,9 @@ let content_roots = if declared_roots.is_empty() {
     if discovered.is_empty() {
         return;
     }
-    let repo_ids = state.git_repo_manager.register_project(project_id, discovered);
+    let repo_ids = state
+        .git_repo_manager
+        .register_project(project_id, discovered);
     // 对每个 GitRepository 调用 refresh_state 填充 state/current_branch/remotes/worktrees
     for repo_id in &repo_ids {
         if let Some(repo) = state.git_repo_manager.get_repo(project_id, repo_id) {
@@ -7238,7 +7546,10 @@ let content_roots = if declared_roots.is_empty() {
             let repo = repo_arc.lock().await;
             let repo_root = repo.root.clone();
             drop(repo);
-            state.git_stage_tracker.register_project(repo_id, repo_root).await;
+            state
+                .git_stage_tracker
+                .register_project(repo_id, repo_root)
+                .await;
         }
     }
 
@@ -7253,7 +7564,10 @@ let content_roots = if declared_roots.is_empty() {
     // 翻倍，close_project 时句柄释放变慢（vfs-test V4「关闭后可删除项目根」失败）。
     // 复用单 watcher + 多 sink 是 D7 的原设计意图（"事件 sink 链中根据 path 是否以
     // .git/ 开头分发"）。
-    if !state.vfs.has_watcher(project_root, crate::vfs::WatcherKind::Indexing) {
+    if !state
+        .vfs
+        .has_watcher(project_root, crate::vfs::WatcherKind::Indexing)
+    {
         // 没有 Indexing watcher（如 indexing 被禁用或 open_project 的 watcher 启动失败）
         // → 降级：仅依赖关键命令后主动刷新 + 60s 定期刷新（A4.4）
         tracing::warn!(
@@ -7281,59 +7595,65 @@ let content_roots = if declared_roots.is_empty() {
         // sink 闭包 clone 后 move 进 VFS notify 的 std::thread；swap(true) 非阻塞，
         // 已在跑时跳过本次事件（合并），由 60s 定期刷新兜底覆盖合并窗口内的事件（D8）。
         let inflight = state.git_refresh_inflight.clone();
-        let sink: crate::vfs::FileChangeSink = Arc::new(move |_pk: &str, path: &Path, kind: crate::vfs::VfsEventKind| {
-            let manager = manager.clone();
-            let executor = executor.clone();
-            let pid = pid.clone();
-            // P1-J：.git/refs 或 .git/HEAD 变化 → 推进 VcsLog refresh 版本号
-            // （对齐 D17「VFS watcher 检测 .git/refs 变化 + debounce」）
-            let is_vcslog_trigger = path
-                .components()
-                .any(|c| c.as_os_str() == ".git")
-                && (path.to_string_lossy().contains("/refs/")
-                    || path.file_name().map(|n| n == "HEAD").unwrap_or(false)
-                    || path.file_name().map(|n| n == "packed-refs").unwrap_or(false));
-            if is_vcslog_trigger {
-                vcslog_refresher_for_sink.trigger_refresh();
-            }
-            // 相对路径 → 绝对路径（VFS 传递的是相对 project_root 的 rel）
-            let path = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                project_root_owned.join(path)
-            };
-            // VfsEventKind → notify::event::EventKind 转换
-            let notify_kind = match kind {
-                crate::vfs::VfsEventKind::Create => {
-                    notify::event::EventKind::Create(notify::event::CreateKind::Any)
+        let sink: crate::vfs::FileChangeSink = Arc::new(
+            move |_pk: &str, path: &Path, kind: crate::vfs::VfsEventKind| {
+                let manager = manager.clone();
+                let executor = executor.clone();
+                let pid = pid.clone();
+                // P1-J：.git/refs 或 .git/HEAD 变化 → 推进 VcsLog refresh 版本号
+                // （对齐 D17「VFS watcher 检测 .git/refs 变化 + debounce」）
+                let is_vcslog_trigger = path.components().any(|c| c.as_os_str() == ".git")
+                    && (path.to_string_lossy().contains("/refs/")
+                        || path.file_name().map(|n| n == "HEAD").unwrap_or(false)
+                        || path
+                            .file_name()
+                            .map(|n| n == "packed-refs")
+                            .unwrap_or(false));
+                if is_vcslog_trigger {
+                    vcslog_refresher_for_sink.trigger_refresh();
                 }
-                crate::vfs::VfsEventKind::Modify => {
-                    notify::event::EventKind::Modify(notify::event::ModifyKind::Any)
+                // 相对路径 → 绝对路径（VFS 传递的是相对 project_root 的 rel）
+                let path = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    project_root_owned.join(path)
+                };
+                // VfsEventKind → notify::event::EventKind 转换
+                let notify_kind = match kind {
+                    crate::vfs::VfsEventKind::Create => {
+                        notify::event::EventKind::Create(notify::event::CreateKind::Any)
+                    }
+                    crate::vfs::VfsEventKind::Modify => {
+                        notify::event::EventKind::Modify(notify::event::ModifyKind::Any)
+                    }
+                    crate::vfs::VfsEventKind::Remove => {
+                        notify::event::EventKind::Remove(notify::event::RemoveKind::Any)
+                    }
+                    crate::vfs::VfsEventKind::Rename => notify::event::EventKind::Modify(
+                        notify::event::ModifyKind::Name(notify::event::RenameMode::Any),
+                    ),
+                };
+                // R4-1：AtomicBool 轻量门闩——同一项目同时只允许 1 个 refresh 任务在跑；
+                // swap(true, AcqRel) 返回旧值：旧值为 true 说明已在跑 → return 跳过；
+                // 旧值为 false 说明抢占成功 → 继续 spawn。任务结束 store(false, Release) 释放。
+                // 不使用 std::sync::Mutex（D-R3-6 跨 std::thread 与 tokio 死锁根因）。
+                if inflight.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    return; // 已有刷新在跑，跳过本次事件（合并）
                 }
-                crate::vfs::VfsEventKind::Remove => {
-                    notify::event::EventKind::Remove(notify::event::RemoveKind::Any)
-                }
-                crate::vfs::VfsEventKind::Rename => {
-                    notify::event::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Any))
-                }
-            };
-            // R4-1：AtomicBool 轻量门闩——同一项目同时只允许 1 个 refresh 任务在跑；
-            // swap(true, AcqRel) 返回旧值：旧值为 true 说明已在跑 → return 跳过；
-            // 旧值为 false 说明抢占成功 → 继续 spawn。任务结束 store(false, Release) 释放。
-            // 不使用 std::sync::Mutex（D-R3-6 跨 std::thread 与 tokio 死锁根因）。
-            if inflight.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                return; // 已有刷新在跑，跳过本次事件（合并）
-            }
-            // sink 闭包是 Fn（可能调用多次），不能 move 出 inflight；每次调用 clone 一份进 spawn。
-            let inflight_for_task = inflight.clone();
-            tokio::spawn(async move {
-                manager
-                    .on_git_change(&pid, &path, notify_kind, executor.as_ref())
-                    .await;
-                inflight_for_task.store(false, std::sync::atomic::Ordering::Release);
-            });
-        });
-        if let Err(e) = state.vfs.register_sink(Some(&pk), crate::vfs::WatcherKind::GitDir, sink) {
+                // sink 闭包是 Fn（可能调用多次），不能 move 出 inflight；每次调用 clone 一份进 spawn。
+                let inflight_for_task = inflight.clone();
+                tokio::spawn(async move {
+                    manager
+                        .on_git_change(&pid, &path, notify_kind, executor.as_ref())
+                        .await;
+                    inflight_for_task.store(false, std::sync::atomic::Ordering::Release);
+                });
+            },
+        );
+        if let Err(e) = state
+            .vfs
+            .register_sink(Some(&pk), crate::vfs::WatcherKind::GitDir, sink)
+        {
             tracing::warn!(
                 project_id = %project_id,
                 error = ?e,
@@ -7378,7 +7698,6 @@ async fn refresh_state_after_command(state: &AppState, project_id: &str, repo_ro
     }
 }
 
-
 /// 3.4.12: GET /repos/:id/signing-config —— 签名配置与可用性。
 async fn get_signing_config(
     State(state): State<Arc<AppState>>,
@@ -7386,12 +7705,7 @@ async fn get_signing_config(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let root = resolve_repo_root(&state, &id).await?;
     let git = state.git_executor.clone();
-    let cfg = crate::signing::read_cached(
-        &state.signing_config_cache,
-        git.as_ref(),
-        &root,
-    )
-    .await?;
+    let cfg = crate::signing::read_cached(&state.signing_config_cache, git.as_ref(), &root).await?;
     let mut value = serde_json::to_value(&cfg)
         .map_err(|e| AppError::internal(format!("序列化签名配置失败: {e}")))?;
     value["config_hint"] = serde_json::json!(
@@ -7413,7 +7727,11 @@ async fn push_preview(
         .cloned()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "origin".to_string());
-    let branch = match params.get("branch").cloned().filter(|s| !s.trim().is_empty()) {
+    let branch = match params
+        .get("branch")
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+    {
         Some(b) => b,
         None => git.current_branch(&root).await.unwrap_or_default(),
     };
@@ -7468,7 +7786,12 @@ async fn store_http_credential(
     );
     state
         .credential_store
-        .set(CREDENTIAL_SERVICE, &account, req.username.trim(), &req.password)
+        .set(
+            CREDENTIAL_SERVICE,
+            &account,
+            req.username.trim(),
+            &req.password,
+        )
         .map_err(|e| AppError::internal(format!("写入凭证失败: {e}")))?;
     Ok(Json(serde_json::json!({
         "stored": true,
@@ -7500,7 +7823,6 @@ async fn store_ssh_passphrase(
         "account": account,
     })))
 }
-
 
 /// 3.4.14: POST /repos/:id/rebase/preview —— 内存内（只读、近似）rebase 预览。
 async fn rebase_preview(
@@ -7602,7 +7924,6 @@ async fn operation_skip_preview(
     Ok(Json(git.skip_preview(&root).await))
 }
 
-
 /// 3.4.17: GET /repos/:id/revision-content?revision=worktree|index|head|commit:<sha>&path=
 async fn revision_content(
     State(state): State<Arc<AppState>>,
@@ -7615,7 +7936,10 @@ async fn revision_content(
         return Err(AppError::bad_request("path 参数必填"));
     }
     let revision = crate::revision::GitRevision::parse(
-        params.get("revision").map(|s| s.as_str()).unwrap_or("worktree"),
+        params
+            .get("revision")
+            .map(|s| s.as_str())
+            .unwrap_or("worktree"),
     )?;
     let git = state.git_executor.clone();
     let guard = state.locks.guard(&id).await;
@@ -7818,8 +8142,14 @@ mod security_tests {
         assert_eq!(protected_dir_match(".git::$INDEX_ALLOCATION"), Some(".git"));
         assert_eq!(protected_dir_match(".GIT::$INDEX_ALLOCATION"), Some(".git"));
         assert_eq!(protected_dir_match(".git:$DATA"), Some(".git"));
-        assert_eq!(protected_dir_match(".idea::$INDEX_ALLOCATION"), Some(".idea"));
-        assert_eq!(protected_dir_match(".git::$index_allocation."), Some(".git"));
+        assert_eq!(
+            protected_dir_match(".idea::$INDEX_ALLOCATION"),
+            Some(".idea")
+        );
+        assert_eq!(
+            protected_dir_match(".git::$index_allocation."),
+            Some(".git")
+        );
     }
 
     /// 仅由 `.`/空格组成的名称不得匹配（trim 后为空 → None）。
@@ -7833,7 +8163,15 @@ mod security_tests {
     /// 普通名称不得被误判（避免误伤正常文件操作）。
     #[test]
     fn protected_dir_does_not_match_normal_names() {
-        for name in ["git", "readme.md", ".gitignore", ".github", "src", "idea", "git."] {
+        for name in [
+            "git",
+            "readme.md",
+            ".gitignore",
+            ".github",
+            "src",
+            "idea",
+            "git.",
+        ] {
             assert_eq!(protected_dir_match(name), None, "{name} 不应命中");
         }
     }
@@ -7857,9 +8195,12 @@ mod tests {
             blocks: Some(vec![
                 crate::model::ConflictBlock {
                     block_type: "context".to_string(),
-                    ours_start: 1, ours_end: 1,
-                    theirs_start: 1, theirs_end: 1,
-                    base_start: 1, base_end: 1,
+                    ours_start: 1,
+                    ours_end: 1,
+                    theirs_start: 1,
+                    theirs_end: 1,
+                    base_start: 1,
+                    base_end: 1,
                     ours: vec!["O".to_string()],
                     theirs: vec!["T".to_string()],
                     base: vec!["B".to_string()],
@@ -7867,9 +8208,12 @@ mod tests {
                 },
                 crate::model::ConflictBlock {
                     block_type: "context".to_string(),
-                    ours_start: 2, ours_end: 2,
-                    theirs_start: 2, theirs_end: 2,
-                    base_start: 2, base_end: 2,
+                    ours_start: 2,
+                    ours_end: 2,
+                    theirs_start: 2,
+                    theirs_end: 2,
+                    base_start: 2,
+                    base_end: 2,
                     ours: vec!["O2".to_string()],
                     theirs: vec!["T2".to_string()],
                     base: vec!["B2".to_string()],
@@ -7877,9 +8221,12 @@ mod tests {
                 },
                 crate::model::ConflictBlock {
                     block_type: "conflict".to_string(),
-                    ours_start: 3, ours_end: 3,
-                    theirs_start: 3, theirs_end: 3,
-                    base_start: 3, base_end: 3,
+                    ours_start: 3,
+                    ours_end: 3,
+                    theirs_start: 3,
+                    theirs_end: 3,
+                    base_start: 3,
+                    base_end: 3,
                     ours: vec!["CO".to_string()],
                     theirs: vec!["CT".to_string()],
                     base: vec!["CB".to_string()],
@@ -7907,7 +8254,9 @@ mod tests {
     /// P1-E：空 filter 判定（全部默认值 → 不触发过滤）。
     #[test]
     fn vcslog_filter_empty_detection() {
-        assert!(is_vcslog_filter_empty(&crate::vcslog::VcsLogFilter::default()));
+        assert!(is_vcslog_filter_empty(
+            &crate::vcslog::VcsLogFilter::default()
+        ));
         assert!(!is_vcslog_filter_empty(&crate::vcslog::VcsLogFilter {
             branch: vec!["main".to_string()],
             ..Default::default()

@@ -321,6 +321,8 @@ run_suite stage3-r3-regressions 240s env NO_PROXY="localhost,127.0.0.1" no_proxy
 # ---- R4 发行形态回归（桌面生命周期 / 懒挂载 picker / CSRF 跨重启 / 离线横幅 / 安装器静态）----
 # 该套件自主启动“桌面模式”后端（不用共享 HEIMDALL_TEST 实例），独立端口 2671。
 run_suite stage4-release-runtime 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" node tests/stage4-release-runtime-test.mjs
+# ---- R5 产品可用性（超大文件/未跟踪预览/+-统计/错误动作/冲突定位/刷新/U8 搜索）----
+run_suite stage4-product-ux 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/stage4-product-ux-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）

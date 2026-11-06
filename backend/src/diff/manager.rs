@@ -127,7 +127,8 @@ impl DiffManager {
         path: &str,
         highlight: HighlightPolicy,
     ) -> AppResult<ModelDiffResponse> {
-        self.diff_side(repo_root, path, highlight, false).await
+        self.diff_side(repo_root, path, highlight, false, false)
+            .await
     }
 
     /// 计算 staged diff（保持与现有 `git::diff_staged` API 兼容）。
@@ -137,30 +138,122 @@ impl DiffManager {
         path: &str,
         highlight: HighlightPolicy,
     ) -> AppResult<ModelDiffResponse> {
-        self.diff_side(repo_root, path, highlight, true).await
+        self.diff_side(repo_root, path, highlight, true, false)
+            .await
     }
 
-    /// 统一的单文件 diff 生成（含缓存）。
+    /// R5 U3：每文件 +/- 与字节数统计（unstaged + staged 合并；未跟踪按全文新增计）。
+    pub async fn diff_stat(
+        &self,
+        repo_root: &Path,
+        untracked: &[String],
+    ) -> AppResult<Vec<crate::model::DiffStatEntry>> {
+        let mut map: std::collections::HashMap<String, crate::model::DiffStatEntry> =
+            std::collections::HashMap::new();
+        for staged in [false, true] {
+            let mut args: Vec<&str> = vec!["diff", "--numstat", "--ignore-cr-at-eol"];
+            if staged {
+                args.push("--cached");
+            }
+            let out = self.git.run_utf8(repo_root, &args, false).await?;
+            if !out.success {
+                continue;
+            }
+            for line in out.stdout.lines() {
+                let mut cols = line.splitn(3, '\t');
+                let add = cols.next().unwrap_or("");
+                let del = cols.next().unwrap_or("");
+                let path = cols.next().unwrap_or("").trim();
+                if path.is_empty() || path.contains(" => ") {
+                    continue;
+                }
+                let binary = add == "-" || del == "-";
+                let additions = add.parse::<u64>().unwrap_or(0);
+                let deletions = del.parse::<u64>().unwrap_or(0);
+                let entry =
+                    map.entry(path.to_string())
+                        .or_insert_with(|| crate::model::DiffStatEntry {
+                            path: path.to_string(),
+                            ..Default::default()
+                        });
+                entry.additions = entry.additions.saturating_add(additions);
+                entry.deletions = entry.deletions.saturating_add(deletions);
+                entry.binary |= binary;
+            }
+        }
+        for path in untracked {
+            let full = repo_root.join(path);
+            let meta = tokio::fs::metadata(&full).await.ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mut binary = false;
+            let mut additions = 0u64;
+            if size > 0 && size <= 8 * 1024 * 1024 {
+                if let Ok(bytes) = tokio::fs::read(&full).await {
+                    binary = bytes.iter().take(8192).any(|b| *b == 0);
+                    if !binary {
+                        additions = bytes.iter().filter(|b| **b == b'\n').count() as u64;
+                        if !bytes.ends_with(b"\n") {
+                            additions += 1;
+                        }
+                    }
+                }
+            }
+            let entry = map
+                .entry(path.clone())
+                .or_insert_with(|| crate::model::DiffStatEntry {
+                    path: path.clone(),
+                    ..Default::default()
+                });
+            entry.additions = additions;
+            entry.deletions = 0;
+            entry.binary = binary;
+            entry.size = size;
+        }
+        let mut out: Vec<_> = map.into_values().collect();
+        for entry in &mut out {
+            if entry.size == 0 && !entry.path.is_empty() {
+                if let Ok(m) = tokio::fs::metadata(repo_root.join(&entry.path)).await {
+                    entry.size = m.len();
+                }
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
+    /// 统一的单文件 diff 生成（含缓存）。    /// 统一的单文件 diff 生成（含缓存）。
     ///
     /// 缓存 key = SHA-256(`mode` + `path` + raw git diff 输出)。
     /// 命中则直接反序列化；未命中则解析并写入内存 + 磁盘。
-    async fn diff_side(
+    /// R5 U4：超大文件降级——只取变更 hunk（`-U0`），跳过整文件行数/字节阈值。
+    pub async fn diff_changes_only(
         &self,
         repo_root: &Path,
         path: &str,
         highlight: HighlightPolicy,
         staged: bool,
     ) -> AppResult<ModelDiffResponse> {
+        self.diff_side(repo_root, path, highlight, staged, true)
+            .await
+    }
+
+    async fn diff_side(
+        &self,
+        repo_root: &Path,
+        path: &str,
+        highlight: HighlightPolicy,
+        staged: bool,
+        changes_only: bool,
+    ) -> AppResult<ModelDiffResponse> {
         // `-U20`：加大 hunk 上下文（默认 3 行）以便前端「折叠未变更区域」
         // 有足够的连续上下文行可折叠（A21 语义需要 >6 行连续未变更）。
+        let context_flag = if changes_only { "-U0" } else { "-U20" };
         let args: Vec<&str> = if staged {
-            // R5：--ignore-cr-at-eol —— 仅行尾 CR 差异不应算作整文件变更
-            // （Windows autocrlf 检出 CRLF、仓库存 LF 时，旧实现会把 100 行全判为删除+新增）。
             vec![
                 "diff",
                 "--cached",
                 "--no-color",
-                "-U20",
+                context_flag,
                 "--ignore-cr-at-eol",
                 "--",
                 path,
@@ -169,7 +262,7 @@ impl DiffManager {
             vec![
                 "diff",
                 "--no-color",
-                "-U20",
+                context_flag,
                 "--ignore-cr-at-eol",
                 "--",
                 path,
@@ -177,17 +270,20 @@ impl DiffManager {
         };
         // P0-3：先按**文件实际总行数**判断阈值（git diff 只输出变更 hunk，
         // 用 hunk 行数判断会漏掉「文件很大但只改几行」的场景）。
-        // P2-B：同时按字节数判定，防 minified 单行超大文件绕过。
-        let (file_lines, file_bytes) = self.count_file_size(repo_root, path).await;
-        if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(file_lines) {
-            return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
-        }
-        if file_bytes > algo::DIFF_TOO_BIG_BYTE_THRESHOLD {
-            return Err(AppError::payload_too_large(format!(
-                "DIFF_TOO_BIG: 文件字节数 {} 超过阈值 {}",
-                file_bytes,
-                algo::DIFF_TOO_BIG_BYTE_THRESHOLD
-            )));
+        // R5 U4：changes_only 模式**跳过**阈值（只输出变更 hunk；仍受 32MB 输出上限保护），
+        // 让超大文件也能看到变更行，而不是 413 后无路可走。
+        if !changes_only {
+            let (file_lines, file_bytes) = self.count_file_size(repo_root, path).await;
+            if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(file_lines) {
+                return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
+            }
+            if file_bytes > algo::DIFF_TOO_BIG_BYTE_THRESHOLD {
+                return Err(AppError::payload_too_large(format!(
+                    "DIFF_TOO_BIG: 文件字节数 {} 超过阈值 {}",
+                    file_bytes,
+                    algo::DIFF_TOO_BIG_BYTE_THRESHOLD
+                )));
+            }
         }
 
         // P2-2 修复：缓存 key 改为「工作区文件元信息指纹 + mode + highlight + path」，
@@ -203,8 +299,9 @@ impl DiffManager {
         let fingerprint = self.file_fingerprint(repo_root, path, staged).await;
         let key = sha256_hex(
             format!(
-                "{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}",
                 if staged { "s" } else { "u" },
+                if changes_only { "co" } else { "full" },
                 highlight_tag,
                 path,
                 fingerprint

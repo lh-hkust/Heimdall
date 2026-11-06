@@ -14,6 +14,7 @@
       :unstaged="unstaged"
       :untracked="untracked"
       :conflicted="conflicted"
+      :stats="repo.fileStats || {}"
       @open-file="openFile"
       @open-editor="openInEditor"
       @selection="onSelection"

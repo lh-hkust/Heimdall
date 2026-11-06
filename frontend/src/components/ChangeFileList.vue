@@ -14,6 +14,7 @@
               {{ f.path }}
             </span>
           </el-checkbox>
+          <span v-if="statFor(f)" class="file-stat" data-testid="file-stat">+{{ statFor(f).additions }} -{{ statFor(f).deletions }}</span>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!staged.length" description="暂存区为空" :image-size="40" />
@@ -40,6 +41,7 @@
               {{ f.path }}
             </span>
           </el-checkbox>
+          <span v-if="statFor(f)" class="file-stat" data-testid="file-stat">+{{ statFor(f).additions }} -{{ statFor(f).deletions }}</span>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!unstaged.length" description="无已修改文件" :image-size="40" />
@@ -71,6 +73,7 @@
               {{ f.path }}
             </span>
           </el-checkbox>
+          <span v-if="statFor(f)" class="file-stat" data-testid="file-stat">+{{ statFor(f).additions }} -{{ statFor(f).deletions }}</span>
           <el-button
             size="small"
             text
@@ -130,11 +133,18 @@ import { Close, EditPen, Plus, QuestionFilled, Sort, Warning } from '@element-pl
 import PaginationBar from './PaginationBar.vue'
 
 const props = defineProps({
+  stats: { type: Object, default: () => ({}) },
   staged: { type: Array, default: () => [] },
   unstaged: { type: Array, default: () => [] },
   untracked: { type: Array, default: () => [] },
   conflicted: { type: Array, default: () => [] },
 })
+function statFor(f) {
+  const st = props.stats && props.stats[f.path]
+  if (!st) return null
+  return { additions: st.additions || 0, deletions: st.deletions || 0 }
+}
+
 const emit = defineEmits(['open-file', 'open-editor', 'selection', 'stage-all', 'unstage-all', 'ignore', 'check-ignore'])
 
 const pageSize = 100
@@ -199,6 +209,7 @@ function statusClass(f) {
 <style scoped>
 .group { margin-bottom: 8px; }
 .group-title { display: flex; justify-content: space-between; align-items: center; font-weight: 600; padding: 4px 8px; background: var(--el-fill-color-light); }
+.file-stat { margin-left: 6px; font-size: 11px; color: var(--el-text-color-secondary); white-space: nowrap; }
 .file-row { padding: 2px 8px; cursor: pointer; border-radius: 4px; display: flex; align-items: center; justify-content: space-between; }
 .ignore-btn { flex-shrink: 0; }
 .file-row:hover { background: var(--el-fill-color-lighter); }
