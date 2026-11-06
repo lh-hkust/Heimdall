@@ -325,6 +325,11 @@ run_suite r2-i18n-check 60s node tests/r2-i18n-check.mjs
 # r2-ui-fix-test.mjs：关闭项目释放资源/菜单键盘/工具窗持久化/单例 SSE/设置搜索（自带 2691 后端）
 run_suite r2-ui-fix 300s node tests/r2-ui-fix-test.mjs
 
+# ---- R4 发行形态防线（用户实测：130s 自退 / 选择器懒挂载 / CSRF 跨重启）----
+run_suite picker-load 180s node tests/picker-load-test.mjs
+run_suite csrf-restart 200s node tests/csrf-restart-test.mjs
+run_suite desktop-soak 320s env HEIMDALL_SOAK_SECONDS=200 node tests/desktop-soak-test.mjs
+
 # ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
 # audit-ui-fix-test.mjs：暗色桥接/底部工具窗几何/菜单反馈/changes 面板/SSE 自动刷新等 33 断言（自带后端 2682）
 run_suite audit-ui-fix 240s node tests/audit-ui-fix-test.mjs

@@ -1,0 +1,5 @@
+{
+  "_comment": "品牌/许可证检查例外登记。每项必须写 reason 与 expires（YYYY-MM-DD）；到期后 preflight 会失败提醒清理。",
+  "files": [],
+  "patterns": []
+}

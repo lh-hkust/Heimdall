@@ -201,6 +201,26 @@ if (-not $ready) {
 }
 
 # ---- 运行 E2E 套件 ----
+function Invoke-SuiteWithEnv {
+    param(
+        [string]$TestFile,
+        [int]$TimeoutSec = 120,
+        [hashtable]$Env = @{}
+    )
+    $saved = @{}
+    foreach ($k in $Env.Keys) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k)
+        Set-Item -Path "env:$k" -Value $Env[$k]
+    }
+    try { Invoke-Suite -TestFile $TestFile -TimeoutSec $TimeoutSec }
+    finally {
+        foreach ($k in $Env.Keys) {
+            if ($null -eq $saved[$k]) { Remove-Item -Path "env:$k" -ErrorAction SilentlyContinue }
+            else { Set-Item -Path "env:$k" -Value $saved[$k] }
+        }
+    }
+}
+
 function Invoke-Suite {
     param(
         [string]$TestFile,
@@ -421,6 +441,9 @@ Invoke-Suite 'ui-framework-a33-check.mjs' 30 -NoProxy
 # ---- R2 修复轮（2026-11-04-R2 复审）专项 ----
 Invoke-Suite 'r2-i18n-check.mjs' 60
 Invoke-Suite 'r2-ui-fix-test.mjs' 300
+Invoke-Suite 'picker-load-test.mjs' 180
+Invoke-Suite 'csrf-restart-test.mjs' 200
+Invoke-SuiteWithEnv 'desktop-soak-test.mjs' 320 @{ HEIMDALL_SOAK_SECONDS = '200' }
 
 # ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
 Invoke-Suite 'audit-ui-fix-test.mjs' 240

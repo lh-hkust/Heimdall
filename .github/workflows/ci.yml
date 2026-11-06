@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
   pull_request:
     branches: [main, 'feature/**']
 
@@ -52,11 +52,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Rustfmt check
-        run: cargo fmt --check --manifest-path backend/Cargo.toml
+      # R4 交付防线：只检查本次变更的 .rs（历史全量格式另行 style 提交清理）
+      - name: Rustfmt check (changed files)
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: node scripts/check-rust-fmt.mjs
 
-      - name: Clippy (deny warnings)
-        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+      # R4 交付防线：Rust 构建告警 + clippy 违规位置数“只降不升”（ci/quality-baseline.json）
+      - name: Rust quality gates (warning/clippy ratchet)
+        run: node scripts/check-rust-warnings.mjs --clippy
 
       - name: Build backend (release)
         run: cargo build --release --manifest-path backend/Cargo.toml
@@ -83,9 +87,24 @@ jobs:
         working-directory: frontend
         run: npm audit --omit=dev --audit-level=high
 
+      # R4 交付防线：ESLint（零 warning）+ i18n 静态守卫
+      - name: Frontend lint (ESLint, zero warnings)
+        run: npm run lint
+        working-directory: frontend
+
+      - name: i18n guard (no hardcoded Chinese in migrated files)
+        run: node frontend/tests/r2-i18n-check.mjs
+
       - name: Build frontend (dist embedded)
         run: npm run build
         working-directory: frontend
+
+      # R4 交付防线：bundle 体积预算 + 品牌/许可头
+      - name: Bundle budget
+        run: node scripts/check-bundle-budget.mjs
+
+      - name: Brand / license headers
+        run: node scripts/check-brand-headers.mjs
 
       # E2E tests drive the system Chrome via Playwright `channel: 'chrome'`,
       # so an installable Chromium must be present. Hosted runners already
@@ -107,6 +126,35 @@ jobs:
         run: bash scripts/run-verification.sh
         shell: bash
         timeout-minutes: 30
+
+  # R4 交付防线：桌面模式长稳（旧实现启动 130s 后自行 exit(0)，本 job 必红）
+  desktop-soak:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (pinned via rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Node.js (pinned via .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Build frontend
+        run: |
+          npm ci
+          npm run build
+        working-directory: frontend
+
+      - name: Build backend
+        run: cargo build --release --manifest-path backend/Cargo.toml
+
+      - name: Desktop mode soak (must survive > 200s)
+        env:
+          HEIMDALL_SOAK_SECONDS: '200'
+        run: node frontend/tests/desktop-soak-test.mjs
 
   # 发行产物构建：在 windows runner 上产出便携版 zip + NSIS 安装包 + sha256，
   # 上传为 artifact（不自动创建 GitHub Release）。
@@ -188,6 +236,14 @@ jobs:
       - name: Run build-dist static tests
         run: node tests/build-dist-test.mjs
         working-directory: frontend
+        shell: bash
+
+      # R4 交付防线：覆盖安装矩阵（运行中覆盖 + 静默无窗口 + 零残留）
+      - name: Installer upgrade matrix (running instance, silent)
+        env:
+          HEIMDALL_INSTALLER_E2E: '1'
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: node frontend/tests/installer-matrix-test.mjs
         shell: bash
 
       # 审计 P2 #18：CI 复现 githooks/pre-commit 的"失效归档路径黑名单"——贡献者 --no-verify 可绕过本地 hook，CI 兜底

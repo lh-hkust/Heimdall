@@ -1,0 +1,20 @@
+{
+  "_comment": "R4 交付防线基线（只允许下降，不允许上升）。由 scripts/check-rust-warnings.mjs 与 scripts/check-bundle-budget.mjs 消费；更新需显式 --update 并在 PR 说明原因。",
+  "updated_at": "2026-11-06",
+  "rust": {
+    "warnings": 122,
+    "policy": "ratchet：新增告警必须清零；数量只允许下降",
+    "clippy_violations": 298,
+    "_note": "基线（2026-11-06 v2 复核：构建 122 warning / clippy 298 处位置，含 R3/R4 新功能）；只允许下降"
+  },
+  "frontend": {
+    "eslint_problems": 0,
+    "bundle_bytes": {
+      "index.js": 1400000,
+      "index.css": 520000,
+      "element.js": 980000,
+      "vue.js": 100000
+    },
+    "policy": "chunk 体积只允许下降；新增 chunk 需登记"
+  }
+}

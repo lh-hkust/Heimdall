@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+### 交付全周期门禁（2026-11-06）
+
+- **Agent Preflight（提交前强制）**：版本一致性、rustfmt（仅变更 .rs）、ESLint（零 warning）、
+  i18n 静态守卫、品牌/许可头、bundle 预算、Rust 告警/clippy 棘轮（`ci/quality-baseline.json`）。
+  入口：`node scripts/agent-preflight.mjs [--full]`（bash/powershell 包装同目录）。
+- **CI**：`feature/**` 的 push 与 PR 均触发；新增 ESLint/i18n/品牌/bundle 步骤、
+  `desktop-soak` job（桌面模式存活 >200s）与安装器覆盖矩阵步骤。
+- **发行形态测试**：桌面长稳（>200s 存活）、项目选择器真实加载、CSRF 跨重启自愈、
+  安装器运行中覆盖/静默无模态（`HEIMDALL_INSTALLER_E2E=1`）。
+- **规范与模板**：`docs/engineering/delivery-gates.md`、`defect-patterns.md`、
+  验收矩阵模板、缺陷逃逸复盘模板；AGENTS.md 增补“交付门禁（提交前必读，强制）”。
+
+
 ## [0.2.1] - 2026-10-20
 
 ### Phase 3 diff 缺陷 hotfix + 审计修复轮（2026-10-20）

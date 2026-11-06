@@ -36,6 +36,48 @@ cargo build --release --manifest-path backend/Cargo.toml
 cd frontend && npm ci && npm run build
 ```
 
+## 交付门禁（提交前必读，强制）
+
+> 完整规范见 [`docs/engineering/delivery-gates.md`](docs/engineering/delivery-gates.md)。
+> 背景：R4 发行实测暴露 4 个 P0（桌面模式 130s 自退、项目选择器懒挂载回归、CSRF 跨重启、
+> 安装器覆盖失败），共同原因是"验证只覆盖测试模式与 happy path"。以下门禁把它们变成 **提交/CI 必红**。
+
+### 提交前（Agent 必做）
+
+```bash
+node scripts/agent-preflight.mjs          # 快速门禁（<60s）
+node scripts/agent-preflight.mjs --full   # 含 cargo build 告警棘轮 + clippy
+# 等价包装：bash scripts/preflight.sh [--full] / scripts/preflight.ps1 [-Full]
+```
+
+**退出码非 0 不得提交。** 门禁项：版本一致性、rustfmt（仅变更 .rs）、ESLint(`--max-warnings 0`)、
+i18n 静态守卫、品牌/许可头、bundle 预算、Rust 告警棘轮（`ci/quality-baseline.json`）、clippy 棘轮。
+
+- **棘轮政策**：`ci/quality-baseline.json` 中的数字只允许下降。新增告警/违规必须清零；
+  确需上调必须在 PR 说明理由与补偿（例如同步删除等量死代码）。
+- **依赖**：前端需要 `npm ci`（ESLint 已纳入 devDependencies）；缺依赖时 preflight 会阻断。
+
+### 发行形态行为测试（CI 阻断，本地可复跑）
+
+| 套件 | 命令 | 能拦住的缺陷 |
+|---|---|---|
+| 桌面长稳 | `HEIMDALL_SOAK_SECONDS=200 node tests/desktop-soak-test.mjs`（frontend 目录） | 生命周期定时器误杀（130s 退出） |
+| 选择器加载 | `node tests/picker-load-test.mjs` | 懒挂载 + `@open` 初始化回归 |
+| CSRF 自愈 | `node tests/csrf-restart-test.mjs` | token 跨进程失效 |
+| 安装器矩阵 | `HEIMDALL_INSTALLER_E2E=1 node tests/installer-matrix-test.mjs` | 覆盖安装残留/静默模态卡死 |
+
+### 发行级 DoD（发版/内测前）
+
+1. `preflight --full` 全绿；2. `run-verification` 全绿（含 3 连跑）；3. 桌面 soak ≥10 分钟；
+4. 安装器四象限（干净/覆盖 × 交互/静默）全绿且静默无窗口；5. 升级保数据、卸载零残留；
+6. 品牌/许可通过；7. `ci/release-checklist.json` 逐项有证据。
+
+### 新增/修复的硬性要求
+
+- 修复必须附"剥离修复后断言变红"的受控实验（`docs/verification-principles.md`）；
+- 行为变更必须补测试，选择器用 `data-testid`，断言副作用而非"元素存在"；
+- CI 对 `feature/**` 的 push 与 PR 均触发，禁止只依赖本地 `run-verification` 自证。
+
 ## 端口与二进制约定
 
 - 测试端口固定 **`HEIMDALL_PORT=2652`**（`scripts/run-verification.sh` 与全部 E2E 套件统一使用）。
