@@ -458,8 +458,13 @@ function onStatusOp() {
 }
 
 function onStatusSync() {
-  // 后端 /repos/:id/status 目前没有 ahead/behind 字段（见报告"所需后端接口"）
-  ElMessage.info('同步状态（ahead/behind）需要后端 /repos/:id/status 提供 ahead/behind 字段，当前未提供')
+  // R3 K1：/status 已返回 upstream/ahead/behind，展示真实同步状态（不再声称后端未提供）。
+  const s = repo.status || {}
+  if (!s.upstream) {
+    ElMessage.info('当前分支没有 upstream；可使用 Push 设置上游分支')
+    return
+  }
+  ElMessage.info(`与 ${s.upstream} 同步：领先 ${s.ahead || 0}，落后 ${s.behind || 0}`)
 }
 
 function onStatusCursor(pos) {

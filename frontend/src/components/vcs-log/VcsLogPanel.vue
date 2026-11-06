@@ -1,9 +1,7 @@
 <!--
-  Copyright (c) 2024 Heimdall Project
-  All rights reserved.
+  Copyright (c) 2026 Heimdall Project.
+  SPDX-License-Identifier: MIT
 
-  Licensed under the Apache License, Version 2.0 (the "License");
-  you may not use this file except in compliance with the License.
 
   3.3.4-a VcsLog 框架——VcsLogPanel.vue 主面板
 
@@ -111,6 +109,7 @@ import { useEditorStore } from '../../stores/editor'
 // R3 P2-12：vcslogCacheInvalidate 用于「清除缓存」同时清空后端三层缓存
 import { vcslogCommits, vcslogRefs, vcslogCacheInvalidate, vcslogIndexStatus } from '../../api'
 import { t } from '../../i18n/index.js'
+import { useVcsLogContextActions } from '../../composables/useVcsLogContextActions'
 import VcsLogGraphTable from './VcsLogGraphTable.vue'
 import VcsLogFilterBar from './VcsLogFilterBar.vue'
 import VcsLogDetailPanel from './VcsLogDetailPanel.vue'
@@ -144,6 +143,8 @@ const props = defineProps({
 const logRefs = ref(props.logRefs || [])
 
 // emit 事件名用 kebab-case（前端规范）
+const { handle: handleVcsLogAction } = useVcsLogContextActions(() => props.logProjectId)
+
 const emit = defineEmits([
   'close',
   'activate',
@@ -242,10 +243,12 @@ function closeContextMenu() {
   ctxMenu.visible = false
 }
 
-// 菜单动作：当前仅选中 commit 并由父层处理，后续 3.4.2 接入真实 git 操作
+// 菜单动作：Panel 内直接消费（R3 H2），编辑器 Tab 与工具窗共享同一实现
 function onContextAction(action) {
-  emit('context-action', action, ctxMenu.hash, [...selectedHashes.value])
+  // R3 H2：动作在 Panel 内消费，编辑器 Tab 与工具窗两个宿主共享同一实现。
+  const hash = ctxMenu.hash
   closeContextMenu()
+  handleVcsLogAction(action, hash, [...selectedHashes.value])
 }
 
 // ---- Hover tooltip（VcsLogTooltip 接线，500ms 延迟显示 / 200ms 延迟隐藏）----

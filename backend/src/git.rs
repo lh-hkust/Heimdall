@@ -173,7 +173,12 @@ pub(crate) fn stderr_detail(out: &GitOutput) -> String {
         Some(c) => format!("exit_code={c}"),
         None => "exit_code=None(被信号终止)".to_string(),
     };
-    format!("{code} (stderr 为空，可能子进程异常终止)")
+    // 只有“无退出码”才可能是异常终止；正常非零退出且 stderr 为空不应恐吓用户。
+    if out.exit_code.is_none() {
+        format!("{code} (stderr 为空，进程可能被信号终止)")
+    } else {
+        code
+    }
 }
 
 /// git-cmd-framework P0 修复（D1/D5）：统一 git 错误分类。
@@ -492,12 +497,50 @@ mod error_pattern_tests {
 /// 3.4.5: push outcome (porcelain ref lines + remote messages).
 #[derive(Debug, Clone, Default)]
 pub struct PushOutcome {
-    /// e.g. `*\trefs/heads/main:refs/heads/main\t[new branch]`
+    /// e.g. `*\trefs/heads/main:refs/heads/main\t[new branch]`（保留原始行兼容）
     pub refs: Vec<String>,
+    /// 3.4.5 补全：结构化 ref 更新（UI 直接展示，无需再解析英文串）。
+    pub ref_updates: Vec<PushRefUpdate>,
     /// `remote:` lines (PR links, hook output, server hints)
     pub remote_messages: Vec<String>,
+    /// 从 remote_messages 提取的 PR / MR 链接。
+    pub pull_request_links: Vec<String>,
     pub forced: bool,
     pub rejected: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PushRefUpdate {
+    pub flag: String,
+    pub from: String,
+    pub to: String,
+    pub summary: String,
+}
+
+/// 从 remote 输出提取 PR/MR 链接（GitHub/GitLab/Gitea/Gitee 等常见路径）。
+pub(crate) fn extract_pull_request_links(messages: &[String]) -> Vec<String> {
+    let mut links = Vec::new();
+    for message in messages {
+        for token in message.split_whitespace() {
+            let trimmed = token.trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '.' | '"' | '\'')
+            });
+            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.contains("/pull/")
+                || lower.contains("/pull-request/")
+                || lower.contains("/merge_requests/")
+                || lower.contains("/pulls/")
+            {
+                if !links.iter().any(|l| l == trimmed) {
+                    links.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    links
 }
 
 impl GitExecutor {
@@ -977,7 +1020,7 @@ impl GitExecutor {
         if !out.success {
             let stderr = stderr_detail(&out);
             if ConflictDetector::detect_conflict(&stderr).is_some() {
-                return Err(AppError::conflict(format!("行级操作冲突: {stderr}")));
+                return Err(AppError::conflict("行级操作冲突：请先解决冲突再继续"));
             }
             return Err(classify_git_error(&out));
         }
@@ -1196,7 +1239,7 @@ impl GitExecutor {
                 repo_root,
                 &[
                     "for-each-ref",
-                    "--format=%(refname:short)%09%(objectname:short)%09%(objecttype)%09%(upstream:short)",
+                    "--format=%(refname:short)%09%(objectname:short)%09%(objecttype)%09%(upstream:short)%09%(*objectname:short)",
                     "refs/tags",
                 ],
                 false,
@@ -1214,9 +1257,12 @@ impl GitExecutor {
         for line in out.stdout.lines() {
             let mut parts = line.split('\t');
             let name = parts.next().unwrap_or("").to_string();
-            let target = parts.next().unwrap_or("").to_string();
+            let object_short = parts.next().unwrap_or("").to_string();
             let objtype = parts.next().unwrap_or("").to_string();
             let _upstream = parts.next().unwrap_or("").to_string();
+            let peeled = parts.next().unwrap_or("").trim().to_string();
+            // annotated tag 的 objectname 是 tag 对象；展示/跳转应使用 peel 后的 commit。
+            let target = if peeled.is_empty() { object_short } else { peeled };
             if name.is_empty() {
                 continue;
             }
@@ -1903,7 +1949,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         let out = self
             .run_utf8(
                 repo_root,
-                &["stash", "list", "--pretty=format:%gd%x09%H%x09%ar%x09%s"],
+                &["stash", "list", "--pretty=format:%gd%x09%H%x09%at%x09%s"],
                 false,
             )
             .await?;
@@ -1918,7 +1964,17 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             let rest = line[first_tab..].trim_start_matches('\t');
             let mut rest_parts = rest.splitn(4, '\t');
             let commit_hash = rest_parts.next().unwrap_or("").trim().to_string();
-            let relative = rest_parts.next().unwrap_or("").trim().to_string();
+            let timestamp = rest_parts
+                .next()
+                .unwrap_or("")
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0);
+            let relative = if timestamp > 0 {
+                relative_time(timestamp)
+            } else {
+                String::new()
+            };
             let message = rest_parts.next().unwrap_or("").trim().to_string();
             let num = id_text
                 .trim_start_matches("stash@{")
@@ -1998,7 +2054,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         if !out.success && !out.stderr.contains("No stash entries found") {
             let stderr = stderr_detail(&out);
             if ConflictDetector::detect_conflict(&stderr).is_some() {
-                return Err(AppError::conflict(format!("stash pop 冲突: {stderr}")));
+                return Err(AppError::conflict("Stash pop 冲突：stash 已保留，请解决冲突文件后重试"));
             }
             return Err(classify_git_error(&out));
         }
@@ -2021,7 +2077,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             // stash apply/pop 与工作区变更冲突时 git 在 stderr 输出 CONFLICT 信号；
             // 按审计要求返回 409 CONFLICT 而非 500 GIT_ERROR。
             if ConflictDetector::detect_conflict(&stderr).is_some() {
-                return Err(AppError::conflict(format!("stash 应用冲突: {stderr}")));
+                return Err(AppError::conflict("Stash 应用冲突：stash 已保留，请解决冲突文件后重试"));
             }
             return Err(classify_git_error(&out));
         }
@@ -2172,7 +2228,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             if gitdir.join("MERGE_HEAD").exists()
                 || ConflictDetector::detect_conflict(&combined).is_some()
             {
-                return Err(AppError::conflict(format!("pull conflict: {stderr}")));
+                return Err(AppError::conflict("Pull 产生冲突：请解决冲突文件后继续"));
             }
             return Err(classify_git_error(&out));
         }
@@ -2206,7 +2262,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             // git pull conflict: exit code 1 and MERGE_HEAD is created.
             let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
             if merge_in_progress || ConflictDetector::detect_conflict(&combined).is_some() {
-                return Err(AppError::conflict(format!("pull 冲突: {stderr}")));
+                return Err(AppError::conflict("Pull 产生冲突：请解决冲突文件后继续"));
             }
             // git-cmd-framework P0 修复（D1/D5）：错误分类接线（替代笼统 git_error）
             return Err(classify_git_error(&out));
@@ -2273,6 +2329,15 @@ fn has_git_hooks(repo_root: &Path) -> bool {
                 || line.starts_with('+') || line.starts_with('-')
             {
                 outcome.refs.push(line.to_string());
+                let mut cols = line.split('\t');
+                let flag = cols.next().unwrap_or("").trim().to_string();
+                let refspec = cols.next().unwrap_or("").trim();
+                let summary = cols.next().unwrap_or("").trim().to_string();
+                let (from, to) = refspec
+                    .split_once(':')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .unwrap_or_else(|| (refspec.to_string(), String::new()));
+                outcome.ref_updates.push(PushRefUpdate { flag, from, to, summary });
             }
         }
         for line in out.stderr.lines() {
@@ -2284,6 +2349,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
                 }
             }
         }
+        outcome.pull_request_links = extract_pull_request_links(&outcome.remote_messages);
         if !out.success {
             let stderr = stderr_detail(&out);
             if outcome.rejected
@@ -2314,7 +2380,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             "log".to_string(),
             format!("--max-count={limit}"),
             "--name-status".to_string(),
-            "--format=%H%x09%an%x09%ar%x09%s".to_string(),
+            "--format=%H%x09%an%x09%at%x09%s".to_string(),
         ];
         if follow {
             args.push("--follow".to_string());
@@ -2336,10 +2402,11 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             if fields.len() >= 4 && fields[0].len() >= 7
                 && fields[0].chars().all(|c| c.is_ascii_hexdigit())
             {
+                let ts = fields[2].trim().parse::<i64>().unwrap_or(0);
                 current = Some((
                     fields[0].to_string(),
                     fields[1].to_string(),
-                    fields[2].to_string(),
+                    if ts > 0 { relative_time(ts) } else { String::new() },
                     fields[3..].join("\t"),
                 ));
                 continue;
@@ -2473,7 +2540,9 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             let stderr = stderr_detail(&out);
             let combined = format!("{} {}", stderr, out.stdout.trim());
             if ConflictDetector::detect_conflict(&combined).is_some() {
-                return Err(AppError::conflict(format!("合并冲突: {stderr}")));
+                return Err(AppError::conflict(
+                    "合并冲突：请在变更面板解决冲突后继续（详情见 detail）",
+                ));
             }
             return Err(classify_git_error(&out));
         }
@@ -4969,3 +5038,21 @@ impl GitExecutor {
     }
 }
 
+
+#[cfg(test)]
+mod push_link_tests {
+    use super::extract_pull_request_links;
+
+    #[test]
+    fn extracts_common_pull_request_links() {
+        let messages = vec![
+            "Create a pull request for 'feat' on GitHub by visiting: https://github.com/o/r/pull/new/feat".to_string(),
+            "View merge request: https://gitlab.com/o/r/-/merge_requests/12.".to_string(),
+            "no link here".to_string(),
+        ];
+        let links = extract_pull_request_links(&messages);
+        assert_eq!(links.len(), 2);
+        assert!(links[0].contains("/pull/new/feat"));
+        assert!(links[1].ends_with("/merge_requests/12"));
+    }
+}

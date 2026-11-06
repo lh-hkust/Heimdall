@@ -7,6 +7,27 @@
  * - 新的用户可见中文一律加在此文件，不在组件内硬编码。
  */
 export default {
+  r3: {
+    updateLabel: 'Update Project（拉取所有仓库）',
+    historyLabel: '当前文件历史',
+    updatePartial: 'Update Project 完成，{count} 个仓库拉取失败',
+    updateDoneAll: 'Update Project 完成（全部仓库已是最新）',
+    updateError: 'Update Project 失败',
+    noOpenFile: '请先在编辑器中打开一个文件',
+    historyError: '读取文件历史失败',
+    noRemote: '未配置远程仓库',
+    abortConfirm: '确定中止当前 {op} 操作？已解决的冲突与中间状态会丢失。',
+    abortTitle: '中止操作',
+    abortBtn: '中止',
+    mergeDone: 'Merge 已完成',
+    stashCleared: 'Stash 已清空',
+    renameDone: '分支已重命名为 {name}',
+    renameError: '重命名分支失败',
+    warningSep: '；',
+    none: '（无）',
+    pushDoneWithMessages: '{done}：{messages}',
+  },
+
   common: {
     cancel: '取消',
     confirm: '确定',

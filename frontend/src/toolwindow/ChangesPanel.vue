@@ -34,8 +34,26 @@
       :can-commit="canCommit"
       :merge-in-progress="opInProgress === 'merge'"
       :detached="head?.detached"
+      :recent-commits="repo.log || []"
       @commit="handleCommit"
     />
+
+    <!-- R3 E1：工具窗冲突双击 → 三栏 Merge UI（与编辑器区同一数据/组件） -->
+    <el-drawer
+      v-model="conflictVisible"
+      :title="`解决冲突：${conflictPath}`"
+      size="85%"
+      data-testid="changes-conflict-drawer"
+    >
+      <ConflictViewer
+        v-if="repo.conflict"
+        :conflict="repo.conflict"
+        @save="handleConflictSave"
+        @save-content="handleConflictSaveContent"
+        @resolve-binary="handleResolveBinary"
+      />
+      <el-empty v-else description="正在加载冲突内容…" />
+    </el-drawer>
   </div>
 </template>
 
@@ -58,6 +76,7 @@ import { subscribeProjectEvents } from '../stores/events'
 import { handleError } from '../api'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
+import ConflictViewer from '../components/ConflictViewer.vue'
 import OperationBanner from '../components/OperationBanner.vue'
 
 const props = defineProps({
@@ -113,9 +132,68 @@ function onSelection(sel) {
   selected.value = [...(sel.staged || []), ...(sel.unstaged || []), ...(sel.untracked || [])]
 }
 
-function openFile(path) {
-  // 双击/勾选：在编辑器打开文件（与 RepoView 行为一致，不在工具窗口内嵌 Diff）
+const conflictVisible = ref(false)
+const conflictPath = ref('')
+
+async function openFile(path) {
+  // R3 E1：冲突文件必须在工具窗内进入三栏 Merge UI，而不是当普通文本打开。
+  if ((conflicted.value || []).some((f) => f.path === path)) {
+    conflictPath.value = path
+    conflictVisible.value = true
+    try {
+      await repo.loadConflict(path)
+    } catch (e) {
+      ElMessage.error(handleError(e, '加载冲突失败'))
+    }
+    return
+  }
   openInEditor(path)
+}
+
+async function handleConflictSave(payload) {
+  const path = repo.conflict?.path || conflictPath.value
+  if (!path) return
+  try {
+    if (payload?.choices?.length) await repo.resolveConflict(path, { choices: payload.choices })
+    else if (payload?.choice) await repo.resolveConflict(path, { choices: [{ choice: payload.choice }] })
+    else return
+    ElMessage.success('冲突已解决并标记')
+    conflictVisible.value = false
+    await repo.refreshStatus(true)
+  } catch (e) {
+    ElMessage.error(handleError(e, '保存冲突解决失败'))
+  }
+}
+
+async function handleConflictSaveContent({ content }) {
+  const path = repo.conflict?.path || conflictPath.value
+  if (!path) return
+  try {
+    const result = await repo.doSaveConflictContent(path, content)
+    if (result?.markers_remaining) {
+      ElMessage.warning(`仍有冲突标记（剩余 ${result.conflicts_left ?? 0} 个冲突文件）`)
+      await repo.loadConflict(path)
+      return
+    }
+    ElMessage.success('冲突已解决并标记')
+    conflictVisible.value = false
+    await repo.refreshStatus(true)
+  } catch (e) {
+    ElMessage.error(handleError(e, '保存冲突解决失败'))
+  }
+}
+
+async function handleResolveBinary(side) {
+  const path = repo.conflict?.path || conflictPath.value
+  if (!path) return
+  try {
+    await repo.resolveConflict(path, { choices: [{ choice: side }] })
+    ElMessage.success('冲突已解决并标记')
+    conflictVisible.value = false
+    await repo.refreshStatus(true)
+  } catch (e) {
+    ElMessage.error(handleError(e, '保存冲突解决失败'))
+  }
 }
 
 async function openInEditor(path) {
@@ -171,17 +249,25 @@ async function unstageAll() {
   }
 }
 
-async function handleCommit({ message, description }) {
+async function handleCommit({ message, description, amend, sign, signoff, no_verify, signing_key, fixup }) {
   if (!repo.id) return
   // 审计 R2-05：`maxCommitLength` 设置此前无消费者（改了没效果）。
   const limit = Number(settingsStore.maxCommitLength) || 72
   const firstLine = String(message || '').split('\n')[0]
-  if (firstLine.length > limit) {
+  if (!amend && !fixup && firstLine.length > limit) {
     ElMessage.warning(`提交消息首行超过 ${limit} 个字符（当前 ${firstLine.length}），请精简后再提交`)
     return
   }
   try {
-    await repo.commitChanges(message, description)
+    // R3 A1：工具窗与编辑器区必须使用同一组提交选项，禁止只转发 message/description。
+    await repo.commitChanges(message, description, {
+      amend: !!amend,
+      sign: !!sign,
+      signoff: !!signoff,
+      no_verify: !!no_verify,
+      signing_key: signing_key || undefined,
+      fixup: fixup || undefined,
+    })
     ElMessage.success('提交成功')
   } catch (e) {
     ElMessage.error(handleError(e, '提交失败'))

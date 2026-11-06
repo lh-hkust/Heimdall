@@ -1,9 +1,7 @@
 <!--
-  Copyright (c) 2024 Heimdall Project
-  All rights reserved.
+  Copyright (c) 2026 Heimdall Project.
+  SPDX-License-Identifier: MIT
 
-  Licensed under the Apache License, Version 2.0 (the "License");
-  you may not use this file except in compliance with the License.
 
   3.3.4-a VcsLog 框架——工具窗口模式的 Log 容器（A33/A39）
 
