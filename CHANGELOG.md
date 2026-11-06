@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### 串联链路与可用性度量（2026-11-06，R5）
+
+- **修复 Diff 行尾噪声（P0）**：`git diff` 增加 `--ignore-cr-at-eol`、commit diff 比较前归一 CRLF；
+  100 行文件仅改行尾时不再显示 100 删除 + 100 新增（原行为让用户无法定位真实改动）。
+- **修复未知 API 被 HTML 200 掩盖（P1）**：`/api/*` 未匹配路由返回 JSON 404；
+  缺失静态资源返回 404（不再用 200 + 提示页冒充成功）。
+- **平台无关**：`run-verification.sh` 增加 `run_with_timeout`（timeout/gtimeout/perl 兼容），
+  macOS 可直接跑；CI 三平台矩阵（windows/macos/ubuntu），desktop-soak 同步三平台。
+- **新增三道门禁**（接入 run-verification 与 CI）：
+  - `api-contract-test.mjs`：JSON 契约、未知 API 404、CSRF 403/放行；
+  - `e2e-chain-test.mjs`：点击→请求→CSRF→后端状态变化 + 4xx/HTML-on-API 哨兵；
+  - `diff-quality-test.mjs`：变更行数/上下文/行内高亮/冲突块比例等可读性指标。
+- **文档**：新增 `docs/engineering/ux-metrics.md`（可用性指标与视觉工具适用性）；
+  `defect-patterns.md` 增补 P7（跨层链路无哨兵）/P8（可用性无度量）/P9（脚本绑定单一 OS）。
+
 ### 交付全周期门禁（2026-11-06）
 
 - **Agent Preflight（提交前强制）**：版本一致性、rustfmt（仅变更 .rs）、ESLint（零 warning）、

@@ -127,6 +127,76 @@ i18n 守卫红灯、130s 缺陷全部漏到用户。
 
 ---
 
+
+---
+
+## P7 跨层链路无哨兵（单点绿、串联红）
+
+**识别信号**
+- 测试分别断言"接口返回 200"和"前端发出了请求"，但没有任何测试断言：
+  - 请求**是否被中间件拒绝**（CSRF/CORS/Host 校验）；
+  - 响应**是否真的是 JSON**（静态 fallback 可能返回 HTML+200）；
+  - 操作后**后端状态是否真的改变**（git log / 文件内容 / DB）。
+- 未知 `/api/*` 路由回退到 index.html。
+
+**真实案例（R5 实测）**
+- 旧实现：`static_handler` 对所有未知路径返回 index.html + **200**，前端 axios 把 HTML
+  字符串当成功响应——"接口 404 被当成成功"。
+- 测试只点按钮不断言状态：写请求被 CSRF 403 时，界面无变化但用例仍绿。
+
+**修复模式**
+- API 路由兜底返回 **JSON 404**；缺失静态资源返回 404（不再 200）；
+- E2E 挂"三层哨兵"：响应状态码、Content-Type、非 GET 的 CSRF 头；
+- 断言**状态变化**（git log/文件内容），而不是"发了请求"。
+
+**必带测试**
+- `frontend/tests/api-contract-test.mjs`
+- `frontend/tests/e2e-chain-test.mjs`
+
+---
+
+## P8 可用性无度量（能用 ≠ 好用）
+
+**识别信号**
+- 测试只断言"元素存在/接口有返回"，没有信息质量指标；
+- 用户反馈"看不出改了什么 / 找不到差异"；
+- 行尾（CRLF/LF）、空白、整文件重排导致 diff 噪声淹没真实改动。
+
+**真实案例（R5 / 用户实测）**
+100 行文件改 1 行，diff 呈现 100 删除 + 100 新增（行尾差异被当成内容变更），
+用户无法定位"哪一行的哪些字符"。
+
+**修复模式**
+- 定义可断言指标：变更行数、上下文行数、行内高亮覆盖率、冲突块比例
+  （见 `docs/engineering/ux-metrics.md`）；
+- `git diff --ignore-cr-at-eol` + 算法比较前归一 CRLF；
+- 冲突视图按 3-way 公共行对齐，只出真实冲突块。
+
+**必带测试**
+- `frontend/tests/diff-quality-test.mjs`
+
+---
+
+## P9 开发/验证脚本绑定单一 OS
+
+**识别信号**
+- 脚本依赖 `timeout`（macOS 默认不存在）、`taskkill`/`wmic`、特定路径分隔符；
+- CI 只在 windows 跑"平台无关"的门禁；
+- 本机通过、macOS/CI 上 `command not found`。
+
+**真实案例（R5）**
+`run-verification.sh` 直接调用 GNU `timeout` → macOS 上全部套件 127；
+desktop-soak job 只在 windows 上跑。
+
+**修复模式**
+- `run_with_timeout` 兼容层（timeout → gtimeout → perl alarm）；
+- 平台无关门禁（preflight/ESLint/i18n/brand/bundle/rustfmt）在 win+macos+linux 都跑；
+- OS 专属能力（NSIS 安装器）用显式守卫（`HEIMDALL_INSTALLER_E2E=1`），并标注"平台限定"。
+
+**必带测试**
+- CI 三平台矩阵；`bash -n` / shellcheck；脚本内 `uname` 分支人工评审。
+
+
 ## 使用方式
 
 1. 设计/实现前扫一遍本表，标注"本次改动可能触发哪些模式"；

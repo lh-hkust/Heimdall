@@ -28,6 +28,9 @@ powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 [-Full]
 | 6 | bundle 预算 | `node scripts/check-bundle-budget.mjs` | chunk 体积超基线 | 拆包/动态 import；确需增长须 `--update` 并在提交说明原因 |
 | 7 | Rust 告警棘轮 | `node scripts/check-rust-warnings.mjs`（`--full`） | 构建告警数超过 `ci/quality-baseline.json` | 删除死代码/未用导入；新增告警必须清零 |
 | 8 | clippy 棘轮 | `node scripts/check-rust-warnings.mjs --clippy`（`--full`） | clippy 违规位置数超过基线 | 修 lint 或（仅当确有理由且经评审）`--update` 基线 |
+| 9 | API 契约 | `node tests/api-contract-test.mjs` | 未知 API 被 HTML 200 掩盖 / CSRF 403 未被识别 | API 返回 JSON 404；CSRF 中间件拒绝即 403 JSON |
+| 10 | 串联全链路 | `node tests/e2e-chain-test.mjs` | 点击成功但后端状态未变 / 请求被拦截 | 断言 git log/文件变化 + 4xx/HTML-on-API 哨兵 |
+| 11 | 可用性度量 | `node tests/diff-quality-test.mjs` | 1 行改动渲染成 100/100、无行内高亮、冲突整文件三栏 | EOL 归一 + 指标阈值（见 `ux-metrics.md`） |
 
 > 棘轮（ratchet）说明：`ci/quality-baseline.json` 记录**当前允许的最大值**，
 > 只允许下降、不允许上升。`--update` 仅用于**减少**方向；若需提高，必须在 PR
@@ -60,6 +63,14 @@ powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 [-Full]
 5. 升级保数据（`~/.heimdall` 的 projects/settings 不丢）；卸载零残留；
 6. 品牌/许可检查通过；CHANGELOG/版本三方一致；
 7. 发布 checklist（`ci/release-checklist.json`）逐项有证据。
+
+## 3.1 平台无关性（R5）
+
+- 开发阶段门禁必须可在 **Windows / macOS / Linux** 执行；脚本不得依赖 GNU 专有命令。
+- `scripts/run-verification.sh` 使用 `run_with_timeout` 兼容层（timeout → gtimeout → perl alarm）。
+- CI（GitHub Actions）三平台矩阵：`windows-latest` / `macos-latest` / `ubuntu-latest`；
+  desktop-soak 同样三平台。
+- **平台限定**能力需显式守卫并标注：NSIS 安装器矩阵（Windows，`HEIMDALL_INSTALLER_E2E=1`）。
 
 ## 4. 分支与 CI 规则
 

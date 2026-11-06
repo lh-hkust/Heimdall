@@ -65,6 +65,9 @@ i18n 静态守卫、品牌/许可头、bundle 预算、Rust 告警棘轮（`ci/q
 | 选择器加载 | `node tests/picker-load-test.mjs` | 懒挂载 + `@open` 初始化回归 |
 | CSRF 自愈 | `node tests/csrf-restart-test.mjs` | token 跨进程失效 |
 | 安装器矩阵 | `HEIMDALL_INSTALLER_E2E=1 node tests/installer-matrix-test.mjs` | 覆盖安装残留/静默模态卡死 |
+| API 契约 | `node tests/api-contract-test.mjs` | 未知 API 被 HTML 200 掩盖 / 写接口 CSRF 403 未被识别 |
+| Diff 可读性 | `node tests/diff-quality-test.mjs` | 1 行改动显示成 100/100、行内高亮缺失、冲突整文件三栏 |
+| 串联全链路 | `node tests/e2e-chain-test.mjs` | 界面“成功”但后端未变 / 请求被 CSRF 拦截 |
 
 ### 发行级 DoD（发版/内测前）
 

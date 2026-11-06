@@ -128,8 +128,13 @@ jobs:
         timeout-minutes: 30
 
   # R4 交付防线：桌面模式长稳（旧实现启动 130s 后自行 exit(0)，本 job 必红）
+  # R5 平台无关：Windows/macOS/Linux 三平台都跑（生命周期缺陷不属于某个 OS）。
   desktop-soak:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -51,10 +51,25 @@ cleanup_chromium() {
 # 清理 chromium 残留，避免累积导致后续套件 flaky。
 # 注意：env 前缀（NO_PROXY/HEIMDALL_TEST/HEIMDALL_PORT）需用 `env` 命令显式传递，
 # 不能直接写 `NO_PROXY=x timeout Ns node`（shell 会把 env 当 timeout 的参数）。
+# R5 平台无关：macOS 自带没有 GNU timeout；优先 timeout/gtimeout，退化到 perl alarm。
+# 旧实现直接调用 timeout，导致 macOS 上 run-verification.sh 全部套件 127（command not found）。
+run_with_timeout() {
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$secs" "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    perl -e 'alarm shift; exec @ARGV' "$secs" "$@"
+  else
+    # 最后兜底：无超时能力时仍执行（CI 有 job-level timeout，本地自行注意）
+    "$@"
+  fi
+}
 run_suite() {
   local label="$1"; shift
   local timeout_sec="$1"; shift
-  timeout "$timeout_sec" "$@" || { fail_suite "$label"; cleanup_chromium; return 1; }
+  run_with_timeout "$timeout_sec" "$@" || { fail_suite "$label"; cleanup_chromium; return 1; }
   return 0
 }
 
@@ -182,9 +197,9 @@ fi
 
 cd "$ROOT/frontend"
 # R4-8: 4 个新 crate 单测接入 runner（此前仅靠人工跑，CI/runner 均不执行）
-timeout 120s cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo || fail_suite crate-unit-tests
+run_with_timeout 120s cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo || fail_suite crate-unit-tests
 # git-cmd-framework：后端集成测试（AppError 5 变体 / GitCommandBudget 三档 / sanitize_args 脱敏 / GitExecutor 真实执行）
-timeout 180s cargo test --release --manifest-path "$ROOT/backend/Cargo.toml" --test git_cmd_framework_integration || fail_suite git-cmd-framework-integration
+run_with_timeout 180s cargo test --release --manifest-path "$ROOT/backend/Cargo.toml" --test git_cmd_framework_integration || fail_suite git-cmd-framework-integration
 run_suite e2e-smoke 120s node tests/e2e-smoke.mjs
 run_suite e2e-extended 120s node tests/e2e-extended.mjs
 run_suite clone-test 120s node tests/clone-test.mjs
@@ -329,6 +344,14 @@ run_suite r2-ui-fix 300s node tests/r2-ui-fix-test.mjs
 run_suite picker-load 180s node tests/picker-load-test.mjs
 run_suite csrf-restart 200s node tests/csrf-restart-test.mjs
 run_suite desktop-soak 320s env HEIMDALL_SOAK_SECONDS=200 node tests/desktop-soak-test.mjs
+
+# ---- R5：串联与可用性度量 ----
+# api-contract：未知 API 必须 JSON 404（不是 HTML 200）；写接口无 CSRF 必须 403
+run_suite api-contract 90s node tests/api-contract-test.mjs
+# diff-quality：100 行改 1 行只能出 2 个变更行 + 行内高亮；EOL-only 0 变更；冲突仅出冲突块
+run_suite diff-quality 150s node tests/diff-quality-test.mjs
+# e2e-chain：浏览器全链路（点击→请求→CSRF→后端状态变化）+ 4xx/HTML-on-API 哨兵
+run_suite e2e-chain 200s node tests/e2e-chain-test.mjs
 
 # ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
 # audit-ui-fix-test.mjs：暗色桥接/底部工具窗几何/菜单反馈/changes 面板/SSE 自动刷新等 33 断言（自带后端 2682）
