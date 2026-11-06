@@ -72,7 +72,11 @@ impl DiffManager {
     /// 记录 diff_commit 的生成路径（算法层 / git 回退）。
     fn record_path(&self, algo: bool) {
         let mut s = self.stats.lock().unwrap();
-        if algo { s.algo_path += 1; } else { s.git_fallback += 1; }
+        if algo {
+            s.algo_path += 1;
+        } else {
+            s.git_fallback += 1;
+        }
     }
 
     /// 记录一次命中/未命中。
@@ -87,7 +91,9 @@ impl DiffManager {
 
     /// 获取或初始化项目级 ContentRevisionCache。
     fn cache_for(&self, repo_root: &Path) -> Arc<ContentRevisionCache> {
-        let canon = repo_root.canonicalize().unwrap_or_else(|_| repo_root.to_path_buf());
+        let canon = repo_root
+            .canonicalize()
+            .unwrap_or_else(|_| repo_root.to_path_buf());
         let mut caches = self.caches.lock().unwrap();
         caches
             .entry(canon)
@@ -97,7 +103,9 @@ impl DiffManager {
 
     /// 项目关闭时释放资源（P1-D：清磁盘缓存 + 回收项目级 cache 实例）。
     pub async fn release_project(&self, repo_root: &Path) {
-        let canon = repo_root.canonicalize().unwrap_or_else(|_| repo_root.to_path_buf());
+        let canon = repo_root
+            .canonicalize()
+            .unwrap_or_else(|_| repo_root.to_path_buf());
         let cache = {
             let mut caches = self.caches.lock().unwrap();
             caches.remove(&canon)
@@ -144,11 +152,28 @@ impl DiffManager {
         staged: bool,
     ) -> AppResult<ModelDiffResponse> {
         // `-U20`：加大 hunk 上下文（默认 3 行）以便前端「折叠未变更区域」
-    // 有足够的连续上下文行可折叠（A21 语义需要 >6 行连续未变更）。
+        // 有足够的连续上下文行可折叠（A21 语义需要 >6 行连续未变更）。
         let args: Vec<&str> = if staged {
-            vec!["diff", "--cached", "--no-color", "-U20", "--", path]
+            // R5：--ignore-cr-at-eol —— 仅行尾 CR 差异不应算作整文件变更
+            // （Windows autocrlf 检出 CRLF、仓库存 LF 时，旧实现会把 100 行全判为删除+新增）。
+            vec![
+                "diff",
+                "--cached",
+                "--no-color",
+                "-U20",
+                "--ignore-cr-at-eol",
+                "--",
+                path,
+            ]
         } else {
-            vec!["diff", "--no-color", "-U20", "--", path]
+            vec![
+                "diff",
+                "--no-color",
+                "-U20",
+                "--ignore-cr-at-eol",
+                "--",
+                path,
+            ]
         };
         // P0-3：先按**文件实际总行数**判断阈值（git diff 只输出变更 hunk，
         // 用 hunk 行数判断会漏掉「文件很大但只改几行」的场景）。
@@ -166,37 +191,37 @@ impl DiffManager {
         }
 
         // P2-2 修复：缓存 key 改为「工作区文件元信息指纹 + mode + highlight + path」，
-    // 不含 git diff 全文，从而**可先查缓存、命中即不执行 git**。
-    // 修复前 key 含 raw，必须先跑 git diff 才能算出 key，缓存完全不省 git 调用
-    // （实测 20k 行文件 4 次 GET 耗时 215/185/177/163ms 近恒定）。
-    let highlight_tag = match highlight {
-        HighlightPolicy::ByLine => "line",
-        HighlightPolicy::ByWord => "word",
-        HighlightPolicy::ByChar => "char",
-        HighlightPolicy::DoNotHighlight => "none",
-    };
-    let fingerprint = self.file_fingerprint(repo_root, path, staged).await;
-    let key = sha256_hex(
-        format!(
-            "{}:{}:{}:{}",
-            if staged { "s" } else { "u" },
-            highlight_tag,
-            path,
-            fingerprint
-        )
-        .as_bytes(),
-    );
-    let cache = self.cache_for(repo_root);
-    // P1-A：内存 → 磁盘两级查询（命中即返回，**不执行 git**）。
-    if let Some(cached) = cache.get_cached_or_disk_async(&key).await {
-        if let Ok(resp) = serde_json::from_slice::<ModelDiffResponse>(&cached) {
-            self.record_cache(true);
-            return Ok(resp);
+        // 不含 git diff 全文，从而**可先查缓存、命中即不执行 git**。
+        // 修复前 key 含 raw，必须先跑 git diff 才能算出 key，缓存完全不省 git 调用
+        // （实测 20k 行文件 4 次 GET 耗时 215/185/177/163ms 近恒定）。
+        let highlight_tag = match highlight {
+            HighlightPolicy::ByLine => "line",
+            HighlightPolicy::ByWord => "word",
+            HighlightPolicy::ByChar => "char",
+            HighlightPolicy::DoNotHighlight => "none",
+        };
+        let fingerprint = self.file_fingerprint(repo_root, path, staged).await;
+        let key = sha256_hex(
+            format!(
+                "{}:{}:{}:{}",
+                if staged { "s" } else { "u" },
+                highlight_tag,
+                path,
+                fingerprint
+            )
+            .as_bytes(),
+        );
+        let cache = self.cache_for(repo_root);
+        // P1-A：内存 → 磁盘两级查询（命中即返回，**不执行 git**）。
+        if let Some(cached) = cache.get_cached_or_disk_async(&key).await {
+            if let Ok(resp) = serde_json::from_slice::<ModelDiffResponse>(&cached) {
+                self.record_cache(true);
+                return Ok(resp);
+            }
         }
-    }
-    self.record_cache(false);
+        self.record_cache(false);
 
-    let out = self.git.run_utf8(repo_root, &args, true).await?;
+        let out = self.git.run_utf8(repo_root, &args, true).await?;
         let raw = out.stdout;
 
         let mut response = parse_diff(path, &raw);
@@ -211,60 +236,60 @@ impl DiffManager {
     }
 
     /// 生成工作区文件指纹（P2-2：供「先查缓存不跑 git」的 key）。
-///
-/// unstaged：工作区文件 mtime + size（文件不存在用 "absent"）。
-/// staged：额外拼接索引中该 path 的 blob sha（`git ls-files -s`），
-/// 保证暂存内容变化时 key 随之变化。
-async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> String {
-    let full = repo_root.join(path);
-    let mut parts: Vec<String> = Vec::new();
-    match tokio::fs::metadata(&full).await {
-        Ok(m) => {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            parts.push(format!("w:{}:{}", mtime, m.len()));
+    ///
+    /// unstaged：工作区文件 mtime + size（文件不存在用 "absent"）。
+    /// staged：额外拼接索引中该 path 的 blob sha（`git ls-files -s`），
+    /// 保证暂存内容变化时 key 随之变化。
+    async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> String {
+        let full = repo_root.join(path);
+        let mut parts: Vec<String> = Vec::new();
+        match tokio::fs::metadata(&full).await {
+            Ok(m) => {
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                parts.push(format!("w:{}:{}", mtime, m.len()));
+            }
+            Err(_) => parts.push("w:absent".to_string()),
         }
-        Err(_) => parts.push("w:absent".to_string()),
-    }
-    // 索引 blob sha（形如 `100644 <sha> 0\t<path>`）。
-    //
-    // **unstaged 也必须包含**：行级暂存/取消暂存只改 index，不改工作区文件
-    // 的 mtime/大小；若缓存 key 只看工作区指纹，暂存后再次请求会命中「暂存前」
-    // 的缓存，表现为“已暂存的行仍出现在未暂存 diff 里”（F2-12 回归，
-    // phase2-line-staging S1/S4/S6 实测）。
-    if let Ok(out) = self
-        .git
-        .run_utf8(repo_root, &["ls-files", "-s", "--", path], false)
-        .await
-    {
-        let sha = out
-            .stdout
-            .split_whitespace()
-            .nth(1)
-            .unwrap_or("no-index-entry")
-            .to_string();
-        parts.push(format!("i:{}", sha));
-    }
-    if staged {
-        // HEAD blob（用于 staged diff 的缓存身份）
+        // 索引 blob sha（形如 `100644 <sha> 0\t<path>`）。
+        //
+        // **unstaged 也必须包含**：行级暂存/取消暂存只改 index，不改工作区文件
+        // 的 mtime/大小；若缓存 key 只看工作区指纹，暂存后再次请求会命中「暂存前」
+        // 的缓存，表现为“已暂存的行仍出现在未暂存 diff 里”（F2-12 回归，
+        // phase2-line-staging S1/S4/S6 实测）。
         if let Ok(out) = self
             .git
-            .run_utf8(repo_root, &["rev-parse", "HEAD"], false)
+            .run_utf8(repo_root, &["ls-files", "-s", "--", path], false)
             .await
         {
-            if out.success {
-                parts.push(format!("h:{}", out.stdout.trim()));
+            let sha = out
+                .stdout
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("no-index-entry")
+                .to_string();
+            parts.push(format!("i:{}", sha));
+        }
+        if staged {
+            // HEAD blob（用于 staged diff 的缓存身份）
+            if let Ok(out) = self
+                .git
+                .run_utf8(repo_root, &["rev-parse", "HEAD"], false)
+                .await
+            {
+                if out.success {
+                    parts.push(format!("h:{}", out.stdout.trim()));
+                }
             }
         }
+        parts.join("|")
     }
-    parts.join("|")
-}
 
-/// 统计文件总行数 + 字节数（P0-3 阈值判定 + P2-B 单行超大防护）。
+    /// 统计文件总行数 + 字节数（P0-3 阈值判定 + P2-B 单行超大防护）。
     ///
     /// P2-A：先 `metadata()` 拿大小，超过字节阈值直接短路返回（不读全文），
     /// 避免大文件被整体读入内存。文件不存在（删除）时返回 (0, 0)。
@@ -362,16 +387,15 @@ async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> 
             let left_content = self
                 .load_revision_content(repo_root, &parent_sha, path_str)
                 .await;
-            let right_content = self
-                .load_revision_content(repo_root, sha, path_str)
-                .await;
+            let right_content = self.load_revision_content(repo_root, sha, path_str).await;
 
             // 两侧内容都拿到时，直接用算法层（compare_lines）生成行级 diff，
             // 不再依赖 git diff 文本解析（真正兑现「Diff 框架」而非 git 透传）。
             // 任一侧缺失（新增/删除/二进制）或内容过大时，回退 git diff。
             let algorithm_response = match (&left_content, &right_content) {
                 (Some(l), Some(r))
-                    if !l.contains(&0) && !r.contains(&0)
+                    if !l.contains(&0)
+                        && !r.contains(&0)
                         && l.len() as u64 <= algo::DIFF_TOO_BIG_BYTE_THRESHOLD
                         && r.len() as u64 <= algo::DIFF_TOO_BIG_BYTE_THRESHOLD =>
                 {
@@ -449,15 +473,9 @@ async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> 
         highlight: HighlightPolicy,
     ) -> AppResult<()> {
         // P0-3：整体行数阈值检查（左右侧取最大）
-        let total_lines = response
-            .left_lines
-            .len()
-            .max(response.right_lines.len());
+        let total_lines = response.left_lines.len().max(response.right_lines.len());
         if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(total_lines) {
-            return Err(AppError::payload_too_large(format!(
-                "DIFF_TOO_BIG: {}",
-                e
-            )));
+            return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
         }
         match highlight {
             HighlightPolicy::ByLine | HighlightPolicy::DoNotHighlight => Ok(()),
@@ -617,12 +635,16 @@ async fn file_fingerprint(&self, repo_root: &Path, path: &str, staged: bool) -> 
     ) -> AppResult<ModelDiffResponse> {
         let left_lines: Vec<String> = left_text.lines().map(String::from).collect();
         let right_lines: Vec<String> = right_text.lines().map(String::from).collect();
-        let fragments = compare_lines(left_text, right_text, ComparisonPolicy::Default)
-            .map_err(|e| match e {
+        // R5：行尾 CR 不参与比较（否则 CRLF 一侧会把整个文件判成全改）。
+        let left_cmp = left_text.replace("\r\n", "\n");
+        let right_cmp = right_text.replace("\r\n", "\n");
+        let fragments = compare_lines(&left_cmp, &right_cmp, ComparisonPolicy::Default).map_err(
+            |e| match e {
                 DiffAlgoError::TooBig(e) => {
                     AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e))
                 }
-            })?;
+            },
+        )?;
 
         // 把 LineFragment（0-based 行区间）展开为左右 DiffLine 列表
         let mut left_out: Vec<ModelDiffLine> = Vec::new();
@@ -829,7 +851,12 @@ fn parse_diff(path: &str, raw: &str) -> ModelDiffResponse {
 
 fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     let rest = line.trim_start_matches("@@").trim();
-    let parts: Vec<&str> = rest.split(" @@").next().unwrap_or(rest).split(' ').collect();
+    let parts: Vec<&str> = rest
+        .split(" @@")
+        .next()
+        .unwrap_or(rest)
+        .split(' ')
+        .collect();
     if parts.len() < 2 {
         return None;
     }
@@ -952,8 +979,11 @@ diff --git a/x.txt b/x.txt
             r.right_lines[0].inner_fragments = fragments;
         }
         // After enrichment, fragments may be non-empty if words differ
-        assert!(!r.left_lines[0].inner_fragments.is_empty() || !r.right_lines[0].inner_fragments.is_empty(),
-            "Expected word-level fragments for 'old' vs 'new'");
+        assert!(
+            !r.left_lines[0].inner_fragments.is_empty()
+                || !r.right_lines[0].inner_fragments.is_empty(),
+            "Expected word-level fragments for 'old' vs 'new'"
+        );
     }
 
     #[test]

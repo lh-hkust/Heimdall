@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderValue, Method};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
@@ -29,7 +29,6 @@ mod diff;
 mod error;
 mod fsutil;
 mod git;
-mod git_repo_adapter;
 mod git_cmd_adapter;
 mod git_commit_signature_loader;
 mod git_log_diff_handler;
@@ -37,23 +36,24 @@ mod git_log_indexer;
 mod git_log_parser;
 mod git_log_provider;
 mod git_ref_manager;
-mod hooks;
-mod signing;
+mod git_repo_adapter;
 mod gitignore_mgr;
+mod hooks;
 mod indexing;
 mod lifecycle;
 mod locks;
+mod log_index;
 mod logging;
 mod model;
-mod vcslog;
-mod project;
 mod process;
+mod project;
 mod revision;
-mod log_index;
+mod signing;
 mod state;
-mod vfs;
 #[cfg(target_os = "windows")]
 mod tray;
+mod vcslog;
+mod vfs;
 use crate::config::AppConfig;
 use crate::state::AppState;
 
@@ -541,8 +541,25 @@ async fn bind_port(
 async fn static_handler(
     State(state): State<Arc<AppState>>,
     uri: axum::http::Uri,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     let path = uri.path().trim_start_matches('/');
+    // R5 修复（跨层盲区）：/api/* 的未知路由绝不能回退到 index.html。
+    // 旧行为返回 HTML + 200，axios 把 HTML 字符串当成功响应，导致“接口 404 被当成成功”
+    // 这类串联缺陷无法被单点测试发现。API 一律返回 JSON 404。
+    if path == "api" || path.starts_with("api/") {
+        let body = format!(
+            "{{\"error\":{{\"code\":\"NOT_FOUND\",\"message\":\"未知 API 路由: /{path}\"}}}}"
+        );
+        return (
+            StatusCode::NOT_FOUND,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )],
+            body,
+        )
+            .into_response();
+    }
     let asset_path = if path.is_empty() { "index.html" } else { path };
     match Assets::get(asset_path) {
         Some(file) => {
@@ -566,18 +583,19 @@ async fn static_handler(
                 mime.parse::<HeaderValue>()
                     .unwrap_or(HeaderValue::from_static("application/octet-stream")),
             )];
-            (headers, bytes)
+            (headers, bytes).into_response()
         }
         None => (
+            StatusCode::NOT_FOUND,
             [(
                 axum::http::header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html"),
+                HeaderValue::from_static("text/plain; charset=utf-8"),
             )],
-            "<html><body><h1>Heimdall</h1><p>Frontend assets not built. \
-             Run <code>npm run build</code> in the frontend directory.</p></body></html>"
+            "Frontend assets not built. Run npm run build in the frontend directory."
                 .to_string()
                 .into_bytes(),
-        ),
+        )
+            .into_response(),
     }
 }
 
@@ -621,12 +639,16 @@ fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
     {
         // CREATE_NO_WINDOW N/A on macOS（非 Windows 平台）
-        let _ = std::process::Command::new("open") /* CREATE_NO_WINDOW N/A */ .arg(url).spawn();
+        let _ = std::process::Command::new("open") /* CREATE_NO_WINDOW N/A */
+            .arg(url)
+            .spawn();
     }
     #[cfg(target_os = "linux")]
     {
         // CREATE_NO_WINDOW N/A on Linux（非 Windows 平台）
-        let _ = std::process::Command::new("xdg-open") /* CREATE_NO_WINDOW N/A */ .arg(url).spawn();
+        let _ = std::process::Command::new("xdg-open") /* CREATE_NO_WINDOW N/A */
+            .arg(url)
+            .spawn();
     }
 }
 
@@ -675,9 +697,7 @@ fn check_single_instance() -> bool {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::Threading::CreateMutexW;
     const ERROR_ALREADY_EXISTS: u32 = 183;
-    let name: Vec<u16> = "Heimdall_SingleInstance_Mutex\0"
-        .encode_utf16()
-        .collect();
+    let name: Vec<u16> = "Heimdall_SingleInstance_Mutex\0".encode_utf16().collect();
     unsafe {
         let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
         if handle.is_null() {
@@ -754,7 +774,10 @@ enum InternalSubcommand {
     SeqEditor { source: PathBuf, todo_file: PathBuf },
     /// `heimdall _heimdall-msg-editor <queue-file> <target-file>`
     /// Pop one NUL-terminated message from the queue and write it to $1.
-    MsgEditor { queue_file: PathBuf, target: PathBuf },
+    MsgEditor {
+        queue_file: PathBuf,
+        target: PathBuf,
+    },
     /// `heimdall _heimdall-askpass <prompt>`
     /// GIT_ASKPASS callback: read keychain and output credential to stdout.
     AskPass { prompt: String },
@@ -791,12 +814,16 @@ fn parse_internal_subcommand() -> Option<InternalSubcommand> {
         //   "Username for 'https://...':"
         //   "Password for 'https://...':"
         prompt if prompt.starts_with("Username for '") || prompt.starts_with("Password for '") => {
-            Some(InternalSubcommand::AskPass { prompt: prompt.to_string() })
+            Some(InternalSubcommand::AskPass {
+                prompt: prompt.to_string(),
+            })
         }
         // 3.4.13：SSH_ASKPASS 直接以 prompt 作为 argv[1]
         //   "Enter passphrase for key '/home/u/.ssh/id_ed25519':"
         prompt if prompt.to_ascii_lowercase().contains("passphrase for key") => {
-            Some(InternalSubcommand::SshAskPass { prompt: prompt.to_string() })
+            Some(InternalSubcommand::SshAskPass {
+                prompt: prompt.to_string(),
+            })
         }
         _ => None,
     }
@@ -805,21 +832,19 @@ fn parse_internal_subcommand() -> Option<InternalSubcommand> {
 fn run_internal_subcommand(cmd: InternalSubcommand) {
     use std::io::Write;
     let exit = match cmd {
-        InternalSubcommand::SeqEditor { todo_file, source } => {
-            match std::fs::read(&source) {
-                Ok(bytes) => match std::fs::write(&todo_file, &bytes) {
-                    Ok(_) => 0,
-                    Err(e) => {
-                        eprintln!("heimdall seq-editor write failed: {e}");
-                        1
-                    }
-                },
+        InternalSubcommand::SeqEditor { todo_file, source } => match std::fs::read(&source) {
+            Ok(bytes) => match std::fs::write(&todo_file, &bytes) {
+                Ok(_) => 0,
                 Err(e) => {
-                    eprintln!("heimdall seq-editor read failed: {e}");
+                    eprintln!("heimdall seq-editor write failed: {e}");
                     1
                 }
+            },
+            Err(e) => {
+                eprintln!("heimdall seq-editor read failed: {e}");
+                1
             }
-        }
+        },
         InternalSubcommand::MsgEditor { queue_file, target } => {
             // Read the queue: first NUL-terminated message + remainder.
             let data = match std::fs::read(&queue_file) {
