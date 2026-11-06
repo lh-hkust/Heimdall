@@ -55,3 +55,5 @@ frontend/tests/.tmp-*/
 docs/openspec/
 docs/superpowers/
 # <<< Comet managed project state <<<
+# R5 M6：UX 指标趋势/可视巡检产物（不入库）
+frontend/test-results/

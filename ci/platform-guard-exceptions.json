@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "exceptions": [
+    {
+      "file": "scripts/build-dist.sh",
+      "rule": "win-command-unGuarded",
+      "reason": "该脚本只用于构建 Windows 便携版/NSIS 安装包（powershell Compress-Archive），本身即 Windows-only；非 Windows 场景不调用。"
+    }
+  ]
+}

@@ -17,7 +17,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { makeReporter, withBrowser, findFreePort, waitForPortExit, killHeimdallPid, gitIn } from './helpers.mjs'
+import { makeReporter, withBrowser, findFreePort, waitForPortExit, killHeimdallPid, gitIn, installApiSentinels } from './helpers.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..', '..')
@@ -62,25 +62,11 @@ try {
   check('项目注册成功', !!opened.id, JSON.stringify(opened).slice(0, 120))
 
   await withBrowser(async (page) => {
-    const apiResponses = []
-    const apiFailures = []
-    const missingCsrf = []
-    page.on('response', async (res) => {
-      const url = res.url()
-      if (!url.includes('/api/')) return
-      const req = res.request()
-      const ctype = String(res.headers()['content-type'] || '')
-      const rec = { url, status: res.status(), method: req.method(), ctype }
-      apiResponses.push(rec)
-      if (ctype.includes('text/html')) apiFailures.push(`HTML on API: ${rec.method} ${url} → ${rec.status()}`)
-      if (res.status() >= 400) apiFailures.push(`HTTP ${res.status()}: ${rec.method} ${url}`)
-      if (req.method() !== 'GET' && !String(req.headers()['x-heimdall-csrf'] || '').trim()) {
-        missingCsrf.push(`${req.method()} ${url}`)
-      }
-    })
-    page.on('requestfailed', (req) => {
-      if (req.url().includes('/api/')) apiFailures.push(`requestfailed: ${req.method()} ${req.url()} ${req.failure()?.errorText || ''}`)
-    })
+    // M7: 哨兵收敛到 helpers.installApiSentinels（可被其它串联套件复用）
+    const sentinels = installApiSentinels(page)
+    const apiResponses = sentinels.responses
+    const apiFailures = sentinels.failures
+    const missingCsrf = sentinels.missingCsrf
 
     await page.goto(`http://localhost:${port}/#/repo/${opened.id}`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.ide-frame', { timeout: 20000 })

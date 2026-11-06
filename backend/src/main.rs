@@ -67,6 +67,11 @@ struct Assets;
 /// 前端 frontend/src/api/client.js 硬编码 "X-Heimdall-CSRF" 与此对应。
 pub(crate) const CSRF_TOKEN_HEADER: &str = config::DEFAULT_CSRF_TOKEN_HEADER;
 
+/// R5 M8：未知 HTTP 方法也返回 JSON（Axum 默认 405 空 body，前端无法识别）。
+async fn method_not_allowed_json() -> crate::error::AppError {
+    crate::error::AppError::method_not_allowed("请求方法不被支持，请检查接口调用方式")
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     // ===== Lifecycle: init =====
@@ -215,6 +220,8 @@ async fn main() {
         .route("/api/about", get(about_handler))
         .nest(&config.api_prefix, api::router())
         .fallback(get(static_handler))
+        // R5 M8：未知方法也必须返回 JSON（静态 fallback 只处理 GET）
+        .method_not_allowed_fallback(method_not_allowed_json)
         // 审计 P1-3（02-Audit）：TraceLayer HTTP access log（INFO 级，记录 method/uri/status/latency）
         .layer(TraceLayer::new_for_http())
         .layer(cors)

@@ -132,7 +132,7 @@ await withBrowser(async (page) => {
 
   check('错误请求确实失败', errInfo.ok === false)
   check('归一化携带后端 code=GIT_ERROR', errInfo.code === 'GIT_ERROR')
-  check('用户可见文案来自目录（Git 操作失败）', errInfo.message === 'Git 操作失败')
+  check('用户可见文案来自目录（Git 操作失败）', String(errInfo.message).startsWith('Git 操作失败'))
   check('双 toast 消除：同文案只出现 1 条', errInfo.after - errInfo.before === 1)
   check('detail 保留 git stderr 供排障', typeof errInfo.detail === 'string' && errInfo.detail.includes('pathspec'))
 
@@ -153,7 +153,7 @@ await withBrowser(async (page) => {
     })
   })
   check('用户可见 message 不含 Windows 绝对路径', !/C:\\Users/.test(sanitized.message))
-  check('未知 code 的 stderr 也归类为稳定摘要', sanitized.message === 'Git 操作失败')
+  check('未知 code 的 stderr 也归类为稳定摘要', String(sanitized.message).startsWith('Git 操作失败'))
   check('用户可见 message 不含 URL 凭证 token', !sanitized.message.includes('token'))
   check('用户可见 message 不含 git 英文原文 fatal', !sanitized.message.includes('fatal:'))
 

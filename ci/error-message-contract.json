@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "note": "R5 M4：用户可见错误必须包含动作词（可行动），禁止裸技术码/原始 stderr。",
+  "actionWords": [
+    "请", "重试", "检查", "重新", "使用", "查看", "清理", "更新",
+    "选择", "确认", "配置", "安装", "运行", "联系", "等待"
+  ],
+  "forbiddenSubstrings": ["fatal:", "exit_code", "stderr:", "0x", "undefined", "null"],
+  "codes": [
+    "NETWORK_ERROR",
+    "NETWORK_RESET",
+    "GIT_TIMEOUT",
+    "GIT_ERROR",
+    "SIGNAL_TERMINATED",
+    "REPO_CORRUPT",
+    "DISK_FULL",
+    "PERMISSION_DENIED",
+    "AUTHENTICATION_FAILED",
+    "AUTHENTICATION_REQUIRED",
+    "SIGNING_NOT_CONFIGURED",
+    "SIGNING_NOT_SUPPORTED",
+    "SIGNING_FAILED",
+    "SIGNING_TIMEOUT",
+    "HOOK_TIMEOUT",
+    "HOOK_INTERPRETER_MISSING",
+    "CONFIRM_REQUIRED",
+    "FORCE_NOT_ALLOWED",
+    "NOT_A_GIT_REPO",
+    "PAYLOAD_TOO_LARGE",
+    "INTERNAL_ERROR",
+    "FORBIDDEN",
+    "INVALID_PATH",
+    "BAD_REQUEST",
+    "UNKNOWN_ERROR"
+  ]
+}

@@ -61,7 +61,12 @@ async function waitHealthy(timeoutMs = 15000) {
 
 function stop(child) {
   if (!child?.pid) return
-  spawnSync('taskkill', ['/F', '/PID', String(child.pid)], { windowsHide: true })
+  // M9: platform-agnostic cleanup (Windows taskkill / POSIX kill).
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/F', '/PID', String(child.pid)], { windowsHide: true })
+  } else {
+    try { process.kill(Number(child.pid), 'SIGTERM') } catch { /* already gone */ }
+  }
 }
 
 let a = null

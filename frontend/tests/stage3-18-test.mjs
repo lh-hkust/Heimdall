@@ -88,7 +88,12 @@ async function startIsolatedBackend(port, configPath) {
 
 function stopIsolatedBackend(child) {
   if (!child?.pid) return
-  spawnSync('taskkill', ['/F', '/PID', String(child.pid)], { windowsHide: true })
+  // M9: platform-agnostic cleanup (Windows taskkill / POSIX kill) so macOS CI does not fail on missing taskkill.
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/F', '/PID', String(child.pid)], { windowsHide: true })
+  } else {
+    try { process.kill(Number(child.pid), 'SIGTERM') } catch { /* already gone */ }
+  }
 }
 
 try {

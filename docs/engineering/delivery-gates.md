@@ -36,6 +36,21 @@ powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 [-Full]
 > 只允许下降、不允许上升。`--update` 仅用于**减少**方向；若需提高，必须在 PR
 > 描述里给出理由与补偿措施（例如同步删掉等量死代码）。
 
+### 1.1 R5 机制门禁（M1–M12，2026-11-06 起）
+
+| 机制 | 命令 | 失败含义 |
+|---|---|---|
+| M4 错误文案 | `node scripts/check-error-messages.mjs` | 用户可见错误缺动作词/含裸技术串 |
+| M9 平台无关 | `node scripts/check-platform-guards.mjs` | 裸 `timeout` / 未守卫 Windows 命令 |
+| M12 同类模式 | `node scripts/check-vue-patterns.mjs` | `v-if`+`@open`、未注释 `v-html`、路由清单过期 |
+| M8 路由清单 | `node scripts/gen-api-route-manifest.mjs --check` | 新增/删除路由未同步 `ci/api-routes.json` |
+| M1 UI Diff | `node frontend/tests/diff-quality-test.mjs` | DOM 行数/折叠/行内高亮/首屏与 API 不一致 |
+| M4 E2E | `node frontend/tests/ux-error-copy-test.mjs` | 错误 toast 无动作词或暴露技术码 |
+| M6 指标基线 | `node scripts/ux-metrics.mjs --check` | 品质指标越过 `ux-baseline.json` 阈值 |
+
+状态与证据见 [`r5-mechanisms.md`](r5-mechanisms.md)；M10（GitHub Actions 实跑）因远端为
+CI 暂 blocked，M11（交互式安装器）保留人工验收，均未标记 passed。
+
 ## 2. 行为测试门禁（发行形态，CI 阻断）
 
 | 套件 | 覆盖 | 命令 | 能拦住的缺陷 |

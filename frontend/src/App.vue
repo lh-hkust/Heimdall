@@ -407,7 +407,9 @@ async function handleOpen(path) {
       void maybeAutoFetch(project)
     }
   } catch (e) {
-    ElMessage.error(handleError(e, '打开失败'))
+    // R5 M4：开目失败给出可行动文案（后端 NOT_FOUND 文案可能不含动作词）
+    console.warn('打开项目失败', e)
+    ElMessage.error('打开失败，请检查路径后重试')
   }
 }
 

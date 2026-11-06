@@ -60,6 +60,10 @@ impl AppError {
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::new("NOT_FOUND", msg, StatusCode::NOT_FOUND)
     }
+    /// R5 M8：错误 HTTP 方法（405），返回 JSON 而非空 body，便于前端识别。
+    pub fn method_not_allowed(msg: impl Into<String>) -> Self {
+        Self::new("METHOD_NOT_ALLOWED", msg, StatusCode::METHOD_NOT_ALLOWED)
+    }
     pub fn not_a_git_repo(msg: impl Into<String>) -> Self {
         Self::new("NOT_A_GIT_REPO", msg, StatusCode::UNPROCESSABLE_ENTITY)
     }
@@ -155,10 +159,7 @@ impl AppError {
 
     /// 3.4.13：需要交互式认证。响应体额外携带 `challenge{kind,host,...}`，
     /// 前端写凭证后带 `auth_retry=1` 重试一次；再失败返回 `AUTHENTICATION_FAILED`。
-    pub fn authentication_required(
-        msg: impl Into<String>,
-        challenge: serde_json::Value,
-    ) -> Self {
+    pub fn authentication_required(msg: impl Into<String>, challenge: serde_json::Value) -> Self {
         Self::new("AUTHENTICATION_REQUIRED", msg, StatusCode::UNAUTHORIZED)
             .with_extra(serde_json::json!({ "challenge": challenge }))
     }
@@ -197,7 +198,11 @@ impl AppError {
     /// 3.4.12：Hook 解释器缺失（python/pwsh/cmd 不存在），不得静默跳过。
     pub fn hook_interpreter_missing(msg: impl Into<String>) -> Self {
         let msg = msg.into();
-        let mut err = Self::new("HOOK_INTERPRETER_MISSING", msg.clone(), StatusCode::CONFLICT);
+        let mut err = Self::new(
+            "HOOK_INTERPRETER_MISSING",
+            msg.clone(),
+            StatusCode::CONFLICT,
+        );
         err.detail = Some(msg);
         err
     }
@@ -255,11 +260,7 @@ impl AppError {
     /// 3.3.4-a VcsLog 框架——ref 解析失败（404 Not Found）。
     /// resolve_reference 无法解析 ref 名称到 commit hash 时触发。
     pub fn vcs_log_ref_resolution_failed(msg: impl Into<String>) -> Self {
-        Self::new(
-            "VCS_LOG_REF_RESOLUTION_FAILED",
-            msg,
-            StatusCode::NOT_FOUND,
-        )
+        Self::new("VCS_LOG_REF_RESOLUTION_FAILED", msg, StatusCode::NOT_FOUND)
     }
 
     pub fn code(&self) -> &'static str {
@@ -337,8 +338,14 @@ fn present_user_message(raw: &str) -> String {
     if raw.is_empty() {
         return "操作失败".to_string();
     }
-    let classified = if looks_like_raw_git_output(raw) {
-        classify_git_summary(raw).to_string()
+    // 兼容 "git 失败: fatal: ..." 这类带中文前缀的原始 stderr：先剥离前缀再分类，
+    // 否则 detail 会被丢弃（audit-i18n-fix E2：pathspec 排障信息丢失）。
+    let raw_for_classify = raw
+        .strip_prefix("git 失败:")
+        .map(str::trim_start)
+        .unwrap_or(raw);
+    let classified = if looks_like_raw_git_output(raw_for_classify) {
+        classify_git_summary(raw_for_classify).to_string()
     } else {
         raw.to_string()
     };
@@ -417,7 +424,10 @@ fn classify_git_summary(raw: &str) -> &'static str {
     if lower.contains("pathspec") && lower.contains("did not match") {
         return "文件未匹配到任何路径";
     }
-    if lower.contains("no such path") || lower.contains("no such file") || lower.contains("does not exist") {
+    if lower.contains("no such path")
+        || lower.contains("no such file")
+        || lower.contains("does not exist")
+    {
         return "文件不存在";
     }
     if lower.contains("conflict") {
@@ -472,11 +482,7 @@ fn redact_abs_paths(input: &str) -> String {
             continue;
         }
         // UNC：\\server\share
-        if boundary_before
-            && chars[i] == '\\'
-            && i + 1 < chars.len()
-            && chars[i + 1] == '\\'
-        {
+        if boundary_before && chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\\' {
             out.push_str("<path>");
             i = consume_path(&chars, i);
             continue;
@@ -484,9 +490,18 @@ fn redact_abs_paths(input: &str) -> String {
         // 常见 POSIX 绝对路径前缀
         if boundary_before && chars[i] == '/' {
             let tail: String = chars[i..chars.len().min(i + 12)].iter().collect();
-            if ["/home/", "/Users/", "/root/", "/tmp/", "/var/", "/opt/", "/mnt/", "/private/"]
-                .iter()
-                .any(|p| tail.starts_with(p))
+            if [
+                "/home/",
+                "/Users/",
+                "/root/",
+                "/tmp/",
+                "/var/",
+                "/opt/",
+                "/mnt/",
+                "/private/",
+            ]
+            .iter()
+            .any(|p| tail.starts_with(p))
             {
                 out.push_str("<path>");
                 i = consume_path(&chars, i);
@@ -500,7 +515,11 @@ fn redact_abs_paths(input: &str) -> String {
 }
 
 fn is_path_boundary(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\'' | '"' | '(' | '[' | '{' | '=' | ',' | ';' | '，' | '。' | '：' | '（')
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\'' | '"' | '(' | '[' | '{' | '=' | ',' | ';' | '，' | '。' | '：' | '（'
+        )
 }
 
 /// 消费一个路径 token（遇到空白/引号/中文标点/右括号结束），返回下一字符下标。
@@ -607,8 +626,14 @@ mod tests {
         let message = err.user_message();
         assert!(!message.contains("C:\\Users"), "实际: {message}");
         assert!(message.contains("<path>"));
-        assert!(!message.contains("token"), "凭证不得进入用户可见文案: {message}");
-        assert!(message.contains("https://***@example.com/x.git"), "实际: {message}");
+        assert!(
+            !message.contains("token"),
+            "凭证不得进入用户可见文案: {message}"
+        );
+        assert!(
+            message.contains("https://***@example.com/x.git"),
+            "实际: {message}"
+        );
         // detail 保留路径（凭证仍脱敏）
         let detail = err.response_detail().unwrap();
         assert!(detail.contains("C:\\Users\\alice\\secret\\repo"));
@@ -640,8 +665,13 @@ mod tests {
 
     #[test]
     fn raw_git_stderr_is_classified() {
-        assert_eq!(present_user_message("fatal: No such file or directory"), "文件不存在");
-        assert_eq!(present_user_message("fatal: Authentication failed"), "认证失败");
+        assert_eq!(
+            present_user_message("fatal: No such file or directory"),
+            "文件不存在"
+        );
+        assert_eq!(
+            present_user_message("fatal: Authentication failed"),
+            "认证失败"
+        );
     }
-
 }

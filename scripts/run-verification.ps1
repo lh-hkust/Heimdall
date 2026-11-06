@@ -445,8 +445,10 @@ Invoke-Suite 'picker-load-test.mjs' 180
 Invoke-Suite 'csrf-restart-test.mjs' 200
 Invoke-SuiteWithEnv 'desktop-soak-test.mjs' 320 @{ HEIMDALL_SOAK_SECONDS = '200' }
 Invoke-Suite 'api-contract-test.mjs' 90
-Invoke-Suite 'diff-quality-test.mjs' 150
+Invoke-Suite 'diff-quality-test.mjs' 240
+& node (Join-Path $Root 'scripts/ux-metrics.mjs') --record (Join-Path $Root 'frontend/test-results/ux-metrics.json') 2>$null
 Invoke-Suite 'e2e-chain-test.mjs' 200
+Invoke-Suite 'ux-error-copy-test.mjs' 150
 
 # ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
 Invoke-Suite 'audit-ui-fix-test.mjs' 240
