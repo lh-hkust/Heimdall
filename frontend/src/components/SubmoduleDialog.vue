@@ -52,7 +52,7 @@ import { ElMessage } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 
 const props = defineProps({ modelValue: Boolean })
-const emit = defineEmits(['update:modelValue'])
+defineEmits(['update:modelValue'])
 
 const repo = useRepoStore()
 const { submodules } = storeToRefs(repo)

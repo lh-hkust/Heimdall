@@ -48,7 +48,9 @@
               size="small"
               type="danger"
               class="preview-conflict-tag"
-            >{{ c.conflicts_with.join(', ') }}</el-tag>
+            >
+{{ c.conflicts_with.join(', ') }}
+</el-tag>
           </div>
           <el-empty v-if="!preview.commits.length" description="无待重放提交" :image-size="40" />
         </div>

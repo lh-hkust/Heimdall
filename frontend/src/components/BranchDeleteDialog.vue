@@ -40,7 +40,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   branches: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['update:modelValue', 'delete'])
+const emit = defineEmits(['update:modelValue', 'delete', 'delete-force'])
 
 const query = ref('')
 

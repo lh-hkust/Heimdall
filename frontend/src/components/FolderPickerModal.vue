@@ -62,7 +62,7 @@ import { ElMessage } from 'element-plus'
 import { ArrowUp, Folder } from '@element-plus/icons-vue'
 import { browseDir, listDrives } from '../api'
 
-const props = defineProps({ modelValue: Boolean })
+defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue', 'select'])
 
 const currentPath = ref('')
@@ -81,7 +81,7 @@ const crumbs = computed(() => {
   const parts = p.split(/[\\/]/)
   const result = []
   let acc = ''
-  parts.forEach((part, i) => {
+  parts.forEach((part) => {
     if (part === '') return
     if (/^[A-Za-z]:$/.test(part)) {
       acc = part + '\\'

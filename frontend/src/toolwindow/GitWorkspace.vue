@@ -31,7 +31,7 @@ import RepoView from '../views/RepoView.vue'
 const props = defineProps({
   projectId: { type: String, required: true },
 })
-const emit = defineEmits(['leave-repo', 'open-settings'])
+defineEmits(['leave-repo', 'open-settings'])
 
 const repo = useRepoStore()
 const isNonGit = ref(false)

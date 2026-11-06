@@ -35,14 +35,18 @@
             size="small"
             :type="markersRemaining ? 'danger' : 'success'"
             data-testid="conflict-marker-status"
-          >{{ markersRemaining ? `仍有 ${markerCount} 处冲突标记` : '无冲突标记' }}</el-tag>
+          >
+{{ markersRemaining ? `仍有 ${markerCount} 处冲突标记` : '无冲突标记' }}
+</el-tag>
           <el-button
             size="small"
             type="primary"
             data-testid="conflict-three-save"
             :disabled="!mergedText"
             @click="saveThreePane"
-          >保存中栏</el-button>
+          >
+保存中栏
+</el-button>
         </div>
         <div class="three-cols">
           <div class="tp-col">
@@ -65,7 +69,7 @@
           </div>
         </div>
         <div class="tp-hint">
-          保存时若仍存在 <<<<<<< / ======= / >>>>>>> / ||||||| 标记，将不会 git add（保持未解决）。
+          保存时若仍存在 &lt;&lt;&lt;&lt;&lt;&lt;&lt; / ======= / &gt;&gt;&gt;&gt;&gt;&gt;&gt; / ||||||| 标记，将不会 git add（保持未解决）。
         </div>
       </div>
 
@@ -174,7 +178,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import MainAreaHeader from './MainAreaHeader.vue'
 

@@ -79,27 +79,37 @@
           v-if="ctx.row && ctx.row.type === 'branch' && !ctx.row.current"
           class="bm-ctx-item"
           @click="ctxAction('activate')"
-        >{{ ctx.row.kind === 'remote' ? '创建跟踪分支' : '切换到此分支' }}</button>
+        >
+{{ ctx.row.kind === 'remote' ? '创建跟踪分支' : '切换到此分支' }}
+</button>
         <button
           v-if="ctx.row && ctx.row.type === 'branch' && ctx.row.kind === 'local'"
           class="bm-ctx-item"
           @click="ctxAction('rename')"
-        >重命名</button>
+        >
+重命名
+</button>
         <button
           v-if="ctx.row && ctx.row.type === 'branch' && ctx.row.kind === 'local' && !ctx.row.current"
           class="bm-ctx-item danger"
           @click="ctxAction('delete')"
-        >删除</button>
+        >
+删除
+</button>
         <button
           v-if="ctx.row && ctx.row.type === 'branch'"
           class="bm-ctx-item"
           @click="ctxAction('compare')"
-        >对比</button>
+        >
+对比
+</button>
         <button
           v-if="ctx.row && ctx.row.type === 'tag'"
           class="bm-ctx-item"
           @click="ctxAction('open-tags')"
-        >Tag 管理</button>
+        >
+Tag 管理
+</button>
       </div>
 
       <div class="bm-right" data-testid="branch-manager-detail">
@@ -121,26 +131,34 @@
               type="primary"
               data-testid="branch-manager-checkout"
               @click="activateRow(selected)"
-            >{{ selected.kind === 'remote' ? '创建本地分支' : '切换到此分支' }}</el-button>
+            >
+{{ selected.kind === 'remote' ? '创建本地分支' : '切换到此分支' }}
+</el-button>
             <el-button
               v-if="selected.type === 'branch' && selected.kind === 'local'"
               size="small"
               data-testid="branch-manager-rename"
               @click="renameSelected"
-            >重命名</el-button>
+            >
+重命名
+</el-button>
             <el-button
               v-if="selected.type === 'branch' && selected.kind === 'local' && !selected.current"
               size="small"
               type="danger"
               data-testid="branch-manager-delete"
               @click="deleteSelected"
-            >删除</el-button>
+            >
+删除
+</el-button>
             <el-button
               v-if="selected.type === 'branch'"
               size="small"
               data-testid="branch-manager-compare"
               @click="$emit('compare', selected.name)"
-            >对比</el-button>
+            >
+对比
+</el-button>
             <el-button size="small" data-testid="branch-manager-open-tags" @click="$emit('open-tags')">Tag 管理</el-button>
           </div>
         </template>

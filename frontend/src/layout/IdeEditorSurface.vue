@@ -30,7 +30,7 @@ import { computed } from 'vue'
 import { useEditorStore } from '../stores/editor'
 import EditorArea from '../components/editor/EditorArea.vue'
 
-const props = defineProps({
+defineProps({
   projectId: { type: String, required: true },
 })
 

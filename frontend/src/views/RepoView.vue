@@ -306,14 +306,18 @@
                 data-testid="repo-line-stage"
                 :disabled="!selectedLines.length || !lineOpsEnabled"
                 @click="doLineStage('stage')"
-              >{{ t('repo.diff.stageLineSelected') }}</el-button>
+              >
+{{ t('repo.diff.stageLineSelected') }}
+</el-button>
               <el-button
                 v-if="diffStore.mode === 'staged'"
                 size="small"
                 data-testid="repo-line-unstage"
                 :disabled="!selectedLines.length || !lineOpsEnabled"
                 @click="doLineStage('unstage')"
-              >{{ t('repo.diff.unstageLineSelected') }}</el-button>
+              >
+{{ t('repo.diff.unstageLineSelected') }}
+</el-button>
               <el-button
                 v-if="diffStore.mode === 'unstaged'"
                 size="small"
@@ -321,7 +325,9 @@
                 data-testid="repo-line-revert"
                 :disabled="!selectedLines.length || !lineOpsEnabled"
                 @click="doLineStage('revert')"
-              >{{ t('repo.diff.revertLineSelected') }}</el-button>
+              >
+{{ t('repo.diff.revertLineSelected') }}
+</el-button>
             </template>
           </MainAreaHeader>
           <div v-if="diffMultiHint" class="diff-hint" data-testid="repo-diff-multi-hint">{{ diffMultiHint }}</div>
@@ -1347,24 +1353,6 @@ async function handleResolveBinary(side) {
   }
 }
 
-async function handleRebaseAbort() {
-  try {
-    await repo.rebaseAbort()
-    ElMessage.success(t('repo.rebase.aborted'))
-  } catch (e) {
-    reportError(e, t('repo.rebase.abortFailed'))
-  }
-}
-
-async function handleRebaseContinue() {
-  try {
-    await repo.rebaseContinue()
-    ElMessage.success(t('repo.rebase.continued'))
-  } catch (e) {
-    reportError(e, t('repo.rebase.continueFailed'))
-  }
-}
-
 // ---- Phase 2: log graph ----
 
 // R3 独立验收 A24：ChangeFileList 的 @dblclick 发出 `open-editor`，
@@ -2072,15 +2060,6 @@ async function handleMerge({ branch, mode }) {
     } else {
       ElMessage.error(msg)
     }
-  }
-}
-
-async function handleMergeAbort() {
-  try {
-    await repo.mergeAbort()
-    ElMessage.success(t('repo.merge.aborted'))
-  } catch (e) {
-    reportError(e, t('repo.merge.abortFailed'))
   }
 }
 

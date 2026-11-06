@@ -49,7 +49,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { showStash, reportError } from '../api'
 import { normalizeError, isCancelled } from '../api/error.js'
@@ -61,7 +61,7 @@ const props = defineProps({
   canStash: { type: Boolean, default: true },
   repoId: { type: String, default: '' },
 })
-const emit = defineEmits(['update:modelValue', 'create', 'apply', 'drop'])
+const emit = defineEmits(['update:modelValue', 'create', 'apply', 'drop', 'clear'])
 
 const message = ref('')
 const includeUntracked = ref(true)

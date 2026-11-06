@@ -32,7 +32,7 @@
  * R3 审计 P1「工具窗口无右键菜单」修复的展示层：菜单项由调用方（layout 组件）
  * 按领域组装，本组件只负责定位、勾选态、禁用态与关闭时机。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted } from 'vue'
 
 defineProps({
   visible: { type: Boolean, default: false },
@@ -42,7 +42,6 @@ defineProps({
 })
 const emit = defineEmits(['select', 'close'])
 
-const menuRef = ref(null)
 
 function onSelect(item) {
   if (item.disabled) return

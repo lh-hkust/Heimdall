@@ -78,7 +78,9 @@
             class="ignore-btn"
             title="追加到 .gitignore"
             @click.stop="$emit('ignore', f.path)"
-          >忽略</el-button>
+          >
+忽略
+</el-button>
           <el-button
             size="small"
             text
@@ -86,7 +88,9 @@
             title="右键或点击查看忽略原因"
             data-testid="change-check-ignore"
             @click.stop="$emit('check-ignore', f.path)"
-          >原因</el-button>
+          >
+原因
+</el-button>
         </div>
       </el-checkbox-group>
       <el-empty v-if="!untracked.length" description="无未跟踪文件" :image-size="40" />

@@ -26,7 +26,7 @@
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-const props = defineProps({
+defineProps({
   modelValue: Boolean,
   branches: { type: Array, default: () => [] },
 })

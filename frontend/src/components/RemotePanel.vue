@@ -66,9 +66,8 @@
 
 <script setup>
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
 
-const props = defineProps({
+defineProps({
   remotes: { type: Array, default: () => [] },
   credentials: { type: Object, default: null },
   operating: { type: Boolean, default: false },

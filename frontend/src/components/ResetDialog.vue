@@ -34,7 +34,9 @@
         :loading="resetting"
         :disabled="mode === 'hard' && !hardConfirmed"
         @click="doReset"
-      >{{ mode === 'hard' ? '确认 Reset --hard' : '确认 Reset' }}</el-button>
+      >
+{{ mode === 'hard' ? '确认 Reset --hard' : '确认 Reset' }}
+</el-button>
     </template>
   </el-dialog>
 </template>

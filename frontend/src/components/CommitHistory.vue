@@ -35,6 +35,7 @@
       @contextmenu.prevent="openMenu($event, c)"
     >
       <span class="hash">{{ c.short_hash }}</span>
+      <!-- eslint-disable-next-line vue/no-v-html -- highlight() 已做 HTML 转义 -->
       <span class="msg" v-html="highlight(c.message)"></span>
       <span class="meta">{{ c.author }} · {{ c.relative_date }}</span>
       <span v-if="isMerge(c)" class="merge-badge">merge</span>
@@ -61,7 +62,9 @@
         class="ctx-item"
         :class="{ disabled: busy || isMerge(menuCommit) }"
         @click="onRowCommand('cherry-pick', menuCommit)"
-      >Cherry-pick</div>
+      >
+Cherry-pick
+</div>
       <div
         class="ctx-item"
         :class="{ disabled: busy || isMerge(menuCommit) }"
@@ -139,7 +142,7 @@ async function doSearch(page, append) {
   searching.value = true
   const mySeq = ++seq
   try {
-    const resp = await repo.doSearch(query.value.trim(), searchType.value, page, 50, append)
+    await repo.doSearch(query.value.trim(), searchType.value, page, 50, append)
     if (mySeq !== seq) return // stale response
     searchActive.value = true
   } catch (e) {
@@ -178,9 +181,9 @@ function onRowCommand(cmd, c) {
   menuVisible.value = false
   // Guard: cherry-pick/revert are disabled for merge commits and while busy.
   if (cmd === 'cherry-pick') {
-    if (!busy && !isMerge(c)) emit('cherry-pick', c)
+    if (!props.busy && !isMerge(c)) emit('cherry-pick', c)
   } else if (cmd === 'revert') {
-    if (!busy && !isMerge(c)) emit('revert', c)
+    if (!props.busy && !isMerge(c)) emit('revert', c)
   } else if (cmd === 'detail') {
     emit('select', c)
   }

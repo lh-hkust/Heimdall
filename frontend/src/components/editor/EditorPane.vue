@@ -34,7 +34,9 @@
         data-testid="editor-annotate-toggle"
         :title="t('annotate.toggleHint')"
         @click.stop="toggleAnnotate"
-      >Annotate</button>
+      >
+Annotate
+</button>
       <!-- 加载骨架（v-show 保持 editor-host 在 DOM 中，避免 view 销毁） -->
       <div v-show="tab.loading" class="editor-skeleton">
         <div v-for="i in 8" :key="i" class="skeleton-line" :style="{ width: skeletonWidth(i) }" />
@@ -80,7 +82,7 @@
  * - emits: change(path, content), save(path), reload(path)
  *          close(path), activate(path) —— VcsLog Tab 的关闭/激活转发
  */
-import { ref, watch, watchEffect, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, rectangularSelection, gutter, GutterMarker } from '@codemirror/view'
 import { EditorState, RangeSetBuilder, Compartment } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
@@ -94,11 +96,11 @@ import { useEditorStore } from '../../stores/editor'
 import { useSettingsStore } from '../../stores/settings'
 import { useThemeStore } from '../../stores/theme'
 import { useRepoStore } from '../../stores/repo'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { preloadGrammar, getScopeName } from '../../editor/textmate'
 import { createTextMateExtension } from '../../editor/textmateHighlight'
 import { createTextMateHighlighting } from '../../editor/theme'
-import { lineStatus, cherryPick, revertCommits, resetRepo, createBranch, reportError } from '../../api'
+import { lineStatus } from '../../api'
 import { t } from '../../i18n/index.js'
 // 3.3.4-a VcsLog 框架——VcsLogPanel 组件（tabType==='vcs-log' 时渲染，对齐 D5 决策）
 import VcsLogPanel from '../vcs-log/VcsLogPanel.vue'
@@ -519,7 +521,9 @@ async function createEditor() {
   } catch (e) {
     // 编辑器初始化失败——标记错误状态，确保 loading 置 false 避免永久骨架
     if (props.tab) {
+      // eslint-disable-next-line vue/no-mutating-props -- tab 由 Pinia 持有，组件通过引用同步错误态
       props.tab.error = t('editor.initFailed')
+      // eslint-disable-next-line vue/no-mutating-props -- 同上
       props.tab.loading = false
     }
   }

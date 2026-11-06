@@ -86,7 +86,7 @@ const props = defineProps({
   hasChanges: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
 })
-const emit = defineEmits(['checkout', 'create', 'delete-branch', 'manage'])
+const emit = defineEmits(['checkout', 'create', 'delete-branch', 'manage', 'rename-branch'])
 
 const checkoutDialog = ref(false)
 const targetBranch = ref('')

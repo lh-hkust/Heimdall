@@ -75,7 +75,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useThemeStore } from '../stores/theme'
 import { HeimdallIcon, FolderIcon, GitBranchIcon, OpenProjectIcon, CloneIcon } from '../icons'

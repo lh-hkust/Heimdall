@@ -80,10 +80,10 @@
           <div class="vcslog-detail-label">Refs</div>
           <div class="vcslog-detail-refs">
             <VcsLogRefLabel
-              v-for="ref in visibleRefs"
-              :key="`${ref.ref_type}-${ref.name}`"
-              :name="ref.name"
-              :ref-type="ref.ref_type || 'Branch'"
+              v-for="item in visibleRefs"
+              :key="`${item.ref_type}-${item.name}`"
+              :name="item.name"
+              :ref-type="item.ref_type || 'Branch'"
             />
             <span v-if="visibleRefs.length === 0" class="vcslog-refs-empty" data-testid="vcslog-refs-empty">{{ t('vcsLog.detail.noRef') }}</span>
           </div>

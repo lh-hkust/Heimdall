@@ -129,7 +129,7 @@ import IdeStatusBar from './IdeStatusBar.vue'
 import IdeStripe from './IdeStripe.vue'
 import IdeToolWindowPane from './IdeToolWindowPane.vue'
 
-const props = defineProps({
+defineProps({
   projectId: { type: String, default: '' },
   projectName: { type: String, default: '' },
   projectPath: { type: String, default: '' },
@@ -143,7 +143,7 @@ const props = defineProps({
   eol: { type: String, default: 'LF' },
   encoding: { type: String, default: 'UTF-8' },
 })
-const emit = defineEmits([
+defineEmits([
   'open-project', 'open-settings', 'refresh', 'toggle-theme',
   'select-file', 'delete-file', 'rename-file', 'create-file',
   'status-project', 'status-branch', 'status-status', 'status-op',

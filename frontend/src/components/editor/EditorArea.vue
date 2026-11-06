@@ -82,7 +82,7 @@
  * - projectId: 项目 ID（打开/保存文件用）
  * - emits: empty（最后一个 Tab 关闭时通知父组件回退视图）
  */
-import { onMounted, ref, computed, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 
 import { useEditorStore } from '../../stores/editor'
 import EditorTabBar from './EditorTabBar.vue'
@@ -141,7 +141,7 @@ function handleActivate(path) {
 async function closeAll() {
   const paths = store.openTabs.map((t) => t.path)
   for (const p of paths) {
-    // eslint-disable-next-line no-await-in-loop
+     
     await store.closeTab(p)
   }
 }

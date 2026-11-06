@@ -166,7 +166,7 @@ function onScroll(e) {
   scrollTop.value = e.target.scrollTop
 }
 
-function onContextMenu(e) {
+function onContextMenu() {
   // 空白处右键
   ctxMenu.visible = false
 }

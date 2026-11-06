@@ -13,18 +13,12 @@
 import { Registry, parseRawGrammar } from 'vscode-textmate'
 import * as oniguruma from 'vscode-oniguruma'
 
-import rustPkg from './bundles/rust/package.json'
 import rustGrammar from './bundles/rust/syntaxes/rust.tmLanguage.json'
-import tsPkg from './bundles/typescript-basics/package.json'
 import tsGrammar from './bundles/typescript-basics/syntaxes/TypeScript.tmLanguage.json'
 import tsxGrammar from './bundles/typescript-basics/syntaxes/TypeScriptReact.tmLanguage.json'
-import jsonPkg from './bundles/json/package.json'
 import jsonGrammar from './bundles/json/syntaxes/JSON.tmLanguage.json'
-import yamlPkg from './bundles/yaml/package.json'
 import yamlGrammar from './bundles/yaml/syntaxes/yaml.tmLanguage.json'
-import mdPkg from './bundles/markdown-basics/package.json'
 import mdGrammar from './bundles/markdown-basics/syntaxes/markdown.tmLanguage.json'
-import vuePkg from './bundles/vue/package.json'
 import vueGrammar from './bundles/vue/syntaxes/vue.tmLanguage.json'
 import vueDirectives from './bundles/vue/syntaxes/vue-directives.json'
 import vueInterpolations from './bundles/vue/syntaxes/vue-interpolations.json'
@@ -130,7 +124,7 @@ export async function preloadGrammar(scopeName) {
 export async function preloadAllGrammars() {
   await initTextMate()
   for (const scope of REGISTERED_SCOPES) {
-    // eslint-disable-next-line no-await-in-loop
+     
     await preloadGrammar(scope)
   }
 }

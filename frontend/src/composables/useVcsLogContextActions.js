@@ -6,7 +6,7 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 import { t } from '../i18n/index.js'
-import { cherryPick, revertCommits, resetRepo, createBranch, reportError } from '../api'
+import { createBranch, reportError } from '../api'
 
 /**
  * @param {() => string} getProjectId 返回当前项目/repo id

@@ -22,7 +22,7 @@ import { cloneRepo, reportError } from '../api'
 import { t } from '../i18n/index.js'
 import { useProjectStore } from '../stores/project'
 
-const props = defineProps({ modelValue: Boolean })
+defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue', 'done'])
 
 const url = ref('')
@@ -37,7 +37,7 @@ async function doClone() {
   }
   cloning.value = true
   try {
-    const result = await cloneRepo(url.value, path.value)
+    await cloneRepo(url.value, path.value)
     ElMessage.success('克隆完成')
     await projectStore.loadProjects()
     const project = await projectStore.open(path.value)

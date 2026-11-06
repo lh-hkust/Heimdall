@@ -184,7 +184,7 @@ const props = defineProps({
   modelValue: Boolean,
   initialPaths: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['update:modelValue'])
+defineEmits(['update:modelValue'])
 
 const repo = useRepoStore()
 const tab = ref('rules')

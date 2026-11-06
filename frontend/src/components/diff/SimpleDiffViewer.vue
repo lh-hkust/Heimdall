@@ -9,7 +9,7 @@
         class="diff-spacer"
         :style="{ paddingTop: startIndex * ROW_HEIGHT + 'px', paddingBottom: (totalRows - endIndex) * ROW_HEIGHT + 'px' }"
       >
-        <template v-for="(row, idx) in visibleRows" :key="row.key">
+        <template v-for="row in visibleRows" :key="row.key">
           <!-- 折叠未变更区域：连续 N+ 行未变更折叠为单行省略 -->
           <div
             v-if="row.collapsed"
