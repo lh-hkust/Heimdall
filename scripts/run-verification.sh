@@ -351,9 +351,13 @@ run_suite desktop-soak 320s env HEIMDALL_SOAK_SECONDS=200 node tests/desktop-soa
 # api-contract：未知 API 必须 JSON 404（不是 HTML 200）；写接口无 CSRF 必须 403
 run_suite api-contract 90s node tests/api-contract-test.mjs
 # diff-quality：100 行改 1 行只能出 2 个变更行 + 行内高亮；EOL-only 0 变更；冲突仅出冲突块
-run_suite diff-quality 150s node tests/diff-quality-test.mjs
+run_suite diff-quality 240s node tests/diff-quality-test.mjs
+# M6：品质指标趋势（非阻断；失败只告警）
+node "$ROOT/scripts/ux-metrics.mjs" --record "$ROOT/frontend/test-results/ux-metrics.json" || echo "[ux] WARN: 指标记录失败（不阻断）"
 # e2e-chain：浏览器全链路（点击→请求→CSRF→后端状态变化）+ 4xx/HTML-on-API 哨兵
 run_suite e2e-chain 200s node tests/e2e-chain-test.mjs
+# ux-error-copy：错误 toast 含动作词、无裸技术串（M4）
+run_suite ux-error-copy 150s node tests/ux-error-copy-test.mjs
 
 # ---- 2026-11-04 审计修复专项套件（UI/主题/工具窗/Action + i18n/错误体系/编辑器设置）----
 # audit-ui-fix-test.mjs：暗色桥接/底部工具窗几何/菜单反馈/changes 面板/SSE 自动刷新等 33 断言（自带后端 2682）

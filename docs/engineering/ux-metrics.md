@@ -94,3 +94,26 @@ R4 的教训：后端 `/diff` 单测通过、前端点击也发出请求，但�
 | 探索找问题 | 截图 + 视觉模型 | 快速发现"看起来不对" |
 | 用户 Bug 复现 | 截图 + 视觉模型 + DOM | 模型给线索，DOM 给证据 |
 | 像素级回归 | 不推荐（当前阶段） | 字体/DPI/主题差异导致 flaky，维护成本高 |
+
+## 7. 基线化与趋势（R5 M6）
+
+- 基线文件：`docs/engineering/ux-baseline.json`（入库，阈值只允许改善）。
+- 测试产物：`frontend/tests/diff-quality-test.mjs` 写 `frontend/test-results/ux-metrics.json`；
+  `scripts/ux-metrics.mjs --record` 追加 `frontend/test-results/ux-trend.jsonl`（不入库）。
+- 校验：`node scripts/ux-metrics.mjs --check`（发版 checklist `ux-metrics-baseline`）；
+  人工调整基线：`node scripts/ux-metrics.mjs --update <metrics.json>` 并评审 diff。
+
+### 7.1 当前阈值（2026-11-06）
+
+| 指标 | 阈值 | 含义 |
+|---|---|---|
+| `diff.plainChangedLines` | ≤ 2 | 100 行改 1 行只出 1 del + 1 add |
+| `diff.plainContextRows` | ≤ 42 | 单行修改上下文行数上限 |
+| `diff.uiTotalRows` | ≤ 42 | UI 渲染总行数（虚拟滚动反推） |
+| `diff.collapsedRows` | ≥ 1 | 长段未变更必须折叠 |
+| `diff.wordFragments` | ≥ 2 | 行内高亮片段存在 |
+
+### 7.2 3 连跑（M2）
+
+`api-contract` 14/0、`diff-quality` 13/0、`e2e-chain` 9/0、`ux-error-copy` 5/0，
+连续 3 次结果一致（详见 `r5-mechanisms.md` §3）。

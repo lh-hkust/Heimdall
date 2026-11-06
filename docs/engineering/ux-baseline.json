@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "updatedAt": "2026-11-06",
+  "source": "frontend/tests/diff-quality-test.mjs",
+  "note": "UX 品质基线（R5 M6）：只允许指标改善；数值变化请用 --update 并人工评审。",
+  "metrics": {
+    "diff.plainChangedLines": { "max": 2, "description": "100 行改 1 行 → 变更行数必须为 2（1 del + 1 add）" },
+    "diff.plainContextRows": { "max": 42, "description": "单行修改的可视行数上限（-U20 上下文）" },
+    "diff.uiTotalRows": { "max": 42, "description": "UI 渲染总行数（虚拟滚动反推）必须与上下文一致" },
+    "diff.collapsedRows": { "min": 1, "description": "长段未变更必须折叠" },
+    "diff.wordFragments": { "min": 2, "description": "行内高亮片段（minus/plus）至少 2 个" }
+  }
+}

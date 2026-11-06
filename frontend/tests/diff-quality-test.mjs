@@ -13,12 +13,12 @@
  * 运行：cd frontend && node tests/diff-quality-test.mjs
  */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { makeReporter, findFreePort, waitForPortExit, killHeimdallPid, gitIn } from './helpers.mjs'
+import { makeReporter, findFreePort, waitForPortExit, killHeimdallPid, gitIn, withBrowser } from './helpers.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..', '..')
@@ -78,14 +78,20 @@ try {
   }
 
   // 场景 A：LF 仓库，1 行真实修改 → 只应有 1 del / 1 add，且必须有行内片段
+  let plainRepoId = null
+  let plainApiRows = 0
+  let plainApiChanged = 0
   {
     const dir = makeRepo('plain')
     fs.writeFileSync(path.join(dir, 'a.txt'), body('\n', -1))
     gitIn(dir, 'add', '.'); gitIn(dir, 'commit', '-q', '-m', 'init')
     fs.writeFileSync(path.join(dir, 'a.txt'), body('\n', 49))
     const id = await open(dir)
+    plainRepoId = id
     const d = await (await fetch(`http://localhost:${port}/api/repos/${id}/diff?path=a.txt&highlight=by_word`)).json()
     const changed = changedLines(d)
+    plainApiChanged = changed
+    plainApiRows = Math.max((d.left_lines || []).length, (d.right_lines || []).length)
     check('A: 100 行改 1 行 → 变更行数 = 2（1 del + 1 add）', changed === 2, `changed=${changed}`)
     // 对齐后的可视行数 ≈ max(左, 右)；左右各自都含上下文，不能用两列相加
     const totalRows = Math.max((d.left_lines || []).length, (d.right_lines || []).length)
@@ -140,6 +146,75 @@ try {
     const conflictLines = conflicts.reduce((n, b) => n + (b.ours || []).length + (b.theirs || []).length, 0)
     check('D: 冲突块行数远小于文件行数（≤10）', conflictLines <= 10, `conflictLines=${conflictLines}`)
   }
+
+  // ---------------------------------------------------------------------
+  // M1：UI 层 Diff 可读性（API 正确 ≠ 渲染正确）
+  // 断言 DOM：总行数（虚拟滚动 spacer 反推）、折叠行、行内高亮、首个变更行在首屏。
+  // ---------------------------------------------------------------------
+  if (plainRepoId) {
+    await withBrowser(async (page) => {
+      await page.setViewportSize({ width: 1400, height: 1000 })
+      await page.goto(`http://localhost:${port}/#/repo/${plainRepoId}`, { waitUntil: 'domcontentloaded' })
+      await page.waitForSelector('.ide-frame', { timeout: 20000 })
+      await page.waitForSelector('[data-test="change-file"]', { timeout: 20000 })
+      await page.locator('[data-test="change-file"]').first().click()
+      await page.waitForSelector('.diff-viewer .diff-row', { timeout: 20000 })
+      await page.waitForTimeout(900)
+
+      const dom = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll('.diff-viewer .diff-row')]
+        const spacer = document.querySelector('.diff-viewer .diff-spacer')
+        const ROW_H = 22
+        const cs = spacer ? getComputedStyle(spacer) : null
+        const padTop = cs ? parseFloat(cs.paddingTop) || 0 : 0
+        const padBottom = cs ? parseFloat(cs.paddingBottom) || 0 : 0
+        const totalRows = rows.length + Math.round((padTop + padBottom) / ROW_H)
+        const collapsed = document.querySelectorAll('.diff-viewer .collapsed-row').length
+        const minus = document.querySelectorAll('.diff-viewer .word-frag.minus').length
+        const plus = document.querySelectorAll('.diff-viewer .word-frag.plus').length
+        const firstChange = document.querySelector('.diff-viewer .word-frag')
+        const row = firstChange ? firstChange.closest('.diff-row') : null
+        const rect = row ? row.getBoundingClientRect() : null
+        return {
+          totalRows,
+          collapsed,
+          minus,
+          plus,
+          firstChangeTop: rect ? Math.round(rect.top) : -1,
+          viewport: window.innerHeight,
+          hasSpacer: !!spacer,
+        }
+      })
+
+      check('M1: 渲染总行数与 API 对齐后行数一致（≤42，虚拟滚动反推）',
+        dom.totalRows > 0 && dom.totalRows <= Math.max(plainApiRows, 2),
+        `domRows=${dom.totalRows} apiRows=${plainApiRows}`)
+      check('M1: 未变更长段被折叠（.collapsed-row ≥ 1）', dom.collapsed >= 1, `collapsed=${dom.collapsed}`)
+      check('M1: 行内高亮已渲染（.word-frag minus/plus ≥ 2）',
+        dom.minus + dom.plus >= 2, `minus=${dom.minus} plus=${dom.plus}`)
+      check('M1: 首个变更行在首屏可见（top < viewport）',
+        dom.firstChangeTop >= 0 && dom.firstChangeTop < dom.viewport,
+        `top=${dom.firstChangeTop} viewport=${dom.viewport}`)
+
+      // M6：把品质指标落盘（供 scripts/ux-metrics.mjs --record 汇总），不入库
+      try {
+        const outDir = path.join(HERE, '..', 'test-results')
+        mkdirSync(outDir, { recursive: true })
+        writeFileSync(path.join(outDir, 'ux-metrics.json'), JSON.stringify({
+          generatedAt: new Date().toISOString(),
+          platform: process.platform,
+          diff: {
+            plainChangedLines: plainApiChanged,
+            plainContextRows: plainApiRows,
+            uiTotalRows: dom.totalRows,
+            collapsedRows: dom.collapsed,
+            wordFragments: dom.minus + dom.plus,
+          },
+        }, null, 2))
+      } catch { /* 指标落盘失败不阻断测试 */ }
+    })
+  }
+
 } catch (e) {
   console.error('[debug]', String(e).slice(0, 400))
   check('套件执行未抛异常', false, String(e).slice(0, 200))

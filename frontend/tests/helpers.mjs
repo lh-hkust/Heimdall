@@ -191,6 +191,51 @@ export async function injectCsrf(page) {
   await page.evaluate((t) => { window.__heimdallCsrf = t; }, csrfToken);
 }
 
+// ---- API sentinels (M7, R5) -------------------------------------------
+/**
+ * Install reusable API sentinels on a page (R5 M7: 单点正常 ≠ 串联正常).
+ *
+ * Returns a live state object:
+ *   { responses, failures, missingCsrf }
+ * - `responses`: every `/api/` response (method/url/status/content-type)
+ * - `failures`: HTML-on-API, 4xx/5xx, request failures
+ * - `missingCsrf`: non-GET `/api/` requests without the CSRF header
+ *
+ * Options:
+ * - `allowHtmlPaths`: URL substrings where an HTML response is expected
+ *   (e.g. optional probes); default none.
+ * - `allowStatuses`: HTTP statuses not treated as failures (e.g. 404 probes).
+ */
+export function installApiSentinels(page, options = {}) {
+  const allowHtmlPaths = options.allowHtmlPaths || []
+  const allowStatuses = options.allowStatuses || []
+  const state = { responses: [], failures: [], missingCsrf: [] }
+
+  page.on('response', async (res) => {
+    const url = res.url()
+    if (!url.includes('/api/')) return
+    const req = res.request()
+    const ctype = String(res.headers()['content-type'] || '')
+    const rec = { url, status: res.status(), method: req.method(), ctype }
+    state.responses.push(rec)
+    if (ctype.includes('text/html') && !allowHtmlPaths.some((p) => url.includes(p))) {
+      state.failures.push(`HTML on API: ${rec.method} ${url} → ${rec.status()}`)
+    }
+    if (res.status() >= 400 && !allowStatuses.includes(res.status())) {
+      state.failures.push(`HTTP ${res.status()}: ${rec.method} ${url}`)
+    }
+    if (req.method() !== 'GET' && !String(req.headers()['x-heimdall-csrf'] || '').trim()) {
+      state.missingCsrf.push(`${req.method()} ${url}`)
+    }
+  })
+  page.on('requestfailed', (req) => {
+    if (req.url().includes('/api/')) {
+      state.failures.push(`requestfailed: ${req.method()} ${req.url()} ${req.failure()?.errorText || ''}`)
+    }
+  })
+  return state
+}
+
 // ---- Windows RSS measurement -----------------------------------------
 /**
  * Measure RSS (WorkingSet) in KB for a given PID on Windows via tasklist.
@@ -298,7 +343,7 @@ export function killHeimdallByPort(port) {
       spawnSync('taskkill', ['/F', '/PID', pid], { encoding: 'utf8', windowsHide: true });
     }
   } else {
-    const r = spawnSync('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8' });
+    const r = spawnSync('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8', windowsHide: true });
     if (r.status === 0 && r.stdout) {
       for (const pid of r.stdout.split(/\s+/)) {
         if (/^\d+$/.test(pid)) {

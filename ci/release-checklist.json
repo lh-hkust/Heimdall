@@ -2,18 +2,124 @@
   "_comment": "发行级 Definition of Done（机器可读）。每个 required 项在发布前必须有 evidence（命令输出/日志路径/测试结果）。scripts/check-release-readiness.mjs 校验结构完整性。",
   "version": "0.2.1",
   "items": [
-    { "id": "version-consistency", "title": "版本三方一致（Cargo / package.json / NSIS）", "required": true, "verify": "node scripts/agent-preflight.mjs", "evidence": "" },
-    { "id": "preflight", "title": "preflight --full 全绿", "required": true, "verify": "node scripts/agent-preflight.mjs --full", "evidence": "" },
-    { "id": "full-verification", "title": "run-verification 全绿（含 3 连跑稳定性证据）", "required": true, "verify": "bash scripts/run-verification.sh", "evidence": "" },
-    { "id": "desktop-soak", "title": "桌面模式 soak ≥10 分钟（进程存活 + health 200）", "required": true, "verify": "HEIMDALL_SOAK_SECONDS=600 node frontend/tests/desktop-soak-test.mjs", "evidence": "" },
-    { "id": "installer-matrix", "title": "安装器四象限（干净/覆盖 × 交互/静默，静默无窗口，零残留）", "required": true, "verify": "HEIMDALL_INSTALLER_E2E=1 node frontend/tests/installer-matrix-test.mjs", "evidence": "" },
-    { "id": "upgrade-data-preserved", "title": "升级保留 projects.json / settings（配置中心化模式）", "required": true, "verify": "手工/脚本：升级前后 diff ~/.heimdall", "evidence": "" },
-    { "id": "uninstall-clean", "title": "卸载零残留（文件/注册表/快捷方式/Run 键）", "required": true, "verify": "installer-matrix 断言", "evidence": "" },
-    { "id": "brand-license", "title": "品牌/许可证检查通过（无他司版权头、无内部镜像）", "required": true, "verify": "node scripts/check-brand-headers.mjs", "evidence": "" },
-    { "id": "changelog", "title": "CHANGELOG 已更新且与版本一致", "required": true, "verify": "人工核对", "evidence": "" },
-    { "id": "cssrf-restart", "title": "后端重启后前端写操作自愈（CSRF）", "required": true, "verify": "node frontend/tests/csrf-restart-test.mjs", "evidence": "" },
-    { "id": "picker-load", "title": "项目选择器真实加载盘符/目录", "required": true, "verify": "node frontend/tests/picker-load-test.mjs", "evidence": "" },
-    { "id": "rc-dogfooding", "title": "RC 内测（≥1 天 dogfooding，问题清零）", "required": true, "verify": "人工：内测记录链接", "evidence": "" },
-    { "id": "rollback-package", "title": "保留 N-1 安装包与回滚说明", "required": false, "verify": "release/ 归档清单", "evidence": "" }
+    {
+      "id": "version-consistency",
+      "title": "版本三方一致（Cargo / package.json / NSIS）",
+      "required": true,
+      "verify": "node scripts/agent-preflight.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "preflight",
+      "title": "preflight --full 全绿",
+      "required": true,
+      "verify": "node scripts/agent-preflight.mjs --full",
+      "evidence": ""
+    },
+    {
+      "id": "full-verification",
+      "title": "run-verification 全绿（含 3 连跑稳定性证据）",
+      "required": true,
+      "verify": "bash scripts/run-verification.sh",
+      "evidence": ""
+    },
+    {
+      "id": "diff-readability",
+      "title": "Diff 可读性（API + UI DOM：2 变更行/折叠/行内高亮/首屏）",
+      "required": true,
+      "verify": "node frontend/tests/diff-quality-test.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "chain-e2e",
+      "title": "串联全链路（UI 提交后 git log 变化 + 无 CSRF 403/HTML-on-API）",
+      "required": true,
+      "verify": "node frontend/tests/e2e-chain-test.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "ux-metrics-baseline",
+      "title": "UX 品质指标基线校验（docs/engineering/ux-baseline.json）",
+      "required": true,
+      "verify": "node scripts/ux-metrics.mjs --check",
+      "evidence": ""
+    },
+    {
+      "id": "error-copy",
+      "title": "错误文案可理解性（含动作词，M4）",
+      "required": true,
+      "verify": "node scripts/check-error-messages.mjs && node frontend/tests/ux-error-copy-test.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "desktop-soak",
+      "title": "桌面模式 soak ≥10 分钟（进程存活 + health 200）",
+      "required": true,
+      "verify": "HEIMDALL_SOAK_SECONDS=600 node frontend/tests/desktop-soak-test.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "installer-matrix",
+      "title": "安装器四象限（干净/覆盖 × 交互/静默，静默无窗口，零残留）",
+      "required": true,
+      "verify": "HEIMDALL_INSTALLER_E2E=1 node frontend/tests/installer-matrix-test.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "upgrade-data-preserved",
+      "title": "升级保留 projects.json / settings（配置中心化模式）",
+      "required": true,
+      "verify": "手工/脚本：升级前后 diff ~/.heimdall",
+      "evidence": ""
+    },
+    {
+      "id": "uninstall-clean",
+      "title": "卸载零残留（文件/注册表/快捷方式/Run 键）",
+      "required": true,
+      "verify": "installer-matrix 断言",
+      "evidence": ""
+    },
+    {
+      "id": "brand-license",
+      "title": "品牌/许可证检查通过（无他司版权头、无内部镜像）",
+      "required": true,
+      "verify": "node scripts/check-brand-headers.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "changelog",
+      "title": "CHANGELOG 已更新且与版本一致",
+      "required": true,
+      "verify": "人工核对",
+      "evidence": ""
+    },
+    {
+      "id": "cssrf-restart",
+      "title": "后端重启后前端写操作自愈（CSRF）",
+      "required": true,
+      "verify": "node frontend/tests/csrf-restart-test.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "picker-load",
+      "title": "项目选择器真实加载盘符/目录",
+      "required": true,
+      "verify": "node frontend/tests/picker-load-test.mjs",
+      "evidence": ""
+    },
+    {
+      "id": "rc-dogfooding",
+      "title": "RC 内测（≥1 天 dogfooding，问题清零）",
+      "required": true,
+      "verify": "人工：内测记录链接",
+      "evidence": ""
+    },
+    {
+      "id": "rollback-package",
+      "title": "保留 N-1 安装包与回滚说明",
+      "required": false,
+      "verify": "release/ 归档清单",
+      "evidence": ""
+    }
   ]
 }

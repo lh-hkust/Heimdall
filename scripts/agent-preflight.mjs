@@ -14,6 +14,7 @@
  *   4. i18n 静态守卫（frontend/tests/r2-i18n-check.mjs）
  *   5. 品牌/许可头（scripts/check-brand-headers.mjs）
  *   6. bundle 预算（dist 存在时）
+ *   7. R5 机制守卫：错误文案（M4）、平台无关（M9）、Vue 同类模式/路由清单（M12）
  *   7. [--full] Rust 告警棘轮（ci/quality-baseline.json）
  *   8. [--full] clippy -D warnings
  *
@@ -106,6 +107,27 @@ try {
     const last = (r.stdout || '').split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')
     record('i18n 静态守卫', 'FAIL', last, '把新增中文文案迁入 frontend/src/i18n/zh-CN.js 并用 t() 引用')
   }
+}
+
+// ---- 4a. 错误文案可理解性（R5 M4）----
+{
+  const r = run(process.execPath, [path.join(ROOT, 'scripts', 'check-error-messages.mjs')])
+  if (r.status === 0) record('错误文案可理解性（M4）', 'PASS')
+  else record('错误文案可理解性（M4）', 'FAIL', (r.stderr || '').slice(0, 200), 'errors.codes 文案需含动作词（请/重试/检查...）且不含裸技术串')
+}
+
+// ---- 4b. 平台无关静态守卫（R5 M9）----
+{
+  const r = run(process.execPath, [path.join(ROOT, 'scripts', 'check-platform-guards.mjs')])
+  if (r.status === 0) record('平台无关守卫（M9）', 'PASS')
+  else record('平台无关守卫（M9）', 'FAIL', (r.stderr || '').slice(0, 200), '禁止裸 timeout / Windows 命令需平台守卫（scripts/check-platform-guards.mjs）')
+}
+
+// ---- 4c. Vue 同类模式 + 路由清单（R5 M12）----
+{
+  const r = run(process.execPath, [path.join(ROOT, 'scripts', 'check-vue-patterns.mjs')])
+  if (r.status === 0) record('Vue 模式/路由清单（M12）', 'PASS')
+  else record('Vue 模式/路由清单（M12）', 'FAIL', (r.stderr || '').slice(0, 200), '修 v-if+@open / v-html / 运行 gen-api-route-manifest.mjs --write')
 }
 
 // ---- 5. 品牌/许可 ----

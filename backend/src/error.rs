@@ -60,6 +60,10 @@ impl AppError {
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::new("NOT_FOUND", msg, StatusCode::NOT_FOUND)
     }
+    /// R5 M8：错误 HTTP 方法（405），返回 JSON 而非空 body，便于前端识别。
+    pub fn method_not_allowed(msg: impl Into<String>) -> Self {
+        Self::new("METHOD_NOT_ALLOWED", msg, StatusCode::METHOD_NOT_ALLOWED)
+    }
     pub fn not_a_git_repo(msg: impl Into<String>) -> Self {
         Self::new("NOT_A_GIT_REPO", msg, StatusCode::UNPROCESSABLE_ENTITY)
     }
@@ -363,8 +367,14 @@ fn present_user_message(raw: &str) -> String {
     if raw.is_empty() {
         return "操作失败".to_string();
     }
-    let classified = if looks_like_raw_git_output(raw) {
-        classify_git_summary(raw).to_string()
+    // 兼容 "git 失败: fatal: ..." 这类带中文前缀的原始 stderr：先剥离前缀再分类，
+    // 否则 detail 会被丢弃（audit-i18n-fix E2：pathspec 排障信息丢失）。
+    let raw_for_classify = raw
+        .strip_prefix("git 失败:")
+        .map(str::trim_start)
+        .unwrap_or(raw);
+    let classified = if looks_like_raw_git_output(raw_for_classify) {
+        classify_git_summary(raw_for_classify).to_string()
     } else {
         raw.to_string()
     };
