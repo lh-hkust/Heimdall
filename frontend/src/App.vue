@@ -1,5 +1,6 @@
 <template>
   <div class="app-root">
+    <BackendOfflineBanner />
     <IdeFrame
       :project-id="currentProject?.id || ''"
       :project-name="currentProjectName"
@@ -92,6 +93,7 @@ import ProjectTreeView from './projecttree/ProjectTreeView.vue'
 import VcsLogToolWindow from './components/vcs-log/VcsLogToolWindow.vue'
 import { useSettingsStore } from './stores/settings'
 import FolderPickerModal from './components/FolderPickerModal.vue'
+import BackendOfflineBanner from './components/BackendOfflineBanner.vue'
 import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
 import {

@@ -172,7 +172,11 @@ async fn main() {
     // （HEIMDALL_TEST=1）跳过互斥检测，否则单元/集成测试的桌面模式 spawn
     // 会因 mutex 检测失败。对标 VS Code/微信/Telegram/Dropbox 单实例行为。
     #[cfg(target_os = "windows")]
-    if !is_test_mode && !check_single_instance() {
+    // R4：允许显式多实例（并行 worktree/桌面测试），避免单例 mutex 互相干扰。
+    let allow_multi_instance = std::env::var("HEIMDALL_ALLOW_MULTI_INSTANCE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if !is_test_mode && !allow_multi_instance && !check_single_instance() {
         eprintln!("Heimdall: 已有实例运行，打开既有页面后退出");
         // 探测既有实例端口范围（递增探测窗口 2652..=2699）
         for port in 2652..=2699u16 {
@@ -382,23 +386,25 @@ async fn run_windows_desktop_server(
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
     });
+    // R4 P0-1：超时只能约束“收到退出信号后的优雅退出”，绝不能包住整个 server 生命周期。
+    // 修复前 `timeout(130s, serve_fut)` 会让桌面进程在启动 130s 后必退（用户看到连接被拒）。
+    let grace_secs = std::env::var("HEIMDALL_SHUTDOWN_GRACE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(130)
+        .clamp(1, 3600);
+    let hooks_for_timeout = hooks.clone();
     let serve_fut = server.with_graceful_shutdown(async move {
         let _ = shutdown_rx.await;
-    });
-    let result = match tokio::time::timeout(
-        std::time::Duration::from_secs(130),
-        serve_fut,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(_elapsed) => {
-            eprintln!("Heimdall: graceful shutdown 超时（130s），强制退出");
-            // 超时强退前仍执行 shutdown 钩子（best-effort）
-            hooks.run_shutdown_hooks();
+        // 只有 quit 信号到达后才启动兜底定时器；正常运行时永不触发。
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(grace_secs)).await;
+            eprintln!("Heimdall: graceful shutdown 超时（{grace_secs}s），强制退出");
+            hooks_for_timeout.run_shutdown_hooks();
             std::process::exit(0);
-        }
-    };
+        });
+    });
+    let result = serve_fut.await;
     // 正常退出：执行 shutdown 钩子
     hooks.run_shutdown_hooks();
     result

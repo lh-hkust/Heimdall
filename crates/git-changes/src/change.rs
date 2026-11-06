@@ -49,7 +49,7 @@ impl<'de> Deserialize<'de> for ChangeType {
             return Err(serde::de::Error::custom("ChangeType 字符串为空"));
         }
         ChangeType::from_char(s.chars().next().unwrap())
-            .ok_or_else(|| serde::de::Error::custom(format!("未知 ChangeType 字符: {}", s)))
+            .ok_or_else(|| serde::de::Error::custom(format!("未知 ChangeType 字符: {s}")))
     }
 }
 

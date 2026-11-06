@@ -714,7 +714,7 @@ mod tests {
                     .replace('\\', "/")
             })
             .collect();
-        assert_eq!(repos.len(), 3, "应发现 3 个嵌套仓库，实际 {:?}", roots);
+        assert_eq!(repos.len(), 3, "应发现 3 个嵌套仓库，实际 {roots:?}");
         for expected in ["apps/web", "apps/api", "libs/core"] {
             assert!(
                 roots.iter().any(|r| r == expected),

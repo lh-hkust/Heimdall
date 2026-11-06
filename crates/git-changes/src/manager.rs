@@ -262,7 +262,7 @@ impl<'a> ChangeProvider<'a> {
                 // 父仓 git status 输出中该子模块路径有变更条目
                 parent_statuses.iter().any(|s| {
                     s.path == *sub_path
-                        || s.path.starts_with(&format!("{}/", sub_path))
+                        || s.path.starts_with(&format!("{sub_path}/"))
                 })
             })
             .collect();
@@ -296,8 +296,7 @@ impl<'a> ChangeProvider<'a> {
                 Err(e) => {
                     // A8.7：失败降级为父仓视角，记录 warning，不影响父仓其他变更检测
                     eprintln!(
-                        "warning: 子模块 {} git status 失败: {}（降级为父仓视角）",
-                        sub_path, e
+                        "warning: 子模块 {sub_path} git status 失败: {e}（降级为父仓视角）"
                     );
                 }
             }

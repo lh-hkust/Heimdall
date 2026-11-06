@@ -206,9 +206,13 @@ console.log('\n[Scenario A11a] graceful shutdown 超时兜底（静态断言）'
 {
   const { readFileSync } = await import('node:fs');
   const mainRs = readFileSync(path.join(ROOT, 'backend/src/main.rs'), 'utf8');
-  check('A11a main.rs 含 tokio::time::timeout', mainRs.includes('tokio::time::timeout'));
-  check('A11a main.rs 含 Duration::from_secs(130)', mainRs.includes('Duration::from_secs(130)'));
-  check('A11a main.rs 含强制退出 std::process::exit(0)', mainRs.includes('std::process::exit(0)'));
+  check('A11a main.rs 含 shutdown grace 定时器和进程退出', mainRs.includes('tokio::time::sleep') && mainRs.includes('HEIMDALL_SHUTDOWN_GRACE_SECS'));
+  // R4 P0-1 修复：130s 只能约束 shutdown 后的优雅退出，不能包住整个 server 生命周期。
+  check('A11a 桌面模式不再用全局 130s 超时包住 serve_fut',
+    !mainRs.includes('from_secs(130),'));
+  check('A11a 超时仅在收到退出信号后生效（grace 可配置 + 进程退出）',
+    mainRs.includes('HEIMDALL_SHUTDOWN_GRACE_SECS')
+      && mainRs.includes('std::process::exit(0)'));
 }
 
 // =====================================================================

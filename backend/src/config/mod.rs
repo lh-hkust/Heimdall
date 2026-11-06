@@ -42,7 +42,7 @@ fn unique_tmp_path(path: &Path) -> PathBuf {
     let ext = path
         .extension()
         .map(|e| format!("{}.{}.{}.tmp", e.to_string_lossy(), pid, counter))
-        .unwrap_or_else(|| format!("{}.{}.tmp", pid, counter));
+        .unwrap_or_else(|| format!("{pid}.{counter}.tmp"));
     path.with_extension(ext)
 }
 
@@ -292,8 +292,7 @@ impl AppConfig {
                 Ok(c) => (c, true),
                 Err(e) => {
                     eprintln!(
-                        "Heimdall: 配置文件 {:?} 解析失败: {e}，使用默认配置启动",
-                        path
+                        "Heimdall: 配置文件 {path:?} 解析失败: {e}，使用默认配置启动"
                     );
                     (Self::default(), false)
                 }
@@ -305,8 +304,7 @@ impl AppConfig {
             Err(e) => {
                 // 其他 IO 错误（权限/目录）→ 记录错误并降级默认值
                 eprintln!(
-                    "Heimdall: 读取配置文件 {:?} 失败: {e}，使用默认配置启动",
-                    path
+                    "Heimdall: 读取配置文件 {path:?} 失败: {e}，使用默认配置启动"
                 );
                 (Self::default(), false)
             }
@@ -495,7 +493,7 @@ impl Settings {
 /// 导致文件计数虚高（实测 196K vs 真实 168K，虚高 28K），触发 20K 上限使全文索引整体跳过。
 pub fn is_excluded_dir(rel_path: &str) -> bool {
     rel_path.split('/').any(|segment| {
-        DEFAULT_EXCLUDED_DIRS.iter().any(|dir| segment == *dir)
+        DEFAULT_EXCLUDED_DIRS.contains(&segment)
     })
 }
 
@@ -520,7 +518,7 @@ mod tests {
         assert_eq!(config.api_prefix, "/api");
         assert_eq!(config.max_body_size, 1024 * 1024);
         assert_eq!(config.max_recent_projects, 20);
-        assert_eq!(config.indexing, true);
+        assert!(config.indexing);
         assert!(
             config.store_project_settings_in_project_root,
             "默认值应为 true（对齐 Rebased）"
@@ -530,29 +528,29 @@ mod tests {
     #[test]
     fn indexing_defaults_to_true() {
         // Default impl 必须显式设 indexing=true（不依赖 bool::default()=false）
-        assert_eq!(AppConfig::default().indexing, true);
-        assert_eq!(Settings::default().indexing, true);
+        assert!(AppConfig::default().indexing);
+        assert!(Settings::default().indexing);
     }
 
     #[test]
     fn vcslog_show_in_editor_defaults_to_true() {
         // P0-3：Default impl 与 serde(default) 都须回退 true（Rebased 行为）
-        assert_eq!(AppConfig::default().vcslog_show_in_editor, true);
-        assert_eq!(Settings::default().vcslog_show_in_editor, true);
+        assert!(AppConfig::default().vcslog_show_in_editor);
+        assert!(Settings::default().vcslog_show_in_editor);
         let config = AppConfig::from_toml_str("port = 4000\n").expect("解析部分 TOML");
-        assert_eq!(config.vcslog_show_in_editor, true);
+        assert!(config.vcslog_show_in_editor);
         // 旧客户端 PUT /settings 仅传 indexing → vcslog_show_in_editor 回退默认 true
         let settings: Settings = serde_json::from_str(r#"{"indexing": false}"#).expect("反序列化");
         assert!(!settings.indexing);
-        assert_eq!(settings.vcslog_show_in_editor, true);
+        assert!(settings.vcslog_show_in_editor);
     }
 
     #[test]
     fn vcslog_show_in_editor_false_roundtrip() {
         let toml = "vcslog_show_in_editor = false\n";
         let config = AppConfig::from_toml_str(toml).expect("解析");
-        assert_eq!(config.vcslog_show_in_editor, false);
-        assert_eq!(Settings::from_config(&config).vcslog_show_in_editor, false);
+        assert!(!config.vcslog_show_in_editor);
+        assert!(!Settings::from_config(&config).vcslog_show_in_editor);
     }
 
     #[test]
@@ -561,7 +559,7 @@ mod tests {
         let partial = "port = 4000\n";
         let config = AppConfig::from_toml_str(partial).expect("解析部分 TOML");
         assert_eq!(config.port, 4000);
-        assert_eq!(config.indexing, true);
+        assert!(config.indexing);
     }
 
     #[test]
@@ -570,7 +568,7 @@ mod tests {
 indexing = false
 "#;
         let config = AppConfig::from_toml_str(toml).expect("解析");
-        assert_eq!(config.indexing, false);
+        assert!(!config.indexing);
     }
 
     /// 配置中心化设置项默认值 true（对齐 Rebased）。
@@ -624,7 +622,7 @@ indexing = false
             .map(|p| p.to_path_buf())
             .unwrap();
         assert_eq!(dir, expected);
-        assert!(dir.ends_with(".heimdall"), "默认应为 ~/.heimdall，实际 {:?}", dir);
+        assert!(dir.ends_with(".heimdall"), "默认应为 ~/.heimdall，实际 {dir:?}");
     }
 
     /// AppConfig::config_dir 尊重 HEIMDALL_CONFIG_PATH 环境变量（测试隔离）。
@@ -818,7 +816,7 @@ indexing = false
             ..AppConfig::default()
         };
         let settings = Settings::from_config(&config);
-        assert_eq!(settings.indexing, false);
+        assert!(!settings.indexing);
     }
 
     #[test]

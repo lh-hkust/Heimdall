@@ -33,6 +33,9 @@ RequestExecutionLevel user
 !define APP_DEFAULT_DIR "$LOCALAPPDATA\Programs\Heimdall"
 !define APP_DATA_DIR "$PROFILE\.heimdall"
 
+; R4 P0-4：卸载器升级模式（由安装器放置标记文件触发）
+Var UpgradeMode
+
 ; ---- 版本信息（VIProductVersion 需正好 4 段 x.x.x.x）----
 !define APP_VERSION_4 "${APP_VERSION}.0"
 VIProductVersion "${APP_VERSION_4}"
@@ -271,15 +274,29 @@ Function CheckOldVersion
       Goto do_uninstall_old
     ${EndIf}
     do_uninstall_old:
+      ; R4 P0-4：升级前停止旧实例，避免文件占用/版本混杂；静默升级同样执行（可自动化）。
+      ${If} ${Silent}
+        nsExec::Exec 'taskkill /F /IM heimdall.exe'
+      ${EndIf}
+      ; 升级标记：卸载器据此跳过“自删 Uninstall.exe”和 RMDir（由安装器统一清理）。
+      ClearErrors
+      FileOpen $0 "$OLD_INSTALL_DIR\.heimdall-upgrade" w
+      FileClose $0
       ; 旧版静默卸载（保留数据）；_?= 阻止卸载器自复制以便清理整个旧目录
       ${If} ${FileExists} "$OLD_INSTALL_DIR\Uninstall.exe"
-        ExecWait '"$OLD_INSTALL_DIR\Uninstall.exe" /S _?=$OLD_INSTALL_DIR'
+        ExecWait '"$OLD_INSTALL_DIR\Uninstall.exe" /S _?=$OLD_INSTALL_DIR' $0
+        ${If} $0 != 0
+          DetailPrint "旧卸载器退出码: $0（继续升级清理）"
+        ${EndIf}
       ${EndIf}
-      ; 清理旧目录残留（Uninstall.exe 因 _?= 无法自删）
-      Delete "$OLD_INSTALL_DIR\Uninstall.exe"
-      Delete "$OLD_INSTALL_DIR\heimdall.exe"
-      Delete "$OLD_INSTALL_DIR\heimdall.ico"
-      RMDir "$OLD_INSTALL_DIR"
+      Delete "$OLD_INSTALL_DIR\.heimdall-upgrade"
+      ; 清理旧目录残留（/r 递归、/REBOOTOK 容忍占用；失败仅记录，不阻塞安装）
+      Delete /REBOOTOK "$OLD_INSTALL_DIR\Uninstall.exe"
+      RMDir /r /REBOOTOK "$OLD_INSTALL_DIR"
+      ${If} ${Errors}
+        ClearErrors
+        DetailPrint "旧安装目录未能完全删除，将在重启后清理: $OLD_INSTALL_DIR"
+      ${EndIf}
       Goto skip_upgrade
     skip_upgrade:
   ${EndIf}
@@ -387,6 +404,10 @@ Function un.ConfirmDeleteSettings
 FunctionEnd
 
 Section "Uninstall"
+  ; R4 P0-4：升级模式下跳过自删/RMDir，避免 _?= 原地卸载必然失败并弹出误导提示。
+  StrCpy $UpgradeMode "0"
+  IfFileExists "$INSTDIR\.heimdall-upgrade" 0 +2
+    StrCpy $UpgradeMode "1"
   ; 从注册表读回安装时写入的开始菜单文件夹（P0-3：否则 $StartMenuFolder 为空，快捷方式清理失效）
   !insertmacro MUI_STARTMENU_GETFOLDER Application $StartMenuFolder
   ; 进程检测：仅提示手动关闭，不自动 kill
@@ -419,20 +440,32 @@ Section "Uninstall"
     RMDir /r "${APP_DATA_DIR}"
     ${If} ${Errors}
       ClearErrors
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(data_delete_failed)"
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(data_delete_failed)"
+      ${Else}
+        DetailPrint "数据目录删除失败（静默卸载，不弹窗）"
+        SetErrorLevel 2
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 
   ; 删除安装目录内容（P2-3：失败时提示残留路径）
+  ; R4 P0-4：不再 Delete 正在运行的 Uninstall.exe（NSIS 退出时自删）；升级模式交由安装器清理。
   ClearErrors
   Delete "$INSTDIR\heimdall.exe"
   Delete "$INSTDIR\heimdall.ico"
   Delete "$INSTDIR\README.txt"
-  Delete "$INSTDIR\Uninstall.exe"
-  RMDir "$INSTDIR"
-  ${If} ${Errors}
-    ClearErrors
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(file_delete_failed)"
+  ${If} $UpgradeMode != "1"
+    RMDir /r /REBOOTOK "$INSTDIR"
+    ${If} ${Errors}
+      ClearErrors
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(file_delete_failed)"
+      ${Else}
+        DetailPrint "安装目录删除失败（静默卸载，不弹窗）: $INSTDIR"
+        SetErrorLevel 2
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
   ; 删除快捷方式

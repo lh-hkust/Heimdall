@@ -170,7 +170,7 @@ pub fn publish_change(
 impl AppState {
     /// 构造 AppState（从 AppConfig 读取 max_recent_projects）。
     pub fn new_with_config(config: &crate::config::AppConfig) -> Arc<Self> {
-        let token = generate_token();
+        let token = load_or_create_csrf_token(&crate::config::AppConfig::config_dir());
         // V-1 修复（R5 / R4 审计 §2.4）：projects.json 路径**随 config_dir() 走**，
         // 尊重 `HEIMDALL_CONFIG_PATH` 环境变量——既有的 `config_dir()` 已正确处理
         // （`config/mod.rs:159`），但 R4 之前 state.rs 硬编码 `~/.heimdall/projects.json`，
@@ -453,6 +453,34 @@ impl AppState {
         let store_in_root = self.store_project_settings_in_project_root();
         Ok(removed.and_then(|p| if store_in_root { None } else { p.dot_idea }))
     }
+}
+
+/// R4 P0-3：CSRF token 与配置目录绑定，进程重启后复用，避免旧页面全部 403。
+///
+/// 安全权衡：token 仍为 32 位随机数、仅当前用户可读（Unix 0600）；
+/// “每进程轮换”并不带来实质安全收益，却让后端重启（正常事件）变成全站写失败。
+fn load_or_create_csrf_token(dir: &std::path::Path) -> String {
+    let path = dir.join(".csrf-token");
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let token = existing.trim().to_string();
+        if token.len() >= 32 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+            return token;
+        }
+    }
+    let token = generate_token();
+    if std::fs::create_dir_all(dir).is_ok() {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, format!("{token}
+")).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            }
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+    token
 }
 
 fn generate_token() -> String {

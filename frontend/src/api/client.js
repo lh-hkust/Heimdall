@@ -57,6 +57,21 @@ client.interceptors.response.use(
       return new Promise((resolve) => setTimeout(resolve, 500)).then(() => client.request(error.config))
     }
     attachNormalized(error)
+    // R4 P0-3：后端重启会轮换 CSRF（或旧 token 失效）——不把 403 当权限错误，
+    // 自动刷新一次页面以取得新 meta token（sessionStorage 防循环）。
+    const errMsg = String(error.response?.data?.error?.message || '')
+    if (
+      status === 403
+      && /csrf/i.test(errMsg)
+      && typeof window !== 'undefined'
+      && !window.sessionStorage.getItem('heimdall.csrf.reload')
+    ) {
+      window.sessionStorage.setItem('heimdall.csrf.reload', '1')
+      setTimeout(() => window.location.reload(), 50)
+    }
+    if (!error.response && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('heimdall:backend-offline'))
+    }
     return Promise.reject(error)
   }
 )
