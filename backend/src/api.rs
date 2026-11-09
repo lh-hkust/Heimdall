@@ -264,6 +264,10 @@ pub fn router() -> Router<Arc<AppState>> {
             get(vcslog_containing_branches),
         )
         .route("/vcslog/cache/invalidate", post(vcslog_cache_invalidate))
+        // 3.5.1 github-integration：GitHub 账户 / PR / Review / Issue / Actions / Share Project
+        // 路由表拆分到 `backend/src/github_api.rs`（避免 8k 行 api.rs 继续膨胀）；
+        // 路由清单生成器同时扫描该文件，M8 契约测试仍覆盖新端点。
+        .merge(crate::github_api::router())
 }
 
 // ---- VcsLog 框架端点（3.3.4-a，对齐 D24 决策）----
@@ -1162,7 +1166,9 @@ async fn resolve_repo_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
 }
 
 /// Shared Host + CSRF check used by every write endpoint.
-fn check_csrf_and_host(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
+///
+/// 3.5.1：`pub(crate)` 供 `github_api.rs` 复用（GitHub 写端点同样必须双校验）。
+pub(crate) fn check_csrf_and_host(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
     check_host(headers)?;
     // CSRF header 名固定为静态常量（安全协议的一部分，前后端一致，不可配置——
     // R3 审查问题 1：可配置化导致自定义值下前端硬编码 header 全部 403）
@@ -2243,7 +2249,9 @@ fn default_root() -> String {
 /// Resolve a project id to its root path (from recent projects file).
 /// Unlike `resolve_repo_root`, this does NOT require `.git` to exist
 /// (VFS supports non-Git directories).
-async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
+///
+/// 3.5.1：`pub(crate)` 供 `github_api.rs` 复用（GitHub 端点同样只认项目 id）。
+pub(crate) async fn resolve_project_root(state: &AppState, id: &str) -> AppResult<PathBuf> {
     let projects = state.read_projects().await;
     let project = projects
         .iter()

@@ -77,6 +77,7 @@ import VersionControlSettings from './pages/VersionControlSettings.vue'
 import SystemSettings from './pages/SystemSettings.vue'
 import IndexingSettings from './pages/IndexingSettings.vue'
 import CredentialsSettings from './pages/CredentialsSettings.vue'
+import GithubSettings from './pages/GithubSettings.vue'
 
 const settings = useSettingsStore()
 const themeStore = useThemeStore()
@@ -157,6 +158,9 @@ const settingsTree = [
         keywords: ['index', 'indexing', '索引', '文件索引', '搜索', 'file'] },
       { id: 'credentials', title: t('settings.pages.credentials'), component: CredentialsSettings,
         keywords: ['credential', 'credentials', '凭证', '密码', 'password', 'token', '账号', '认证', 'auth'] },
+      // 3.5.1 GitHub 集成：账户登录/默认账户/登出
+      { id: 'github', title: t('settings.pages.github'), component: GithubSettings,
+        keywords: ['github', 'gh', 'account', '账户', 'token', '令牌', 'oauth', 'enterprise', 'ghe'] },
     ],
   },
 ]

@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+### GitHub 集成（2026-11-09，阶段 4 · 3.5.1）
+
+- **新增 `github` crate**：GitHub 账户/令牌、远程 URL 识别、REST 客户端（ETag 条件请求 +
+  TTL 缓存 + 限流感知 + 5xx 重试）、PR / Review / Issue / check-runs / Share Project。
+- **令牌只进 OS keychain**：账户清单（`github_accounts.json`）仅含登录名与服务器，
+  序列化/接口响应均不含令牌；登录同时登记 git HTTPS 凭证，push/pull 的 askpass 可直接复用。
+- **认证**：个人访问令牌（含固定登录名校验）+ OAuth Device Flow（github.com，GHE 仅令牌）。
+- **新增路由**：`/api/github/accounts*`、`/api/github/repos`、`/api/repos/:id/github/*`
+  （PR 列表/详情/创建/合并/关闭/重开、Review 与行内评论/线程 resolve、Issue、CI 检查、
+  Actions schema 元信息、Share Project）；全部写端点走 CSRF + Host 双校验。
+- **前端**：底部 `GitHub` 工具窗口（PR / Issue 列表、详情抽屉、创建 PR、评审与行内评论、
+  CI 状态、检出 PR 分支、Share Project），设置页新增「GitHub 账户」页，克隆对话框新增
+  GitHub 仓库标签页（搜索 + 一键选择）。
+- **测试**：`github` crate 42 项单元/集成测试（本地 axum mock，无真实 GitHub 调用）+
+  `frontend/tests/stage4-github-test.mjs` 端到端契约（令牌不外泄、分页、PR 全链路、
+  Issue 过滤 PR、CSRF、登出）。
+- **路由清单工具**：`gen-api-route-manifest.mjs` 支持多源文件（api.rs + github_api.rs），
+  M8 契约测试继续覆盖新增端点。
+
 ### 串联链路与可用性度量（2026-11-06，R5）
 
 - **修复 Diff 行尾噪声（P0）**：`git diff` 增加 `--ignore-cr-at-eol`、commit diff 比较前归一 CRLF；

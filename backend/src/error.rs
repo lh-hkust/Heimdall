@@ -157,6 +157,18 @@ impl AppError {
         Self::new("AUTHENTICATION_FAILED", msg, StatusCode::UNAUTHORIZED)
     }
 
+    /// 3.5.1 GitHub 集成——上游限流（429）。
+    ///
+    /// `retry_after_secs` 由调用方通过 `with_extra` 附加，前端可展示倒计时。
+    pub fn rate_limited(msg: impl Into<String>) -> Self {
+        Self::new("RATE_LIMITED", msg, StatusCode::TOO_MANY_REQUESTS)
+    }
+
+    /// 3.5.1 GitHub 集成——上游服务不可用 / 网络错误（502）。
+    pub fn upstream_unavailable(msg: impl Into<String>) -> Self {
+        Self::new("UPSTREAM_UNAVAILABLE", msg, StatusCode::BAD_GATEWAY)
+    }
+
     /// 3.4.13：需要交互式认证。响应体额外携带 `challenge{kind,host,...}`，
     /// 前端写凭证后带 `auth_retry=1` 重试一次；再失败返回 `AUTHENTICATION_FAILED`。
     pub fn authentication_required(msg: impl Into<String>, challenge: serde_json::Value) -> Self {
@@ -347,6 +359,8 @@ fn action_for_code(code: &str) -> Option<&'static str> {
         "WORKSPACE_DIRTY" => "先提交/暂存或丢弃工作区改动后重试",
         "EMPTY_COMMIT" => "选择「跳过」或补充变更后重试",
         "INVALID_PATH" | "BAD_REQUEST" => "检查输入后重试",
+        "RATE_LIMITED" => "等待提示的时间后重试，或稍后再刷新",
+        "UPSTREAM_UNAVAILABLE" => "检查网络或代理设置后重试，稍后也可再试",
         _ => return None,
     })
 }

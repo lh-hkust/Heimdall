@@ -37,6 +37,8 @@ mod git_log_parser;
 mod git_log_provider;
 mod git_ref_manager;
 mod git_repo_adapter;
+mod github_api;
+mod github_vault;
 mod gitignore_mgr;
 mod hooks;
 mod indexing;

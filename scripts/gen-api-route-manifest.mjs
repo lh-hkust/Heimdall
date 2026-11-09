@@ -16,7 +16,11 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
-const SRC = path.join(ROOT, 'backend', 'src', 'api.rs')
+// 路由分布在多个源文件：主 api.rs + 按领域拆分的子路由（3.5.1 起）。
+const SOURCES = [
+  path.join(ROOT, 'backend', 'src', 'api.rs'),
+  path.join(ROOT, 'backend', 'src', 'github_api.rs'),
+]
 const OUT = path.join(ROOT, 'ci', 'api-routes.json')
 const METHODS = ['get', 'post', 'put', 'delete', 'patch']
 
@@ -43,10 +47,21 @@ export function parseRoutes(source) {
     .sort((a, b) => a.path.localeCompare(b.path))
 }
 
-const source = fs.readFileSync(SRC, 'utf8')
-const routes = parseRoutes(source)
+const sources = SOURCES.filter((file) => fs.existsSync(file))
+const byPath = new Map()
+for (const file of sources) {
+  const parsed = parseRoutes(fs.readFileSync(file, 'utf8'))
+  for (const route of parsed) {
+    const prev = byPath.get(route.path) || new Set()
+    for (const method of route.methods) prev.add(method)
+    byPath.set(route.path, prev)
+  }
+}
+const routes = [...byPath.entries()]
+  .map(([p, set]) => ({ path: p, methods: [...set].sort() }))
+  .sort((a, b) => a.path.localeCompare(b.path))
 const manifest = {
-  generatedFrom: 'backend/src/api.rs',
+  generatedFrom: sources.map((file) => path.relative(ROOT, file).replace(/\\/g, '/')),
   note: '由 scripts/gen-api-route-manifest.mjs 生成；新增/变更路由必须重新 --write 并让契约测试覆盖。',
   routes,
 }
@@ -73,7 +88,7 @@ if (!fs.existsSync(OUT)) {
 }
 const current = fs.readFileSync(OUT, 'utf8')
 if (current !== serialized) {
-  console.error('[api-routes] FAIL: ci/api-routes.json 与 backend/src/api.rs 不一致')
+  console.error('[api-routes] FAIL: ci/api-routes.json 与路由源文件不一致')
   const oldRoutes = new Set((JSON.parse(current).routes || []).map((r) => r.path))
   const newRoutes = new Set(routes.map((r) => r.path))
   for (const p of newRoutes) if (!oldRoutes.has(p)) console.error('  + 新路由未登记: ' + p)
