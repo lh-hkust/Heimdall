@@ -1,0 +1,262 @@
+import { defineStore } from 'pinia'
+
+import {
+  githubAccounts,
+  githubRepoContext,
+  githubPulls,
+  githubPull,
+  githubIssues,
+  githubDefaultRateLimit,
+  githubSetProjectAccount,
+  githubLoginToken,
+  githubOAuthStart,
+  githubOAuthPoll,
+  githubLogout,
+  githubSetDefaultAccount,
+  githubCreatePull,
+  githubMergePull,
+  githubSetPullState,
+  githubCreateReview,
+  githubCreatePullComment,
+  githubReplyPullComment,
+  githubResolvePullComment,
+  githubChecks,
+} from '../api'
+
+/**
+ * GitHub 集成状态（3.5.1）。
+ *
+ * 设计要点：
+ * - **令牌不进前端状态**：登录只把令牌交给后端一次，后端写 keychain；
+ *   本 store 只持有账户元数据（login/name/avatar/can_write）。
+ * - **账户解析在后端**：项目级默认 → 全局默认 → 唯一账户的优先级由后端决定，
+ *   前端只展示 `context.account`，避免两套规则漂移。
+ * - **列表分页用后端 has_next**：GitHub `Link` 头在客户端解析（`Page::has_next`），
+ *   前端不再猜 page 大小。
+ */
+export const useGithubStore = defineStore('github', {
+  state: () => ({
+    accounts: [],
+    defaultId: null,
+    oauthAvailable: false,
+    accountsLoading: false,
+
+    context: null,
+    contextLoading: false,
+
+    rate: null,
+
+    pulls: [],
+    pullsLoading: false,
+    pullsPage: 1,
+    pullsHasNext: false,
+    filters: { state: 'open', author: '', label: '' },
+
+    issues: [],
+    issuesLoading: false,
+    issuesPage: 1,
+    issuesHasNext: false,
+    issueState: 'open',
+    issueSearch: '',
+
+    selectedNumber: null,
+    detail: null,
+    detailLoading: false,
+
+    lastError: '',
+  }),
+
+  getters: {
+    remote: (state) => state.context?.remote || null,
+    isGithubRepo: (state) => !!state.context?.remote,
+    projectAccount: (state) => state.context?.account || null,
+    accountOptions: (state) =>
+      state.accounts.map((a) => ({
+        id: a.id,
+        label: a.name ? `${a.name}（${a.login}）` : a.login,
+      })),
+  },
+
+  actions: {
+    resetProject() {
+      this.context = null
+      this.pulls = []
+      this.issues = []
+      this.selectedNumber = null
+      this.detail = null
+    },
+
+    async loadAccounts() {
+      this.accountsLoading = true
+      try {
+        const data = await githubAccounts()
+        this.accounts = data.accounts || []
+        this.defaultId = data.default_id || null
+        this.oauthAvailable = !!data.oauth_available
+      } finally {
+        this.accountsLoading = false
+      }
+    },
+
+    async loadContext(projectId) {
+      this.contextLoading = true
+      try {
+        this.context = await githubRepoContext(projectId)
+      } finally {
+        this.contextLoading = false
+      }
+      return this.context
+    },
+
+    async setProjectAccount(projectId, accountId) {
+      await githubSetProjectAccount(projectId, accountId || null)
+      await this.loadContext(projectId)
+    },
+
+    async loginWithToken(server, token, login) {
+      const account = await githubLoginToken(server, token, login || null)
+      await this.loadAccounts()
+      return account
+    },
+
+    async startOAuth(server) {
+      return githubOAuthStart(server || null)
+    },
+
+    async pollOAuth(server, deviceCode, interval) {
+      return githubOAuthPoll(server || null, deviceCode, interval)
+    },
+
+    async logout(accountId) {
+      await githubLogout(accountId)
+      await this.loadAccounts()
+    },
+
+    async setDefault(accountId) {
+      await githubSetDefaultAccount(accountId)
+      await this.loadAccounts()
+    },
+
+    async loadRateLimit() {
+      try {
+        this.rate = await githubDefaultRateLimit()
+      } catch {
+        // 未登录 / 限流查询失败不阻断面板
+        this.rate = null
+      }
+    },
+
+    async loadPulls(projectId, { append = false } = {}) {
+      this.pullsLoading = true
+      try {
+        const page = append ? this.pullsPage + 1 : 1
+        const data = await githubPulls(projectId, {
+          state: this.filters.state || undefined,
+          author: this.filters.author || undefined,
+          label: this.filters.label || undefined,
+          page,
+          per_page: 30,
+        })
+        const items = data.items || []
+        this.pulls = append ? [...this.pulls, ...items] : items
+        this.pullsPage = data.page || page
+        this.pullsHasNext = !!data.has_next
+      } finally {
+        this.pullsLoading = false
+      }
+      return this.pulls
+    },
+
+    async loadIssues(projectId, { append = false } = {}) {
+      this.issuesLoading = true
+      try {
+        const page = append ? this.issuesPage + 1 : 1
+        const data = await githubIssues(projectId, {
+          state: this.issueState,
+          search: this.issueSearch || undefined,
+          page,
+          per_page: 30,
+        })
+        const items = data.items || []
+        this.issues = append ? [...this.issues, ...items] : items
+        this.issuesPage = data.page || page
+        this.issuesHasNext = !!data.has_next
+      } finally {
+        this.issuesLoading = false
+      }
+      return this.issues
+    },
+
+    async loadDetail(projectId, number) {
+      this.detailLoading = true
+      this.selectedNumber = number
+      try {
+        const detail = await githubPull(projectId, number)
+        // 详情响应不含 threads；单独补一次（失败不影响主体展示）。
+        try {
+          const checks = await githubChecks(projectId, number)
+          detail.checks = checks || detail.checks || []
+        } catch {
+          /* 保留后端并行返回的 checks */
+        }
+        this.detail = detail
+      } finally {
+        this.detailLoading = false
+      }
+      return this.detail
+    },
+
+    clearDetail() {
+      this.selectedNumber = null
+      this.detail = null
+    },
+
+    async createPull(projectId, payload) {
+      const pull = await githubCreatePull(projectId, payload)
+      await this.loadPulls(projectId)
+      return pull
+    },
+
+    async mergePull(projectId, number, method) {
+      const result = await githubMergePull(projectId, number, { method })
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      await this.loadPulls(projectId)
+      return result
+    },
+
+    async setPullState(projectId, number, state) {
+      const pull = await githubSetPullState(projectId, number, state)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      await this.loadPulls(projectId)
+      return pull
+    },
+
+    async submitReview(projectId, number, { event, body }) {
+      const review = await githubCreateReview(projectId, number, {
+        event,
+        body: body || null,
+        comments: [],
+      })
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return review
+    },
+
+    async addComment(projectId, number, payload) {
+      const comment = await githubCreatePullComment(projectId, number, payload)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return comment
+    },
+
+    async replyComment(projectId, number, commentId, body) {
+      const reply = await githubReplyPullComment(projectId, number, commentId, body)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return reply
+    },
+
+    async resolveComment(projectId, number, commentId, resolved) {
+      const result = await githubResolvePullComment(projectId, number, commentId, resolved)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return result
+    },
+  },
+})

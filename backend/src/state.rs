@@ -4,18 +4,18 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::locks::LockRegistry;
-use crate::model::ProjectInfo;
-use crate::process::GitExecutor;
 use crate::credential::CredentialStoreManager;
-use crate::vfs::VirtualFileSystem;
-use crate::indexing::IndexingService;
 use crate::diff::DiffManager;
 use crate::git_commit_signature_loader::GitCommitSignatureLoader;
 use crate::git_log_diff_handler::GitLogDiffHandler;
 use crate::git_log_indexer::GitLogIndexer;
 use crate::git_ref_manager::GitRefManager;
+use crate::indexing::IndexingService;
+use crate::locks::LockRegistry;
+use crate::model::ProjectInfo;
+use crate::process::GitExecutor;
 use crate::vcslog::VcsLogProvider;
+use crate::vfs::VirtualFileSystem;
 
 /// Shared application state.
 pub struct AppState {
@@ -61,6 +61,8 @@ pub struct AppState {
     pub revision_cache: Arc<crate::revision::RevisionContentCache>,
     /// 3.4.18 持久化 Log 索引（后台构建/增量/损坏重建）。
     pub log_index_manager: Arc<crate::log_index::LogIndexManager>,
+    /// 3.5.1 GitHub 集成——账户 / 令牌 / REST 客户端门面。
+    pub github: Arc<github::GithubService>,
     /// ChangeListManager（3.3.2 git-change-track）—— 维护 ProjectId → LocalChangeList 映射。
     pub change_list_manager: Arc<git_changes::ChangeListManager>,
     /// GitStageTracker（3.3.2 git-change-track）—— 项目级 Staging Area 状态跟踪（三方投影）。
@@ -136,10 +138,11 @@ pub fn install_vfs_event_bus(
     let seq = Arc::new(AtomicU64::new(0));
     let tx_sink = tx.clone();
     let seq_sink = seq.clone();
-    let sink: crate::vfs::FileChangeSink =
-        Arc::new(move |pk: &str, path: &std::path::Path, kind: crate::vfs::VfsEventKind| {
+    let sink: crate::vfs::FileChangeSink = Arc::new(
+        move |pk: &str, path: &std::path::Path, kind: crate::vfs::VfsEventKind| {
             publish_change(&tx_sink, &seq_sink, pk, path, kind);
-        });
+        },
+    );
     if let Err(e) = vfs.register_sink(None, crate::vfs::WatcherKind::Events, sink) {
         eprintln!("Heimdall: 注册 VFS 事件总线 sink 失败: {e:?}");
     }
@@ -201,11 +204,28 @@ impl AppState {
         // 3.4.20：分支列表缓存（1000 分支 for-each-ref 结果复用）
         let branch_cache = Arc::new(crate::branch_cache::BranchListCache::new());
         // 3.4.19：全局 ignore 路径缓存（避免每次 git config 子进程）
-        let global_ignore_cache =
-            Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new());
+        let global_ignore_cache = Arc::new(crate::gitignore_mgr::GlobalIgnoreCache::new());
         let signing_config_cache = Arc::new(crate::signing::SigningConfigCache::new());
         let revision_cache = Arc::new(crate::revision::RevisionContentCache::new());
         let log_index_manager = Arc::new(crate::log_index::LogIndexManager::with_config_dir());
+        // 3.5.1 GitHub 集成：账户清单落 config_dir（尊重 HEIMDALL_CONFIG_PATH），
+        // 令牌只进 keychain（KeyringVault）；OAuth client_id 由部署方通过环境变量提供。
+        let github_vault: Arc<dyn github::TokenVault> = Arc::new(
+            crate::github_vault::KeyringVault::new(credential_store.clone()),
+        );
+        // 测试/自建反代可覆盖 REST 基址；仅 `HEIMDALL_TEST=1` 时生效，
+        // 防止生产环境被环境变量劫持令牌（见 verification.md 的安全说明）。
+        let github_api_base = if std::env::var("HEIMDALL_TEST").ok().as_deref() == Some("1") {
+            std::env::var("HEIMDALL_GITHUB_API_BASE").ok()
+        } else {
+            None
+        };
+        let github = Arc::new(github::GithubService::with_api_base(
+            heimdall_dir.join("github_accounts.json"),
+            github_vault,
+            std::env::var("HEIMDALL_GITHUB_OAUTH_CLIENT_ID").ok(),
+            github_api_base,
+        ));
         // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
         let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
         let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
@@ -229,18 +249,15 @@ impl AppState {
             git_executor.clone(),
         ));
         let git_commit_signature_loader = Arc::new(
-            crate::git_commit_signature_loader::GitCommitSignatureLoader::new(
-                git_executor.clone(),
-            ),
+            crate::git_commit_signature_loader::GitCommitSignatureLoader::new(git_executor.clone()),
         );
-        let vcslog_provider: Arc<dyn VcsLogProvider> = Arc::new(
-            crate::git_log_provider::GitLogProvider::new(
+        let vcslog_provider: Arc<dyn VcsLogProvider> =
+            Arc::new(crate::git_log_provider::GitLogProvider::new(
                 git_repo_manager.clone(),
                 git_executor.clone(),
                 git_ref_manager.clone(),
                 git_log_indexer.clone(),
-            ),
-        );
+            ));
         let vcslog_filterer = Arc::new(crate::vcslog::VcsLogFilterer::new_shared(
             vcslog_top_commits_cache.clone(),
         ));
@@ -291,7 +308,6 @@ impl AppState {
             *slot = Some(handle);
         }
 
-
         Arc::new(Self {
             locks,
             csrf_token: token,
@@ -313,6 +329,7 @@ impl AppState {
             signing_config_cache,
             revision_cache,
             log_index_manager,
+            github,
             change_list_manager,
             git_stage_tracker,
             vcslog_provider,
@@ -369,12 +386,14 @@ impl AppState {
 
     /// 读取 `store_project_settings_in_project_root` 设置值。
     pub fn store_project_settings_in_project_root(&self) -> bool {
-        self.store_project_settings_in_project_root.load(Ordering::SeqCst)
+        self.store_project_settings_in_project_root
+            .load(Ordering::SeqCst)
     }
 
     /// 更新 `store_project_settings_in_project_root` 设置值（运行时切换，PUT /api/settings/general 调用）。
     pub fn set_store_project_settings_in_project_root(&self, value: bool) {
-        self.store_project_settings_in_project_root.store(value, Ordering::SeqCst);
+        self.store_project_settings_in_project_root
+            .store(value, Ordering::SeqCst);
     }
 
     pub async fn read_projects(&self) -> Vec<ProjectInfo> {
@@ -470,8 +489,15 @@ fn load_or_create_csrf_token(dir: &std::path::Path) -> String {
     let token = generate_token();
     if std::fs::create_dir_all(dir).is_ok() {
         let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, format!("{token}
-")).is_ok() {
+        if std::fs::write(
+            &tmp,
+            format!(
+                "{token}
+"
+            ),
+        )
+        .is_ok()
+        {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -547,6 +573,15 @@ mod tests {
             signing_config_cache: Arc::new(crate::signing::SigningConfigCache::new()),
             revision_cache: Arc::new(crate::revision::RevisionContentCache::new()),
             log_index_manager: Arc::new(crate::log_index::LogIndexManager::with_config_dir()),
+            // 3.5.1 GitHub 集成：测试 fixture 用内存令牌库，避免污染真实 keychain。
+            github: Arc::new(github::GithubService::new(
+                std::env::temp_dir().join(format!(
+                    "heimdall-github-fixture-{}.json",
+                    std::process::id()
+                )),
+                Arc::new(github::account::MemoryVault::default()) as Arc<dyn github::TokenVault>,
+                None,
+            )),
             change_list_manager: Arc::new(git_changes::ChangeListManager::new()),
             git_stage_tracker: Arc::new(git_changes::GitStageTracker::new()),
             // 3.4.2 git4idea-cmd-framework：注入 GitLogProvider（替换 MockVcsLogProvider，D5 决策）
@@ -554,13 +589,17 @@ mod tests {
             vcslog_provider: Arc::new(crate::git_log_provider::GitLogProvider::new(
                 Arc::new(git_repo::GitRepositoryManager::new()),
                 git_executor.clone(),
-                Arc::new(crate::git_ref_manager::GitRefManager::new(git_executor.clone())),
+                Arc::new(crate::git_ref_manager::GitRefManager::new(
+                    git_executor.clone(),
+                )),
                 Arc::new(crate::git_log_indexer::GitLogIndexer::new(
                     git_executor.clone(),
                     vcslog_top_commits_cache.clone(),
                 )),
             )),
-            vcslog_data: Arc::new(tokio::sync::RwLock::new(crate::vcslog::VcsLogDataStore::new())),
+            vcslog_data: Arc::new(tokio::sync::RwLock::new(
+                crate::vcslog::VcsLogDataStore::new(),
+            )),
             vcslog_top_commits_cache,
             vcslog_mini_details_getter: Arc::new(crate::vcslog::MiniDetailsGetter::new()),
             vcslog_commit_details_getter: Arc::new(crate::vcslog::CommitDetailsGetter::new()),
@@ -576,7 +615,9 @@ mod tests {
             // R4-1：与 new_with_config 同步构造 AtomicBool 门闩
             git_refresh_inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             // 3.4.2 Git Log 集成：5 个子组件（测试 fixture 用独立实例）
-            git_ref_manager: Arc::new(crate::git_ref_manager::GitRefManager::new(git_executor.clone())),
+            git_ref_manager: Arc::new(crate::git_ref_manager::GitRefManager::new(
+                git_executor.clone(),
+            )),
             git_log_indexer: Arc::new(crate::git_log_indexer::GitLogIndexer::new(
                 git_executor.clone(),
                 Arc::new(crate::vcslog::TopCommitsCache::new()),
@@ -586,7 +627,9 @@ mod tests {
                 git_executor.clone(),
             )),
             git_commit_signature_loader: Arc::new(
-                crate::git_commit_signature_loader::GitCommitSignatureLoader::new(git_executor.clone()),
+                crate::git_commit_signature_loader::GitCommitSignatureLoader::new(
+                    git_executor.clone(),
+                ),
             ),
             // 审计 R6：事件总线（测试 fixture 与生产同构）
             vfs_events,

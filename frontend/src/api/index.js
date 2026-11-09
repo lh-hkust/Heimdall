@@ -271,3 +271,73 @@ export const vcslogCacheInvalidate = () => client.post('/vcslog/cache/invalidate
 // 设置（3.3.4-a D12）—— vcslog_show_in_editor
 export const getGeneralSettings = () => client.get('/settings/general')
 export const updateGeneralSettings = (settings) => client.put('/settings/general', settings)
+
+// ---- 3.5.1 GitHub 集成 ----
+// 账户：令牌只经后端写入 OS keychain，前端不持久化明文；OAuth 设备码由后端代理。
+export const githubAccounts = () => client.get('/github/accounts')
+export const githubLoginToken = (server, token, login = null) =>
+  client.post('/github/accounts/token', { server, token, login })
+export const githubOAuthStart = (server = null) =>
+  client.post('/github/accounts/oauth/start', { server })
+export const githubOAuthPoll = (server, deviceCode, interval = 5) =>
+  client.post('/github/accounts/oauth/poll', { server, device_code: deviceCode, interval })
+export const githubLogout = (accountId) =>
+  client.delete(`/github/accounts/${encodeURIComponent(accountId)}`)
+export const githubSetDefaultAccount = (accountId) =>
+  client.post(`/github/accounts/${encodeURIComponent(accountId)}/default`)
+export const githubCheckAccount = (accountId) =>
+  client.get(`/github/accounts/${encodeURIComponent(accountId)}/check`)
+export const githubAccountRateLimit = (accountId) =>
+  client.get(`/github/accounts/${encodeURIComponent(accountId)}/rate-limit`)
+export const githubDefaultRateLimit = () => client.get('/github/rate-limit')
+// 克隆对话框：仓库列表 / 搜索（account_id 为空时用默认账户）
+export const githubRepos = ({ page = 1, perPage = 50, search = '', accountId = null } = {}) =>
+  client.get('/github/repos', {
+    params: {
+      page,
+      per_page: perPage,
+      ...(search ? { search } : {}),
+      ...(accountId ? { account_id: accountId } : {}),
+    },
+  })
+// 项目上下文：识别远程仓库与可用账户
+export const githubRepoContext = (id) => client.get(`/repos/${id}/github/context`)
+export const githubSetProjectAccount = (id, accountId) =>
+  client.put(`/repos/${id}/github/account`, { account_id: accountId })
+// PR
+export const githubPulls = (id, params = {}) =>
+  client.get(`/repos/${id}/github/pulls`, { params })
+export const githubCreatePull = (id, payload) =>
+  client.post(`/repos/${id}/github/pulls`, payload)
+export const githubPull = (id, number) => client.get(`/repos/${id}/github/pulls/${number}`)
+export const githubSetPullState = (id, number, state) =>
+  client.post(`/repos/${id}/github/pulls/${number}/state`, { state })
+export const githubMergePull = (id, number, payload = {}) =>
+  client.post(`/repos/${id}/github/pulls/${number}/merge`, payload)
+export const githubPullFiles = (id, number, page = 1, perPage = 100) =>
+  client.get(`/repos/${id}/github/pulls/${number}/files`, { params: { page, per_page: perPage } })
+export const githubReviews = (id, number) => client.get(`/repos/${id}/github/pulls/${number}/reviews`)
+export const githubCreateReview = (id, number, payload) =>
+  client.post(`/repos/${id}/github/pulls/${number}/reviews`, payload)
+export const githubPullComments = (id, number) =>
+  client.get(`/repos/${id}/github/pulls/${number}/comments`)
+export const githubCreatePullComment = (id, number, payload) =>
+  client.post(`/repos/${id}/github/pulls/${number}/comments`, payload)
+export const githubReplyPullComment = (id, number, commentId, body) =>
+  client.post(`/repos/${id}/github/pulls/${number}/comments/${commentId}/replies`, { body })
+export const githubResolvePullComment = (id, number, commentId, resolved = true) =>
+  client.post(`/repos/${id}/github/pulls/${number}/comments/${commentId}/resolve`, { resolved })
+export const githubChecks = (id, number) => client.get(`/repos/${id}/github/pulls/${number}/checks`)
+// Issues
+export const githubIssues = (id, params = {}) =>
+  client.get(`/repos/${id}/github/issues`, { params })
+export const githubIssueComments = (id, number) =>
+  client.get(`/repos/${id}/github/issues/${number}/comments`)
+export const githubCreateIssueComment = (id, number, body) =>
+  client.post(`/repos/${id}/github/issues/${number}/comments`, { body })
+export const githubTimeline = (id, number) =>
+  client.get(`/repos/${id}/github/issues/${number}/timeline`)
+// Share Project / Actions schema
+export const githubShareProject = (id, payload) =>
+  client.post(`/repos/${id}/github/share`, payload)
+export const githubActionsSchema = (id) => client.get(`/repos/${id}/github/actions/schema`)
