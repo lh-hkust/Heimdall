@@ -137,6 +137,10 @@ $ node tests/stage4-github-test.mjs   # 3 连跑
 `AUTHENTICATION_FAILED` → 仓库分页 `has_next` → 远程识别 → PR 列表/创建/合并/详情 →
 Issue 过滤 PR → 写端点无 CSRF 403 → 登出清空 → mock 侧确认请求确实打到 mock。
 
+已接入全量验证入口：`scripts/run-verification.sh` 与 `scripts/run-verification.ps1`
+（`run_suite stage4-github 300s` / `Invoke-Suite 'stage4-github-test.mjs' 300 -NoProxy`），
+后续 CI 全量验证会持续覆盖。
+
 ### 4.4 受控实验（断言鉴别力）
 
 剥离 `GithubClient::get_cached` 的 TTL 命中分支（改为 `if false && ...`）：
