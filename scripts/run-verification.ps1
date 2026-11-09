@@ -414,6 +414,10 @@ Invoke-Suite 'stage3-r3-regressions-test.mjs' 240 -NoProxy
 Invoke-Suite 'stage4-release-runtime-test.mjs' 180 -NoProxy
 # R5 产品可用性：U2/U3/U4/U6/U7/U8/U9
 Invoke-Suite 'stage4-product-ux-test.mjs' 300 -NoProxy
+# ---- 阶段 4 · 3.5.1 GitHub 集成 ----
+# 本地 mock GitHub API：令牌不外泄、仓库分页、远程识别、PR 全链路、Issue 过滤 PR、CSRF、登出。
+# 测试自带后端实例（动态端口 + 临时配置 + HEIMDALL_GITHUB_API_BASE），不依赖共享实例。
+Invoke-Suite 'stage4-github-test.mjs' 300 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

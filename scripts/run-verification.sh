@@ -323,6 +323,12 @@ run_suite stage3-r3-regressions 240s env NO_PROXY="localhost,127.0.0.1" no_proxy
 run_suite stage4-release-runtime 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" node tests/stage4-release-runtime-test.mjs
 # ---- R5 产品可用性（超大文件/未跟踪预览/+-统计/错误动作/冲突定位/刷新/U8 搜索）----
 run_suite stage4-product-ux 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_PORT=2652 node tests/stage4-product-ux-test.mjs
+# ---- 阶段 4 · 3.5.1 GitHub 集成 ----
+# 本地 mock GitHub API（不访问真实 GitHub）：令牌不外泄（响应/落盘）、仓库分页、远程识别、
+# PR 列表/创建/合并/详情、Issue 过滤 PR、写端点 CSRF、登出。
+# 测试自带后端实例（动态空闲端口 + 临时 HEIMDALL_CONFIG_PATH + HEIMDALL_GITHUB_API_BASE），
+# 不依赖共享 2652 实例，也不消耗真实 GitHub 配额。
+run_suite stage4-github 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" node tests/stage4-github-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）
