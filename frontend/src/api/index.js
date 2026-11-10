@@ -324,6 +324,29 @@ export const githubResolvePullComment = (id, number, commentId, resolved = true)
   client.post(`/repos/${id}/github/pulls/${number}/comments/${commentId}/resolve`, { resolved })
 export const githubDeleteBranch = (id, branch) =>
   client.post(`/repos/${id}/github/branches/delete`, { branch })
+// Reactions / Pending review / Compare / Suggested Change / Remote / Meta
+export const githubPullReactions = (id, number) =>
+  client.get(`/repos/${id}/github/pulls/${number}/reactions`)
+export const githubTogglePullReaction = (id, number, content) =>
+  client.post(`/repos/${id}/github/pulls/${number}/reactions/toggle`, { content })
+export const githubToggleCommentReaction = (id, number, commentId, content) =>
+  client.post(`/repos/${id}/github/pulls/${number}/comments/${commentId}/reactions/toggle`, { content })
+export const githubPendingReview = (id, number) =>
+  client.get(`/repos/${id}/github/pulls/${number}/pending-review`)
+export const githubDeletePendingReview = (id, number, reviewId) =>
+  client.delete(`/repos/${id}/github/pulls/${number}/reviews/${reviewId}`)
+export const githubCompare = (id, base, head) =>
+  client.get(`/repos/${id}/github/compare`, { params: { base, head } })
+export const githubApplySuggestion = (id, number, commentId, blockIndex = 0) =>
+  client.post(`/repos/${id}/github/pulls/${number}/comments/${commentId}/apply-suggestion`, {
+    block_index: blockIndex,
+  })
+export const githubSetProjectRemote = (id, name) =>
+  client.put(`/repos/${id}/github/remote`, { name })
+export const githubAccountMeta = (accountId) =>
+  client.get(`/github/accounts/${encodeURIComponent(accountId)}/meta`)
+export const githubValidateActions = (id, path, content = null) =>
+  client.post(`/repos/${id}/github/actions/validate`, { path, content })
 // Issues
 export const githubIssues = (id, params = {}) =>
   client.get(`/repos/${id}/github/issues`, { params })

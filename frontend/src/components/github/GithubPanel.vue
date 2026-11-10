@@ -17,6 +17,21 @@
           :value="account.id"
         />
       </el-select>
+      <el-select
+        v-if="store.context?.remotes?.length > 1"
+        v-model="activeRemote"
+        size="small"
+        style="width: 150px"
+        data-testid="github-remote-select"
+        @change="onRemoteChange"
+      >
+        <el-option
+          v-for="remote in store.context.remotes"
+          :key="remote.name"
+          :label="remote.name"
+          :value="remote.name"
+        />
+      </el-select>
       <el-tag v-if="rate" size="small" type="info" data-testid="github-rate-limit">
         {{ t('github.rateLimit', { remaining: rate.remaining, limit: rate.limit }) }}
       </el-tag>
@@ -37,6 +52,14 @@
         @click="openShare"
       >
         {{ t('github.shareProject') }}
+      </el-button>
+      <el-button
+        v-if="store.isGithubRepo"
+        size="small"
+        data-testid="github-actions-validate-button"
+        @click="validateCurrentActions"
+      >
+        {{ t('github.validateActions') }}
       </el-button>
       <el-button
         v-if="store.isGithubRepo"
@@ -104,6 +127,18 @@
             v-model="store.filters.label"
             size="small"
             :placeholder="t('github.filterLabel')"
+            @keyup.enter="reloadPulls"
+          />
+          <el-input
+            v-model="store.filters.assignee"
+            size="small"
+            :placeholder="t('github.filterAssignee')"
+            @keyup.enter="reloadPulls"
+          />
+          <el-input
+            v-model="store.filters.reviewer"
+            size="small"
+            :placeholder="t('github.filterReviewer')"
             @keyup.enter="reloadPulls"
           />
           <el-button size="small" @click="reloadPulls">{{ t('github.refresh') }}</el-button>
@@ -221,6 +256,20 @@
       </div>
     </el-dialog>
 
+    <el-dialog v-model="validateVisible" :title="t('github.validateActions')" width="560px">
+      <div v-if="validateResult" v-loading="validateLoading" data-testid="github-actions-validation">
+        <el-alert
+          :type="validateResult.valid ? 'success' : 'error'"
+          :closable="false"
+          :title="validateResult.valid ? t('github.actionsValid') : t('github.actionsInvalid')"
+        />
+        <p v-if="validateResult.kind" class="gh-muted">{{ validateResult.kind }}</p>
+        <ul v-if="validateResult.errors?.length" class="gh-validation-errors">
+          <li v-for="(item, index) in validateResult.errors" :key="index">{{ item }}</li>
+        </ul>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="shareVisible" :title="t('github.shareProject')" width="460px">
       <el-alert type="warning" :closable="false" :title="t('github.shareOriginHint')" />
       <el-form label-width="100px">
@@ -251,6 +300,7 @@ import { t } from '../../i18n/index.js'
 import { handleError, githubShareProject, githubActionsSchema } from '../../api'
 import { useGithubStore } from '../../stores/github'
 import { useRepoStore } from '../../stores/repo'
+import { useEditorStore } from '../../stores/editor'
 import GithubPrDetail from './GithubPrDetail.vue'
 import GithubPrCreateDialog from './GithubPrCreateDialog.vue'
 import GithubLoginDialog from './GithubLoginDialog.vue'
@@ -262,6 +312,7 @@ const props = defineProps({
 
 const store = useGithubStore()
 const repo = useRepoStore()
+const editor = useEditorStore()
 const tab = ref('pulls')
 const error = ref('')
 const drawerVisible = ref(false)
@@ -271,6 +322,10 @@ const loginVisible = ref(false)
 const shareVisible = ref(false)
 const schemaVisible = ref(false)
 const schemaInfo = ref(null)
+const validateVisible = ref(false)
+const validateResult = ref(null)
+const validateLoading = ref(false)
+const activeRemote = ref('')
 const shareName = ref('')
 const sharePrivate = ref(false)
 const shareDescription = ref('')
@@ -291,6 +346,7 @@ async function refresh() {
     // W-18：先刷新 context 再取项目账户，避免用上一个项目的旧账户初始化下拉。
     await store.loadContext(props.projectId)
     accountId.value = store.projectAccount?.id || ''
+    activeRemote.value = store.context?.active_remote || ''
     if (store.isGithubRepo) {
       await Promise.all([store.loadPulls(props.projectId), store.loadRateLimit()])
     }
@@ -352,6 +408,51 @@ async function openSchema() {
     schemaInfo.value = await githubActionsSchema(props.projectId)
   } catch (e) {
     ElMessage.error(handleError(e, t('github.actionsSchemaFailed')))
+  }
+}
+
+async function onRemoteChange(name) {
+  try {
+    await store.setProjectRemote(props.projectId, name)
+    activeRemote.value = store.context?.active_remote || ''
+    await reloadPulls()
+  } catch (e) {
+    error.value = handleError(e, t('github.remoteSwitchFailed'))
+  }
+}
+
+function isActionsPath(path) {
+  const normalized = String(path || '').replace(/\\/g, '/')
+  const name = normalized.split('/').pop()
+  return (
+    name === 'action.yml' ||
+    name === 'action.yaml' ||
+    (normalized.includes('.github/workflows/') &&
+      (normalized.endsWith('.yml') || normalized.endsWith('.yaml')))
+  )
+}
+
+/** 校验当前编辑器打开的 Actions 文件（使用未保存内容）。 */
+async function validateCurrentActions() {
+  const current = editor.activeTabObj
+  if (!current?.path || !isActionsPath(current.path)) {
+    ElMessage.warning(t('github.validateActionsNeedsFile'))
+    return
+  }
+  validateVisible.value = true
+  validateLoading.value = true
+  validateResult.value = null
+  try {
+    validateResult.value = await store.validateActions(
+      props.projectId,
+      current.path,
+      current.content,
+    )
+  } catch (e) {
+    ElMessage.error(handleError(e, t('github.actionsValidateFailed')))
+    validateVisible.value = false
+  } finally {
+    validateLoading.value = false
   }
 }
 

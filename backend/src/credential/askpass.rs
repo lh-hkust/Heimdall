@@ -55,6 +55,17 @@ pub fn run_askpass(prompt: &str) -> ! {
             if host.is_empty() {
                 return None;
             }
+            // 多账户选择：GitHub 集成写入的 host→login 偏好优先（项目/默认账户选择），
+            // 用它精确取 `https://login@host`，避免多账号下取错或直接失败。
+            let scheme = account.split("://").next().unwrap_or("https");
+            if let Some(login) = preferred_git_login(host) {
+                if let Some(found) = manager.get(
+                    CREDENTIAL_SERVICE,
+                    &CredentialStoreManager::https_account(scheme, &login, host),
+                ) {
+                    return Some(found);
+                }
+            }
             // 列出所有凭证，找 host 匹配的
             let entries = manager.list(CREDENTIAL_SERVICE);
             let matching: Vec<_> = entries
@@ -103,6 +114,16 @@ pub fn run_askpass(prompt: &str) -> ! {
             std::process::exit(1);
         }
     }
+}
+
+/// 读取 GitHub 集成写入的 host→login 偏好（不存在/损坏时返回 None）。
+fn preferred_git_login(host: &str) -> Option<String> {
+    let path = crate::config::AppConfig::config_dir().join("github_git_preferred.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let map: std::collections::HashMap<String, String> = serde_json::from_str(&text).ok()?;
+    map.get(host)
+        .cloned()
+        .filter(|login| !login.trim().is_empty())
 }
 
 /// 3.4.13 SSH_ASKPASS 子进程入口。

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{OriginalUri, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -36,6 +36,16 @@ struct MockState {
     rate_requests: std::sync::Mutex<u32>,
     fail_get_seen: std::sync::Mutex<u32>,
     fail_post_seen: std::sync::Mutex<u32>,
+    /// PR 上的 reactions（REST 原始条目）
+    reactions: std::sync::Mutex<Vec<Value>>,
+    /// 被删除的 pending review id
+    deleted_reviews: std::sync::Mutex<Vec<u64>>,
+    /// 最近一次搜索 query（断言过滤词被正确拼进 q）
+    search_query: std::sync::Mutex<String>,
+    /// compare 请求路径（断言 base...head 编码）
+    compare_path: std::sync::Mutex<String>,
+    /// GHE /meta 请求次数
+    meta_requests: std::sync::Mutex<u32>,
 }
 
 impl MockState {
@@ -52,6 +62,11 @@ impl MockState {
             "additions": 10,
             "deletions": 2,
             "changed_files": 3
+        })];
+        *state.reactions.lock().unwrap() = vec![json!({
+            "id": 501,
+            "content": "+1",
+            "user": {"login": "octocat"}
         })];
         state
     }
@@ -251,6 +266,130 @@ async fn checks() -> Json<Value> {
     Json(json!({"total_count": 0, "check_runs": []}))
 }
 
+async fn pull_reviews() -> Json<Value> {
+    Json(json!([{
+        "id": 9,
+        "state": "PENDING",
+        "user": {"login": "octocat"},
+        "body": null
+    }]))
+}
+
+async fn delete_review(
+    State(state): State<Arc<MockState>>,
+    AxumPath(id): AxumPath<u64>,
+) -> StatusCode {
+    state.deleted_reviews.lock().unwrap().push(id);
+    StatusCode::NO_CONTENT
+}
+
+async fn reactions_list(State(state): State<Arc<MockState>>) -> Json<Value> {
+    Json(Value::Array(state.reactions.lock().unwrap().clone()))
+}
+
+async fn reaction_create(
+    State(state): State<Arc<MockState>>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let reaction = json!({
+        "id": 502,
+        "content": body.get("content"),
+        "user": {"login": "octocat"}
+    });
+    state.reactions.lock().unwrap().push(reaction.clone());
+    (StatusCode::CREATED, Json(reaction))
+}
+
+async fn reaction_delete(
+    State(state): State<Arc<MockState>>,
+    AxumPath(id): AxumPath<u64>,
+) -> StatusCode {
+    state
+        .reactions
+        .lock()
+        .unwrap()
+        .retain(|reaction| reaction.get("id").and_then(|value| value.as_u64()) != Some(id));
+    StatusCode::NO_CONTENT
+}
+
+async fn comment_get() -> Json<Value> {
+    Json(json!({
+        "id": 555,
+        "body": "please change\n```suggestion\nreplacement line\n```",
+        "path": "a.txt",
+        "line": 3,
+        "side": "RIGHT",
+        "user": {"login": "octocat"}
+    }))
+}
+
+async fn compare(
+    State(state): State<Arc<MockState>>,
+    AxumPath(basehead): AxumPath<String>,
+    OriginalUri(uri): OriginalUri,
+) -> Json<Value> {
+    *state.compare_path.lock().unwrap() = format!("{basehead} {uri}");
+    Json(json!({
+        "status": "ahead",
+        "ahead_by": 1,
+        "behind_by": 0,
+        "total_commits": 1,
+        "files": [{
+            "filename": "a.txt",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "changes": 2,
+            "patch": "@@ -1 +1 @@\n-old\n+new"
+        }]
+    }))
+}
+
+async fn meta(State(state): State<Arc<MockState>>) -> Json<Value> {
+    *state.meta_requests.lock().unwrap() += 1;
+    Json(json!({"installed_version": "3.12.0", "verifiable_password_authentication": true}))
+}
+
+async fn search_issues(
+    State(state): State<Arc<MockState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    *state.search_query.lock().unwrap() = params.get("q").cloned().unwrap_or_default();
+    Json(json!({
+        "total_count": 1,
+        "items": [{
+            "number": 42,
+            "title": "Filtered PR",
+            "state": "open",
+            "user": {"login": "octocat"},
+            "labels": [{"name": "bug"}],
+            "pull_request": {"merged_at": null}
+        }]
+    }))
+}
+
+async fn graphql(Json(body): Json<Value>) -> Json<Value> {
+    let query = body
+        .get("query")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    if query.contains("reactionGroups") {
+        return Json(json!({
+            "data": {"repository": {"pullRequest": {
+                "reactionGroups": [
+                    {"content": "+1", "users": {"totalCount": 2, "viewerHasReacted": true}}
+                ],
+                "comments": {"nodes": [
+                    {"databaseId": 555, "reactionGroups": [
+                        {"content": "heart", "users": {"totalCount": 1, "viewerHasReacted": false}}
+                    ]}
+                ]}
+            }}}
+        }));
+    }
+    Json(json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}}))
+}
+
 async fn rate_limited() -> Response {
     (
         StatusCode::FORBIDDEN,
@@ -319,6 +458,32 @@ async fn start_mock() -> (SocketAddr, Arc<MockState>, tokio::task::JoinHandle<()
         .route("/repos/acme/app/issues/42/comments", get(empty_list))
         .route("/repos/acme/app/issues/42/timeline", get(empty_list))
         .route("/repos/acme/app/commits/headsha/check-runs", get(checks))
+        .route("/repos/acme/app/pulls/42/reviews", get(pull_reviews))
+        .route(
+            "/repos/acme/app/pulls/42/reviews/:review_id",
+            axum::routing::delete(delete_review),
+        )
+        .route(
+            "/repos/acme/app/issues/42/reactions",
+            get(reactions_list).post(reaction_create),
+        )
+        .route(
+            "/repos/acme/app/issues/42/reactions/:reaction_id",
+            axum::routing::delete(reaction_delete),
+        )
+        .route("/repos/acme/app/pulls/comments/555", get(comment_get))
+        .route(
+            "/repos/acme/app/pulls/comments/555/reactions",
+            get(reactions_list).post(reaction_create),
+        )
+        .route(
+            "/repos/acme/app/pulls/comments/555/reactions/:reaction_id",
+            axum::routing::delete(reaction_delete),
+        )
+        .route("/repos/acme/app/compare/:basehead", get(compare))
+        .route("/search/issues", get(search_issues))
+        .route("/meta", get(meta))
+        .route("/graphql", post(graphql))
         .route("/repos/acme/limited/pulls", get(rate_limited))
         .route("/repos/retry/app/pulls", get(flaky_get).post(failing_post))
         .with_state(state.clone());
@@ -563,6 +728,21 @@ async fn issues_list_flags_pull_requests_and_detail_is_available() {
 }
 
 #[tokio::test]
+async fn tasks_adapter_filters_pull_requests() {
+    let (addr, _state, handle) = start_mock().await;
+    let client = client_for(addr, "good-token");
+    let page = client
+        .list_tasks("acme", "app", "open", 1, 30)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, 1);
+    assert_eq!(page.items[0].summary, "Bug");
+    assert_eq!(page.items[0].state, "OPEN");
+    handle.abort();
+}
+
+#[tokio::test]
 async fn rate_limit_is_classified() {
     let (addr, _state, handle) = start_mock().await;
     let client = client_for(addr, "good-token");
@@ -600,5 +780,114 @@ async fn detail_endpoints_return_empty_collections() {
         .await
         .unwrap()
         .is_empty());
+    handle.abort();
+}
+
+#[tokio::test]
+async fn pending_review_can_be_found_and_discarded() {
+    let (addr, state, handle) = start_mock().await;
+    let client = client_for(addr, "good-token");
+    let pending = client.pending_review("acme", "app", 42).await.unwrap();
+    let pending = pending.expect("应有 pending review");
+    assert_eq!(pending.id, 9);
+    assert_eq!(pending.state, "PENDING");
+
+    client
+        .delete_pending_review("acme", "app", 42, pending.id)
+        .await
+        .unwrap();
+    assert_eq!(*state.deleted_reviews.lock().unwrap(), vec![9]);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn reactions_summary_and_rest_endpoints() {
+    let (addr, _state, handle) = start_mock().await;
+    let client = client_for(addr, "good-token");
+
+    let summary = client.pull_reactions("acme", "app", 42).await.unwrap();
+    assert_eq!(summary.pull.len(), 1);
+    assert_eq!(summary.pull[0].count, 2);
+    assert!(summary.pull[0].viewer_has_reacted);
+    assert_eq!(summary.comments.get(&555).map(Vec::len), Some(1));
+
+    let reactions = client.list_pull_reactions("acme", "app", 42).await.unwrap();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].content, "+1");
+    let created = client
+        .create_pull_reaction("acme", "app", 42, "heart")
+        .await
+        .unwrap();
+    assert_eq!(created.id, 502);
+    client
+        .delete_pull_reaction("acme", "app", 42, created.id)
+        .await
+        .unwrap();
+
+    let comment_reactions = client
+        .list_comment_reactions("acme", "app", 555)
+        .await
+        .unwrap();
+    assert_eq!(comment_reactions.len(), 1);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn search_pulls_builds_filter_query() {
+    let (addr, state, handle) = start_mock().await;
+    let client = client_for(addr, "good-token");
+    let mut query = PullQuery::new();
+    query.author = Some("octocat".to_string());
+    query.assignee = Some("alice".to_string());
+    query.reviewer = Some("bob".to_string());
+    query.label = Some("bug".to_string());
+    let page = client.search_pulls("acme", "app", &query).await.unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].number, 42);
+    let built = state.search_query.lock().unwrap().clone();
+    assert!(built.contains("repo:acme/app"));
+    assert!(built.contains("assignee:alice"));
+    assert!(built.contains("review-requested:bob"));
+    assert!(built.contains("author:octocat"));
+    assert!(built.contains("label:\"bug\""));
+    handle.abort();
+}
+
+#[tokio::test]
+async fn compare_and_ghe_meta() {
+    let (addr, state, handle) = start_mock().await;
+    let client = client_for(addr, "good-token");
+    let compare = client
+        .compare("acme", "app", "main", "feature/x")
+        .await
+        .unwrap();
+    assert_eq!(compare.status, "ahead");
+    assert_eq!(compare.files.len(), 1);
+    let path = state.compare_path.lock().unwrap().clone();
+    assert!(
+        path.contains("main..."),
+        "compare 路径应包含 base...head: {path}"
+    );
+
+    let ghe = GithubClient::with_base(
+        GithubServer::parse("ghe.example.com").unwrap(),
+        "good-token",
+        Some(format!("http://{addr}")),
+    );
+    let meta = ghe.server_meta().await.unwrap();
+    assert_eq!(meta.installed_version.as_deref(), Some("3.12.0"));
+    assert_eq!(*state.meta_requests.lock().unwrap(), 1);
+    assert!(client.server_meta().await.is_err());
+    handle.abort();
+}
+
+#[tokio::test]
+async fn review_comment_body_is_available() {
+    let (addr, _state, handle) = start_mock().await;
+    let client = client_for(addr, "good-token");
+    let comment = client.get_review_comment("acme", "app", 555).await.unwrap();
+    assert!(comment.body.contains("```suggestion"));
+    assert_eq!(comment.path.as_deref(), Some("a.txt"));
+    assert_eq!(comment.line, Some(3));
     handle.abort();
 }

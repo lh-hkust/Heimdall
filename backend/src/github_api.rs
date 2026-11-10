@@ -54,12 +54,14 @@ pub fn router() -> Router<Arc<AppState>> {
             "/github/accounts/:account_id/rate-limit",
             get(account_rate_limit),
         )
+        .route("/github/accounts/:account_id/meta", get(account_meta))
         // ---- 仓库列表（克隆对话框）----
         .route("/github/repos", get(list_repos))
         .route("/github/rate-limit", get(default_rate_limit))
         // ---- 项目上下文 ----
         .route("/repos/:id/github/context", get(repo_context))
         .route("/repos/:id/github/account", put(set_project_account))
+        .route("/repos/:id/github/remote", put(set_project_remote))
         // ---- Pull Request ----
         .route("/repos/:id/github/pulls", get(list_pulls).post(create_pull))
         .route("/repos/:id/github/pulls/:number", get(get_pull))
@@ -85,8 +87,39 @@ pub fn router() -> Router<Arc<AppState>> {
             "/repos/:id/github/pulls/:number/comments/:comment_id/resolve",
             post(resolve_pull_comment),
         )
+        // Reactions（PR 本体 + 行内评论；toggle 内部自动创建/删除）
+        .route(
+            "/repos/:id/github/pulls/:number/reactions",
+            get(get_pull_reactions),
+        )
+        .route(
+            "/repos/:id/github/pulls/:number/reactions/toggle",
+            post(toggle_pull_reaction),
+        )
+        .route(
+            "/repos/:id/github/pulls/:number/comments/:comment_id/reactions/toggle",
+            post(toggle_comment_reaction),
+        )
+        // Pending review（追踪/丢弃未提交评审）
+        .route(
+            "/repos/:id/github/pulls/:number/pending-review",
+            get(get_pending_review),
+        )
+        .route(
+            "/repos/:id/github/pulls/:number/reviews/:review_id",
+            axum::routing::delete(delete_pending_review),
+        )
+        // Suggested Change 应用到本地工作区
+        .route(
+            "/repos/:id/github/pulls/:number/comments/:comment_id/apply-suggestion",
+            post(apply_suggestion),
+        )
+        // PR 创建前变更预览（compare base...head）
+        .route("/repos/:id/github/compare", get(compare_branches))
         // ---- Issues ----
         .route("/repos/:id/github/issues", get(list_issues))
+        // Tasks 平台适配：Issue → 任务实体（提案 5 就绪后直接消费）
+        .route("/repos/:id/github/tasks", get(list_tasks))
         .route("/repos/:id/github/issues/:number", get(get_issue))
         .route(
             "/repos/:id/github/issues/:number/comments",
@@ -99,6 +132,8 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         // ---- Share Project on GitHub ----
         .route("/repos/:id/github/share", post(share_project))
+        // ---- GitHub Actions 文件校验（后端内置 schema 子集）----
+        .route("/repos/:id/github/actions/validate", post(validate_actions))
         // ---- GitHub Actions JSON Schema 元信息 ----
         .route("/repos/:id/github/actions/schema", get(actions_schema))
 }
@@ -128,16 +163,56 @@ pub(crate) fn map_github_error(err: GithubError) -> AppError {
     app
 }
 
-/// 项目根 + GitHub 远程标识（未识别到 GitHub 远程时为 `None`）。
+/// 项目根 + 全部远程 + 生效 GitHub 远程 + 生效远程名。
+///
+/// 优先使用项目级选择（`PUT /repos/:id/github/remote`），否则按
+/// “已登录服务器 → github.com” 自动识别。
 async fn project_and_remote(
     state: &AppState,
     project_id: &str,
-) -> AppResult<(PathBuf, Vec<RemoteInfo>, Option<RemoteRepo>)> {
+) -> AppResult<(PathBuf, Vec<RemoteInfo>, Option<RemoteRepo>, Option<String>)> {
     let root = resolve_project_root(state, project_id).await?;
     let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
     let servers = state.github.servers().await;
-    let remote = github::detect_remote(remotes.iter().map(|r| r.url.as_str()), &servers);
-    Ok((root, remotes, remote))
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let preferred = state.github.project_remote(&project_path).await;
+    let mut remote: Option<RemoteRepo> = None;
+    let mut active: Option<String> = None;
+    if let Some(name) = preferred.as_deref() {
+        if let Some(entry) = remotes.iter().find(|entry| entry.name == name) {
+            if let Some(parsed) = github::parse_remote(&entry.url) {
+                let known = parsed.host == "github.com"
+                    || servers.iter().any(|server| parsed.is_on(server));
+                if known {
+                    remote = Some(parsed);
+                    active = Some(entry.name.clone());
+                }
+            }
+        }
+    }
+    if remote.is_none() {
+        // 自动识别必须确定：`parse_remotes` 用 HashMap，顺序不稳定；
+        // 多 GitHub 远程时优先 origin，其次按名称字典序取第一个。
+        let mut candidates: Vec<(String, RemoteRepo)> = remotes
+            .iter()
+            .filter_map(|entry| {
+                let parsed = github::parse_remote(&entry.url)?;
+                let known = parsed.host == "github.com"
+                    || servers.iter().any(|server| parsed.is_on(&server));
+                known.then(|| (entry.name.clone(), parsed))
+            })
+            .collect();
+        candidates.sort_by(|left, right| left.0.cmp(&right.0));
+        if let Some((name, parsed)) = candidates
+            .iter()
+            .find(|(name, _)| name == "origin")
+            .or_else(|| candidates.first())
+        {
+            remote = Some(parsed.clone());
+            active = Some(name.clone());
+        }
+    }
+    Ok((root, remotes, remote, active))
 }
 
 /// 项目必须是 GitHub 仓库，否则给出可操作提示。
@@ -145,7 +220,7 @@ async fn require_remote(
     state: &AppState,
     project_id: &str,
 ) -> AppResult<(PathBuf, RemoteRepo, String)> {
-    let (root, _remotes, remote) = project_and_remote(state, project_id).await?;
+    let (root, _remotes, remote, _active) = project_and_remote(state, project_id).await?;
     let remote = remote.ok_or_else(|| {
         AppError::no_remote("当前项目没有 GitHub 远程仓库，请先添加 origin 远程后重试")
     })?;
@@ -162,6 +237,13 @@ struct AccountsResponse {
     oauth_available: bool,
 }
 
+/// 项目可选 GitHub 远程。
+#[derive(Debug, Serialize)]
+struct RemoteOption {
+    name: String,
+    repo: RemoteRepo,
+}
+
 /// 项目 GitHub 上下文。
 #[derive(Debug, Serialize)]
 struct RepoContext {
@@ -175,8 +257,12 @@ struct RepoContext {
     project_default_id: Option<String>,
     /// 已登录账户覆盖的服务器主机名
     servers: Vec<String>,
-    /// 项目是否已有 `origin` 远程（前端据此决定是否提供 Share 入口，W-13 UI 侧）
+    /// 项目是否已有 `origin` 远程（前端据此决定是否提供 Share 入口）
     has_origin: bool,
+    /// 全部 GitHub 远程（多远程切换）
+    remotes: Vec<RemoteOption>,
+    /// 当前生效的远程名
+    active_remote: Option<String>,
 }
 
 // ---------------- 账户 ----------------
@@ -338,6 +424,7 @@ async fn check_account(
         "name": check.user.name,
         "scopes": check.scopes,
         "can_write": check.can_write,
+        "missing_scopes": check.missing_scopes,
     })))
 }
 
@@ -420,8 +507,23 @@ async fn repo_context(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
 ) -> AppResult<Json<RepoContext>> {
-    let (root, remotes, remote) = project_and_remote(&state, &project_id).await?;
-    let has_origin = remotes.iter().any(|remote| remote.name == "origin");
+    let (root, remotes, remote, active_remote) = project_and_remote(&state, &project_id).await?;
+    let has_origin = remotes.iter().any(|entry| entry.name == "origin");
+    let servers = state.github.servers().await;
+    let remote_options: Vec<RemoteOption> = remotes
+        .iter()
+        .filter_map(|entry| {
+            let repo = github::parse_remote(&entry.url)?;
+            let known =
+                repo.host == "github.com" || servers.iter().any(|server| repo.is_on(server));
+            known.then(|| RemoteOption {
+                name: entry.name.clone(),
+                repo,
+            })
+        })
+        .collect();
+    let mut remote_options = remote_options;
+    remote_options.sort_by(|left, right| left.name.cmp(&right.name));
     let project_path = root.to_string_lossy().replace('\\', "/");
     let project_default_id = state.github.project_default(&project_path).await;
     let account = state
@@ -429,10 +531,7 @@ async fn repo_context(
         .resolve_account(Some(&project_path), None)
         .await
         .ok();
-    let servers = state
-        .github
-        .servers()
-        .await
+    let server_hosts: Vec<String> = servers
         .into_iter()
         .map(|server| server.host().to_string())
         .collect();
@@ -441,9 +540,57 @@ async fn repo_context(
         remote,
         account,
         project_default_id,
-        servers,
+        servers: server_hosts,
         has_origin,
+        remotes: remote_options,
+        active_remote,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetProjectRemoteRequest {
+    /// None / 空字符串表示清除覆盖，回落到自动识别
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// 选择项目用于 PR 操作的 GitHub 远程（多远程项目）。
+async fn set_project_remote(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Json(req): Json<SetProjectRemoteRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(name) = name {
+        let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
+        let entry = remotes
+            .iter()
+            .find(|entry| entry.name == name)
+            .ok_or_else(|| AppError::bad_request("选择的远程仓库不存在，请刷新后重试"))?;
+        let repo = github::parse_remote(&entry.url).ok_or_else(|| {
+            AppError::bad_request("选择的远程不是 GitHub 地址，请换一个远程后重试")
+        })?;
+        let servers = state.github.servers().await;
+        if repo.host != "github.com" && !servers.iter().any(|server| repo.is_on(server)) {
+            return Err(AppError::bad_request(
+                "选择的远程不属于已登录的 GitHub 服务器，请先添加对应账户后重试",
+            ));
+        }
+    }
+    state
+        .github
+        .set_project_remote(&project_path, name)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -484,6 +631,10 @@ struct PullListQuery {
     #[serde(default)]
     author: Option<String>,
     #[serde(default)]
+    assignee: Option<String>,
+    #[serde(default)]
+    reviewer: Option<String>,
+    #[serde(default)]
     label: Option<String>,
     #[serde(default)]
     head: Option<String>,
@@ -513,6 +664,8 @@ async fn list_pulls(
     github_query.sort = query.sort;
     github_query.direction = query.direction;
     github_query.author = query.author;
+    github_query.assignee = query.assignee;
+    github_query.reviewer = query.reviewer;
     github_query.label = query.label;
     github_query.head = query.head;
     github_query.base = query.base;
@@ -522,10 +675,27 @@ async fn list_pulls(
     if let Some(per_page) = query.per_page {
         github_query.per_page = per_page;
     }
-    let page = client
-        .list_pulls(&remote.owner, &remote.name, &github_query)
-        .await
-        .map_err(map_github_error)?;
+    // author/assignee/reviewer/label 在 REST /pulls 不支持精确过滤：
+    // 任一存在时走 /search/issues（head/base 仅 REST 路径支持，搜索时忽略）。
+    let use_search = [
+        github_query.author.as_deref(),
+        github_query.assignee.as_deref(),
+        github_query.reviewer.as_deref(),
+        github_query.label.as_deref(),
+    ]
+    .iter()
+    .any(|value| value.map(|value| !value.trim().is_empty()).unwrap_or(false));
+    let page = if use_search {
+        client
+            .search_pulls(&remote.owner, &remote.name, &github_query)
+            .await
+            .map_err(map_github_error)?
+    } else {
+        client
+            .list_pulls(&remote.owner, &remote.name, &github_query)
+            .await
+            .map_err(map_github_error)?
+    };
     Ok(Json(json!({
         "items": page.items,
         "page": page.page,
@@ -682,7 +852,17 @@ async fn get_pull(
     // 并行拉取详情附属数据：单次 IPC 往返，减少前端瀑布。
     // W-12/W-08/W-09：鉴权/权限/限流错误直接上报；其余子请求失败降级并在
     // `partial_errors` 中说明（不再伪装成“空列表”）。
-    let (files, reviews, comments, threads, conversation, checks, timeline) = tokio::join!(
+    let (
+        files,
+        reviews,
+        comments,
+        threads,
+        conversation,
+        checks,
+        timeline,
+        reactions,
+        pending_review,
+    ) = tokio::join!(
         client.list_pull_files(&remote.owner, &remote.name, number, 1, 100),
         client.list_reviews(&remote.owner, &remote.name, number),
         client.list_review_comments(&remote.owner, &remote.name, number),
@@ -690,6 +870,8 @@ async fn get_pull(
         client.list_issue_comments(&remote.owner, &remote.name, number),
         client.list_check_runs(&remote.owner, &remote.name, &pull.head.sha),
         client.list_timeline(&remote.owner, &remote.name, number),
+        client.pull_reactions(&remote.owner, &remote.name, number),
+        client.pending_review(&remote.owner, &remote.name, number),
     );
     let mut partial_errors: Vec<String> = Vec::new();
     let files = soft_partial(
@@ -729,6 +911,18 @@ async fn get_pull(
         &mut partial_errors,
     )?;
     let timeline = soft_partial(timeline, "时间线", Vec::<Value>::new(), &mut partial_errors)?;
+    let reactions = soft_partial(
+        reactions,
+        "Reactions",
+        github::PullReactions::default(),
+        &mut partial_errors,
+    )?;
+    let pending_review = soft_partial(
+        pending_review,
+        "待提交评审",
+        Option::<GithubReview>::None,
+        &mut partial_errors,
+    )?;
     Ok(Json(json!({
         "pull": pull,
         "files": files,
@@ -738,6 +932,8 @@ async fn get_pull(
         "conversation": conversation,
         "checks": checks,
         "timeline": timeline,
+        "reactions": reactions,
+        "pending_review": pending_review,
         "partial_errors": partial_errors,
     })))
 }
@@ -1028,6 +1224,374 @@ async fn resolve_pull_comment(
     }
 }
 
+// ---------------- Reactions / Pending review / Compare / Suggested Change ----------------
+
+const REACTION_CONTENTS: [&str; 8] = [
+    "+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes",
+];
+
+#[derive(Debug, Deserialize)]
+struct ReactionToggleRequest {
+    content: String,
+    /// 显式目标状态（缺省按当前状态取反）
+    #[serde(default)]
+    active: Option<bool>,
+}
+
+async fn get_pull_reactions(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, number)): AxumPath<(String, u64)>,
+) -> AppResult<Json<github::PullReactions>> {
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let reactions = client
+        .pull_reactions(&remote.owner, &remote.name, number)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(reactions))
+}
+
+async fn toggle_pull_reaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, number)): AxumPath<(String, u64)>,
+    Json(req): Json<ReactionToggleRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let content = normalize_reaction(&req.content)?;
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let viewer = client.viewer_login().await.map_err(map_github_error)?;
+    let reactions = client
+        .list_pull_reactions(&remote.owner, &remote.name, number)
+        .await
+        .map_err(map_github_error)?;
+    let mine = reactions.iter().find(|reaction| {
+        reaction.content == content
+            && reaction
+                .user
+                .as_ref()
+                .map(|user| user.login.eq_ignore_ascii_case(&viewer))
+                .unwrap_or(false)
+    });
+    let target = req.active.unwrap_or(mine.is_none());
+    if target {
+        if mine.is_none() {
+            client
+                .create_pull_reaction(&remote.owner, &remote.name, number, &content)
+                .await
+                .map_err(map_github_error)?;
+        }
+    } else if let Some(reaction) = mine {
+        client
+            .delete_pull_reaction(&remote.owner, &remote.name, number, reaction.id)
+            .await
+            .map_err(map_github_error)?;
+    }
+    Ok(Json(json!({ "active": target, "content": content })))
+}
+
+async fn toggle_comment_reaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, number, comment_id)): AxumPath<(String, u64, u64)>,
+    Json(req): Json<ReactionToggleRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let _ = number;
+    let content = normalize_reaction(&req.content)?;
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let viewer = client.viewer_login().await.map_err(map_github_error)?;
+    let reactions = client
+        .list_comment_reactions(&remote.owner, &remote.name, comment_id)
+        .await
+        .map_err(map_github_error)?;
+    let mine = reactions.iter().find(|reaction| {
+        reaction.content == content
+            && reaction
+                .user
+                .as_ref()
+                .map(|user| user.login.eq_ignore_ascii_case(&viewer))
+                .unwrap_or(false)
+    });
+    let target = req.active.unwrap_or(mine.is_none());
+    if target {
+        if mine.is_none() {
+            client
+                .create_comment_reaction(&remote.owner, &remote.name, comment_id, &content)
+                .await
+                .map_err(map_github_error)?;
+        }
+    } else if let Some(reaction) = mine {
+        client
+            .delete_comment_reaction(&remote.owner, &remote.name, comment_id, reaction.id)
+            .await
+            .map_err(map_github_error)?;
+    }
+    Ok(Json(json!({ "active": target, "content": content })))
+}
+
+fn normalize_reaction(content: &str) -> AppResult<String> {
+    let content = content.trim();
+    if REACTION_CONTENTS.contains(&content) {
+        Ok(content.to_string())
+    } else {
+        Err(AppError::bad_request(
+            "Reaction 类型不受支持（+1/-1/laugh/hooray/confused/heart/rocket/eyes）",
+        ))
+    }
+}
+
+async fn get_pending_review(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, number)): AxumPath<(String, u64)>,
+) -> AppResult<Json<Value>> {
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let review = client
+        .pending_review(&remote.owner, &remote.name, number)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({ "review": review })))
+}
+
+async fn delete_pending_review(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, number, review_id)): AxumPath<(String, u64, u64)>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    client
+        .delete_pending_review(&remote.owner, &remote.name, number, review_id)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+#[derive(Debug, Deserialize)]
+struct CompareQuery {
+    base: String,
+    head: String,
+}
+
+async fn compare_branches(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(query): Query<CompareQuery>,
+) -> AppResult<Json<github::CompareResult>> {
+    let base = query.base.trim();
+    let head = query.head.trim();
+    if base.is_empty() || head.is_empty() {
+        return Err(AppError::bad_request("请选择源分支与目标分支后再预览变更"));
+    }
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let compare = client
+        .compare(&remote.owner, &remote.name, base, head)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(compare))
+}
+
+async fn account_meta(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(account_id): AxumPath<String>,
+) -> AppResult<Json<Value>> {
+    check_host(&headers)?;
+    let account = state
+        .github
+        .resolve_account(None, Some(&account_id))
+        .await
+        .map_err(map_github_error)?;
+    let client = state
+        .github
+        .client(&account)
+        .await
+        .map_err(map_github_error)?;
+    let meta = client.server_meta().await.map_err(map_github_error)?;
+    Ok(Json(json!({
+        "server": account.server.host(),
+        "installed_version": meta.installed_version,
+        "verifiable_password_authentication": meta.verifiable_password_authentication,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ApplySuggestionRequest {
+    /// 评论中第几个 ```suggestion 块（默认 0）
+    #[serde(default)]
+    block_index: Option<usize>,
+}
+
+/// 把评论中的 Suggested Change 应用到本地工作区文件。
+///
+/// 安全/正确性约束：
+/// - 只允许应用到仓库相对路径（拒绝绝对路径与 `..`）；
+/// - 当前分支必须等于 PR 的 head 分支（否则行号可能错位）；
+/// - 只支持新文件侧（RIGHT）建议；
+/// - 原子写入（临时文件 + rename）。
+async fn apply_suggestion(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, number, comment_id)): AxumPath<(String, u64, u64)>,
+    Json(req): Json<ApplySuggestionRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let (root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let comment = client
+        .get_review_comment(&remote.owner, &remote.name, comment_id)
+        .await
+        .map_err(map_github_error)?;
+    let Some(path) = comment.path.as_deref().filter(|value| !value.is_empty()) else {
+        return Err(AppError::bad_request("该评论没有关联文件，无法应用建议"));
+    };
+    let Some(target_line) = comment.line.or(comment.original_line) else {
+        return Err(AppError::bad_request("该评论没有行号信息，无法应用建议"));
+    };
+    if comment
+        .side
+        .as_deref()
+        .map(|side| side.eq_ignore_ascii_case("LEFT"))
+        .unwrap_or(false)
+    {
+        return Err(AppError::bad_request(
+            "只能应用新文件侧（RIGHT）的 Suggested Change",
+        ));
+    }
+    if path.starts_with('/') || path.contains("..") {
+        return Err(AppError::invalid_path("建议关联的文件路径不合法"));
+    }
+
+    let pull = client
+        .get_pull(&remote.owner, &remote.name, number)
+        .await
+        .map_err(map_github_error)?;
+    let head_ref = pull.head.ref_name.trim();
+    if head_ref.is_empty() {
+        return Err(AppError::bad_request("无法确定 PR 的源分支，请刷新后重试"));
+    }
+    let current = state
+        .git_executor
+        .run_utf8(&root, &["rev-parse", "--abbrev-ref", "HEAD"], false)
+        .await?;
+    let current = current.stdout.trim();
+    if current != head_ref {
+        return Err(AppError::conflict(format!(
+            "请先检出 PR 分支 {head_ref} 后再应用建议（当前分支：{current}）"
+        )));
+    }
+
+    let blocks = extract_suggestion_blocks(&comment.body);
+    let index = req.block_index.unwrap_or(0);
+    let Some(snippet) = blocks.get(index) else {
+        return Err(AppError::bad_request(
+            "该评论中没有可应用的 Suggested Change（suggestion 代码块）",
+        ));
+    };
+
+    let target = root.join(path);
+    let original = tokio::fs::read_to_string(&target).await.map_err(|error| {
+        AppError::not_found(format!(
+            "本地文件 {path} 读取失败，请确认已检出文件后重试：{error}"
+        ))
+    })?;
+    let trailing_newline = original.ends_with('\n');
+    let mut lines: Vec<String> = original.split('\n').map(|line| line.to_string()).collect();
+    if trailing_newline {
+        lines.pop();
+    }
+    let end_line = target_line as usize;
+    let start_line = comment.start_line.unwrap_or(target_line) as usize;
+    if start_line == 0 || end_line < start_line || end_line > lines.len() {
+        return Err(AppError::conflict(format!(
+            "建议行号（{start_line}-{end_line}）与本地文件不匹配，请先同步 PR 分支后重试"
+        )));
+    }
+    let replacement: Vec<String> = if snippet.is_empty() {
+        Vec::new()
+    } else {
+        snippet.split('\n').map(|line| line.to_string()).collect()
+    };
+    let applied_count = replacement.len();
+    lines.splice(start_line - 1..end_line, replacement);
+    let mut updated = lines.join("\n");
+    if trailing_newline && !updated.is_empty() {
+        updated.push('\n');
+    }
+    let tmp = target.with_extension(format!("{}.heimdall-suggestion.tmp", std::process::id()));
+    tokio::fs::write(&tmp, updated.as_bytes())
+        .await
+        .map_err(|error| {
+            AppError::internal(format!("写入建议失败，请检查文件权限后重试：{error}"))
+        })?;
+    tokio::fs::rename(&tmp, &target)
+        .await
+        .map_err(|error| AppError::internal(format!("保存建议文件失败，请重试：{error}")))?;
+
+    Ok(Json(json!({
+        "path": path,
+        "start_line": start_line,
+        "end_line": end_line,
+        "applied_lines": applied_count,
+        "deleted": applied_count == 0,
+        "branch": current,
+    })))
+}
+
+/// 提取评论中的 ```suggestion 代码块内容（已去掉围栏与尾换行）。
+fn extract_suggestion_blocks(body: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current: Option<String> = None;
+    for line in body.lines() {
+        if let Some(buffer) = current.as_mut() {
+            if line.trim() == "```" {
+                let block = buffer.trim_end_matches('\n').to_string();
+                blocks.push(block);
+                current = None;
+            } else {
+                buffer.push_str(line);
+                buffer.push('\n');
+            }
+        } else if line.trim_start().starts_with("```suggestion") {
+            current = Some(String::new());
+        }
+    }
+    blocks
+}
+
 // ---------------- Issues ----------------
 
 #[derive(Debug, Deserialize)]
@@ -1105,6 +1669,36 @@ async fn delete_remote_branch(
         .await
         .map_err(map_github_error)?;
     Ok(Json(json!({ "deleted": true, "branch": branch })))
+}
+
+/// Tasks 平台适配端点：Issue → 任务实体（过滤 PR）。
+async fn list_tasks(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(query): Query<IssueListQuery>,
+) -> AppResult<Json<Value>> {
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let page = client
+        .list_tasks(
+            &remote.owner,
+            &remote.name,
+            query.state.as_deref().unwrap_or("open"),
+            query.page.unwrap_or(1),
+            query.per_page.unwrap_or(30),
+        )
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({
+        "items": page.items,
+        "page": page.page,
+        "per_page": page.per_page,
+        "has_next": page.has_next,
+    })))
 }
 
 async fn list_issues(
@@ -1275,6 +1869,48 @@ async fn share_project(
 }
 
 // ---------------- Actions Schema ----------------
+
+#[derive(Debug, Deserialize)]
+struct ValidateActionsRequest {
+    /// 仓库相对路径（决定 workflow/action 类型）
+    path: String,
+    /// 文件内容；缺省时从工作区读取
+    #[serde(default)]
+    content: Option<String>,
+}
+
+async fn validate_actions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Json(req): Json<ValidateActionsRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let path = req.path.trim();
+    if path.is_empty() || path.starts_with('/') || path.contains("..") {
+        return Err(AppError::invalid_path(
+            "Actions 文件路径不合法，请使用仓库相对路径",
+        ));
+    }
+    if !crate::github_actions::is_actions_file(path) {
+        return Err(AppError::bad_request(
+            "该文件不是 GitHub Actions 文件（需为 action.yml/action.yaml 或 .github/workflows/*.yml）",
+        ));
+    }
+    let content = match req.content {
+        Some(content) => content,
+        None => tokio::fs::read_to_string(root.join(path))
+            .await
+            .map_err(|error| {
+                AppError::not_found(format!("读取 {path} 失败，请确认文件存在后重试：{error}"))
+            })?,
+    };
+    let result = crate::github_actions::validate(path, &content);
+    let value = serde_json::to_value(&result)
+        .map_err(|error| AppError::internal(format!("序列化校验结果失败：{error}")))?;
+    Ok(Json(value))
+}
 
 async fn actions_schema(
     State(state): State<Arc<AppState>>,

@@ -68,7 +68,7 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { t } from '../../i18n/index.js'
-import { handleError, githubCheckAccount, githubAccountRateLimit } from '../../api'
+import { handleError, githubCheckAccount, githubAccountRateLimit, githubAccountMeta } from '../../api'
 import { useGithubStore } from '../../stores/github'
 import GithubLoginDialog from '../../components/github/GithubLoginDialog.vue'
 
@@ -104,9 +104,11 @@ async function setDefault(accountId) {
 /** 「测试连接」：校验令牌 + 查询剩余额度（W-21：接线 check / rate-limit 端点）。 */
 async function check(row) {
   try {
-    const [info, rate] = await Promise.all([
+    const isEnterprise = row.server && row.server !== 'github.com'
+    const [info, rate, meta] = await Promise.all([
       githubCheckAccount(row.id),
       githubAccountRateLimit(row.id),
+      isEnterprise ? githubAccountMeta(row.id).catch(() => null) : Promise.resolve(null),
     ])
     ElMessage.success(
       t('github.checkResult', {
@@ -115,6 +117,14 @@ async function check(row) {
         limit: rate.limit,
       }),
     )
+    if (info.missing_scopes?.length) {
+      ElMessage.warning(
+        t('github.missingScopes', { scopes: info.missing_scopes.join(', ') }),
+      )
+    }
+    if (meta?.installed_version) {
+      ElMessage.info(t('github.enterpriseVersion', { version: meta.installed_version }))
+    }
   } catch (e) {
     ElMessage.error(handleError(e, t('github.checkFailed')))
   }

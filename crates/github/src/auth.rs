@@ -25,6 +25,8 @@ pub struct TokenCheck {
     pub scopes: Vec<String>,
     /// 是否具备写权限（`repo` / `public_repo`，或细粒度令牌的仓库级授权）
     pub can_write: bool,
+    /// 缺失的推荐 scope（仅经典令牌且 header 存在时计算；空表示未发现缺失）
+    pub missing_scopes: Vec<String>,
 }
 
 /// 校验令牌并返回登录用户与权限范围。
@@ -37,10 +39,26 @@ pub async fn verify_token(client: &GithubClient) -> GithubResult<TokenCheck> {
                 || s.eq_ignore_ascii_case("public_repo")
                 || s.eq_ignore_ascii_case("write:repo_hook")
         });
+    // 经典令牌会返回 x-oauth-scopes；细粒度令牌为空（按仓库授权，不做缺失提示）。
+    let required = ["repo", "read:user"];
+    let missing_scopes: Vec<String> = if scopes.is_empty() {
+        Vec::new()
+    } else {
+        required
+            .iter()
+            .filter(|scope| {
+                !scopes
+                    .iter()
+                    .any(|actual| actual.eq_ignore_ascii_case(scope))
+            })
+            .map(|scope| scope.to_string())
+            .collect()
+    };
     Ok(TokenCheck {
         user,
         scopes,
         can_write,
+        missing_scopes,
     })
 }
 

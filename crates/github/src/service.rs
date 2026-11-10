@@ -214,6 +214,14 @@ impl GithubService {
         self.clients.lock().await.remove(&account.id);
         // 按“全局默认账户”重建 git HTTPS 凭证镜像（多账户确定性，W-15）。
         self.refresh_git_mirror(&account.server).await;
+        // 首次登录成为默认账户时，同步多账户 git 鉴权偏好。
+        if let Some(default) = self.store.default_account().await {
+            if default.id == account.id {
+                let _ = self
+                    .vault
+                    .set_git_preferred_login(account.server.host(), &account.login);
+            }
+        }
         Ok(account)
     }
 
@@ -280,6 +288,15 @@ impl GithubService {
             .remove_git_credential(account.server.host(), &account.login);
         // 默认账户可能已变：重建该 host 的 git 凭证镜像。
         self.refresh_git_mirror(&account.server).await;
+        // git 鉴权偏好：若有新的默认账户则跟随，否则清除。
+        match self.store.default_account().await {
+            Some(default) if default.server == account.server => {
+                let _ = self
+                    .vault
+                    .set_git_preferred_login(account.server.host(), &default.login);
+            }
+            _ => self.vault.clear_git_preferred_login(account.server.host()),
+        }
         Ok(removed)
     }
 
@@ -288,6 +305,12 @@ impl GithubService {
         self.store.set_default(account_id).await?;
         if let Some(account) = self.store.get(account_id).await {
             self.refresh_git_mirror(&account.server).await;
+            if let Err(err) = self
+                .vault
+                .set_git_preferred_login(account.server.host(), &account.login)
+            {
+                tracing::warn!(host = %account.server.host(), error = %err, "写入 git 鉴权偏好失败");
+            }
         }
         Ok(())
     }
@@ -300,12 +323,40 @@ impl GithubService {
     ) -> GithubResult<()> {
         self.store
             .set_project_default(project_path, account_id)
-            .await
+            .await?;
+        // 项目账户同时作为该 host 的 git 鉴权偏好（多账户选择，提案 §3.1）。
+        if let Some(id) = account_id {
+            if let Some(account) = self.store.get(id).await {
+                if let Err(err) = self
+                    .vault
+                    .set_git_preferred_login(account.server.host(), &account.login)
+                {
+                    tracing::warn!(host = %account.server.host(), error = %err, "写入 git 鉴权偏好失败");
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 项目级默认账户 id。
     pub async fn project_default(&self, project_path: &str) -> Option<String> {
         self.store.project_default(project_path).await
+    }
+
+    /// 设置项目级 PR 远程（None 清除覆盖）。
+    pub async fn set_project_remote(
+        &self,
+        project_path: &str,
+        remote_name: Option<&str>,
+    ) -> GithubResult<()> {
+        self.store
+            .set_project_remote(project_path, remote_name)
+            .await
+    }
+
+    /// 项目级 PR 远程名。
+    pub async fn project_remote(&self, project_path: &str) -> Option<String> {
+        self.store.project_remote(project_path).await
     }
 
     /// 已登录账户覆盖的服务器集合（远程识别时用于区分 GHE 与其它托管平台）。
@@ -363,6 +414,7 @@ mod tests {
     struct TrackingVault {
         inner: MemoryVault,
         mirrors: std::sync::Mutex<Vec<(String, String)>>,
+        preferred: std::sync::Mutex<Vec<(String, String)>>,
     }
 
     impl TokenVault for TrackingVault {
@@ -392,6 +444,19 @@ mod tests {
                 mirrors.retain(|(h, l)| !(h == host && l == login));
             }
         }
+
+        fn set_git_preferred_login(&self, host: &str, login: &str) -> Result<(), String> {
+            let mut preferred = self.preferred.lock().map_err(|e| e.to_string())?;
+            preferred.retain(|(h, _)| h != host);
+            preferred.push((host.to_string(), login.to_string()));
+            Ok(())
+        }
+
+        fn clear_git_preferred_login(&self, host: &str) {
+            if let Ok(mut preferred) = self.preferred.lock() {
+                preferred.retain(|(h, _)| h != host);
+            }
+        }
     }
 
     async fn tracking_service() -> (GithubService, Arc<TrackingVault>, tempfile::TempDir) {
@@ -404,6 +469,10 @@ mod tests {
 
     fn mirrors(vault: &TrackingVault) -> Vec<(String, String)> {
         vault.mirrors.lock().unwrap().clone()
+    }
+
+    fn preferred(vault: &TrackingVault) -> Vec<(String, String)> {
+        vault.preferred.lock().unwrap().clone()
     }
 
     #[tokio::test]
@@ -451,12 +520,22 @@ mod tests {
             vec![("github.com".to_string(), "bob".to_string())],
             "切换默认账户后镜像应跟随"
         );
+        assert_eq!(
+            preferred(&vault),
+            vec![("github.com".to_string(), "bob".to_string())],
+            "切换默认账户后 git 鉴权偏好应跟随（多账户选择）"
+        );
 
         service.logout(&bob.id).await.unwrap();
         assert_eq!(
             mirrors(&vault),
             vec![("github.com".to_string(), "alice".to_string())],
             "登出默认账户后镜像应回落到新的默认账户"
+        );
+        assert_eq!(
+            preferred(&vault),
+            vec![("github.com".to_string(), "alice".to_string())],
+            "登出后 git 鉴权偏好应回落到新的默认账户"
         );
     }
 
@@ -470,16 +549,10 @@ mod tests {
             .set_token(&account.credential_key(), "ghp_x")
             .unwrap();
         service.store.upsert(account.clone()).await.unwrap();
-        assert!(service
-            .vault
-            .get_token(&account.credential_key())
-            .is_some());
+        assert!(service.vault.get_token(&account.credential_key()).is_some());
 
         assert!(service.logout(&account.id).await.unwrap());
-        assert!(service
-            .vault
-            .get_token(&account.credential_key())
-            .is_none());
+        assert!(service.vault.get_token(&account.credential_key()).is_none());
         assert!(service.accounts().await.is_empty());
     }
 
