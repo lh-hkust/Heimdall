@@ -26,6 +26,9 @@
               data-testid="github-token-input"
             />
             <div class="gh-hint">{{ t('github.tokenHelp') }}</div>
+            <el-button link type="primary" size="small" data-testid="github-generate-token" @click="openTokenPage">
+              {{ t('github.generateToken') }}
+            </el-button>
           </el-form-item>
           <el-form-item :label="t('github.loginName')">
             <el-input v-model="login" placeholder="octocat" data-testid="github-login-name" />
@@ -146,6 +149,19 @@ async function startOAuth() {
 
 function openVerification() {
   if (oauthVerification.value) window.open(oauthVerification.value, '_blank', 'noopener')
+}
+
+/** 跳转 GitHub/GHE 的 Token 创建页（带建议 scopes）。 */
+function openTokenPage() {
+  const host = String(server.value || 'github.com')
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+  const base = host.includes('.') ? host : 'github.com'
+  window.open(
+    `https://${base}/settings/tokens/new?scopes=repo,read:user&description=Heimdall`,
+    '_blank',
+    'noopener',
+  )
 }
 
 function schedulePoll(intervalSecs) {

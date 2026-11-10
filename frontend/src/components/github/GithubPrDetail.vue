@@ -91,33 +91,58 @@
         </ul>
       </section>
 
+      <section class="gh-section" data-testid="github-pull-reactions">
+        <h4>{{ t('github.reactions') }}</h4>
+        <div class="gh-reactions">
+          <el-button
+            v-for="group in pullReactions"
+            :key="group.content"
+            size="small"
+            plain
+            :type="group.viewer_has_reacted ? 'primary' : 'default'"
+            @click="togglePullReaction(group.content)"
+          >
+            {{ reactionEmoji(group.content) }} {{ group.count }}
+          </el-button>
+          <el-dropdown trigger="click" @command="togglePullReaction">
+            <el-button size="small" text data-testid="github-add-reaction">
+              + {{ t('github.addReaction') }}
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="content in reactionContents" :key="content" :command="content">
+                  {{ reactionEmoji(content) }} {{ content }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+      </section>
+
+      <el-alert
+        v-if="pendingReview"
+        type="info"
+        :closable="false"
+        class="gh-alert"
+        data-testid="github-pending-review"
+        :title="t('github.pendingReview', { user: pendingReview.user?.login || '' })"
+      >
+        <el-button size="small" type="warning" data-testid="github-discard-pending" @click="discardPending">
+          {{ t('github.discardPending') }}
+        </el-button>
+      </el-alert>
+
       <section class="gh-section">
-        <h4>{{ t('github.files') }}</h4>
-        <div v-if="!files.length" class="gh-empty">{{ t('github.filesEmpty') }}</div>
-        <ul v-else class="gh-files">
-          <li v-for="file in files" :key="file.filename" class="gh-file">
-            <div class="gh-file-row">
-              <span class="gh-file-name">{{ file.filename }}</span>
-              <span class="gh-add">+{{ file.additions }}</span>
-              <span class="gh-del">-{{ file.deletions }}</span>
-              <el-button link type="primary" size="small" @click="toggleCommentBox(file.filename)">
-                {{ t('github.addComment') }}
-              </el-button>
-            </div>
-            <div v-if="commentPath === file.filename" class="gh-comment-box">
-              <el-input v-model.number="commentLine" type="number" min="1" style="width: 120px" />
-              <el-input
-                v-model="commentBody"
-                type="textarea"
-                :rows="2"
-                :placeholder="t('github.replyPlaceholder')"
-              />
-              <el-button size="small" type="primary" :loading="commentSaving" @click="submitFileComment">
-                {{ t('github.commentSubmit') }}
-              </el-button>
-            </div>
-          </li>
-        </ul>
+        <h4>{{ t('github.diffAndReview') }}</h4>
+        <GithubPrDiff
+          :project-id="projectId"
+          :pull="pull"
+          :files="files"
+          :comments="comments"
+          :threads="threads"
+          :reactions="detail?.reactions?.comments || {}"
+          @refresh="$emit('refresh')"
+        />
       </section>
 
       <section class="gh-section">
@@ -143,44 +168,6 @@
             {{ t('github.reviewSubmit') }}
           </el-button>
         </div>
-      </section>
-
-      <section class="gh-section">
-        <h4>{{ t('github.comments') }}</h4>
-        <div v-if="!comments.length" class="gh-empty">{{ t('github.commentsEmpty') }}</div>
-        <ul v-else class="gh-comments">
-          <li v-for="comment in comments" :key="comment.id" :data-testid="`github-comment-${comment.id}`">
-            <div class="gh-comment-head">
-              <span class="gh-comment-author">{{ comment.user?.login }}</span>
-              <span class="gh-file-name">{{ comment.path }}:{{ comment.line || comment.original_line }}</span>
-              <el-tag
-                v-if="threadOf(comment)"
-                size="small"
-                :type="threadOf(comment).is_resolved ? 'success' : 'warning'"
-                :data-testid="`github-thread-state-${comment.id}`"
-              >
-                {{ threadOf(comment).is_resolved ? t('github.resolved') : t('github.unresolved') }}
-              </el-tag>
-              <el-button link size="small" @click="startReply(comment.id)">{{ t('github.reply') }}</el-button>
-              <el-button
-                v-if="threadOf(comment)"
-                link
-                size="small"
-                type="primary"
-                @click="toggleThread(comment)"
-              >
-                {{ threadOf(comment).is_resolved ? t('github.unresolve') : t('github.resolve') }}
-              </el-button>
-            </div>
-            <div class="gh-comment-body">{{ comment.body }}</div>
-            <div v-if="replyTo === comment.id" class="gh-comment-box">
-              <el-input v-model="replyBody" type="textarea" :rows="2" :placeholder="t('github.replyPlaceholder')" />
-              <el-button size="small" type="primary" :loading="replySaving" @click="submitReply(comment.id)">
-                {{ t('github.reply') }}
-              </el-button>
-            </div>
-          </li>
-        </ul>
       </section>
 
       <section class="gh-section">
@@ -226,6 +213,7 @@ import { t } from '../../i18n/index.js'
 import { handleError, createWorktree } from '../../api'
 import { useGithubStore } from '../../stores/github'
 import { useRepoStore } from '../../stores/repo'
+import GithubPrDiff from './GithubPrDiff.vue'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -243,13 +231,6 @@ const reviewSaving = ref(false)
 const stateSaving = ref(false)
 const checkoutLoading = ref(false)
 const worktreeLoading = ref(false)
-const commentSaving = ref(false)
-const replySaving = ref(false)
-const commentPath = ref('')
-const commentLine = ref(1)
-const commentBody = ref('')
-const replyTo = ref(null)
-const replyBody = ref('')
 const conversationBody = ref('')
 const conversationSaving = ref(false)
 const deleteBranchLoading = ref(false)
@@ -263,6 +244,9 @@ const conversation = computed(() => props.detail?.conversation || [])
 const partialErrors = computed(() => props.detail?.partial_errors || [])
 const checks = computed(() => props.detail?.checks || [])
 const timeline = computed(() => props.detail?.timeline || [])
+const pullReactions = computed(() => props.detail?.reactions?.pull || [])
+const pendingReview = computed(() => props.detail?.pending_review || null)
+const reactionContents = ['+1', '-1', 'laugh', 'hooray', 'confused', 'heart', 'rocket', 'eyes']
 const canMerge = computed(() => pull.value && pull.value.state === 'open' && !pull.value.merged)
 const canDeleteBranch = computed(() => {
   const head = pull.value?.head?.ref
@@ -270,9 +254,46 @@ const canDeleteBranch = computed(() => {
   return !!pull.value?.merged && !!head && head !== base
 })
 
-/** 找到评论所属 review thread（后端详情已聚合 threads，W-08）。 */
-function threadOf(comment) {
-  return threads.value.find((thread) => (thread.comment_ids || []).includes(comment.id)) || null
+const REACTION_EMOJI = {
+  '+1': '👍',
+  '-1': '👎',
+  laugh: '😄',
+  hooray: '🎉',
+  confused: '😕',
+  heart: '❤️',
+  rocket: '🚀',
+  eyes: '👀',
+}
+function reactionEmoji(content) {
+  return REACTION_EMOJI[content] || content
+}
+
+async function togglePullReaction(content) {
+  try {
+    await store.togglePullReaction(props.projectId, pull.value.number, content)
+  } catch (e) {
+    ElMessage.error(handleError(e, t('github.reactionFailed')))
+  }
+}
+
+async function discardPending() {
+  if (!pendingReview.value) return
+  try {
+    await ElMessageBox.confirm(
+      t('github.discardPendingConfirm'),
+      t('github.discardPending'),
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await store.discardPendingReview(props.projectId, pull.value.number)
+    ElMessage.success(t('github.pendingDiscarded'))
+    emit('refresh')
+  } catch (e) {
+    ElMessage.error(handleError(e, t('github.pendingDiscardFailed')))
+  }
 }
 
 const stateType = computed(() => {
@@ -404,71 +425,6 @@ async function submitReview() {
     ElMessage.error(handleError(e, t('github.reviewFailed')))
   } finally {
     reviewSaving.value = false
-  }
-}
-
-function toggleCommentBox(path) {
-  commentPath.value = commentPath.value === path ? '' : path
-  commentBody.value = ''
-}
-
-async function submitFileComment() {
-  if (!commentBody.value.trim()) return
-  commentSaving.value = true
-  try {
-    await store.addComment(props.projectId, pull.value.number, {
-      body: commentBody.value.trim(),
-      path: commentPath.value,
-      line: Number(commentLine.value) || 1,
-      side: 'RIGHT',
-    })
-    commentBody.value = ''
-    commentPath.value = ''
-    ElMessage.success(t('github.commentAdded'))
-    emit('refresh')
-  } catch (e) {
-    ElMessage.error(handleError(e, t('github.commentFailed')))
-  } finally {
-    commentSaving.value = false
-  }
-}
-
-function startReply(commentId) {
-  replyTo.value = replyTo.value === commentId ? null : commentId
-  replyBody.value = ''
-}
-
-async function submitReply(commentId) {
-  if (!replyBody.value.trim()) return
-  replySaving.value = true
-  try {
-    await store.replyComment(props.projectId, pull.value.number, commentId, replyBody.value.trim())
-    replyBody.value = ''
-    replyTo.value = null
-    ElMessage.success(t('github.commentAdded'))
-    emit('refresh')
-  } catch (e) {
-    ElMessage.error(handleError(e, t('github.commentFailed')))
-  } finally {
-    replySaving.value = false
-  }
-}
-
-/** 切换 review thread 的解决状态（W-08：支持取消解决）。 */
-async function toggleThread(comment) {
-  const thread = threadOf(comment)
-  if (!thread) return
-  try {
-    await store.resolveComment(
-      props.projectId,
-      pull.value.number,
-      comment.id,
-      !thread.is_resolved,
-    )
-    ElMessage.success(thread.is_resolved ? t('github.unresolved') : t('github.resolved'))
-    emit('refresh')
-  } catch (e) {
-    ElMessage.error(handleError(e, t('github.commentFailed')))
   }
 }
 

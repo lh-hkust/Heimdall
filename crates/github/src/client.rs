@@ -63,6 +63,10 @@ pub struct GithubClient {
     graphql_url: String,
     cache: Mutex<HashMap<String, CacheEntry>>,
     rate: Mutex<RateLimit>,
+    /// 当前令牌的登录名缓存（viewer 过滤 pending review / reaction 用）
+    viewer: Mutex<Option<String>>,
+    /// GHE `/meta` 缓存（版本检测；github.com 不可用）
+    server_meta_cache: Mutex<Option<ServerMeta>>,
 }
 
 impl std::fmt::Debug for GithubClient {
@@ -111,6 +115,8 @@ impl GithubClient {
             graphql_url,
             cache: Mutex::new(HashMap::new()),
             rate: Mutex::new(RateLimit::default()),
+            viewer: Mutex::new(None),
+            server_meta_cache: Mutex::new(None),
         }
     }
 
@@ -956,6 +962,421 @@ impl GithubClient {
         Ok(value.check_runs)
     }
 
+    // ---------------- Pending review / Reactions / Compare / Meta ----------------
+
+    /// 当前令牌的登录名（缓存）。
+    pub async fn viewer_login(&self) -> GithubResult<String> {
+        if let Some(login) = self.viewer.lock().ok().and_then(|guard| guard.clone()) {
+            return Ok(login);
+        }
+        let user = self.get_user().await?;
+        let login = user.login.clone();
+        if let Ok(mut guard) = self.viewer.lock() {
+            *guard = Some(login.clone());
+        }
+        Ok(login)
+    }
+
+    /// 当前用户在该 PR 上的 pending review（未提交评审）。
+    pub async fn pending_review(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+    ) -> GithubResult<Option<GithubReview>> {
+        let viewer = self.viewer_login().await?;
+        let reviews = self.list_reviews(owner, repo, number).await?;
+        Ok(reviews.into_iter().find(|review| {
+            review.state.eq_ignore_ascii_case("PENDING")
+                && review
+                    .user
+                    .as_ref()
+                    .map(|user| user.login.eq_ignore_ascii_case(&viewer))
+                    .unwrap_or(false)
+        }))
+    }
+
+    /// 丢弃 pending review（REST 仅允许删除未提交的 review）。
+    pub async fn delete_pending_review(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        review_id: u64,
+    ) -> GithubResult<()> {
+        let path = format!(
+            "/repos/{}/{}/pulls/{}/reviews/{}",
+            enc(owner),
+            enc(repo),
+            number,
+            review_id
+        );
+        let resp = self.send(Method::DELETE, &path, None, None, None).await?;
+        self.ensure_success(&resp, "待提交评审")?;
+        self.clear_cache();
+        Ok(())
+    }
+
+    /// PR + 行内评论的 Reactions 汇总（GraphQL 一次取回，避免 N+1）。
+    pub async fn pull_reactions(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+    ) -> GithubResult<PullReactions> {
+        const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){\
+            repository(owner:$owner,name:$repo){pullRequest(number:$number){\
+            reactionGroups{content users{totalCount viewerHasReacted}}\
+            comments(first:100){nodes{databaseId reactionGroups{content users{totalCount viewerHasReacted}}}}\
+            }}}";
+        let data: Value = self
+            .graphql(
+                QUERY,
+                json!({ "owner": owner, "repo": repo, "number": number }),
+            )
+            .await?;
+        let pull = data
+            .get("repository")
+            .and_then(|value| value.get("pullRequest"));
+        let mut reactions = PullReactions {
+            pull: pull
+                .map(|value| parse_reaction_groups(value.get("reactionGroups")))
+                .unwrap_or_default(),
+            comments: std::collections::BTreeMap::new(),
+        };
+        if let Some(nodes) = pull
+            .and_then(|value| value.get("comments"))
+            .and_then(|value| value.get("nodes"))
+            .and_then(|value| value.as_array())
+        {
+            for node in nodes {
+                let Some(comment_id) = node.get("databaseId").and_then(|value| value.as_u64())
+                else {
+                    continue;
+                };
+                let groups = parse_reaction_groups(node.get("reactionGroups"));
+                if !groups.is_empty() {
+                    reactions.comments.insert(comment_id, groups);
+                }
+            }
+        }
+        Ok(reactions)
+    }
+
+    /// PR 本体的 Reactions（REST；返回原始条目以便删除当前用户的 reaction）。
+    pub async fn list_pull_reactions(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+    ) -> GithubResult<Vec<GithubReaction>> {
+        let path = format!(
+            "/repos/{}/{}/issues/{}/reactions",
+            enc(owner),
+            enc(repo),
+            number
+        );
+        let params = vec![("per_page", "100".to_string())];
+        let url = self.endpoint(&path, &params)?;
+        self.request(Method::GET, &url, None, "Reaction", None)
+            .await
+    }
+
+    /// 给 PR 添加 Reaction（`+1`/`-1`/`laugh`/`hooray`/`confused`/`heart`/`rocket`/`eyes`）。
+    pub async fn create_pull_reaction(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        content: &str,
+    ) -> GithubResult<GithubReaction> {
+        let path = format!(
+            "/repos/{}/{}/issues/{}/reactions",
+            enc(owner),
+            enc(repo),
+            number
+        );
+        let reaction = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "content": content })),
+                "Reaction",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(reaction)
+    }
+
+    /// 删除 Reaction（当前用户自己的 reaction）。
+    pub async fn delete_pull_reaction(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        reaction_id: u64,
+    ) -> GithubResult<()> {
+        let path = format!(
+            "/repos/{}/{}/issues/{}/reactions/{}",
+            enc(owner),
+            enc(repo),
+            number,
+            reaction_id
+        );
+        let resp = self.send(Method::DELETE, &path, None, None, None).await?;
+        self.ensure_success(&resp, "Reaction")?;
+        self.clear_cache();
+        Ok(())
+    }
+
+    /// 行内评论的 Reactions（REST 原始条目）。
+    pub async fn list_comment_reactions(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+    ) -> GithubResult<Vec<GithubReaction>> {
+        let path = format!(
+            "/repos/{}/{}/pulls/comments/{}/reactions",
+            enc(owner),
+            enc(repo),
+            comment_id
+        );
+        let params = vec![("per_page", "100".to_string())];
+        let url = self.endpoint(&path, &params)?;
+        self.request(Method::GET, &url, None, "Reaction", None)
+            .await
+    }
+
+    /// 给行内评论添加 Reaction。
+    pub async fn create_comment_reaction(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        content: &str,
+    ) -> GithubResult<GithubReaction> {
+        let path = format!(
+            "/repos/{}/{}/pulls/comments/{}/reactions",
+            enc(owner),
+            enc(repo),
+            comment_id
+        );
+        let reaction = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "content": content })),
+                "Reaction",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(reaction)
+    }
+
+    /// 删除行内评论的 Reaction。
+    pub async fn delete_comment_reaction(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        reaction_id: u64,
+    ) -> GithubResult<()> {
+        let path = format!(
+            "/repos/{}/{}/pulls/comments/{}/reactions/{}",
+            enc(owner),
+            enc(repo),
+            comment_id,
+            reaction_id
+        );
+        let resp = self.send(Method::DELETE, &path, None, None, None).await?;
+        self.ensure_success(&resp, "Reaction")?;
+        self.clear_cache();
+        Ok(())
+    }
+
+    /// 搜索 PR（支持 assignee / reviewer / label / author 过滤）。
+    ///
+    /// GitHub REST `GET /pulls` 不支持这些过滤，改用 `/search/issues`：
+    /// `repo:<o>/<r> is:pr [is:open] [author:] [assignee:] [review-requested:] [label:]`。
+    pub async fn search_pulls(
+        &self,
+        owner: &str,
+        repo: &str,
+        query: &PullQuery,
+    ) -> GithubResult<Page<GithubPullRequest>> {
+        let mut terms = vec![format!("repo:{owner}/{repo}"), "is:pr".to_string()];
+        match query.state.as_deref() {
+            Some("closed") => terms.push("is:closed".to_string()),
+            Some("all") => {}
+            _ => terms.push("is:open".to_string()),
+        }
+        if let Some(author) = query.author.as_deref().filter(|value| !value.is_empty()) {
+            terms.push(format!("author:{author}"));
+        }
+        if let Some(assignee) = query.assignee.as_deref().filter(|value| !value.is_empty()) {
+            terms.push(format!("assignee:{assignee}"));
+        }
+        if let Some(reviewer) = query.reviewer.as_deref().filter(|value| !value.is_empty()) {
+            terms.push(format!("review-requested:{reviewer}"));
+        }
+        if let Some(label) = query.label.as_deref().filter(|value| !value.is_empty()) {
+            terms.push(format!("label:\"{label}\""));
+        }
+        let params = vec![
+            ("q", terms.join(" ")),
+            ("per_page", query.per_page.clamp(1, 100).to_string()),
+            ("page", query.page.max(1).to_string()),
+            ("sort", "created".to_string()),
+            ("order", "desc".to_string()),
+        ];
+        let url = self.endpoint("/search/issues", &params)?;
+        let (value, link) = self
+            .get_cached::<Value>(&url, LIST_TTL, "拉取请求", None)
+            .await?;
+        let items: Vec<GithubPullRequest> = value
+            .get("items")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| GithubPullRequest {
+                        number: item
+                            .get("number")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default(),
+                        title: item
+                            .get("title")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                        state: item
+                            .get("state")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                        user: item
+                            .get("user")
+                            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                        labels: item
+                            .get("labels")
+                            .and_then(|value| serde_json::from_value(value.clone()).ok())
+                            .unwrap_or_default(),
+                        html_url: item
+                            .get("html_url")
+                            .and_then(|value| value.as_str())
+                            .map(|value| value.to_string()),
+                        created_at: item
+                            .get("created_at")
+                            .and_then(|value| value.as_str())
+                            .map(|value| value.to_string()),
+                        updated_at: item
+                            .get("updated_at")
+                            .and_then(|value| value.as_str())
+                            .map(|value| value.to_string()),
+                        comments: item
+                            .get("comments")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default() as u32,
+                        merged: item
+                            .get("pull_request")
+                            .and_then(|value| value.get("merged_at"))
+                            .map(|value| !value.is_null())
+                            .unwrap_or(false),
+                        ..GithubPullRequest::default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Page::new(
+            items,
+            query.page.max(1),
+            query.per_page,
+            has_next(link.as_deref()),
+        ))
+    }
+
+    /// Tasks 平台适配：列出 Issue 并映射为任务实体（过滤 PR）。
+    pub async fn list_tasks(
+        &self,
+        owner: &str,
+        repo: &str,
+        state: &str,
+        page: u32,
+        per_page: u32,
+    ) -> GithubResult<Page<GithubTask>> {
+        let page = self.list_issues(owner, repo, state, page, per_page).await?;
+        let items: Vec<GithubTask> = page
+            .items
+            .iter()
+            .filter(|issue| !issue.is_pull_request())
+            .map(GithubTask::from_issue)
+            .collect();
+        Ok(Page::new(items, page.page, page.per_page, page.has_next))
+    }
+
+    /// compare base...head（PR 创建前的变更预览）。
+    pub async fn compare(
+        &self,
+        owner: &str,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> GithubResult<CompareResult> {
+        let path = format!(
+            "/repos/{}/{}/compare/{}...{}",
+            enc(owner),
+            enc(repo),
+            enc(base),
+            enc(head)
+        );
+        self.request(Method::GET, &path, None, "变更对比", None)
+            .await
+    }
+
+    /// GHE 服务器元信息（版本检测；github.com 不支持）。
+    pub async fn server_meta(&self) -> GithubResult<ServerMeta> {
+        if self.server.is_github_com() {
+            return Err(GithubError::config(
+                "GitHub.com 不提供企业版元信息（版本检测仅用于 GitHub Enterprise）",
+            ));
+        }
+        if let Some(meta) = self
+            .server_meta_cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+        {
+            return Ok(meta);
+        }
+        let meta: ServerMeta = self
+            .request(Method::GET, "/meta", None, "服务器信息", None)
+            .await?;
+        if let Ok(mut guard) = self.server_meta_cache.lock() {
+            *guard = Some(meta.clone());
+        }
+        Ok(meta)
+    }
+
+    /// 单条行内评论（应用 Suggested Change 需要读取评论体）。
+    pub async fn get_review_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+    ) -> GithubResult<GithubReviewComment> {
+        let path = format!(
+            "/repos/{}/{}/pulls/comments/{}",
+            enc(owner),
+            enc(repo),
+            comment_id
+        );
+        self.request(Method::GET, &path, None, "评审评论", None)
+            .await
+    }
+
     // ---------------- GraphQL ----------------
 
     /// 执行 GraphQL 查询 / mutation（REST 覆盖不到的 review thread 状态）。
@@ -1229,6 +1650,36 @@ impl GithubClient {
             }
         }
     }
+}
+
+/// 解析 GraphQL `reactionGroups`（只保留 count > 0 的分组）。
+fn parse_reaction_groups(value: Option<&Value>) -> Vec<ReactionGroup> {
+    value
+        .and_then(|value| value.as_array())
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|group| ReactionGroup {
+                    content: group
+                        .get("content")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    count: group
+                        .get("users")
+                        .and_then(|value| value.get("totalCount"))
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or_default() as u32,
+                    viewer_has_reacted: group
+                        .get("users")
+                        .and_then(|value| value.get("viewerHasReacted"))
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false),
+                })
+                .filter(|group| group.count > 0)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 读取响应头为字符串。

@@ -91,6 +91,12 @@
       ]
     },
     {
+      "path": "/api/github/accounts/:account_id/meta",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
       "path": "/api/github/accounts/:account_id/rate-limit",
       "methods": [
         "GET"
@@ -385,9 +391,21 @@
       ]
     },
     {
+      "path": "/api/repos/:id/github/actions/validate",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
       "path": "/api/repos/:id/github/branches/delete",
       "methods": [
         "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/compare",
+      "methods": [
+        "GET"
       ]
     },
     {
@@ -434,6 +452,18 @@
       ]
     },
     {
+      "path": "/api/repos/:id/github/pulls/:number/comments/:comment_id/apply-suggestion",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/pulls/:number/comments/:comment_id/reactions/toggle",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
       "path": "/api/repos/:id/github/pulls/:number/comments/:comment_id/replies",
       "methods": [
         "POST"
@@ -452,9 +482,33 @@
       ]
     },
     {
+      "path": "/api/repos/:id/github/pulls/:number/pending-review",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/pulls/:number/reactions",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/pulls/:number/reactions/toggle",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
       "path": "/api/repos/:id/github/pulls/:number/reviews",
       "methods": [
         "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/pulls/:number/reviews/:review_id",
+      "methods": [
+        "DELETE"
       ]
     },
     {
@@ -464,9 +518,21 @@
       ]
     },
     {
+      "path": "/api/repos/:id/github/remote",
+      "methods": [
+        "PUT"
+      ]
+    },
+    {
       "path": "/api/repos/:id/github/share",
       "methods": [
         "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/tasks",
+      "methods": [
+        "GET"
       ]
     },
     {

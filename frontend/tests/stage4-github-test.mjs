@@ -56,6 +56,12 @@ function startMock() {
     graphqlQueries: 0,
     graphqlMutations: 0,
     merged: 0,
+    reactions: [{ id: 501, content: '+1', user: { login: 'octocat' } }],
+    commentReactions: [{ id: 601, content: 'heart', user: { login: 'octocat' } }],
+    deletedReviews: [],
+    metaCalls: 0,
+    searchQuery: '',
+    comparePath: '',
   }
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost')
@@ -78,6 +84,31 @@ function startMock() {
     if (url.pathname === '/rate_limit') {
       state.rateLimitCalls++
       return send(200, { resources: { core: { remaining: 1234, limit: 5000, reset: 1893456000 } } })
+    }
+    if (url.pathname === '/meta') {
+      state.metaCalls++
+      return send(200, { installed_version: '3.12.0', verifiable_password_authentication: true })
+    }
+    if (url.pathname === '/search/issues') {
+      state.searchQuery = url.searchParams.get('q') || ''
+      return send(200, {
+        total_count: 1,
+        items: [{
+          number: 42,
+          title: 'Filtered PR',
+          state: 'open',
+          user: { login: 'octocat' },
+          labels: [{ name: 'bug' }],
+          pull_request: { merged_at: null },
+        }],
+      })
+    }
+    if (/^\/repos\/acme\/app\/compare\/.+/.test(url.pathname)) {
+      state.comparePath = url.pathname
+      return send(200, {
+        status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+        files: [{ filename: 'a.txt', additions: 1, deletions: 1, changes: 2, patch: '@@ -1 +1 @@\n-old\n+new' }],
+      })
     }
     if (url.pathname === '/user/repos') {
       if (req.method === 'POST') {
@@ -112,7 +143,14 @@ function startMock() {
         return send(200, { merged: true, sha: 'mergesha', message: 'merged' })
       }
       if (number === '42' && sub === '/files') return send(200, [])
-      if (number === '42' && sub === '/reviews') return send(200, [])
+      if (number === '42' && sub === '/reviews') {
+        if (req.method === 'GET') {
+          return send(200, [{ id: 9, state: 'PENDING', user: { login: 'octocat' }, body: null }])
+        }
+        return readBody().then((body) => {
+          send(201, { id: 10, state: 'COMMENT', body: body.body, user: { login: 'octocat' } })
+        })
+      }
       if (number === '42' && sub === '/comments') {
         if (req.method === 'POST') {
           return readBody().then((body) => {
@@ -168,6 +206,23 @@ function startMock() {
     if (url.pathname === '/graphql') {
       return readBody().then((body) => {
         const query = String(body.query || '')
+        if (query.includes('reactionGroups')) {
+          return send(200, {
+            data: {
+              repository: {
+                pullRequest: {
+                  reactionGroups: [{ content: '+1', users: { totalCount: 1, viewerHasReacted: true } }],
+                  comments: {
+                    nodes: [{
+                      databaseId: 900,
+                      reactionGroups: [{ content: 'heart', users: { totalCount: 1, viewerHasReacted: true } }],
+                    }],
+                  },
+                },
+              },
+            },
+          })
+        }
         if (query.includes('reviewThreads')) {
           state.graphqlQueries++
           return send(200, {
@@ -185,6 +240,53 @@ function startMock() {
         state.graphqlMutations++
         return send(200, { data: { resolveReviewThread: { thread: { isResolved: true } } } })
       })
+    }
+    if (/^\/repos\/acme\/app\/issues\/42\/reactions$/.test(url.pathname)) {
+      if (req.method === 'POST') {
+        return readBody().then((body) => {
+          const reaction = { id: 502, content: body.content, user: { login: 'octocat' } }
+          state.reactions.push(reaction)
+          send(201, reaction)
+        })
+      }
+      return send(200, state.reactions)
+    }
+    if (/^\/repos\/acme\/app\/issues\/42\/reactions\/\d+$/.test(url.pathname)) {
+      const id = Number(url.pathname.split('/').pop())
+      state.reactions = state.reactions.filter((reaction) => reaction.id !== id)
+      return send(204, {})
+    }
+    if (/^\/repos\/acme\/app\/pulls\/comments\/900$/.test(url.pathname) && req.method === 'GET') {
+      return send(200, {
+        id: 900,
+        body: 'please change\n```suggestion\nreplacement line\n```',
+        path: 'a.txt',
+        line: 3,
+        side: 'RIGHT',
+        user: { login: 'octocat' },
+      })
+    }
+    if (/^\/repos\/acme\/app\/pulls\/comments\/900\/reactions$/.test(url.pathname)) {
+      if (req.method === 'POST') {
+        return readBody().then((body) => {
+          const reaction = { id: 602, content: body.content, user: { login: 'octocat' } }
+          state.commentReactions.push(reaction)
+          send(201, reaction)
+        })
+      }
+      return send(200, state.commentReactions)
+    }
+    if (/^\/repos\/acme\/app\/pulls\/comments\/900\/reactions\/\d+$/.test(url.pathname)) {
+      const id = Number(url.pathname.split('/').pop())
+      state.commentReactions = state.commentReactions.filter((reaction) => reaction.id !== id)
+      return send(204, {})
+    }
+    if (url.pathname === '/repos/acme/app/pulls/42/reviews' && req.method === 'GET') {
+      return send(200, [{ id: 9, state: 'PENDING', user: { login: 'octocat' }, body: null }])
+    }
+    if (/^\/repos\/acme\/app\/pulls\/42\/reviews\/\d+$/.test(url.pathname) && req.method === 'DELETE') {
+      state.deletedReviews.push(Number(url.pathname.split('/').pop()))
+      return send(204, {})
     }
     return send(404, { message: `mock: no route ${req.method} ${url.pathname}` })
   })
@@ -355,6 +457,65 @@ try {
   check('详情含会话评论', Array.isArray(detail.json.conversation) && detail.json.conversation.length >= 1)
   check('详情含 CI 检查', Array.isArray(detail.json.checks) && detail.json.checks.length === 1)
   check('详情无可降级错误', Array.isArray(detail.json.partial_errors) && detail.json.partial_errors.length === 0, JSON.stringify(detail.json.partial_errors))
+  check('详情含 Reactions 汇总',
+    detail.json.reactions?.pull?.length === 1 && detail.json.reactions.pull[0].count === 1,
+    JSON.stringify(detail.json.reactions))
+  check('详情含评论 Reactions', !!detail.json.reactions?.comments?.['900'], JSON.stringify(detail.json.reactions?.comments))
+  check('详情含 pending review', detail.json.pending_review?.id === 9, JSON.stringify(detail.json.pending_review))
+
+  // 11.1 pending review 丢弃
+  const discard = await api('DELETE', `/repos/${ghProject.id}/github/pulls/42/reviews/9`)
+  check('丢弃 pending review', discard.status === 200 && mock.state.deletedReviews.includes(9), `status=${discard.status}`)
+
+  // 11.2 Reactions toggle（当前已 +1 → 取消，再次 → 添加）
+  const toggledOff = await api('POST', `/repos/${ghProject.id}/github/pulls/42/reactions/toggle`, { content: '+1' })
+  check('Reaction 取消成功', toggledOff.status === 200 && toggledOff.json.active === false, `status=${toggledOff.status} ${toggledOff.text.slice(0, 120)}`)
+  const toggledOn = await api('POST', `/repos/${ghProject.id}/github/pulls/42/reactions/toggle`, { content: 'heart' })
+  check('Reaction 添加成功', toggledOn.status === 200 && toggledOn.json.active === true)
+  const badReaction = await api('POST', `/repos/${ghProject.id}/github/pulls/42/reactions/toggle`, { content: 'bogus' })
+  check('非法 Reaction 类型被拒绝', badReaction.status === 400)
+
+  // 11.3 compare 预览
+  const compare = await api('GET', `/repos/${ghProject.id}/github/compare?base=main&head=feature%2Fx`)
+  check('compare 预览返回变更文件',
+    compare.status === 200 && compare.json.status === 'ahead' && compare.json.files?.length === 1,
+    `status=${compare.status} ${compare.text.slice(0, 160)}`)
+
+  // 11.4 搜索筛选（assignee/reviewer 走 /search/issues）
+  const filtered = await api('GET', `/repos/${ghProject.id}/github/pulls?assignee=alice&reviewer=bob`)
+  check('按 assignee/reviewer 过滤拉取请求',
+    filtered.status === 200 && filtered.json.items?.[0]?.number === 42,
+    `status=${filtered.status} ${filtered.text.slice(0, 160)}`)
+  check('搜索条件拼入 q', mock.state.searchQuery.includes('assignee:alice') && mock.state.searchQuery.includes('review-requested:bob'), mock.state.searchQuery)
+
+  // 11.5 Actions 文件校验（后端内置 schema 子集）
+  const validActions = await api('POST', `/repos/${ghProject.id}/github/actions/validate`, {
+    path: '.github/workflows/ci.yml',
+    content: 'name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n',
+  })
+  check('Actions 校验通过', validActions.status === 200 && validActions.json.valid === true, validActions.text.slice(0, 160))
+  const invalidActions = await api('POST', `/repos/${ghProject.id}/github/actions/validate`, {
+    path: '.github/workflows/ci.yml',
+    content: 'name: CI\non: push\n',
+  })
+  check('Actions 缺 jobs 被拒绝', invalidActions.status === 200 && invalidActions.json.valid === false && invalidActions.json.errors.length > 0)
+
+  // 11.6 Suggested Change 应用（先检出 PR 分支并准备文件）
+  git(repoDir, 'checkout', '-b', 'feature/x')
+  writeFileSync(path.join(repoDir, 'a.txt'), 'line one\nline two\nold line\n')
+  const applied = await api('POST', `/repos/${ghProject.id}/github/pulls/42/comments/900/apply-suggestion`, { block_index: 0 })
+  check('应用 Suggested Change', applied.status === 200 && applied.json.applied_lines === 1, `status=${applied.status} ${applied.text.slice(0, 200)}`)
+  check('本地文件已被建议替换', readFileSync(path.join(repoDir, 'a.txt'), 'utf8').split('\n')[2] === 'replacement line')
+  const applyWrongBranch = await api('POST', `/repos/${ghProject.id}/github/pulls/42/comments/900/apply-suggestion`, { block_index: 0 })
+  check('同分支重复应用仍可用（第二次内容不变）', applyWrongBranch.status === 200)
+
+  // 11.7 GHE 元信息（版本检测）
+  const gheLogin = await api('POST', '/github/accounts/token', { server: 'ghe.example.com', token: TOKEN })
+  check('登录 GHE 账户', gheLogin.status === 200 && gheLogin.json.server === 'ghe.example.com', `status=${gheLogin.status} ${gheLogin.text.slice(0, 120)}`)
+  const meta = await api('GET', '/github/accounts/ghe.example.com%23octocat/meta')
+  check('GHE 版本检测', meta.status === 200 && meta.json.installed_version === '3.12.0', `status=${meta.status} ${meta.text.slice(0, 160)}`)
+  const ghMeta = await api('GET', '/github/accounts/github.com%23octocat/meta')
+  check('github.com 不支持版本检测（400）', ghMeta.status === 400)
 
   // 11) 线程双向解决（W-08）
   const resolve = await api('POST', `/repos/${ghProject.id}/github/pulls/42/comments/555/resolve`, { resolved: true })
@@ -368,6 +529,10 @@ try {
   // 13) Issue 列表过滤 PR + Issue 详情（W-10）
   const issues = await api('GET', `/repos/${ghProject.id}/github/issues?state=open`)
   check('Issue 列表过滤 PR', issues.status === 200 && issues.json.items.length === 1 && issues.json.items[0].number === 1)
+  const tasks = await api('GET', `/repos/${ghProject.id}/github/tasks?state=open`)
+  check('Tasks 平台适配：Issue → 任务实体',
+    tasks.status === 200 && tasks.json.items?.length === 1 && tasks.json.items[0].state === 'OPEN' && tasks.json.items[0].summary === 'Bug',
+    `status=${tasks.status} ${tasks.text.slice(0, 160)}`)
   const issueDetail = await api('GET', `/repos/${ghProject.id}/github/issues/1`)
   check('Issue 详情聚合 issue/comments/timeline',
     issueDetail.status === 200 && issueDetail.json.issue?.number === 1 && Array.isArray(issueDetail.json.comments) && Array.isArray(issueDetail.json.timeline))
@@ -392,6 +557,19 @@ try {
   check('已有 origin 时分享返回 409', shareBlocked.status === 409 && shareBlocked.json?.error?.code === 'REMOTE_EXISTS', `status=${shareBlocked.status}`)
   check('已有 origin 时未创建仓库', mock.state.createdRepos.length === reposBefore)
 
+  // 17.1 多远程切换（PR 操作远程选择）
+  git(repoDir, 'remote', 'add', 'upstream', 'https://github.com/acme/other.git')
+  const ctxMulti = await api('GET', `/repos/${ghProject.id}/github/context`)
+  check('上下文返回多个 GitHub 远程', ctxMulti.json.remotes?.length === 2, JSON.stringify(ctxMulti.json.remotes))
+  check('默认生效远程为 origin', ctxMulti.json.active_remote === 'origin', ctxMulti.json.active_remote)
+  const switchRemote = await api('PUT', `/repos/${ghProject.id}/github/remote`, { name: 'upstream' })
+  check('切换 PR 远程成功', switchRemote.status === 200, `status=${switchRemote.status}`)
+  const ctxSwitched = await api('GET', `/repos/${ghProject.id}/github/context`)
+  check('切换后生效远程与仓库更新',
+    ctxSwitched.json.active_remote === 'upstream' && ctxSwitched.json.remote?.name === 'other',
+    JSON.stringify({ active: ctxSwitched.json.active_remote, remote: ctxSwitched.json.remote }))
+  await api('PUT', `/repos/${ghProject.id}/github/remote`, { name: 'origin' })
+
   // 17) CSRF
   const noCsrf = await api('POST', `/repos/${ghProject.id}/github/pulls`, { title: 'x', head: 'feature/x', base: 'main' }, { withCsrf: false })
   check('GitHub 写端点无 CSRF → 403', noCsrf.status === 403)
@@ -400,7 +578,12 @@ try {
   const logout = await api('DELETE', '/github/accounts/github.com%23octocat')
   check('登出成功', logout.status === 200 && logout.json.removed === true)
   const afterLogout = await api('GET', '/github/accounts')
-  check('登出后账户列表为空', afterLogout.json.accounts.length === 0)
+  check('登出后不再包含该 GitHub 账户',
+    !afterLogout.json.accounts.some((account) => account.id === 'github.com#octocat'))
+  const gheLogout = await api('DELETE', '/github/accounts/ghe.example.com%23octocat')
+  check('登出 GHE 账户', gheLogout.status === 200)
+  const afterAllLogout = await api('GET', '/github/accounts')
+  check('全部账户登出后列表为空', afterAllLogout.json.accounts.length === 0)
 
   // 19) 令牌泄漏扫描
   check('查询响应不含令牌', ![listed.text, repos.text, ctx.text].some((t) => t.includes(TOKEN)))

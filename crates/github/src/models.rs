@@ -422,8 +422,12 @@ pub struct PullQuery {
     pub head: Option<String>,
     /// base 分支
     pub base: Option<String>,
-    /// 作者登录名（本地过滤，GitHub `GET /pulls` 不支持 author 参数）
+    /// 作者登录名（REST 下本地过滤；搜索路径下走 `author:`）
     pub author: Option<String>,
+    /// 指派给谁（走 `/search/issues?q=assignee:`）
+    pub assignee: Option<String>,
+    /// 等待谁评审（走 `/search/issues?q=review-requested:`）
+    pub reviewer: Option<String>,
     /// 标签（本地过滤）
     pub label: Option<String>,
     pub page: u32,
@@ -442,6 +446,102 @@ impl PullQuery {
             ..Self::default()
         }
     }
+}
+
+/// 单条 Reaction（REST）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GithubReaction {
+    pub id: u64,
+    pub content: String,
+    #[serde(default)]
+    pub user: Option<GithubUser>,
+}
+
+/// Reaction 聚合（GraphQL `reactionGroups`）：同一内容的总数与“当前用户是否已回应”。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReactionGroup {
+    pub content: String,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default, rename = "viewerHasReacted")]
+    pub viewer_has_reacted: bool,
+}
+
+/// PR 的 Reaction 汇总：PR 本体 + 各行内评论（按评论 id）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PullReactions {
+    #[serde(default)]
+    pub pull: Vec<ReactionGroup>,
+    #[serde(default)]
+    pub comments: std::collections::BTreeMap<u64, Vec<ReactionGroup>>,
+}
+
+/// compare 结果（PR 创建前的变更预览）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompareResult {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub ahead_by: u32,
+    #[serde(default)]
+    pub behind_by: u32,
+    #[serde(default)]
+    pub total_commits: u32,
+    #[serde(default)]
+    pub files: Vec<GithubPullFile>,
+}
+
+/// Tasks 平台适配实体（GitHub Issue → 任务）。
+///
+/// 字段对齐常见 Tasks 平台契约（id/summary/state/url），供提案 5 的 Tasks 平台
+/// 直接消费；当前不依赖 Tasks 平台本身，先提供稳定适配层。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GithubTask {
+    /// issue number（项目内唯一 id）
+    pub id: u64,
+    pub summary: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `OPEN` / `RESOLVED`
+    pub state: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub web_url: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+impl GithubTask {
+    /// 由 Issue 构造任务实体（PR 由调用方过滤）。
+    pub fn from_issue(issue: &GithubIssue) -> Self {
+        Self {
+            id: issue.number,
+            summary: issue.title.clone(),
+            description: issue.body.clone(),
+            state: if issue.state.eq_ignore_ascii_case("open") {
+                "OPEN".to_string()
+            } else {
+                "RESOLVED".to_string()
+            },
+            labels: issue
+                .labels
+                .iter()
+                .map(|label| label.name.clone())
+                .collect(),
+            web_url: issue.html_url.clone(),
+            updated_at: issue.updated_at.clone(),
+        }
+    }
+}
+
+/// GHE 元信息（`GET /meta`；github.com 不支持）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ServerMeta {
+    #[serde(default)]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub verifiable_password_authentication: Option<bool>,
 }
 
 #[cfg(test)]

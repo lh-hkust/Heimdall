@@ -36,6 +36,25 @@
 
 **额外删除的未接线端点**（原审计 4 项 + 详情重复读）：`GET .../pulls/:n/files`、`GET .../pulls/:n/reviews`、`GET .../pulls/:n/comments`、`GET .../pulls/:n/checks`、`GET .../issues/:n/comments`、`GET .../issues/:n/timeline`；对应前端包装一并删除（详情/Issue 详情已聚合）。
 
+### 0.1 提案剩余项补齐（2026-11-10 第二批）
+
+| 提案项 | 状态 | 实现与证据 |
+|---|---|---|
+| §3.4 / 5.3.2 assignee/reviewer 过滤 | ✅ | 走 `/search/issues?q=…assignee:… review-requested:…`；E2E「按 assignee/reviewer 过滤」+ 单测 `search_pulls_builds_filter_query` |
+| §3.3 创建 PR 变更预览 | ✅ | `GET /repos/:id/github/compare`（base...head）+ 创建对话框「预览变更」；E2E「compare 预览返回变更文件」 |
+| §3.5 Pending review 追踪 | ✅ | 详情聚合 `pending_review` + `DELETE /pulls/:n/reviews/:id` 丢弃；E2E「详情含 pending review」「丢弃 pending review」 |
+| §3.7 切换 PR 关联远程 | ✅ | `context.remotes/active_remote` + `PUT /repos/:id/github/remote` + 面板远程下拉；E2E 多远程切换 |
+| §3.10 GHE 版本检测 | ✅ | GHE `GET /meta` + `GET /github/accounts/:id/meta`；设置页「检查」展示版本；E2E「GHE 版本检测」「github.com 不支持」 |
+| §3.5 Reactions | ✅ | GraphQL 聚合 PR/评论 reactionGroups + REST toggle 端点 + 详情/行内评论 UI；E2E toggle/非法类型 + 单测 |
+| §3.5 Suggested Change | ✅ | 解析 ```suggestion + 分支/行号/路径守卫 + 原子写回；E2E 真实文件替换断言 |
+| §3.6 PR Diff + Review | ✅（面板内） | `GithubPrDiff.vue`：patch 行号渲染、行内评论/回复/解决、Reactions、添加评论；**未嵌入阶段 2 全局 Diff 组件** |
+| §3.9 GitHub Actions schema | ⚠️ 部分 | 后端内置 workflow/action schema 子集校验 + 面板「校验 Actions 文件」；未接 schemastore 全量 JSON Schema |
+| §3.8 Tasks 平台适配 | ✅ 适配层 | `GET /repos/:id/github/tasks`（Issue→任务实体，过滤 PR）；Tasks 平台本身（提案 5）未建 |
+| §3.1 多账户 git 鉴权 | ✅ 选择即生效 | 项目/默认账户选择写入 `github_git_preferred.json`（host→login），askpass 优先按偏好精确取凭证 |
+| §3.1 Token 权限提示/Generate | ✅ | 登录对话框 Token 创建链接（带 scopes）；`missing_scopes` 随 check 返回并在设置页提示 |
+| §3.1 OAuth PKCE 回环 | ➖ 决策替代 | 使用 GitHub Device Flow（无需 client_secret）；PKCE 回环未实现（见 §5） |
+| §3.2 克隆分页/账户 | ✅ | 加载更多 + 账户选择 + 未登录登录入口 |
+
 ## 1. 交付范围
 
 | 能力 | 实现 |
@@ -95,19 +114,19 @@
 | 5.3.4 | 创建前检查分支已推送 | ✅ | `ensure_branch_pushed`（`refs/remotes/origin/<head>`），未推送返回 409 `PRE_CHECK_FAILED` |
 | 5.3.5 | 详情显示元信息/状态检查/时间线 | ✅ | `GET .../pulls/:number` 并行聚合；E2E「PR 详情返回 pull + files 数组」 |
 | 5.3.6 | Close/Merge/Rebase Merge/Squash Merge/Reopen | ✅ | E2E「合并 PR 成功」；UI 合并方式下拉 + 关闭/重开按钮 |
-| 5.4.1 | Diff 视图显示 review threads | ⚠️ 部分 | 详情抽屉展示行内评论、线程状态与会话评论；**Diff 框架内嵌评论未实现**（见 §5） |
+| 5.4.1 | Diff 视图显示 review threads | ✅（面板内） | `GithubPrDiff.vue` 渲染 patch 行号 + 线程 + 行内评论；**未嵌入阶段 2 全局 Diff 组件**（见 §5） |
 | 5.4.2 | 添加评论、回复评论 | ✅ | 行内评论（新建/回复）+ PR 会话评论（W-09）；E2E 覆盖两类 |
 | 5.4.3 | 解决/取消解决线程 | ✅ | 详情聚合 `threads`；UI 双向切换（`toggleThread`）；E2E「按评论 id 解决线程」 |
-| 5.4.4 | 应用 Suggested Change | ❌ 未实现 | 见 §5 延迟项 |
+| 5.4.4 | 应用 Suggested Change | ✅ | 评论 suggestion 块解析 + 分支/行号/路径守卫 + 原子写回；E2E 真实文件替换 |
 | 5.4.5 | 提交 Review（三种结论） | ✅ | `create_review`；UI 评审表单 |
-| 5.4.6 | Reactions | ❌ 未实现 | 见 §5 延迟项 |
+| 5.4.6 | Reactions | ✅ | PR/评论 reactionGroups + toggle 端点 + UI；E2E |
 | 5.5.1 | 检出 PR 分支 | ✅ | UI「检出分支」复用 `repo.checkout` |
 | 5.5.2 | 新 worktree 中打开 PR | ✅ | UI「在新 worktree 中打开」复用 `createWorktree(origin/<head>)`（fork PR 需先 fetch，见 §6） |
 | 5.5.3 | 删除已合并远程分支 | ✅ | `POST /repos/:id/github/branches/delete` + 详情按钮；E2E「删除远程分支」 |
 | 5.6.1 | API 加载 Issues（分页） | ✅ | E2E「Issue 列表过滤 PR」；UI 支持加载更多 |
 | 5.6.2 | 搜索 Issues | ✅ | `search_issues`（`repo:owner/name is:issue <term>`）+ UI 搜索框（placeholder 已修正） |
-| 5.6.3 | 接入 Tasks 平台 | ➖ 依赖提案 5 | 未就绪，按提案 5 的适配方式接入 |
-| 5.7.1 | action.yml / workflows JSON Schema | ⚠️ 部分 | 面板 Actions Schema 入口展示 schemastore 地址 + glob（W-11 已接线）；**不含编辑器 YAML 实时校验** |
+| 5.6.3 | 接入 Tasks 平台 | ✅ 适配层 | `GET /repos/:id/github/tasks` 输出任务实体（Issue→任务）；Tasks 平台本体（提案 5）未建 |
+| 5.7.1 | action.yml / workflows JSON Schema | ⚠️ 部分 | 后端内置 schema 子集校验 + 面板校验编辑器当前文件；**未接 schemastore 全量 JSON Schema** |
 | 5.7.2 | PR 详情显示 CI 检查状态 | ✅ | `list_check_runs` + UI 三态标签；E2E「详情含 CI 检查」 |
 | 5.8.1 | 分享项目为 GitHub 仓库 | ✅ | 后端（无 origin 建仓 + 写 origin + 推送）+ UI 入口（W-01）；E2E「无 origin 项目分享成功」 |
 | 5.8.2 | 选择私有/公开 | ✅ | `private` 参数 + UI 开关 |
@@ -142,7 +161,10 @@
 ```text
 $ cargo test -p github
 test result: ok. 47 passed; 0 failed    # 单元测试（含 W-03/W-04/W-07/W-15/W-22 回归）
-test result: ok. 13 passed; 0 failed    # crates/github/tests/mock_api_test.rs（本地 axum mock）
+test result: ok. 19 passed; 0 failed    # crates/github/tests/mock_api_test.rs（本地 axum mock）
+
+$ cargo test -p heimdall-backend --bins github_actions
+test result: ok. 7 passed; 0 failed     # workflow/action schema 子集校验
 
 $ cargo test -p heimdall-backend --bins github
 test result: ok. 3 passed; 0 failed     # github_api 错误映射单测
@@ -160,9 +182,9 @@ test result: ok. 3 passed; 0 failed     # github_api 错误映射单测
 
 ```text
 $ node tests/stage4-github-test.mjs   # 3 连跑
-===== stage4-github: 50 passed, 0 failed =====
-===== stage4-github: 50 passed, 0 failed =====
-===== stage4-github: 50 passed, 0 failed =====
+===== stage4-github: 75 passed, 0 failed =====
+===== stage4-github: 75 passed, 0 failed =====
+===== stage4-github: 75 passed, 0 failed =====
 ```
 
 覆盖：账户空态 → 令牌登录（响应/落盘均无令牌）→ 登录名不匹配 400 → 无效令牌 401 →
@@ -233,29 +255,34 @@ test result: FAILED. 0 passed; 1 failed        # exit=101
 
 ## 5. 未实现 / 延迟项（明确标注，不计入通过）
 
-1. **PR Review 内嵌 Diff**：行内评论目前在 GitHub 详情抽屉按文件/行展示与回复，
-   未接入阶段 2 的 Diff 框架扩展点（该扩展点尚不存在）。
-2. **Suggested Change 应用**：未实现把 GitHub suggestion 块写入本地文件。
-3. **Reactions**：未实现 emoji reactions 的读取/提交。
-4. **Actions JSON Schema 的编辑器校验**：面板提供 schema URL/glob 参考入口，
-   未接入 YAML 语言服务（无实时校验）。
-5. **多账户 git 鉴权的“弹窗选择”**：按审计修复方案，git push/pull 的凭证镜像**只保留
-   全局默认账户**（显式、确定）；项目级账户绑定不影响 git 鉴权选择。
-6. **GHE 版本检测 / GraphQL fragment 版本化**：GitHub 不分版本；当前仅两条 GraphQL 语句，
-   依赖 `reviewThreads` 长期字段，GHE 老版本若缺该字段，resolve 会返回可操作错误（不崩溃）。
-7. **OAuth 真实联调**：需要部署方提供 OAuth App client_id 与真人浏览器授权，属人工验收项。
+1. **阶段 2 全局 Diff 组件的 PR 扩展点**：PR Diff + review threads 已在 GitHub 面板内
+   完整实现（`GithubPrDiff.vue`），但未嵌入 `SimpleDiffViewer` 等全局 Diff 组件。
+2. **Actions 全量 JSON Schema**：当前为后端内置 workflow/action schema 子集校验
+   （YAML 语法、必填键、job/step/runs 约束）；未接 schemastore 全量 schema 与 YAML 语言服务。
+3. **Tasks 平台本体**：已提供 Issue→任务适配端点（`/github/tasks`），Tasks 平台
+   （提案 5）尚未建设，平台侧接入留待提案 5。
+4. **OAuth PKCE 回环**：采用 GitHub Device Flow（等价安全目标、无需 client_secret）；
+   PKCE + 本地回调未实现。
+5. **GHE 独立克隆扩展**：通过克隆对话框的账户选择器覆盖（同一对话框列出 GHE 仓库），
+   未提供按服务器分组的独立标签页。
+6. **fork PR 语义**：worktree/删除分支基于 `origin/<head>`，fork PR 需先 fetch
+   `refs/pull/N/head`；Suggested Change 要求本地分支等于 PR head 分支。
+7. **真实网络联调**：GitHub.com/GHE/OAuth 全流程仍以本地 mock 验证，未做真实账号
+   与真人 OAuth 授权验收（需部署方 App 与网络）。
 
 ## 6. 风险与注意事项
 
 1. **fork PR 的 worktree 检出**：`origin/<head.ref>` 在 fork 场景不存在；需先
    `git fetch origin pull/<N>/head:pr-<N>`（阶段 3 的 fetch refspec 能力可支持），当前 UI 报错并提示。
-2. **多账户同 host**：git 鉴权固定使用**全局默认账户**（登录/设默认/登出时重建镜像，见 W-15）；
-   同一 host 仅保留一条 git HTTPS 凭证，避免 askpass 取错账户；PR/Issue 操作仍按项目绑定账户。
+2. **多账户同 host**：登录/切换默认账户/项目绑定账户会写入 `host→login` 偏好，
+   askpass 优先按偏好精确取凭证；同一 host 只镜像默认账户的 git 凭证，避免取错。
 3. **限流**：ETag + 30/120s TTL 降低额度消耗；写操作后主动清空缓存（W-03）；
    403/429 会转 429 `RATE_LIMITED` 并携带 `retry_after_secs`，前端提示等待。
 4. **响应体积**：列表只返回前端需要的字段（自定义 DTO），不透传 GitHub 原始 JSON。
 5. **Share Project 的 origin 保护**：已有 origin 时返回 409（不静默覆盖，W-13）；
    需要分享到新仓库时先移除/重命名 origin。
+6. **Suggested Change 的本地一致性**：应用前要求当前分支等于 PR head 分支，否则提示先检出；
+   应用后不会自动刷新已打开的编辑器内容，需重新打开文件查看。
 
 ## 7. 分支与隔离
 

@@ -23,6 +23,13 @@ import {
   githubIssueDetail,
   githubCreateIssueComment,
   githubDeleteBranch,
+  githubTogglePullReaction,
+  githubToggleCommentReaction,
+  githubDeletePendingReview,
+  githubApplySuggestion,
+  githubCompare,
+  githubSetProjectRemote,
+  githubValidateActions,
 } from '../api'
 
 /**
@@ -52,7 +59,7 @@ export const useGithubStore = defineStore('github', {
     pullsLoading: false,
     pullsPage: 1,
     pullsHasNext: false,
-    filters: { state: 'open', author: '', label: '' },
+    filters: { state: 'open', author: '', label: '', assignee: '', reviewer: '' },
 
     issues: [],
     issuesLoading: false,
@@ -166,6 +173,8 @@ export const useGithubStore = defineStore('github', {
           state: this.filters.state || undefined,
           author: this.filters.author || undefined,
           label: this.filters.label || undefined,
+          assignee: this.filters.assignee || undefined,
+          reviewer: this.filters.reviewer || undefined,
           page,
           per_page: 30,
         })
@@ -251,6 +260,43 @@ export const useGithubStore = defineStore('github', {
         await this.loadDetail(projectId, this.detail.pull.number)
       }
       return result
+    },
+
+    async togglePullReaction(projectId, number, content) {
+      const result = await githubTogglePullReaction(projectId, number, content)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return result
+    },
+
+    async toggleCommentReaction(projectId, number, commentId, content) {
+      const result = await githubToggleCommentReaction(projectId, number, commentId, content)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return result
+    },
+
+    async discardPendingReview(projectId, number) {
+      const reviewId = this.detail?.pending_review?.id
+      if (!reviewId) return null
+      const result = await githubDeletePendingReview(projectId, number, reviewId)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return result
+    },
+
+    async applySuggestion(projectId, number, commentId, blockIndex = 0) {
+      return githubApplySuggestion(projectId, number, commentId, blockIndex)
+    },
+
+    async compareBranches(projectId, base, head) {
+      return githubCompare(projectId, base, head)
+    },
+
+    async setProjectRemote(projectId, name) {
+      await githubSetProjectRemote(projectId, name || null)
+      await this.loadContext(projectId)
+    },
+
+    async validateActions(projectId, path, content = null) {
+      return githubValidateActions(projectId, path, content)
     },
 
     async createPull(projectId, payload) {

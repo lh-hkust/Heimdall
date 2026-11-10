@@ -8,11 +8,15 @@
 //!
 //! 安全：本模块只做 key 映射，不打印、不序列化令牌。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use github::TokenVault;
 
 use crate::credential::{CredentialStore, CredentialStoreManager, CREDENTIAL_SERVICE};
+
+/// git 鉴权登录名偏好文件（host → login；多账户选择，askpass 回退用）。
+const PREFERRED_FILE: &str = "github_git_preferred.json";
 
 /// 基于 [`CredentialStoreManager`] 的令牌库实现。
 pub struct KeyringVault {
@@ -62,6 +66,41 @@ impl TokenVault for KeyringVault {
         let _ = self
             .store
             .delete(CREDENTIAL_SERVICE, &Self::git_account(host, login));
+    }
+
+    fn set_git_preferred_login(&self, host: &str, login: &str) -> Result<(), String> {
+        let path = crate::config::AppConfig::config_dir().join(PREFERRED_FILE);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let mut map: HashMap<String, String> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        map.insert(host.to_string(), login.to_string());
+        let data = serde_json::to_string_pretty(&map).map_err(|error| error.to_string())?;
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, data).map_err(|error| error.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|error| error.to_string())
+    }
+
+    fn clear_git_preferred_login(&self, host: &str) {
+        let path = crate::config::AppConfig::config_dir().join(PREFERRED_FILE);
+        let Some(mut map) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
+        else {
+            return;
+        };
+        if map.remove(host).is_none() {
+            return;
+        }
+        if let Ok(data) = serde_json::to_string_pretty(&map) {
+            let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+            if std::fs::write(&tmp, data).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
     }
 }
 

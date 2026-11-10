@@ -41,6 +41,26 @@
 - **清理**：删除未接线的 6 个只读端点与 6 个前端包装、2 个 crate 方法；补齐文案与 i18n；
   `get_rate_limit`/`clear_cache`/`delete_branch` 全部接线。
 
+### GitHub 集成剩余能力补齐（2026-11-10，阶段 4 收尾）
+
+- **PR Diff + Review**：新增 `GithubPrDiff.vue`，按 patch 行号渲染变更并内嵌 review threads，
+  支持行内评论/回复/解决、Reactions；详情抽屉整合。
+- **Suggested Change**：解析 ```suggestion 并应用写回本地文件（分支/行号/路径守卫 + 原子写）。
+- **Reactions**：PR 与行内评论的 reactionGroups 聚合 + toggle 端点 + UI。
+- **Pending review**：详情展示当前用户未提交评审，支持丢弃。
+- **筛选与预览**：PR 支持 assignee/reviewer 过滤（走 `/search/issues`）；
+  创建 PR 前可 compare base...head 预览变更文件。
+- **多远程与 GHE**：项目上下文返回全部 GitHub 远程并可切换 PR 远程；
+  GHE 支持 `/meta` 版本检测（设置页展示）。
+- **多账户 git 鉴权**：项目/默认账户选择写入 host→login 偏好，askpass 优先精确取凭证。
+- **Actions**：后端内置 workflow/action schema 子集校验（YAML/必填键/job/step/runs），
+  面板可校验编辑器当前文件；保留 schemastore 参考入口。
+- **Tasks 适配**：`GET /repos/:id/github/tasks` 输出 Issue→任务实体（过滤 PR），
+  供提案 5 Tasks 平台直接消费。
+- **Token 体验**：登录对话框提供带 scopes 的 Token 创建链接；check 返回 `missing_scopes` 并提示。
+- **测试**：crate 47+19；backend github_actions 7；stage4-github 75 ×3；
+  UI 接线 10 ×3；api-contract 14。
+
 ### 串联链路与可用性度量（2026-11-06，R5）
 
 - **修复 Diff 行尾噪声（P0）**：`git diff` 增加 `--ignore-cr-at-eol`、commit diff 比较前归一 CRLF；

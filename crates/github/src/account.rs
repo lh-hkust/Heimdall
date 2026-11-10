@@ -47,6 +47,17 @@ pub trait TokenVault: Send + Sync {
 
     /// 移除 git HTTPS 凭证镜像（默认空实现）。
     fn remove_git_credential(&self, _host: &str, _login: &str) {}
+
+    /// 记录“该 host 的 git 鉴权应使用的登录名”（多账户选择，默认空实现）。
+    ///
+    /// askpass 在 prompt 不含 login 时优先按该映射精确取凭证；未设置时回退到
+    /// “host 下只有一条凭证”的保守策略。
+    fn set_git_preferred_login(&self, _host: &str, _login: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 清除该 host 的 git 鉴权登录名偏好（默认空实现）。
+    fn clear_git_preferred_login(&self, _host: &str) {}
 }
 
 /// 令牌在 keychain 中的 key：`github:<host>:<login>`。
@@ -133,6 +144,9 @@ struct AccountsFile {
     /// 项目路径 → 账户 id（项目级默认账户）
     #[serde(default)]
     project_defaults: BTreeMap<String, String>,
+    /// 项目路径 → 远程名（项目级 PR 远程选择，用于多 GitHub 远程切换）
+    #[serde(default)]
+    project_remotes: BTreeMap<String, String>,
 }
 
 /// 账户清单的异步读写存储。
@@ -336,6 +350,36 @@ impl AccountStore {
             .lock()
             .await
             .project_defaults
+            .get(project_path)
+            .cloned()
+    }
+
+    /// 设置项目级 PR 远程名；`None` 表示清除覆盖（回落到远程自动识别）。
+    pub async fn set_project_remote(
+        &self,
+        project_path: &str,
+        remote_name: Option<&str>,
+    ) -> GithubResult<()> {
+        let mut guard = self.inner.lock().await;
+        match remote_name {
+            Some(name) if !name.trim().is_empty() => {
+                guard
+                    .project_remotes
+                    .insert(project_path.to_string(), name.trim().to_string());
+            }
+            _ => {
+                guard.project_remotes.remove(project_path);
+            }
+        }
+        Self::persist_locked(&guard, &self.path)
+    }
+
+    /// 项目级 PR 远程名（无覆盖时为 None）。
+    pub async fn project_remote(&self, project_path: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .await
+            .project_remotes
             .get(project_path)
             .cloned()
     }

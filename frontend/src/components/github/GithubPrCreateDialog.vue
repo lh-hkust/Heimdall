@@ -36,8 +36,31 @@
         <el-switch v-model="draft" />
       </el-form-item>
     </el-form>
+    <el-alert
+      v-if="previewError"
+      type="error"
+      :closable="false"
+      :title="previewError"
+      style="margin-bottom: 8px"
+    />
+    <div v-if="preview" class="gh-preview" data-testid="github-create-preview">
+      <p class="gh-preview-summary">
+        {{ t('github.compareSummary', { ahead: preview.ahead_by, behind: preview.behind_by, commits: preview.total_commits }) }}
+      </p>
+      <div v-if="!preview.files?.length" class="gh-empty">{{ t('github.filesEmpty') }}</div>
+      <ul v-else class="gh-preview-files">
+        <li v-for="file in preview.files" :key="file.filename">
+          <span class="gh-file-name">{{ file.filename }}</span>
+          <span class="gh-add">+{{ file.additions }}</span>
+          <span class="gh-del">-{{ file.deletions }}</span>
+        </li>
+      </ul>
+    </div>
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">{{ t('common.cancel') }}</el-button>
+      <el-button :loading="previewLoading" data-testid="github-create-preview-button" @click="previewChanges">
+        {{ t('github.previewChanges') }}
+      </el-button>
       <el-button type="primary" :loading="saving" data-testid="github-create-submit" @click="submit">
         {{ t('github.createSubmit') }}
       </el-button>
@@ -71,6 +94,9 @@ const labels = ref('')
 const assignees = ref('')
 const draft = ref(false)
 const saving = ref(false)
+const previewLoading = ref(false)
+const preview = ref(null)
+const previewError = ref('')
 
 const branches = computed(() => repo.branches || [])
 
@@ -94,6 +120,24 @@ function splitList(value) {
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean)
+}
+
+/** 创建前变更预览（compare base...head）。 */
+async function previewChanges() {
+  if (!head.value || !base.value) {
+    ElMessage.warning(t('github.branchRequired'))
+    return
+  }
+  previewLoading.value = true
+  previewError.value = ''
+  try {
+    preview.value = await store.compareBranches(props.projectId, base.value, head.value)
+  } catch (e) {
+    preview.value = null
+    previewError.value = handleError(e, t('github.previewFailed'))
+  } finally {
+    previewLoading.value = false
+  }
 }
 
 async function submit() {
@@ -127,3 +171,39 @@ async function submit() {
   }
 }
 </script>
+
+<style scoped>
+.gh-preview {
+  border-top: 1px solid var(--el-border-color-lighter);
+  padding-top: 8px;
+  font-size: 12px;
+}
+.gh-preview-summary {
+  color: var(--el-text-color-secondary);
+  margin: 0 0 6px;
+}
+.gh-preview-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow: auto;
+}
+.gh-preview-files li {
+  display: flex;
+  gap: 8px;
+}
+.gh-file-name {
+  flex: 1;
+  font-family: monospace;
+}
+.gh-add {
+  color: #2da44e;
+}
+.gh-del {
+  color: #cf222e;
+}
+.gh-empty {
+  color: var(--el-text-color-secondary);
+}
+</style>
