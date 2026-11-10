@@ -18,7 +18,7 @@
   CI 状态、检出 PR 分支、Share Project），设置页新增「GitHub 账户」页，克隆对话框新增
   GitHub 仓库标签页（搜索 + 一键选择）。
 - **测试**：`github` crate 47 项单元/集成测试（本地 axum mock，无真实 GitHub 调用）+
-  `frontend/tests/stage4-github-test.mjs`（48 项 API 契约）+ `github-ui-wiring-test.mjs`
+  `frontend/tests/stage4-github-test.mjs`（50 项 API 契约）+ `github-ui-wiring-test.mjs`
   （10 项浏览器接线回归）；两套件均 3 连跑稳定。
 - **路由清单工具**：`gen-api-route-manifest.mjs` 支持多源文件（api.rs + github_api.rs），
   M8 契约测试继续覆盖新增端点。
@@ -33,7 +33,8 @@
 - **详情聚合**：PR 详情返回 `threads`/`conversation`/`partial_errors`；鉴权/限流错误不再被吞成空列表。
 - **线程/对话**：支持已解决/未解决状态与双向切换；PR 会话评论可读可发。
 - **Issue**：新增 Issue 详情聚合端点与 UI 详情抽屉、加载更多。
-- **Share Project**：UI 入口在“无 GitHub 远程”场景可用；已有 origin 时返回 409 保护现有远程配置。
+- **Share Project**：UI 入口在“无 GitHub 远程”场景可用；已有 origin 时返回 409 保护现有远程配置，
+  且 `context` 返回 `has_origin`，前端不再展示必然失败的入口。
 - **删除远程分支**：新增端点与 PR 合并后的清理按钮。
 - **账户语义**：未知账户 404；GET 检查端点不再强制 CSRF；账户文件损坏先备份；
   多账户 git 鉴权固定跟随全局默认账户。

@@ -112,14 +112,6 @@ impl GithubService {
             .ok_or_else(|| GithubError::config("尚未登录 GitHub 账户，请先在设置中添加账户后重试"))
     }
 
-    /// 账户令牌（供 git push/pull 遇到 401/403 时静默使用）。
-    ///
-    /// 返回的字符串只应传给 askpass/凭证注入逻辑，**不得**写入日志或响应体。
-    pub async fn token_for(&self, account_id: &str) -> Option<String> {
-        let account = self.store.get(account_id).await?;
-        self.vault.get_token(&account.credential_key())
-    }
-
     /// 重建某个 host 的 git HTTPS 凭证镜像。
     ///
     /// 多账户约束（W-15）：askpass 对「prompt 不含 login」的场景只在 host 下只有
@@ -478,10 +470,16 @@ mod tests {
             .set_token(&account.credential_key(), "ghp_x")
             .unwrap();
         service.store.upsert(account.clone()).await.unwrap();
-        assert!(service.token_for(&account.id).await.is_some());
+        assert!(service
+            .vault
+            .get_token(&account.credential_key())
+            .is_some());
 
         assert!(service.logout(&account.id).await.unwrap());
-        assert!(service.token_for(&account.id).await.is_none());
+        assert!(service
+            .vault
+            .get_token(&account.credential_key())
+            .is_none());
         assert!(service.accounts().await.is_empty());
     }
 

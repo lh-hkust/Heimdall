@@ -316,6 +316,9 @@ try {
   const ctx = await api('GET', `/repos/${ghProject.id}/github/context`)
   check('识别 GitHub 远程 acme/app', ctx.status === 200 && ctx.json.remote?.owner === 'acme' && ctx.json.remote?.name === 'app')
   check('项目上下文解析到登录账户', ctx.json.account?.login === 'octocat')
+  const localCtx = await api('GET', `/repos/${localProject.id}/github/context`)
+  check('无 origin 项目 has_origin=false（决定 Share 入口）', localCtx.json?.has_origin === false, JSON.stringify(localCtx.json))
+  check('已有 origin 项目 has_origin=true', ctx.json?.has_origin === true && glCtx.json?.has_origin === true)
 
   // 7) 限流实时查询（W-06）
   const rate = await api('GET', '/github/rate-limit')
