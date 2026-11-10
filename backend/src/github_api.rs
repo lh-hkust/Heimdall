@@ -30,6 +30,7 @@ use github::{
 use crate::api::{check_csrf_and_host, resolve_project_root};
 use crate::check_host;
 use crate::error::{AppError, AppResult};
+use crate::model::RemoteInfo;
 use crate::state::AppState;
 
 /// GitHub 集成路由表（由 `api::router()` merge）。
@@ -131,12 +132,12 @@ pub(crate) fn map_github_error(err: GithubError) -> AppError {
 async fn project_and_remote(
     state: &AppState,
     project_id: &str,
-) -> AppResult<(PathBuf, Option<RemoteRepo>)> {
+) -> AppResult<(PathBuf, Vec<RemoteInfo>, Option<RemoteRepo>)> {
     let root = resolve_project_root(state, project_id).await?;
     let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
     let servers = state.github.servers().await;
     let remote = github::detect_remote(remotes.iter().map(|r| r.url.as_str()), &servers);
-    Ok((root, remote))
+    Ok((root, remotes, remote))
 }
 
 /// 项目必须是 GitHub 仓库，否则给出可操作提示。
@@ -144,7 +145,7 @@ async fn require_remote(
     state: &AppState,
     project_id: &str,
 ) -> AppResult<(PathBuf, RemoteRepo, String)> {
-    let (root, remote) = project_and_remote(state, project_id).await?;
+    let (root, _remotes, remote) = project_and_remote(state, project_id).await?;
     let remote = remote.ok_or_else(|| {
         AppError::no_remote("当前项目没有 GitHub 远程仓库，请先添加 origin 远程后重试")
     })?;
@@ -174,6 +175,8 @@ struct RepoContext {
     project_default_id: Option<String>,
     /// 已登录账户覆盖的服务器主机名
     servers: Vec<String>,
+    /// 项目是否已有 `origin` 远程（前端据此决定是否提供 Share 入口，W-13 UI 侧）
+    has_origin: bool,
 }
 
 // ---------------- 账户 ----------------
@@ -417,7 +420,8 @@ async fn repo_context(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
 ) -> AppResult<Json<RepoContext>> {
-    let (root, remote) = project_and_remote(&state, &project_id).await?;
+    let (root, remotes, remote) = project_and_remote(&state, &project_id).await?;
+    let has_origin = remotes.iter().any(|remote| remote.name == "origin");
     let project_path = root.to_string_lossy().replace('\\', "/");
     let project_default_id = state.github.project_default(&project_path).await;
     let account = state
@@ -438,6 +442,7 @@ async fn repo_context(
         account,
         project_default_id,
         servers,
+        has_origin,
     }))
 }
 

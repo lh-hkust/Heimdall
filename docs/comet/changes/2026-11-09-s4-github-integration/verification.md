@@ -6,7 +6,7 @@
 
 ## 0. 审计修复记录（2026-11-10）
 
-> 审查报告：[`audit/2026-11-10-github-integration-audit.md`](../../../../audit/2026-11-10-github-integration-audit.md)
+> 审查报告：工作区外知识库 `heimdall-project/audit/2026-11-10-github-integration-audit.md`（未入库，路径不入仓以免泄漏本地目录）。
 > 22 项问题按依赖分层全部修复；本文件后续验收表已按修复后状态更新。
 
 | ID | 问题 | 修复要点 | 回归证据 |
@@ -20,7 +20,7 @@
 | W-03 | 写入后缓存不失效 | 所有写方法成功后 `clear_cache()` | 单测 `write_operations_invalidate_cache` + E2E「创建 PR 后列表立即可见」 |
 | W-06 | 限流端点恒 0/0 | `GithubService::rate_limit` 实时查询 `GET /rate_limit`，失败回退快照 | 单测 `rate_limit_is_queried_from_api` + E2E「限流查询确实调用 API」 |
 | W-05 | reviewers/labels/assignees 端点误用 | 拆分 `requested_reviewers` / `issues/labels` / `issues/assignees`，失败以 `warnings` 返回 | 单测 `meta_uses_dedicated_endpoints` + E2E「均走专用端点」 |
-| W-13 | Share 覆盖已有 origin | 先检查 origin；已存在返回 409 `REMOTE_EXISTS` 且不建仓 | E2E「已有 origin 时分享返回 409 / 未创建仓库」 |
+| W-13 | Share 覆盖已有 origin | 先检查 origin；已存在返回 409 `REMOTE_EXISTS` 且不建仓；**context 返回 `has_origin`，前端据此隐藏必然失败的 Share 入口** | E2E「已有 origin 时分享返回 409 / 未创建仓库」+ `has_origin` 断言 |
 | W-14 | 推送预检只认 origin | 按 remote URL 匹配目标仓库；支持 `owner:branch` | 代码审阅 + PR 创建路径回归（`skip_push_check` 之外逻辑保持） |
 | W-12 | 详情子请求错误被吞 | 鉴权/权限/限流直接报错；其余降级并返回 `partial_errors` | E2E「详情无可降级错误」；单测覆盖错误分类 |
 | W-08 | 线程状态/取消解决 | 详情聚合 `threads`；前端展示已解决/未解决并双向切换 | E2E「详情含 review threads」「按评论 id 解决线程」 |
@@ -160,9 +160,9 @@ test result: ok. 3 passed; 0 failed     # github_api 错误映射单测
 
 ```text
 $ node tests/stage4-github-test.mjs   # 3 连跑
-===== stage4-github: 48 passed, 0 failed =====
-===== stage4-github: 48 passed, 0 failed =====
-===== stage4-github: 48 passed, 0 failed =====
+===== stage4-github: 50 passed, 0 failed =====
+===== stage4-github: 50 passed, 0 failed =====
+===== stage4-github: 50 passed, 0 failed =====
 ```
 
 覆盖：账户空态 → 令牌登录（响应/落盘均无令牌）→ 登录名不匹配 400 → 无效令牌 401 →

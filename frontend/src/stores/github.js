@@ -76,6 +76,12 @@ export const useGithubStore = defineStore('github', {
     remote: (state) => state.context?.remote || null,
     isGithubRepo: (state) => !!state.context?.remote,
     projectAccount: (state) => state.context?.account || null,
+    /**
+     * 是否提供「分享到 GitHub」入口（W-13 UI 侧）：
+     * 目标场景是**还没有 origin** 的项目；已有 origin 时后端会 409 保护现有配置，
+     * 前端不应展示一个必然失败的入口。
+     */
+    canShare: (state) => state.accounts.length > 0 && !state.context?.has_origin,
     accountOptions: (state) =>
       state.accounts.map((a) => ({
         id: a.id,

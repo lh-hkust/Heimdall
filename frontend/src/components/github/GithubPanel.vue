@@ -31,7 +31,7 @@
         {{ t('github.login') }}
       </el-button>
       <el-button
-        v-if="accounts.length"
+        v-if="store.canShare"
         size="small"
         data-testid="github-share-button"
         @click="openShare"
@@ -57,7 +57,7 @@
       <p>{{ t('github.notGithubRepo') }}</p>
       <!-- W-01：Share Project 的目标场景就是“还没有 GitHub 远程”，入口必须在此可见 -->
       <el-button
-        v-if="accounts.length"
+        v-if="store.canShare"
         size="small"
         type="primary"
         data-testid="github-share-from-empty"
