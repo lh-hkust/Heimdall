@@ -30,8 +30,21 @@
       >
         {{ t('github.login') }}
       </el-button>
-      <el-button v-if="store.isGithubRepo" size="small" @click="openShare">
+      <el-button
+        v-if="accounts.length"
+        size="small"
+        data-testid="github-share-button"
+        @click="openShare"
+      >
         {{ t('github.shareProject') }}
+      </el-button>
+      <el-button
+        v-if="store.isGithubRepo"
+        size="small"
+        data-testid="github-actions-schema-button"
+        @click="openSchema"
+      >
+        {{ t('github.actionsSchema') }}
       </el-button>
     </header>
 
@@ -41,7 +54,17 @@
       {{ t('github.accountsEmpty') }}
     </div>
     <div v-else-if="!store.isGithubRepo" class="gh-empty" data-testid="github-no-remote">
-      {{ t('github.notGithubRepo') }}
+      <p>{{ t('github.notGithubRepo') }}</p>
+      <!-- W-01：Share Project 的目标场景就是“还没有 GitHub 远程”，入口必须在此可见 -->
+      <el-button
+        v-if="accounts.length"
+        size="small"
+        type="primary"
+        data-testid="github-share-from-empty"
+        @click="openShare"
+      >
+        {{ t('github.shareProject') }}
+      </el-button>
     </div>
     <template v-else>
       <div class="gh-toolbar">
@@ -123,13 +146,19 @@
           <el-input
             v-model="store.issueSearch"
             size="small"
-            :placeholder="t('github.filterLabel')"
+            :placeholder="t('github.searchIssues')"
             @keyup.enter="reloadIssues"
           />
           <el-button size="small" @click="reloadIssues">{{ t('github.refresh') }}</el-button>
         </div>
         <ul v-loading="store.issuesLoading" class="gh-issue-list" data-testid="github-issues-list">
-          <li v-for="issue in store.issues" :key="issue.number" class="gh-issue-row">
+          <li
+            v-for="issue in store.issues"
+            :key="issue.number"
+            class="gh-issue-row"
+            :data-testid="`github-issue-row-${issue.number}`"
+            @click="openIssue(issue.number)"
+          >
             <span class="gh-number">#{{ issue.number }}</span>
             <span class="gh-pull-title">{{ issue.title }}</span>
             <el-tag size="small" :type="issue.state === 'open' ? 'success' : 'info'">
@@ -143,6 +172,9 @@
             {{ t('github.emptyIssues') }}
           </li>
         </ul>
+        <el-button v-if="store.issuesHasNext" size="small" class="gh-more" @click="loadMoreIssues">
+          {{ t('github.loadMore') }}
+        </el-button>
       </template>
     </template>
 
@@ -165,7 +197,32 @@
 
     <GithubLoginDialog v-model="loginVisible" @done="onLoggedIn" />
 
+    <el-drawer
+      v-model="issueDrawerVisible"
+      :title="t('github.issueDetail')"
+      size="55%"
+      @closed="store.clearIssue()"
+    >
+      <GithubIssueDetail
+        :project-id="projectId"
+        :detail="store.issueDetail"
+        :loading="store.issueLoading"
+        @refresh="refreshIssue"
+      />
+    </el-drawer>
+
+    <el-dialog v-model="schemaVisible" :title="t('github.actionsSchema')" width="560px">
+      <el-alert type="info" :closable="false" :title="t('github.actionsSchemaHint')" />
+      <div v-if="schemaInfo" class="gh-schema" data-testid="github-actions-schema">
+        <p><strong>workflow</strong>：{{ (schemaInfo.workflow?.globs || []).join(', ') }}</p>
+        <p class="gh-muted">{{ schemaInfo.workflow?.schema_url }}</p>
+        <p><strong>action</strong>：{{ (schemaInfo.action?.globs || []).join(', ') }}</p>
+        <p class="gh-muted">{{ schemaInfo.action?.schema_url }}</p>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="shareVisible" :title="t('github.shareProject')" width="460px">
+      <el-alert type="warning" :closable="false" :title="t('github.shareOriginHint')" />
       <el-form label-width="100px">
         <el-form-item :label="t('github.shareName')">
           <el-input v-model="shareName" data-testid="github-share-name" />
@@ -191,12 +248,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { t } from '../../i18n/index.js'
-import { handleError, githubShareProject } from '../../api'
+import { handleError, githubShareProject, githubActionsSchema } from '../../api'
 import { useGithubStore } from '../../stores/github'
 import { useRepoStore } from '../../stores/repo'
 import GithubPrDetail from './GithubPrDetail.vue'
 import GithubPrCreateDialog from './GithubPrCreateDialog.vue'
 import GithubLoginDialog from './GithubLoginDialog.vue'
+import GithubIssueDetail from './GithubIssueDetail.vue'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -207,9 +265,12 @@ const repo = useRepoStore()
 const tab = ref('pulls')
 const error = ref('')
 const drawerVisible = ref(false)
+const issueDrawerVisible = ref(false)
 const createVisible = ref(false)
 const loginVisible = ref(false)
 const shareVisible = ref(false)
+const schemaVisible = ref(false)
+const schemaInfo = ref(null)
 const shareName = ref('')
 const sharePrivate = ref(false)
 const shareDescription = ref('')
@@ -227,8 +288,9 @@ async function refresh() {
   error.value = ''
   try {
     await store.loadAccounts()
-    accountId.value = store.projectAccount?.id || ''
+    // W-18：先刷新 context 再取项目账户，避免用上一个项目的旧账户初始化下拉。
     await store.loadContext(props.projectId)
+    accountId.value = store.projectAccount?.id || ''
     if (store.isGithubRepo) {
       await Promise.all([store.loadPulls(props.projectId), store.loadRateLimit()])
     }
@@ -261,6 +323,38 @@ async function reloadIssues() {
   }
 }
 
+async function loadMoreIssues() {
+  try {
+    await store.loadIssues(props.projectId, { append: true })
+  } catch (e) {
+    error.value = handleError(e, t('github.loadFailed'))
+  }
+}
+
+async function openIssue(number) {
+  issueDrawerVisible.value = true
+  try {
+    await store.loadIssue(props.projectId, number)
+  } catch (e) {
+    error.value = handleError(e, t('github.loadFailed'))
+  }
+}
+
+async function refreshIssue() {
+  if (store.selectedIssueNumber != null) {
+    await store.loadIssue(props.projectId, store.selectedIssueNumber)
+  }
+}
+
+async function openSchema() {
+  schemaVisible.value = true
+  try {
+    schemaInfo.value = await githubActionsSchema(props.projectId)
+  } catch (e) {
+    ElMessage.error(handleError(e, t('github.actionsSchemaFailed')))
+  }
+}
+
 async function openDetail(number) {
   drawerVisible.value = true
   try {
@@ -277,6 +371,9 @@ async function refreshDetail() {
 }
 
 async function onCreated(pull) {
+  // W-05：reviewers/labels/assignees 若未生效，后端以 warnings 透传，这里必须提示用户。
+  const warnings = pull?.warnings || []
+  for (const warning of warnings) ElMessage.warning(warning)
   await reloadPulls()
   await openDetail(pull.number)
 }

@@ -56,8 +56,27 @@
           <el-button size="small" :loading="worktreeLoading" data-testid="github-open-worktree" @click="openInWorktree">
             {{ t('github.openWorktree') }}
           </el-button>
+          <el-button
+            v-if="canDeleteBranch"
+            size="small"
+            type="danger"
+            plain
+            :loading="deleteBranchLoading"
+            data-testid="github-delete-remote-branch"
+            @click="deleteRemoteBranch"
+          >
+            {{ t('github.deleteRemoteBranch') }}
+          </el-button>
         </div>
       </header>
+
+      <el-alert
+        v-if="partialErrors.length"
+        type="warning"
+        :closable="false"
+        :title="partialErrors.join('；')"
+        class="gh-alert"
+      />
 
       <section class="gh-section">
         <h4>{{ t('github.checks') }}</h4>
@@ -113,6 +132,7 @@
           </li>
         </ul>
         <div class="gh-review-form">
+          <span class="gh-muted">{{ t('github.reviewEvent') }}</span>
           <el-select v-model="reviewEvent" size="small" style="width: 160px">
             <el-option :label="t('github.reviewApprove')" value="APPROVE" />
             <el-option :label="t('github.reviewRequestChanges')" value="REQUEST_CHANGES" />
@@ -133,9 +153,23 @@
             <div class="gh-comment-head">
               <span class="gh-comment-author">{{ comment.user?.login }}</span>
               <span class="gh-file-name">{{ comment.path }}:{{ comment.line || comment.original_line }}</span>
+              <el-tag
+                v-if="threadOf(comment)"
+                size="small"
+                :type="threadOf(comment).is_resolved ? 'success' : 'warning'"
+                :data-testid="`github-thread-state-${comment.id}`"
+              >
+                {{ threadOf(comment).is_resolved ? t('github.resolved') : t('github.unresolved') }}
+              </el-tag>
               <el-button link size="small" @click="startReply(comment.id)">{{ t('github.reply') }}</el-button>
-              <el-button link size="small" type="primary" @click="resolve(comment.id)">
-                {{ t('github.resolve') }}
+              <el-button
+                v-if="threadOf(comment)"
+                link
+                size="small"
+                type="primary"
+                @click="toggleThread(comment)"
+              >
+                {{ threadOf(comment).is_resolved ? t('github.unresolve') : t('github.resolve') }}
               </el-button>
             </div>
             <div class="gh-comment-body">{{ comment.body }}</div>
@@ -147,6 +181,26 @@
             </div>
           </li>
         </ul>
+      </section>
+
+      <section class="gh-section">
+        <h4>{{ t('github.conversation') }}</h4>
+        <div v-if="!conversation.length" class="gh-empty">{{ t('github.conversationEmpty') }}</div>
+        <ul v-else class="gh-comments">
+          <li v-for="entry in conversation" :key="entry.id">
+            <div class="gh-comment-head">
+              <span class="gh-comment-author">{{ entry.user?.login }}</span>
+              <span class="gh-muted">{{ entry.created_at }}</span>
+            </div>
+            <div class="gh-comment-body">{{ entry.body }}</div>
+          </li>
+        </ul>
+        <div class="gh-comment-box">
+          <el-input v-model="conversationBody" type="textarea" :rows="2" :placeholder="t('github.replyPlaceholder')" />
+          <el-button size="small" type="primary" :loading="conversationSaving" data-testid="github-conversation-submit" @click="submitConversation">
+            {{ t('github.commentSubmit') }}
+          </el-button>
+        </div>
       </section>
 
       <section class="gh-section">
@@ -196,14 +250,30 @@ const commentLine = ref(1)
 const commentBody = ref('')
 const replyTo = ref(null)
 const replyBody = ref('')
+const conversationBody = ref('')
+const conversationSaving = ref(false)
+const deleteBranchLoading = ref(false)
 
 const pull = computed(() => props.detail?.pull || null)
 const files = computed(() => props.detail?.files || [])
 const reviews = computed(() => props.detail?.reviews || [])
 const comments = computed(() => props.detail?.comments || [])
+const threads = computed(() => props.detail?.threads || [])
+const conversation = computed(() => props.detail?.conversation || [])
+const partialErrors = computed(() => props.detail?.partial_errors || [])
 const checks = computed(() => props.detail?.checks || [])
 const timeline = computed(() => props.detail?.timeline || [])
 const canMerge = computed(() => pull.value && pull.value.state === 'open' && !pull.value.merged)
+const canDeleteBranch = computed(() => {
+  const head = pull.value?.head?.ref
+  const base = pull.value?.base?.ref
+  return !!pull.value?.merged && !!head && head !== base
+})
+
+/** 找到评论所属 review thread（后端详情已聚合 threads，W-08）。 */
+function threadOf(comment) {
+  return threads.value.find((thread) => (thread.comment_ids || []).includes(comment.id)) || null
+}
 
 const stateType = computed(() => {
   if (!pull.value) return 'info'
@@ -384,13 +454,66 @@ async function submitReply(commentId) {
   }
 }
 
-async function resolve(commentId) {
+/** 切换 review thread 的解决状态（W-08：支持取消解决）。 */
+async function toggleThread(comment) {
+  const thread = threadOf(comment)
+  if (!thread) return
   try {
-    await store.resolveComment(props.projectId, pull.value.number, commentId, true)
-    ElMessage.success(t('github.resolved'))
+    await store.resolveComment(
+      props.projectId,
+      pull.value.number,
+      comment.id,
+      !thread.is_resolved,
+    )
+    ElMessage.success(thread.is_resolved ? t('github.unresolved') : t('github.resolved'))
     emit('refresh')
   } catch (e) {
     ElMessage.error(handleError(e, t('github.commentFailed')))
+  }
+}
+
+/** 发表 PR 会话评论（W-09：非行内评论）。 */
+async function submitConversation() {
+  if (!conversationBody.value.trim()) return
+  conversationSaving.value = true
+  try {
+    await store.addConversationComment(
+      props.projectId,
+      pull.value.number,
+      conversationBody.value.trim(),
+    )
+    conversationBody.value = ''
+    ElMessage.success(t('github.commentAdded'))
+    emit('refresh')
+  } catch (e) {
+    ElMessage.error(handleError(e, t('github.commentFailed')))
+  } finally {
+    conversationSaving.value = false
+  }
+}
+
+/** 删除已合并 PR 的远程源分支（验收 §5.5.3）。 */
+async function deleteRemoteBranch() {
+  const branch = pull.value?.head?.ref
+  if (!branch) return
+  try {
+    await ElMessageBox.confirm(
+      t('github.deleteRemoteBranchConfirm', { branch }),
+      t('github.deleteRemoteBranch'),
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  deleteBranchLoading.value = true
+  try {
+    await store.deleteRemoteBranch(props.projectId, branch)
+    ElMessage.success(t('github.deleteRemoteBranchDone', { branch }))
+    emit('refresh')
+  } catch (e) {
+    ElMessage.error(handleError(e, t('github.deleteRemoteBranchFailed')))
+  } finally {
+    deleteBranchLoading.value = false
   }
 }
 </script>
@@ -400,6 +523,9 @@ async function resolve(commentId) {
   padding: 12px 16px;
   height: 100%;
   overflow: auto;
+}
+.gh-alert {
+  margin-bottom: 12px;
 }
 .gh-title-row {
   display: flex;

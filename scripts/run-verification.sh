@@ -329,6 +329,9 @@ run_suite stage4-product-ux 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="lo
 # 测试自带后端实例（动态空闲端口 + 临时 HEIMDALL_CONFIG_PATH + HEIMDALL_GITHUB_API_BASE），
 # 不依赖共享 2652 实例，也不消耗真实 GitHub 配额。
 run_suite stage4-github 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" node tests/stage4-github-test.mjs
+# ---- 阶段 4 · 3.5.1 GitHub UI 接线 ----
+# 浏览器回归：GitHub 工具窗口注册、OAuth 分支可见、非 GitHub 项目分享入口可见。
+run_suite github-ui-wiring 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" node tests/github-ui-wiring-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）

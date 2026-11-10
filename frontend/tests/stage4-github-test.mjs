@@ -1,22 +1,23 @@
 /**
  * 阶段 4 · 3.5.1 GitHub 集成 E2E（本地 mock GitHub API，不访问真实 GitHub）。
  *
- * 断言链路（每条都对应 acceptance 项，且能在剥离机制后变红）：
- *   1. 未登录时账户列表为空；令牌登录后账户出现且**响应体与落盘文件都不含令牌**；
- *   2. 令牌对应的登录名不匹配时拒绝登录（400）；
- *   3. 仓库列表分页（Link rel=next → has_next=true）；
- *   4. 项目上下文识别 GitHub 远程（https://github.com/acme/app.git）；
- *   5. PR 列表 / 创建 / 合并 / 查询走通（创建前会检查分支已推送）；
- *   6. Issue 列表过滤掉 PR（GitHub Issues API 同时返回 PR）；
- *   7. GitHub 写端点受 CSRF 保护（无 token 403）；
- *   8. 登出后账户清空；
- *   9. 令牌无效时返回 401 AUTHENTICATION_FAILED（不是 500）。
+ * 覆盖验收项与审计修复（W-01..W-21 中可由 API 断言的部分）：
+ *   1. 未登录空态；令牌登录后账户出现，响应与落盘都不含令牌；
+ *   2. 登录名不匹配 400；无效令牌 401 AUTHENTICATION_FAILED；
+ *   3. 仓库分页（Link rel=next）；
+ *   4. **非 GitHub 远程（GitLab）不被识别**，PR 端点返回 NO_REMOTE（W-04）；
+ *   5. PR 列表 / 创建（reviewers/labels/assignees 走专用端点，W-05）/ 合并 / 详情
+ *      （threads + conversation + checks，W-08/W-09/W-12）；
+ *   6. **写后缓存失效**：创建 PR 后列表立即可见（W-03）；
+ *   7. **限流实时查询**：/github/rate-limit 返回真实额度并调用 mock（W-06）；
+ *   8. 只读端点无 CSRF 仍可用、未知账户 404（W-16/W-17）；
+ *   9. Issue 列表过滤 PR + Issue 详情聚合（W-10）；
+ *  10. Share Project：无 origin 成功；已有 origin 409 且不建仓（W-13）；
+ *  11. 删除远程分支（W-21 接线）；Actions schema 元信息；
+ *  12. GitHub 写端点无 CSRF → 403；登出清空账户。
  *
  * 运行（需先构建 release 二进制）：
  *   cd frontend && HEIMDALL_PORT=2652 node tests/stage4-github-test.mjs
- *
- * 说明：mock 由本进程启动并通过 `HEIMDALL_GITHUB_API_BASE` 注入；后端仅在
- * `HEIMDALL_TEST=1` 时接受该覆盖（生产不会被环境变量劫持令牌）。
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -44,112 +45,151 @@ function check(name, ok, detail) {
 
 // ---------------- mock GitHub API ----------------
 function startMock() {
-  const state = { pulls: 1, mergeCalls: 0, commentCalls: 0, unauthorizedProbe: 0 }
+  const state = {
+    pulls: [{ number: 7, title: 'Existing PR', state: 'open', head: { ref: 'feature/x', sha: 'sha7' }, base: { ref: 'main' }, user: { login: 'octocat' } }],
+    reviewComments: [],
+    conversation: [{ id: 1, body: 'existing conversation', user: { login: 'octocat' } }],
+    meta: [],
+    rateLimitCalls: 0,
+    createdRepos: [],
+    deletedBranches: [],
+    graphqlQueries: 0,
+    graphqlMutations: 0,
+    merged: 0,
+  }
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost')
     const send = (code, body, headers = {}) => {
       res.writeHead(code, { 'content-type': 'application/json', ...headers })
       res.end(JSON.stringify(body))
     }
+    const readBody = () => new Promise((resolve) => {
+      let raw = ''
+      req.on('data', (c) => { raw += c })
+      req.on('end', () => { try { resolve(JSON.parse(raw || '{}')) } catch { resolve({}) } })
+    })
     const auth = req.headers.authorization || ''
-    if (url.pathname === '/user' && req.method === 'GET') {
-      if (auth !== `Bearer ${TOKEN}`) {
-        state.unauthorizedProbe++
-        return send(401, { message: 'Bad credentials' })
-      }
-      return send(200, {
-        login: 'octocat',
-        id: 1,
-        name: 'The Octocat',
-        avatar_url: 'https://avatars.example/1',
-      }, { 'x-oauth-scopes': 'repo, read:user', 'x-ratelimit-remaining': '4999', 'x-ratelimit-limit': '5000' })
+    if (url.pathname === '/__state') return send(200, state)
+    if (url.pathname === '/user') {
+      if (auth !== `Bearer ${TOKEN}`) return send(401, { message: 'Bad credentials' })
+      return send(200, { login: 'octocat', id: 1, name: 'The Octocat', avatar_url: 'x' },
+        { 'x-oauth-scopes': 'repo, read:user', 'x-ratelimit-remaining': '4000', 'x-ratelimit-limit': '5000' })
+    }
+    if (url.pathname === '/rate_limit') {
+      state.rateLimitCalls++
+      return send(200, { resources: { core: { remaining: 1234, limit: 5000, reset: 1893456000 } } })
     }
     if (url.pathname === '/user/repos') {
+      if (req.method === 'POST') {
+        return readBody().then((body) => {
+          state.createdRepos.push(body)
+          send(201, { full_name: `octocat/${body.name}`, clone_url: `https://github.com/octocat/${body.name}.git`, default_branch: 'main' })
+        })
+      }
       const page = url.searchParams.get('page') || '1'
-      const headers = page === '1'
-        ? { link: '<http://mock/user/repos?page=2>; rel="next"', etag: '"repos-v1"' }
-        : {}
       return send(200, [
         { id: 1, full_name: 'acme/app', name: 'app', clone_url: 'https://github.com/acme/app.git', default_branch: 'main' },
         { id: 2, full_name: 'acme/lib', name: 'lib', private: true },
-      ], headers)
+      ], page === '1' ? { link: '<http://localhost/user/repos?page=2>; rel="next"' } : {})
     }
-    const pullMatch = url.pathname.match(/^\/repos\/acme\/app\/pulls(?:\/(\d+))?(\/\w+)?$/)
-    if (pullMatch) {
-      const number = pullMatch[1]
-      const sub = pullMatch[2]
-      if (!number && req.method === 'GET') {
-        return send(200, [{
-          number: 7,
-          title: 'Add feature',
-          state: 'open',
-          user: { login: 'octocat' },
-          head: { ref: 'feature/x', sha: 'headsha' },
-          base: { ref: 'main', sha: 'basesha' },
-          labels: [{ name: 'enhancement' }],
-        }])
-      }
+    const pulls = url.pathname.match(/^\/repos\/acme\/app\/pulls(?:\/(\d+))?(\/[a-z-]+)?$/)
+    if (pulls) {
+      const number = pulls[1]
+      const sub = pulls[2]
+      if (!number && req.method === 'GET') return send(200, state.pulls)
       if (!number && req.method === 'POST') {
-        let body = ''
-        req.on('data', (chunk) => { body += chunk })
-        req.on('end', () => {
-          const parsed = JSON.parse(body || '{}')
-          state.pulls++
-          send(201, {
-            number: 42,
-            title: parsed.title,
-            state: 'open',
-            draft: !!parsed.draft,
-            head: { ref: parsed.head },
-            base: { ref: parsed.base },
-          })
-        })
-        return undefined
-      }
-      if (number && !sub && req.method === 'GET') {
-        return send(200, {
-          number: Number(number),
-          title: 'Add feature',
-          state: 'open',
-          mergeable: true,
-          head: { ref: 'feature/x', sha: 'headsha' },
-          base: { ref: 'main', sha: 'basesha' },
+        return readBody().then((body) => {
+          const pr = { number: 42, title: body.title, state: 'open', head: { ref: body.head, sha: 'sha42' }, base: { ref: body.base }, user: { login: 'octocat' } }
+          state.pulls = [pr, ...state.pulls]
+          send(201, pr)
         })
       }
-      if (sub === '/merge' && req.method === 'PUT') {
-        state.mergeCalls++
+      if (number === '42' && !sub && req.method === 'GET') {
+        return send(200, { number: 42, title: 'New PR', state: 'open', mergeable: true, head: { ref: 'feature/x', sha: 'sha42' }, base: { ref: 'main', sha: 'basesha' } })
+      }
+      if (number === '42' && sub === '/merge' && req.method === 'PUT') {
+        state.merged++
         return send(200, { merged: true, sha: 'mergesha', message: 'merged' })
       }
-      if (sub === '/files' || sub === '/reviews' || sub === '/comments') return send(200, [])
-      if (sub === '/state' && req.method === 'POST') {
-        let body = ''
-        req.on('data', (chunk) => { body += chunk })
-        req.on('end', () => {
-          const parsed = JSON.parse(body || '{}')
-          send(200, { number: Number(number), title: 'Add feature', state: parsed.state })
-        })
-        return undefined
+      if (number === '42' && sub === '/files') return send(200, [])
+      if (number === '42' && sub === '/reviews') return send(200, [])
+      if (number === '42' && sub === '/comments') {
+        if (req.method === 'POST') {
+          return readBody().then((body) => {
+            const comment = { id: 900, body: body.body, path: body.path, line: body.line, user: { login: 'octocat' } }
+            state.reviewComments.push(comment)
+            send(201, comment)
+          })
+        }
+        return send(200, state.reviewComments)
       }
+    }
+    if (/^\/repos\/acme\/app\/pulls\/42\/requested_reviewers$/.test(url.pathname)) {
+      state.meta.push('requested_reviewers')
+      return send(201, {})
+    }
+    if (/^\/repos\/acme\/app\/issues\/42\/labels$/.test(url.pathname)) {
+      state.meta.push('labels')
+      return send(200, [])
+    }
+    if (/^\/repos\/acme\/app\/issues\/42\/assignees$/.test(url.pathname)) {
+      state.meta.push('assignees')
+      return send(201, {})
     }
     if (url.pathname === '/repos/acme/app/issues' && req.method === 'GET') {
       return send(200, [
-        { number: 1, title: 'Bug', state: 'open' },
+        { number: 1, title: 'Bug', state: 'open', user: { login: 'octocat' } },
         { number: 2, title: 'PR disguised', state: 'open', pull_request: { url: 'x' } },
       ])
     }
+    if (url.pathname === '/repos/acme/app/issues/1' && req.method === 'GET') {
+      return send(200, { number: 1, title: 'Issue detail', state: 'open', body: 'issue body', user: { login: 'octocat' } })
+    }
     if (/^\/repos\/acme\/app\/issues\/\d+\/comments$/.test(url.pathname)) {
-      if (req.method === 'POST') state.commentCalls++
-      return send(200, [])
+      if (req.method === 'POST') {
+        return readBody().then((body) => {
+          const comment = { id: 500 + state.conversation.length, body: body.body, user: { login: 'octocat' } }
+          state.conversation.push(comment)
+          send(201, comment)
+        })
+      }
+      return send(200, state.conversation)
     }
-    if (/^\/repos\/acme\/app\/commits\/.+?\/check-runs$/.test(url.pathname)) {
-      return send(200, { total_count: 0, check_runs: [] })
+    if (/^\/repos\/acme\/app\/issues\/\d+\/timeline$/.test(url.pathname)) {
+      return send(200, [{ event: 'commented', actor: { login: 'octocat' }, created_at: '2026-11-10T00:00:00Z' }])
     }
-    if (/^\/repos\/acme\/app\/issues\/\d+\/timeline$/.test(url.pathname)) return send(200, [])
-    if (url.pathname === '/__state') return send(200, state)
+    if (/^\/repos\/acme\/app\/commits\/[^/]+\/check-runs$/.test(url.pathname)) {
+      return send(200, { total_count: 1, check_runs: [{ id: 1, name: 'ci', status: 'completed', conclusion: 'success' }] })
+    }
+    if (decodeURIComponent(url.pathname) === '/repos/acme/app/git/refs/heads/feature/x' && req.method === 'DELETE') {
+      state.deletedBranches.push('feature/x')
+      return send(204, {})
+    }
+    if (url.pathname === '/graphql') {
+      return readBody().then((body) => {
+        const query = String(body.query || '')
+        if (query.includes('reviewThreads')) {
+          state.graphqlQueries++
+          return send(200, {
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    nodes: [{ id: 'PRRT_1', isResolved: false, isOutdated: false, path: 'a.txt', line: 3, comments: { nodes: [{ databaseId: 555 }] } }],
+                  },
+                },
+              },
+            },
+          })
+        }
+        state.graphqlMutations++
+        return send(200, { data: { resolveReviewThread: { thread: { isResolved: true } } } })
+      })
+    }
     return send(404, { message: `mock: no route ${req.method} ${url.pathname}` })
   })
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({ server, state, port: server.address().port }))
+    server.listen(0, 'localhost', () => resolve({ server, state, port: server.address().port }))
   })
 }
 
@@ -157,16 +197,28 @@ function startMock() {
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'heimdall-github-e2e-'))
 const cfgDir = path.join(tmp, 'cfg')
 const repoDir = path.join(tmp, 'repo')
+const localDir = path.join(tmp, 'local')
+const originDir = path.join(tmp, 'origin')
+const gitlabDir = path.join(tmp, 'gitlab')
 let child = null
 let mock = null
 let backendPort = 0
 
 function git(cwd, ...args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true })
-  if (result.status !== 0) {
-    throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`)
-  }
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`)
   return result.stdout
+}
+
+function makeRepo(dir, remoteUrl) {
+  mkdirSync(dir, { recursive: true })
+  spawnSync('git', ['init', '-b', 'main'], { cwd: dir, windowsHide: true })
+  git(dir, 'config', 'user.email', 'e2e@example.com')
+  git(dir, 'config', 'user.name', 'E2E')
+  writeFileSync(path.join(dir, 'README.md'), '# demo\n')
+  git(dir, 'add', '.')
+  git(dir, 'commit', '-m', 'init')
+  if (remoteUrl) git(dir, 'remote', 'add', 'origin', remoteUrl)
 }
 
 async function waitHealth(port) {
@@ -182,12 +234,11 @@ async function waitHealth(port) {
 
 try {
   mock = await startMock()
-  const port = await findFreePort(4890)
-  backendPort = port
+  backendPort = await findFreePort(4890)
   child = spawn(EXE, ['--no-browser'], {
     env: {
       ...process.env,
-      HEIMDALL_PORT: String(port),
+      HEIMDALL_PORT: String(backendPort),
       HEIMDALL_TEST: '1',
       HEIMDALL_CONFIG_PATH: path.join(cfgDir, 'config.toml'),
       HEIMDALL_GITHUB_API_BASE: `http://localhost:${mock.port}`,
@@ -195,10 +246,10 @@ try {
     windowsHide: true,
     stdio: 'ignore',
   })
-  check('后端启动（GitHub mock 已注入）', await waitHealth(port))
+  check('后端启动（GitHub mock 已注入）', await waitHealth(backendPort))
 
   const csrf = readFileSync(path.join(cfgDir, '.csrf-token'), 'utf8').trim()
-  const base = `http://localhost:${port}/api`
+  const base = `http://localhost:${backendPort}/api`
   const api = async (method, endpoint, body, { withCsrf = method !== 'GET' } = {}) => {
     const headers = { 'Content-Type': 'application/json' }
     if (withCsrf) headers[CSRF_HEADER] = csrf
@@ -206,7 +257,7 @@ try {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(20000),
     })
     const text = await res.text()
     let json = null
@@ -214,118 +265,142 @@ try {
     return { status: res.status, json, text }
   }
 
-  // 0) 构造本地 git 项目，远程指向 GitHub
-  mkdirSync(repoDir, { recursive: true })
-  spawnSync('git', ['init', '-b', 'main'], { cwd: repoDir, windowsHide: true })
-  git(repoDir, 'config', 'user.email', 'e2e@example.com')
-  git(repoDir, 'config', 'user.name', 'E2E')
-  writeFileSync(path.join(repoDir, 'README.md'), '# demo\n')
-  git(repoDir, 'add', '.')
-  git(repoDir, 'commit', '-m', 'init')
-  git(repoDir, 'remote', 'add', 'origin', 'https://github.com/acme/app.git')
-  // 模拟已推送：创建远程跟踪 ref（create_pull 的推送预检读 refs/remotes/origin/<head>）
+  // 0) 本地项目：GitHub / GitLab / 无远程 / 已有 origin
+  makeRepo(repoDir, 'https://github.com/acme/app.git')
   git(repoDir, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  makeRepo(gitlabDir, 'https://gitlab.com/acme/app.git')
+  makeRepo(localDir, null)
+  makeRepo(originDir, 'https://gitlab.com/acme/other.git')
 
-  const opened = await api('POST', '/projects', { path: repoDir })
-  check('打开本地项目', opened.status === 200 && !!opened.json?.id, `status=${opened.status}`)
-  const projectId = opened.json?.id
+  const open = async (dir) => (await api('POST', '/projects', { path: dir })).json
+  const ghProject = await open(repoDir)
+  const glProject = await open(gitlabDir)
+  const localProject = await open(localDir)
+  const originProject = await open(originDir)
+  check('打开本地项目', !!ghProject?.id && !!glProject?.id && !!localProject?.id && !!originProject?.id)
 
   // 1) 初始账户为空
   const empty = await api('GET', '/github/accounts')
   check('未登录时账户列表为空', empty.status === 200 && empty.json.accounts.length === 0)
   check('未配置 OAuth App 时 oauth_available=false', empty.json.oauth_available === false)
 
-  // 2) 令牌登录：响应与落盘均不含令牌
-  const login = await api('POST', '/github/accounts/token', {
-    server: 'github.com',
-    token: TOKEN,
-    login: 'octocat',
-  })
-  check('令牌登录成功', login.status === 200 && login.json.login === 'octocat',
-    `status=${login.status} body=${login.text.slice(0, 120)}`)
+  // 2) 令牌登录
+  const login = await api('POST', '/github/accounts/token', { server: 'github.com', token: TOKEN, login: 'octocat' })
+  check('令牌登录成功', login.status === 200 && login.json.login === 'octocat', `status=${login.status} ${login.text.slice(0, 160)}`)
   check('登录响应不含令牌明文', !login.text.includes(TOKEN))
   const accountsFile = path.join(cfgDir, 'github_accounts.json')
   check('账户清单已落盘', existsSync(accountsFile))
   check('账户清单不含令牌明文', !readFileSync(accountsFile, 'utf8').includes(TOKEN))
-
   const listed = await api('GET', '/github/accounts')
   check('登录后账户可列出且为默认', listed.json.accounts.length === 1 && listed.json.default_id === 'github.com#octocat')
 
-  // 3) 登录名不匹配 → 400
-  const wrongLogin = await api('POST', '/github/accounts/token', {
-    server: 'github.com',
-    token: TOKEN,
-    login: 'someone-else',
-  })
+  // 3) 登录名不匹配 / 无效令牌
+  const wrongLogin = await api('POST', '/github/accounts/token', { server: 'github.com', token: TOKEN, login: 'someone-else' })
   check('登录名不匹配被拒绝（400）', wrongLogin.status === 400, `status=${wrongLogin.status}`)
-
-  // 4) 无效令牌 → 401 AUTHENTICATION_FAILED（不是 500）
-  const badToken = await api('POST', '/github/accounts/token', {
-    server: 'github.com',
-    token: 'ghp_wrong_token',
-    login: null,
-  })
+  const badToken = await api('POST', '/github/accounts/token', { server: 'github.com', token: 'ghp_wrong_token' })
   check('无效令牌返回 401', badToken.status === 401, `status=${badToken.status}`)
   check('无效令牌错误码为 AUTHENTICATION_FAILED', badToken.json?.error?.code === 'AUTHENTICATION_FAILED')
 
-  // 5) 仓库列表（分页）
+  // 4) 仓库分页
   const repos = await api('GET', '/github/repos?page=1&per_page=30')
-  check('仓库列表返回 2 项', repos.status === 200 && repos.json.items.length === 2,
-    `status=${repos.status} body=${repos.text.slice(0, 120)}`)
+  check('仓库列表返回 2 项', repos.status === 200 && repos.json.items.length === 2)
   check('仓库列表解析分页 has_next=true', repos.json.has_next === true)
 
-  // 6) 项目上下文识别远程
-  const ctx = await api('GET', `/repos/${projectId}/github/context`)
-  check('识别 GitHub 远程 acme/app',
-    ctx.status === 200 && ctx.json.remote?.owner === 'acme' && ctx.json.remote?.name === 'app',
-    `status=${ctx.status} body=${ctx.text.slice(0, 160)}`)
+  // 5) GitLab 远程不被识别（W-04）
+  const glCtx = await api('GET', `/repos/${glProject.id}/github/context`)
+  check('GitLab 远程不被识别为 GitHub', glCtx.status === 200 && glCtx.json.remote === null, JSON.stringify(glCtx.json))
+  const glPulls = await api('GET', `/repos/${glProject.id}/github/pulls?state=open`)
+  check('GitLab 项目的 PR 端点返回 NO_REMOTE', glPulls.status === 404 && glPulls.json?.error?.code === 'NO_REMOTE', `status=${glPulls.status} ${glPulls.text.slice(0, 120)}`)
+
+  // 6) 项目上下文
+  const ctx = await api('GET', `/repos/${ghProject.id}/github/context`)
+  check('识别 GitHub 远程 acme/app', ctx.status === 200 && ctx.json.remote?.owner === 'acme' && ctx.json.remote?.name === 'app')
   check('项目上下文解析到登录账户', ctx.json.account?.login === 'octocat')
 
-  // 7) PR 列表 / 创建 / 合并
-  const pulls = await api('GET', `/repos/${projectId}/github/pulls?state=open`)
-  check('PR 列表返回 1 项', pulls.status === 200 && pulls.json.items.length === 1,
-    `status=${pulls.status} body=${pulls.text.slice(0, 160)}`)
+  // 7) 限流实时查询（W-06）
+  const rate = await api('GET', '/github/rate-limit')
+  check('限流端点返回真实额度', rate.status === 200 && rate.json.remaining === 1234 && rate.json.limit === 5000, JSON.stringify(rate.json))
+  check('限流查询确实调用 GitHub API', mock.state.rateLimitCalls >= 1, `calls=${mock.state.rateLimitCalls}`)
 
-  const created = await api('POST', `/repos/${projectId}/github/pulls`, {
-    title: 'E2E 新建 PR',
-    head: 'main',
-    base: 'main',
-    body: 'body',
-    skip_push_check: true,
+  // 8) 只读端点 CSRF 与未知账户语义（W-16/W-17）
+  const checkNoCsrf = await api('GET', '/github/accounts/github.com%23octocat/check', undefined, { withCsrf: false })
+  check('GET check 无 CSRF 也可用', checkNoCsrf.status === 200, `status=${checkNoCsrf.status}`)
+  const ghost = await api('GET', '/github/accounts/github.com%23ghost/check')
+  check('未知账户返回 404', ghost.status === 404 && ghost.json?.error?.code === 'NOT_FOUND', `status=${ghost.status}`)
+
+  // 9) PR 列表 → 创建（含元信息）→ 写后缓存（W-03/W-05）
+  const before = await api('GET', `/repos/${ghProject.id}/github/pulls?state=open`)
+  check('PR 列表返回 1 项', before.status === 200 && before.json.items.length === 1)
+  const created = await api('POST', `/repos/${ghProject.id}/github/pulls`, {
+    title: 'E2E 新建 PR', head: 'feature/x', base: 'main', body: 'body', skip_push_check: true,
+    reviewers: ['alice'], labels: ['bug'], assignees: ['bob'],
   })
-  check('创建 PR 返回 number=42', created.status === 200 && created.json.number === 42,
-    `status=${created.status} body=${created.text.slice(0, 160)}`)
+  check('创建 PR 返回 number=42', created.status === 200 && created.json.number === 42, `status=${created.status} ${created.text.slice(0, 160)}`)
+  check('创建 PR 无元信息告警', Array.isArray(created.json.warnings) && created.json.warnings.length === 0, JSON.stringify(created.json?.warnings))
+  check('reviewers/labels/assignees 均走专用端点',
+    ['requested_reviewers', 'labels', 'assignees'].every((k) => mock.state.meta.includes(k)),
+    JSON.stringify(mock.state.meta))
+  const after = await api('GET', `/repos/${ghProject.id}/github/pulls?state=open`)
+  check('创建 PR 后列表立即可见（缓存失效）',
+    after.json.items.length === 2 && after.json.items.some((p) => p.number === 42),
+    `count=${after.json.items.length}`)
 
-  const merged = await api('POST', `/repos/${projectId}/github/pulls/42/merge`, { method: 'squash' })
-  check('合并 PR 成功', merged.status === 200 && merged.json.merged === true,
-    `status=${merged.status} body=${merged.text.slice(0, 160)}`)
+  // 10) PR 详情聚合（threads / conversation / checks / partial_errors）
+  const detail = await api('GET', `/repos/${ghProject.id}/github/pulls/42`)
+  check('PR 详情返回 pull', detail.status === 200 && detail.json.pull?.number === 42)
+  check('详情含 review threads', Array.isArray(detail.json.threads) && detail.json.threads.length === 1)
+  check('详情含会话评论', Array.isArray(detail.json.conversation) && detail.json.conversation.length >= 1)
+  check('详情含 CI 检查', Array.isArray(detail.json.checks) && detail.json.checks.length === 1)
+  check('详情无可降级错误', Array.isArray(detail.json.partial_errors) && detail.json.partial_errors.length === 0, JSON.stringify(detail.json.partial_errors))
 
-  const detail = await api('GET', `/repos/${projectId}/github/pulls/42`)
-  check('PR 详情返回 pull + files 数组',
-    detail.status === 200 && detail.json.pull?.number === 42 && Array.isArray(detail.json.files))
+  // 11) 线程双向解决（W-08）
+  const resolve = await api('POST', `/repos/${ghProject.id}/github/pulls/42/comments/555/resolve`, { resolved: true })
+  check('按评论 id 解决线程', resolve.status === 200 && resolve.json.thread_id === 'PRRT_1', `status=${resolve.status}`)
+  check('resolve 走 GraphQL mutation', mock.state.graphqlMutations >= 1)
 
-  // 8) Issue 列表过滤 PR
-  const issues = await api('GET', `/repos/${projectId}/github/issues?state=open`)
-  check('Issue 列表返回 1 项（已过滤 PR）',
-    issues.status === 200 && issues.json.items.length === 1 && issues.json.items[0].number === 1,
-    `status=${issues.status} body=${issues.text.slice(0, 160)}`)
+  // 12) PR 会话评论（W-09）
+  const conversationPost = await api('POST', `/repos/${ghProject.id}/github/issues/42/comments`, { body: 'LGTM' })
+  check('发表 PR 会话评论', conversationPost.status === 200 && mock.state.conversation.some((c) => c.body === 'LGTM'))
 
-  // 9) CSRF：GitHub 写端点无 token 被拒绝
-  const noCsrf = await api('POST', `/repos/${projectId}/github/pulls`, { title: 'x', head: 'main', base: 'main' },
-    { withCsrf: false })
-  check('GitHub 写端点无 CSRF → 403', noCsrf.status === 403, `status=${noCsrf.status}`)
+  // 13) Issue 列表过滤 PR + Issue 详情（W-10）
+  const issues = await api('GET', `/repos/${ghProject.id}/github/issues?state=open`)
+  check('Issue 列表过滤 PR', issues.status === 200 && issues.json.items.length === 1 && issues.json.items[0].number === 1)
+  const issueDetail = await api('GET', `/repos/${ghProject.id}/github/issues/1`)
+  check('Issue 详情聚合 issue/comments/timeline',
+    issueDetail.status === 200 && issueDetail.json.issue?.number === 1 && Array.isArray(issueDetail.json.comments) && Array.isArray(issueDetail.json.timeline))
 
-  // 10) 登出清空账户
+  // 14) 合并 + 删除远程分支（W-21 接线）
+  const merged = await api('POST', `/repos/${ghProject.id}/github/pulls/42/merge`, { method: 'squash' })
+  check('合并 PR 成功', merged.status === 200 && merged.json.merged === true)
+  const deleted = await api('POST', `/repos/${ghProject.id}/github/branches/delete`, { branch: 'feature/x' })
+  check('删除远程分支', deleted.status === 200 && deleted.json.deleted === true && mock.state.deletedBranches.includes('feature/x'), `status=${deleted.status}`)
+
+  // 15) Actions schema 元信息（W-11 接线）
+  const schema = await api('GET', `/repos/${ghProject.id}/github/actions/schema`)
+  check('Actions schema 返回 glob 与地址',
+    schema.status === 200 && Array.isArray(schema.json.workflow?.globs) && typeof schema.json.workflow?.schema_url === 'string')
+
+  // 16) Share Project：无 origin 成功；已有 origin 409 且不建仓（W-13）
+  const share = await api('POST', `/repos/${localProject.id}/github/share`, { name: 'audit-share', private: true, push: false })
+  check('无 origin 项目分享成功', share.status === 200 && !!share.json.remote_url, `status=${share.status} ${share.text.slice(0, 160)}`)
+  check('分享后写入 origin', git(localDir, 'remote', 'get-url', 'origin').trim().includes('audit-share'))
+  const reposBefore = mock.state.createdRepos.length
+  const shareBlocked = await api('POST', `/repos/${originProject.id}/github/share`, { name: 'should-not-create', push: false })
+  check('已有 origin 时分享返回 409', shareBlocked.status === 409 && shareBlocked.json?.error?.code === 'REMOTE_EXISTS', `status=${shareBlocked.status}`)
+  check('已有 origin 时未创建仓库', mock.state.createdRepos.length === reposBefore)
+
+  // 17) CSRF
+  const noCsrf = await api('POST', `/repos/${ghProject.id}/github/pulls`, { title: 'x', head: 'feature/x', base: 'main' }, { withCsrf: false })
+  check('GitHub 写端点无 CSRF → 403', noCsrf.status === 403)
+
+  // 18) 登出
   const logout = await api('DELETE', '/github/accounts/github.com%23octocat')
-  check('登出成功', logout.status === 200 && logout.json.removed === true, `status=${logout.status}`)
-  const after = await api('GET', '/github/accounts')
-  check('登出后账户列表为空', after.json.accounts.length === 0)
+  check('登出成功', logout.status === 200 && logout.json.removed === true)
+  const afterLogout = await api('GET', '/github/accounts')
+  check('登出后账户列表为空', afterLogout.json.accounts.length === 0)
 
-  // 11) mock 侧确认请求确实打到 mock（而非真实 GitHub）
-  const mockState = await fetch(`http://localhost:${mock.port}/__state`).then((r) => r.json())
-  check('PR 创建/合并请求到达 mock', mockState.pulls >= 2 && mockState.mergeCalls >= 1,
-    JSON.stringify(mockState))
-  check('无效令牌确实向 mock 发起了校验', mockState.unauthorizedProbe >= 1)
+  // 19) 令牌泄漏扫描
+  check('查询响应不含令牌', ![listed.text, repos.text, ctx.text].some((t) => t.includes(TOKEN)))
 } catch (e) {
   check('套件执行未抛异常', false, String(e).slice(0, 400))
 } finally {

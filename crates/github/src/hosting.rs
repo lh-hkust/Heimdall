@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::server::GithubServer;
+use crate::server::{GithubServer, GITHUB_COM};
 
 /// 远程地址解析出的仓库标识。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,9 +119,11 @@ fn is_valid_segment(s: &str) -> bool {
         && !s.starts_with('.')
 }
 
-/// 从一组 remote URL 中挑选第一个 GitHub 形态的地址。
+/// 从一组 remote URL 中挑选 GitHub 形态的地址。
 ///
-/// 优先匹配已登录账户的服务器，避免把 GitLab 远程误判为 GHE。
+/// 优先匹配已登录账户的服务器；**未匹配时只允许回退到 `github.com`**，
+/// 绝不把 GitLab/Gitea 等第三方远程当作 GitHub（否则会用 GitHub 账户去查询
+/// 同名仓库，可能展示/操作别人的仓库）。
 pub fn detect_remote<'a, I>(urls: I, servers: &[GithubServer]) -> Option<RemoteRepo>
 where
     I: IntoIterator<Item = &'a str>,
@@ -132,7 +134,7 @@ where
             if servers.iter().any(|s| repo.is_on(s)) {
                 return Some(repo);
             }
-            if fallback.is_none() {
+            if fallback.is_none() && repo.host == GITHUB_COM {
                 fallback = Some(repo);
             }
         }
@@ -218,5 +220,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.host, "ghe.example.com");
+    }
+
+    #[test]
+    fn detect_rejects_non_github_when_no_server_matches() {
+        // W-04：GitLab / 第三方托管不得回退成 GitHub（否则会查询同名 GitHub 仓库）。
+        let servers = vec![GithubServer::github_com()];
+        assert!(detect_remote(["https://gitlab.com/acme/app.git"], &servers).is_none());
+        assert!(detect_remote(["https://gitea.example.com/acme/app.git"], &servers).is_none());
+    }
+
+    #[test]
+    fn detect_falls_back_to_github_com_only() {
+        // 未登录时允许识别 github.com（克隆对话框在登录前也能用）。
+        assert!(detect_remote(["https://github.com/acme/app.git"], &[]).is_some());
+        assert!(detect_remote(["https://gitlab.com/acme/app.git"], &[]).is_none());
     }
 }

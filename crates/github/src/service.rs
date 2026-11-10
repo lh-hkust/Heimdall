@@ -100,19 +100,16 @@ impl GithubService {
         account_id: Option<&str>,
     ) -> GithubResult<GithubAccount> {
         if let Some(id) = account_id {
-            return self.store.get(id).await.ok_or_else(|| {
-                GithubError::config("指定的 GitHub 账户不存在，请刷新账户列表后重试")
-            });
+            return self
+                .store
+                .get(id)
+                .await
+                .ok_or_else(|| GithubError::not_found("GitHub 账户"));
         }
         self.store
             .resolve(project_path)
             .await
             .ok_or_else(|| GithubError::config("尚未登录 GitHub 账户，请先在设置中添加账户后重试"))
-    }
-
-    /// 是否为该账户持有令牌。
-    pub async fn has_token(&self, account: &GithubAccount) -> bool {
-        self.vault.get_token(&account.credential_key()).is_some()
     }
 
     /// 账户令牌（供 git push/pull 遇到 401/403 时静默使用）。
@@ -121,6 +118,31 @@ impl GithubService {
     pub async fn token_for(&self, account_id: &str) -> Option<String> {
         let account = self.store.get(account_id).await?;
         self.vault.get_token(&account.credential_key())
+    }
+
+    /// 重建某个 host 的 git HTTPS 凭证镜像。
+    ///
+    /// 多账户约束（W-15）：askpass 对「prompt 不含 login」的场景只在 host 下只有
+    /// 一个凭证时回退，因此这里**只为全局默认账户保留镜像**，其余账户的镜像删除，
+    /// 使 git push/pull 的鉴权行为确定（跟随全局默认账户）。
+    async fn refresh_git_mirror(&self, server: &GithubServer) {
+        let accounts = self.store.list().await;
+        for account in accounts.iter().filter(|a| &a.server == server) {
+            self.vault
+                .remove_git_credential(server.host(), &account.login);
+        }
+        if let Some(default) = self.store.default_account().await {
+            if &default.server == server {
+                if let Some(token) = self.vault.get_token(&default.credential_key()) {
+                    if let Err(err) =
+                        self.vault
+                            .mirror_git_credential(server.host(), &default.login, &token)
+                    {
+                        tracing::warn!(host = %server.host(), error = %err, "登记 git HTTPS 凭证失败");
+                    }
+                }
+            }
+        }
     }
 
     /// 取得（并缓存）账户对应的客户端。
@@ -187,13 +209,6 @@ impl GithubService {
                 "无法把 GitHub 令牌写入系统凭证库，请检查系统凭证设置后重试（{e}）"
             ))
         })?;
-        // 同步登记 git HTTPS 凭证：push/pull 的 askpass 链路可直接取到令牌。
-        if let Err(err) = self
-            .vault
-            .mirror_git_credential(server.host(), &check.user.login, token)
-        {
-            tracing::warn!(host = %server.host(), error = %err, "登记 git HTTPS 凭证失败");
-        }
 
         let mut account = GithubAccount::with_profile(
             server,
@@ -205,6 +220,8 @@ impl GithubService {
         self.store.upsert(account.clone()).await?;
         // 令牌变化后丢弃旧客户端缓存，确保新令牌立即生效。
         self.clients.lock().await.remove(&account.id);
+        // 按“全局默认账户”重建 git HTTPS 凭证镜像（多账户确定性，W-15）。
+        self.refresh_git_mirror(&account.server).await;
         Ok(account)
     }
 
@@ -265,14 +282,22 @@ impl GithubService {
         if let Err(err) = self.vault.delete_token(&account.credential_key()) {
             tracing::warn!(account = %account_id, error = %err, "删除 GitHub 令牌失败");
         }
+        let removed = self.store.remove(account_id).await?;
+        // 账户已从清单移除，refresh 不会再遍历到它，需显式清理其 git 凭证镜像。
         self.vault
             .remove_git_credential(account.server.host(), &account.login);
-        self.store.remove(account_id).await
+        // 默认账户可能已变：重建该 host 的 git 凭证镜像。
+        self.refresh_git_mirror(&account.server).await;
+        Ok(removed)
     }
 
-    /// 设置全局默认账户。
+    /// 设置全局默认账户（同时重建该 host 的 git 凭证镜像）。
     pub async fn set_default(&self, account_id: &str) -> GithubResult<()> {
-        self.store.set_default(account_id).await
+        self.store.set_default(account_id).await?;
+        if let Some(account) = self.store.get(account_id).await {
+            self.refresh_git_mirror(&account.server).await;
+        }
+        Ok(())
     }
 
     /// 设置 / 清除项目级默认账户。
@@ -296,20 +321,33 @@ impl GithubService {
         self.store.servers().await
     }
 
-    /// 指定账户的限流快照（客户端未初始化时返回默认值）。
+    /// 指定账户的限流状态：优先实时查询 `GET /rate_limit`，失败回退响应头快照。
+    ///
+    /// W-06：旧实现只返回内存快照，首次打开面板会显示 0/0。
     pub async fn rate_limit(&self, account: &GithubAccount) -> RateLimit {
         match self.client(account).await {
-            Ok(client) => client.rate_limit(),
+            Ok(client) => match client.get_rate_limit().await {
+                Ok(rate) => rate,
+                Err(err) => {
+                    tracing::warn!(
+                        account = %account.login,
+                        error = %err.message,
+                        "查询 GitHub 限流失败，回退响应头快照"
+                    );
+                    client.rate_limit()
+                }
+            },
             Err(_) => RateLimit::default(),
         }
     }
 
     /// 令牌校验结果（供「测试连接」按钮）。
     pub async fn check_account(&self, account_id: &str) -> GithubResult<TokenCheck> {
-        let account =
-            self.store.get(account_id).await.ok_or_else(|| {
-                GithubError::config("指定的 GitHub 账户不存在，请刷新账户列表后重试")
-            })?;
+        let account = self
+            .store
+            .get(account_id)
+            .await
+            .ok_or_else(|| GithubError::not_found("GitHub 账户"))?;
         let client = self.client(&account).await?;
         auth::verify_token(&client).await
     }
@@ -328,11 +366,106 @@ mod tests {
         (service, dir)
     }
 
+    /// 记录 git 凭证镜像的测试令牌库（验证 W-15 多账户确定性）。
+    #[derive(Default)]
+    struct TrackingVault {
+        inner: MemoryVault,
+        mirrors: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl TokenVault for TrackingVault {
+        fn get_token(&self, key: &str) -> Option<String> {
+            self.inner.get_token(key)
+        }
+        fn set_token(&self, key: &str, token: &str) -> Result<(), String> {
+            self.inner.set_token(key, token)
+        }
+        fn delete_token(&self, key: &str) -> Result<(), String> {
+            self.inner.delete_token(key)
+        }
+        fn mirror_git_credential(
+            &self,
+            host: &str,
+            login: &str,
+            _token: &str,
+        ) -> Result<(), String> {
+            self.mirrors
+                .lock()
+                .map_err(|e| e.to_string())?
+                .push((host.to_string(), login.to_string()));
+            Ok(())
+        }
+        fn remove_git_credential(&self, host: &str, login: &str) {
+            if let Ok(mut mirrors) = self.mirrors.lock() {
+                mirrors.retain(|(h, l)| !(h == host && l == login));
+            }
+        }
+    }
+
+    async fn tracking_service() -> (GithubService, Arc<TrackingVault>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TrackingVault::default());
+        let service =
+            GithubService::new(dir.path().join("github_accounts.json"), vault.clone(), None);
+        (service, vault, dir)
+    }
+
+    fn mirrors(vault: &TrackingVault) -> Vec<(String, String)> {
+        vault.mirrors.lock().unwrap().clone()
+    }
+
     #[tokio::test]
     async fn resolve_requires_login() {
         let (service, _dir) = service().await;
         let err = service.resolve_account(None, None).await.unwrap_err();
         assert!(err.message.contains("请先"));
+    }
+
+    #[tokio::test]
+    async fn resolve_unknown_explicit_account_is_not_found() {
+        let (service, _dir) = service().await;
+        let err = service
+            .resolve_account(None, Some("github.com#ghost"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, crate::error::GithubErrorKind::NotFound);
+        let err = service.check_account("github.com#ghost").await.unwrap_err();
+        assert_eq!(err.kind, crate::error::GithubErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn git_mirror_only_tracks_default_account() {
+        let (service, vault, _dir) = tracking_service().await;
+        let alice = GithubAccount::new(GithubServer::github_com(), "alice");
+        let bob = GithubAccount::new(GithubServer::github_com(), "bob");
+        for account in [&alice, &bob] {
+            service
+                .vault
+                .set_token(&account.credential_key(), "ghp_x")
+                .unwrap();
+            service.store.upsert(account.clone()).await.unwrap();
+        }
+        let server = GithubServer::github_com();
+        service.refresh_git_mirror(&server).await;
+        assert_eq!(
+            mirrors(&vault),
+            vec![("github.com".to_string(), "alice".to_string())],
+            "只有默认账户（首个）应保留 git 凭证镜像"
+        );
+
+        service.set_default(&bob.id).await.unwrap();
+        assert_eq!(
+            mirrors(&vault),
+            vec![("github.com".to_string(), "bob".to_string())],
+            "切换默认账户后镜像应跟随"
+        );
+
+        service.logout(&bob.id).await.unwrap();
+        assert_eq!(
+            mirrors(&vault),
+            vec![("github.com".to_string(), "alice".to_string())],
+            "登出默认账户后镜像应回落到新的默认账户"
+        );
     }
 
     #[tokio::test]

@@ -63,7 +63,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { t } from '../../i18n/index.js'
 import { handleError } from '../../api'
@@ -76,6 +76,9 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'done'])
 
 const store = useGithubStore()
+// W-02：OAuth 可用性来自后端账户接口（`oauth_available`），此前引用了未定义变量，
+// 导致 OAuth 分支永远不渲染。这里显式从 store 取，并在打开时刷新账户信息。
+const oauthAvailable = computed(() => store.oauthAvailable)
 const mode = ref('token')
 const server = ref('')
 const token = ref('')
@@ -96,6 +99,8 @@ watch(
       login.value = ''
       oauthCode.value = ''
       oauthDeviceCode.value = ''
+      // 刷新账户信息以取得 oauth_available（OAuth 分支是否展示）。
+      void store.loadAccounts().catch(() => {})
     } else {
       stopPolling()
     }

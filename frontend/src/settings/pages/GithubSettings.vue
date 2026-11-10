@@ -22,8 +22,17 @@
       <el-table-column prop="name" :label="t('github.loginName')" min-width="140">
         <template #default="{ row }">{{ row.name || '-' }}</template>
       </el-table-column>
-      <el-table-column :label="t('common.confirm')" width="220">
+      <el-table-column :label="t('github.actions')" width="260">
         <template #default="{ row }">
+          <el-button
+            size="small"
+            text
+            type="primary"
+            :data-testid="`github-check-${row.login}`"
+            @click="check(row)"
+          >
+            {{ t('github.check') }}
+          </el-button>
           <el-button
             size="small"
             text
@@ -59,7 +68,7 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { t } from '../../i18n/index.js'
-import { handleError } from '../../api'
+import { handleError, githubCheckAccount, githubAccountRateLimit } from '../../api'
 import { useGithubStore } from '../../stores/github'
 import GithubLoginDialog from '../../components/github/GithubLoginDialog.vue'
 
@@ -92,6 +101,25 @@ async function setDefault(accountId) {
   }
 }
 
+/** 「测试连接」：校验令牌 + 查询剩余额度（W-21：接线 check / rate-limit 端点）。 */
+async function check(row) {
+  try {
+    const [info, rate] = await Promise.all([
+      githubCheckAccount(row.id),
+      githubAccountRateLimit(row.id),
+    ])
+    ElMessage.success(
+      t('github.checkResult', {
+        login: info.login,
+        remaining: rate.remaining,
+        limit: rate.limit,
+      }),
+    )
+  } catch (e) {
+    ElMessage.error(handleError(e, t('github.checkFailed')))
+  }
+}
+
 async function logout(row) {
   try {
     await ElMessageBox.confirm(
@@ -105,7 +133,7 @@ async function logout(row) {
   try {
     await store.logout(row.id)
     await load()
-    ElMessage.success(t('github.logout'))
+    ElMessage.success(t('github.logoutDone'))
   } catch (e) {
     ElMessage.error(handleError(e, t('github.loginFailed')))
   }

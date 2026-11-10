@@ -385,6 +385,12 @@
       ]
     },
     {
+      "path": "/api/repos/:id/github/branches/delete",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
       "path": "/api/repos/:id/github/context",
       "methods": [
         "GET"
@@ -397,16 +403,15 @@
       ]
     },
     {
-      "path": "/api/repos/:id/github/issues/:number/comments",
+      "path": "/api/repos/:id/github/issues/:number",
       "methods": [
-        "GET",
-        "POST"
+        "GET"
       ]
     },
     {
-      "path": "/api/repos/:id/github/issues/:number/timeline",
+      "path": "/api/repos/:id/github/issues/:number/comments",
       "methods": [
-        "GET"
+        "POST"
       ]
     },
     {
@@ -423,15 +428,8 @@
       ]
     },
     {
-      "path": "/api/repos/:id/github/pulls/:number/checks",
-      "methods": [
-        "GET"
-      ]
-    },
-    {
       "path": "/api/repos/:id/github/pulls/:number/comments",
       "methods": [
-        "GET",
         "POST"
       ]
     },
@@ -448,12 +446,6 @@
       ]
     },
     {
-      "path": "/api/repos/:id/github/pulls/:number/files",
-      "methods": [
-        "GET"
-      ]
-    },
-    {
       "path": "/api/repos/:id/github/pulls/:number/merge",
       "methods": [
         "POST"
@@ -462,7 +454,6 @@
     {
       "path": "/api/repos/:id/github/pulls/:number/reviews",
       "methods": [
-        "GET",
         "POST"
       ]
     },

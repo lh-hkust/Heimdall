@@ -17,11 +17,28 @@
 - **前端**：底部 `GitHub` 工具窗口（PR / Issue 列表、详情抽屉、创建 PR、评审与行内评论、
   CI 状态、检出 PR 分支、Share Project），设置页新增「GitHub 账户」页，克隆对话框新增
   GitHub 仓库标签页（搜索 + 一键选择）。
-- **测试**：`github` crate 42 项单元/集成测试（本地 axum mock，无真实 GitHub 调用）+
-  `frontend/tests/stage4-github-test.mjs` 端到端契约（令牌不外泄、分页、PR 全链路、
-  Issue 过滤 PR、CSRF、登出）。
+- **测试**：`github` crate 47 项单元/集成测试（本地 axum mock，无真实 GitHub 调用）+
+  `frontend/tests/stage4-github-test.mjs`（48 项 API 契约）+ `github-ui-wiring-test.mjs`
+  （10 项浏览器接线回归）；两套件均 3 连跑稳定。
 - **路由清单工具**：`gen-api-route-manifest.mjs` 支持多源文件（api.rs + github_api.rs），
   M8 契约测试继续覆盖新增端点。
+
+### GitHub 集成审查修复（2026-11-10）
+
+- **远程识别**：GitLab/Gitea 等第三方远程不再被误识别为 GitHub（fallback 仅 github.com/已登录服务器）。
+- **写后缓存**：创建 PR/评论/合并等写操作后清空条件请求缓存，列表/详情立即可见。
+- **元信息端点**：reviewers/labels/assignees 改走 GitHub 专用端点，失败以 `warnings` 透传。
+- **缓存/重试**：仅幂等方法（GET/HEAD/PUT/DELETE）在 5xx/429 时重试；POST 不重试避免重复创建。
+- **限流**：额度查询改为实时 `GET /rate_limit`，失败回退响应头快照。
+- **详情聚合**：PR 详情返回 `threads`/`conversation`/`partial_errors`；鉴权/限流错误不再被吞成空列表。
+- **线程/对话**：支持已解决/未解决状态与双向切换；PR 会话评论可读可发。
+- **Issue**：新增 Issue 详情聚合端点与 UI 详情抽屉、加载更多。
+- **Share Project**：UI 入口在“无 GitHub 远程”场景可用；已有 origin 时返回 409 保护现有远程配置。
+- **删除远程分支**：新增端点与 PR 合并后的清理按钮。
+- **账户语义**：未知账户 404；GET 检查端点不再强制 CSRF；账户文件损坏先备份；
+  多账户 git 鉴权固定跟随全局默认账户。
+- **清理**：删除未接线的 6 个只读端点与 6 个前端包装、2 个 crate 方法；补齐文案与 i18n；
+  `get_rate_limit`/`clear_cache`/`delete_branch` 全部接线。
 
 ### 串联链路与可用性度量（2026-11-06，R5）
 

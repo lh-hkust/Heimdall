@@ -22,11 +22,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use github::{
-    GithubAccount, GithubCheckRun, GithubError, GithubErrorKind, GithubPullFile, GithubPullRequest,
-    GithubReview, GithubReviewComment, GithubReviewThread, RemoteRepo,
+    GithubAccount, GithubCheckRun, GithubError, GithubErrorKind, GithubIssue, GithubIssueComment,
+    GithubPullFile, GithubPullRequest, GithubReview, GithubReviewComment, GithubReviewThread,
+    RemoteRepo,
 };
 
 use crate::api::{check_csrf_and_host, resolve_project_root};
+use crate::check_host;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -65,17 +67,14 @@ pub fn router() -> Router<Arc<AppState>> {
             post(set_pull_state),
         )
         .route("/repos/:id/github/pulls/:number/merge", post(merge_pull))
-        .route(
-            "/repos/:id/github/pulls/:number/files",
-            get(list_pull_files),
-        )
+        // 详情已聚合 files/reviews/comments/checks（见 get_pull），不再暴露重复的只读端点。
         .route(
             "/repos/:id/github/pulls/:number/reviews",
-            get(list_reviews).post(create_review),
+            post(create_review),
         )
         .route(
             "/repos/:id/github/pulls/:number/comments",
-            get(list_pull_comments).post(create_pull_comment),
+            post(create_pull_comment),
         )
         .route(
             "/repos/:id/github/pulls/:number/comments/:comment_id/replies",
@@ -85,16 +84,17 @@ pub fn router() -> Router<Arc<AppState>> {
             "/repos/:id/github/pulls/:number/comments/:comment_id/resolve",
             post(resolve_pull_comment),
         )
-        .route("/repos/:id/github/pulls/:number/checks", get(list_checks))
         // ---- Issues ----
         .route("/repos/:id/github/issues", get(list_issues))
+        .route("/repos/:id/github/issues/:number", get(get_issue))
         .route(
             "/repos/:id/github/issues/:number/comments",
-            get(list_issue_comments).post(create_issue_comment),
+            post(create_issue_comment),
         )
+        // ---- 远程分支清理（PR 合并后）----
         .route(
-            "/repos/:id/github/issues/:number/timeline",
-            get(list_timeline),
+            "/repos/:id/github/branches/delete",
+            post(delete_remote_branch),
         )
         // ---- Share Project on GitHub ----
         .route("/repos/:id/github/share", post(share_project))
@@ -323,7 +323,8 @@ async fn check_account(
     headers: HeaderMap,
     AxumPath(account_id): AxumPath<String>,
 ) -> AppResult<Json<Value>> {
-    check_csrf_and_host(&state, &headers)?;
+    // 只读端点只做 Host 校验（W-16：GET 不应强制 CSRF，否则 CLI/契约工具不可用）。
+    check_host(&headers)?;
     let check = state
         .github
         .check_account(&account_id)
@@ -555,7 +556,7 @@ async fn create_pull(
     headers: HeaderMap,
     AxumPath(project_id): AxumPath<String>,
     Json(req): Json<CreatePullRequest>,
-) -> AppResult<Json<GithubPullRequest>> {
+) -> AppResult<Json<Value>> {
     check_csrf_and_host(&state, &headers)?;
     let (root, remote, project_path) = require_remote(&state, &project_id).await?;
     if req.title.trim().is_empty() {
@@ -565,7 +566,7 @@ async fn create_pull(
         return Err(AppError::bad_request("请选择源分支和目标分支后再提交"));
     }
     if !req.skip_push_check {
-        ensure_branch_pushed(&state, &root, &req.head).await?;
+        ensure_branch_pushed(&state, &root, &remote, &req.head).await?;
     }
     let (_account, client) = state
         .github
@@ -584,36 +585,65 @@ async fn create_pull(
         )
         .await
         .map_err(map_github_error)?;
-    // reviewers / assignees / labels 是 PR 创建后的补充操作，失败不推翻已创建的 PR。
-    if !req.reviewers.is_empty() || !req.assignees.is_empty() || !req.labels.is_empty() {
+    // reviewers / labels / assignees 使用**专用端点**（W-05）。
+    // PR 已创建，补充信息失败不回滚 PR，但必须把失败原因透传给用户（warnings）。
+    let mut warnings: Vec<String> = Vec::new();
+    if !req.reviewers.is_empty() {
         if let Err(err) = client
-            .update_pull_meta(
-                &remote.owner,
-                &remote.name,
-                pull.number,
-                &req.reviewers,
-                &req.assignees,
-                &req.labels,
-            )
+            .request_reviewers(&remote.owner, &remote.name, pull.number, &req.reviewers)
             .await
         {
-            tracing::warn!(
-                pr = pull.number,
-                error = %err.detail.as_deref().unwrap_or(&err.message),
-                "拉取请求已创建，但设置 reviewers/labels 失败"
-            );
+            warnings.push(format!("Reviewers 未生效：{}", err.message));
         }
     }
-    Ok(Json(pull))
+    if !req.labels.is_empty() {
+        if let Err(err) = client
+            .add_labels(&remote.owner, &remote.name, pull.number, &req.labels)
+            .await
+        {
+            warnings.push(format!("Labels 未生效：{}", err.message));
+        }
+    }
+    if !req.assignees.is_empty() {
+        if let Err(err) = client
+            .add_assignees(&remote.owner, &remote.name, pull.number, &req.assignees)
+            .await
+        {
+            warnings.push(format!("Assignees 未生效：{}", err.message));
+        }
+    }
+    let mut payload = serde_json::to_value(&pull).unwrap_or_else(|_| json!({}));
+    payload["warnings"] = json!(warnings);
+    Ok(Json(payload))
 }
 
 /// 创建 PR 前检查源分支是否已推送到远程（对应提案 §5.3）。
+///
+/// W-14：按项目 remotes 找到与目标 GitHub 仓库一致的 remote（不假定名字是 origin）；
+/// 支持 `owner:branch` 形式的 head（取 `:` 后的分支名）。
 async fn ensure_branch_pushed(
     state: &AppState,
     root: &std::path::Path,
-    branch: &str,
+    remote_repo: &RemoteRepo,
+    head: &str,
 ) -> AppResult<()> {
-    let tracking = format!("refs/remotes/origin/{branch}");
+    let branch = head.rsplit(':').next().unwrap_or(head).trim();
+    if branch.is_empty() {
+        return Err(AppError::bad_request(
+            "请选择要推送的源分支后再创建拉取请求",
+        ));
+    }
+    let remotes = state.git_executor.remotes(root).await.unwrap_or_default();
+    let remote_name = remotes
+        .iter()
+        .find(|remote| {
+            github::parse_remote(&remote.url)
+                .map(|repo| repo.owner == remote_repo.owner && repo.name == remote_repo.name)
+                .unwrap_or(false)
+        })
+        .map(|remote| remote.name.clone())
+        .unwrap_or_else(|| "origin".to_string());
+    let tracking = format!("refs/remotes/{remote_name}/{branch}");
     let out = state
         .git_executor
         .run_utf8(
@@ -644,27 +674,94 @@ async fn get_pull(
         .get_pull(&remote.owner, &remote.name, number)
         .await
         .map_err(map_github_error)?;
-    // 并行拉取详情附属数据：单次 IPC 往返，减少前端瀑布；非关键数据失败降级为空。
-    let (files, reviews, comments, checks, timeline) = tokio::join!(
+    // 并行拉取详情附属数据：单次 IPC 往返，减少前端瀑布。
+    // W-12/W-08/W-09：鉴权/权限/限流错误直接上报；其余子请求失败降级并在
+    // `partial_errors` 中说明（不再伪装成“空列表”）。
+    let (files, reviews, comments, threads, conversation, checks, timeline) = tokio::join!(
         client.list_pull_files(&remote.owner, &remote.name, number, 1, 100),
         client.list_reviews(&remote.owner, &remote.name, number),
         client.list_review_comments(&remote.owner, &remote.name, number),
+        client.list_review_threads(&remote.owner, &remote.name, number),
+        client.list_issue_comments(&remote.owner, &remote.name, number),
         client.list_check_runs(&remote.owner, &remote.name, &pull.head.sha),
         client.list_timeline(&remote.owner, &remote.name, number),
     );
-    let files: Vec<GithubPullFile> = files.map(|p| p.items).unwrap_or_default();
-    let reviews: Vec<GithubReview> = reviews.unwrap_or_default();
-    let comments: Vec<GithubReviewComment> = comments.unwrap_or_default();
-    let checks: Vec<GithubCheckRun> = checks.unwrap_or_default();
-    let timeline: Vec<Value> = timeline.unwrap_or_default();
+    let mut partial_errors: Vec<String> = Vec::new();
+    let files = soft_partial(
+        files.map(|page| page.items),
+        "变更文件",
+        Vec::<GithubPullFile>::new(),
+        &mut partial_errors,
+    )?;
+    let reviews = soft_partial(
+        reviews,
+        "评审",
+        Vec::<GithubReview>::new(),
+        &mut partial_errors,
+    )?;
+    let comments = soft_partial(
+        comments,
+        "行内评论",
+        Vec::<GithubReviewComment>::new(),
+        &mut partial_errors,
+    )?;
+    let threads = soft_partial(
+        threads,
+        "评审线程",
+        Vec::<GithubReviewThread>::new(),
+        &mut partial_errors,
+    )?;
+    let conversation = soft_partial(
+        conversation,
+        "会话评论",
+        Vec::<GithubIssueComment>::new(),
+        &mut partial_errors,
+    )?;
+    let checks = soft_partial(
+        checks,
+        "检查项",
+        Vec::<GithubCheckRun>::new(),
+        &mut partial_errors,
+    )?;
+    let timeline = soft_partial(timeline, "时间线", Vec::<Value>::new(), &mut partial_errors)?;
     Ok(Json(json!({
         "pull": pull,
         "files": files,
         "reviews": reviews,
         "comments": comments,
+        "threads": threads,
+        "conversation": conversation,
         "checks": checks,
         "timeline": timeline,
+        "partial_errors": partial_errors,
     })))
+}
+
+/// 详情子请求的降级策略（W-12）：
+/// - 鉴权/权限/限流：直接返回错误，让用户看到可操作提示；
+/// - 其他失败（解析/上游 5xx/网络）：记录 `partial_errors` 并降级为空集合。
+fn soft_partial<T>(
+    result: Result<T, GithubError>,
+    section: &str,
+    fallback: T,
+    partial_errors: &mut Vec<String>,
+) -> AppResult<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(err)
+            if matches!(
+                err.kind,
+                GithubErrorKind::Auth | GithubErrorKind::Forbidden | GithubErrorKind::RateLimited
+            ) =>
+        {
+            Err(map_github_error(err))
+        }
+        Err(err) => {
+            tracing::warn!(section, error = %err.message, "GitHub 详情子请求失败，已降级为空");
+            partial_errors.push(format!("{section} 加载失败：{}", err.message));
+            Ok(fallback)
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -741,60 +838,6 @@ async fn merge_pull(
 }
 
 #[derive(Debug, Deserialize)]
-struct PageQuery {
-    #[serde(default)]
-    page: Option<u32>,
-    #[serde(default)]
-    per_page: Option<u32>,
-}
-
-async fn list_pull_files(
-    State(state): State<Arc<AppState>>,
-    AxumPath((project_id, number)): AxumPath<(String, u64)>,
-    Query(query): Query<PageQuery>,
-) -> AppResult<Json<Value>> {
-    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
-    let (_account, client) = state
-        .github
-        .client_for(Some(&project_path), None)
-        .await
-        .map_err(map_github_error)?;
-    let page = client
-        .list_pull_files(
-            &remote.owner,
-            &remote.name,
-            number,
-            query.page.unwrap_or(1),
-            query.per_page.unwrap_or(100),
-        )
-        .await
-        .map_err(map_github_error)?;
-    Ok(Json(json!({
-        "items": page.items,
-        "page": page.page,
-        "per_page": page.per_page,
-        "has_next": page.has_next,
-    })))
-}
-
-async fn list_reviews(
-    State(state): State<Arc<AppState>>,
-    AxumPath((project_id, number)): AxumPath<(String, u64)>,
-) -> AppResult<Json<Vec<GithubReview>>> {
-    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
-    let (_account, client) = state
-        .github
-        .client_for(Some(&project_path), None)
-        .await
-        .map_err(map_github_error)?;
-    let reviews = client
-        .list_reviews(&remote.owner, &remote.name, number)
-        .await
-        .map_err(map_github_error)?;
-    Ok(Json(reviews))
-}
-
-#[derive(Debug, Deserialize)]
 struct CreateReviewRequest {
     /// APPROVE / REQUEST_CHANGES / COMMENT
     event: String,
@@ -830,25 +873,6 @@ async fn create_review(
         .await
         .map_err(map_github_error)?;
     Ok(Json(review))
-}
-
-async fn list_pull_comments(
-    State(state): State<Arc<AppState>>,
-    AxumPath((project_id, number)): AxumPath<(String, u64)>,
-) -> AppResult<Json<Value>> {
-    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
-    let (_account, client) = state
-        .github
-        .client_for(Some(&project_path), None)
-        .await
-        .map_err(map_github_error)?;
-    let (comments, threads) = tokio::join!(
-        client.list_review_comments(&remote.owner, &remote.name, number),
-        client.list_review_threads(&remote.owner, &remote.name, number),
-    );
-    let comments: Vec<GithubReviewComment> = comments.unwrap_or_default();
-    let threads: Vec<GithubReviewThread> = threads.unwrap_or_default();
-    Ok(Json(json!({ "comments": comments, "threads": threads })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -999,27 +1023,6 @@ async fn resolve_pull_comment(
     }
 }
 
-async fn list_checks(
-    State(state): State<Arc<AppState>>,
-    AxumPath((project_id, number)): AxumPath<(String, u64)>,
-) -> AppResult<Json<Vec<GithubCheckRun>>> {
-    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
-    let (_account, client) = state
-        .github
-        .client_for(Some(&project_path), None)
-        .await
-        .map_err(map_github_error)?;
-    let pull = client
-        .get_pull(&remote.owner, &remote.name, number)
-        .await
-        .map_err(map_github_error)?;
-    let checks = client
-        .list_check_runs(&remote.owner, &remote.name, &pull.head.sha)
-        .await
-        .map_err(map_github_error)?;
-    Ok(Json(checks))
-}
-
 // ---------------- Issues ----------------
 
 #[derive(Debug, Deserialize)]
@@ -1032,6 +1035,71 @@ struct IssueListQuery {
     page: Option<u32>,
     #[serde(default)]
     per_page: Option<u32>,
+}
+
+/// 单个 Issue 详情（W-10）：聚合 issue + 评论 + 时间线，供前端详情抽屉。
+async fn get_issue(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, number)): AxumPath<(String, u64)>,
+) -> AppResult<Json<Value>> {
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    let issue: GithubIssue = client
+        .get_issue(&remote.owner, &remote.name, number)
+        .await
+        .map_err(map_github_error)?;
+    let (comments, timeline) = tokio::join!(
+        client.list_issue_comments(&remote.owner, &remote.name, number),
+        client.list_timeline(&remote.owner, &remote.name, number),
+    );
+    let mut partial_errors: Vec<String> = Vec::new();
+    let comments = soft_partial(
+        comments,
+        "评论",
+        Vec::<GithubIssueComment>::new(),
+        &mut partial_errors,
+    )?;
+    let timeline = soft_partial(timeline, "时间线", Vec::<Value>::new(), &mut partial_errors)?;
+    Ok(Json(json!({
+        "issue": issue,
+        "comments": comments,
+        "timeline": timeline,
+        "partial_errors": partial_errors,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteBranchRequest {
+    branch: String,
+}
+
+/// 删除远程分支（PR 合并后的清理动作，验收 §5.5.3）。
+async fn delete_remote_branch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Json(req): Json<DeleteBranchRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
+    let branch = req.branch.trim();
+    if branch.is_empty() {
+        return Err(AppError::bad_request("请选择要删除的远程分支后重试"));
+    }
+    let (_account, client) = state
+        .github
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_github_error)?;
+    client
+        .delete_branch(&remote.owner, &remote.name, branch)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({ "deleted": true, "branch": branch })))
 }
 
 async fn list_issues(
@@ -1081,23 +1149,6 @@ async fn list_issues(
     })))
 }
 
-async fn list_issue_comments(
-    State(state): State<Arc<AppState>>,
-    AxumPath((project_id, number)): AxumPath<(String, u64)>,
-) -> AppResult<Json<Value>> {
-    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
-    let (_account, client) = state
-        .github
-        .client_for(Some(&project_path), None)
-        .await
-        .map_err(map_github_error)?;
-    let comments = client
-        .list_issue_comments(&remote.owner, &remote.name, number)
-        .await
-        .map_err(map_github_error)?;
-    Ok(Json(json!({ "items": comments })))
-}
-
 #[derive(Debug, Deserialize)]
 struct CreateIssueCommentRequest {
     body: String,
@@ -1124,23 +1175,6 @@ async fn create_issue_comment(
         .await
         .map_err(map_github_error)?;
     Ok(Json(json!({ "item": comment })))
-}
-
-async fn list_timeline(
-    State(state): State<Arc<AppState>>,
-    AxumPath((project_id, number)): AxumPath<(String, u64)>,
-) -> AppResult<Json<Value>> {
-    let (_root, remote, project_path) = require_remote(&state, &project_id).await?;
-    let (_account, client) = state
-        .github
-        .client_for(Some(&project_path), None)
-        .await
-        .map_err(map_github_error)?;
-    let events = client
-        .list_timeline(&remote.owner, &remote.name, number)
-        .await
-        .map_err(map_github_error)?;
-    Ok(Json(json!({ "items": events })))
 }
 
 // ---------------- Share Project ----------------
@@ -1184,6 +1218,14 @@ async fn share_project(
             "仓库名不能为空，请填写新 GitHub 仓库名后重试",
         ));
     }
+    // W-13：Share Project 只负责“把还没有远程的项目分享出去”。
+    // 已有 origin 时不覆盖（否则会破坏 GitLab/其它远程配置），先拒绝再建仓。
+    let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
+    if remotes.iter().any(|remote| remote.name == "origin") {
+        return Err(AppError::remote_exists(
+            "项目已存在 origin 远程，请先移除或重命名 origin 后再分享，避免覆盖现有远程配置",
+        ));
+    }
     let created = client
         .create_repo(&name, req.private, req.description.as_deref())
         .await
@@ -1193,19 +1235,11 @@ async fn share_project(
         .clone()
         .unwrap_or_else(|| format!("https://github.com/{}.git", created.full_name));
 
-    // 配置 origin（已有则改地址，避免覆盖用户其它远程）。
-    let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
-    if remotes.iter().any(|r| r.name == "origin") {
-        state
-            .git_executor
-            .remote_set_url(&root, "origin", &clone_url)
-            .await?;
-    } else {
-        state
-            .git_executor
-            .remote_add(&root, "origin", &clone_url)
-            .await?;
-    }
+    // 仅在无 origin 时写入（上面已拦截覆盖场景）。
+    state
+        .git_executor
+        .remote_add(&root, "origin", &clone_url)
+        .await?;
 
     let mut pushed = false;
     let mut branch = String::new();
