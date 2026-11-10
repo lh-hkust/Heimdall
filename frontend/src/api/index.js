@@ -314,29 +314,23 @@ export const githubSetPullState = (id, number, state) =>
   client.post(`/repos/${id}/github/pulls/${number}/state`, { state })
 export const githubMergePull = (id, number, payload = {}) =>
   client.post(`/repos/${id}/github/pulls/${number}/merge`, payload)
-export const githubPullFiles = (id, number, page = 1, perPage = 100) =>
-  client.get(`/repos/${id}/github/pulls/${number}/files`, { params: { page, per_page: perPage } })
-export const githubReviews = (id, number) => client.get(`/repos/${id}/github/pulls/${number}/reviews`)
 export const githubCreateReview = (id, number, payload) =>
   client.post(`/repos/${id}/github/pulls/${number}/reviews`, payload)
-export const githubPullComments = (id, number) =>
-  client.get(`/repos/${id}/github/pulls/${number}/comments`)
 export const githubCreatePullComment = (id, number, payload) =>
   client.post(`/repos/${id}/github/pulls/${number}/comments`, payload)
 export const githubReplyPullComment = (id, number, commentId, body) =>
   client.post(`/repos/${id}/github/pulls/${number}/comments/${commentId}/replies`, { body })
 export const githubResolvePullComment = (id, number, commentId, resolved = true) =>
   client.post(`/repos/${id}/github/pulls/${number}/comments/${commentId}/resolve`, { resolved })
-export const githubChecks = (id, number) => client.get(`/repos/${id}/github/pulls/${number}/checks`)
+export const githubDeleteBranch = (id, branch) =>
+  client.post(`/repos/${id}/github/branches/delete`, { branch })
 // Issues
 export const githubIssues = (id, params = {}) =>
   client.get(`/repos/${id}/github/issues`, { params })
-export const githubIssueComments = (id, number) =>
-  client.get(`/repos/${id}/github/issues/${number}/comments`)
+export const githubIssueDetail = (id, number) =>
+  client.get(`/repos/${id}/github/issues/${number}`)
 export const githubCreateIssueComment = (id, number, body) =>
   client.post(`/repos/${id}/github/issues/${number}/comments`, { body })
-export const githubTimeline = (id, number) =>
-  client.get(`/repos/${id}/github/issues/${number}/timeline`)
 // Share Project / Actions schema
 export const githubShareProject = (id, payload) =>
   client.post(`/repos/${id}/github/share`, payload)

@@ -249,8 +249,11 @@ impl GithubClient {
             "description": description,
             "auto_init": false,
         });
-        self.request(Method::POST, "/user/repos", Some(body), "仓库", None)
-            .await
+        let repo_result = self
+            .request(Method::POST, "/user/repos", Some(body), "仓库", None)
+            .await?;
+        self.clear_cache();
+        Ok(repo_result)
     }
 
     /// 删除远程分支（PR 合并后清理）。
@@ -263,6 +266,7 @@ impl GithubClient {
         );
         let resp = self.send(Method::DELETE, &path, None, None, None).await?;
         self.ensure_success(&resp, "分支")?;
+        self.clear_cache();
         Ok(())
     }
 
@@ -357,8 +361,11 @@ impl GithubClient {
             "draft": draft,
         });
         let path = format!("/repos/{}/{}/pulls", enc(owner), enc(repo));
-        self.request(Method::POST, &path, Some(payload), "拉取请求", None)
-            .await
+        let pull = self
+            .request(Method::POST, &path, Some(payload), "拉取请求", None)
+            .await?;
+        self.clear_cache();
+        Ok(pull)
     }
 
     /// 关闭 / 重新打开 PR。
@@ -370,39 +377,100 @@ impl GithubClient {
         state: &str,
     ) -> GithubResult<GithubPullRequest> {
         let path = format!("/repos/{}/{}/pulls/{}", enc(owner), enc(repo), number);
-        self.request(
-            Method::PATCH,
-            &path,
-            Some(json!({ "state": state })),
-            "拉取请求",
-            None,
-        )
-        .await
+        let pull = self
+            .request(
+                Method::PATCH,
+                &path,
+                Some(json!({ "state": state })),
+                "拉取请求",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(pull)
     }
 
-    /// 分配 reviewers / assignees / labels（创建 PR 后的补充操作）。
-    pub async fn update_pull_meta(
+    /// 请求 reviewers（**专用端点**：`POST /pulls/{n}/requested_reviewers`）。
+    ///
+    /// W-05：GitHub 的 `PATCH /pulls/{n}` 不接受 reviewers 字段，必须走该端点。
+    pub async fn request_reviewers(
         &self,
         owner: &str,
         repo: &str,
         number: u64,
         reviewers: &[String],
-        assignees: &[String],
+    ) -> GithubResult<()> {
+        let path = format!(
+            "/repos/{}/{}/pulls/{}/requested_reviewers",
+            enc(owner),
+            enc(repo),
+            number
+        );
+        let _: Value = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "reviewers": reviewers })),
+                "评审人",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(())
+    }
+
+    /// 给 PR 打 labels（labels 属于 issue 资源：`POST /issues/{n}/labels`）。
+    pub async fn add_labels(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
         labels: &[String],
-    ) -> GithubResult<GithubPullRequest> {
-        let path = format!("/repos/{}/{}/pulls/{}", enc(owner), enc(repo), number);
-        self.request(
-            Method::PATCH,
-            &path,
-            Some(json!({
-                "reviewers": reviewers,
-                "assignees": assignees,
-                "labels": labels,
-            })),
-            "拉取请求",
-            None,
-        )
-        .await
+    ) -> GithubResult<()> {
+        let path = format!(
+            "/repos/{}/{}/issues/{}/labels",
+            enc(owner),
+            enc(repo),
+            number
+        );
+        let _: Value = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "labels": labels })),
+                "标签",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(())
+    }
+
+    /// 给 PR 指定 assignees（`POST /issues/{n}/assignees`）。
+    pub async fn add_assignees(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        assignees: &[String],
+    ) -> GithubResult<()> {
+        let path = format!(
+            "/repos/{}/{}/issues/{}/assignees",
+            enc(owner),
+            enc(repo),
+            number
+        );
+        let _: Value = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "assignees": assignees })),
+                "指派人",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(())
     }
 
     /// 合并 PR（merge / squash / rebase）。
@@ -449,8 +517,10 @@ impl GithubClient {
             ));
         }
         self.ensure_success(&resp, "拉取请求")?;
-        serde_json::from_str::<MergeOutcome>(&resp.text)
-            .map_err(|e| GithubError::parse(e.to_string()))
+        let outcome = serde_json::from_str::<MergeOutcome>(&resp.text)
+            .map_err(|e| GithubError::parse(e.to_string()))?;
+        self.clear_cache();
+        Ok(outcome)
     }
 
     /// PR 变更文件列表（Diff 视图）。
@@ -517,14 +587,17 @@ impl GithubClient {
             enc(repo),
             number
         );
-        self.request(
-            Method::POST,
-            &path,
-            Some(json!({ "event": event, "body": body, "comments": comments })),
-            "评审",
-            None,
-        )
-        .await
+        let review = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "event": event, "body": body, "comments": comments })),
+                "评审",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(review)
     }
 
     /// 行内评审评论列表（按文件/行由前端组织成 review thread）。
@@ -571,20 +644,23 @@ impl GithubClient {
         } else {
             "RIGHT"
         };
-        self.request(
-            Method::POST,
-            &endpoint,
-            Some(json!({
-                "body": body,
-                "commit_id": commit_id,
-                "path": path,
-                "line": line,
-                "side": side,
-            })),
-            "评审评论",
-            None,
-        )
-        .await
+        let comment = self
+            .request(
+                Method::POST,
+                &endpoint,
+                Some(json!({
+                    "body": body,
+                    "commit_id": commit_id,
+                    "path": path,
+                    "line": line,
+                    "side": side,
+                })),
+                "评审评论",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(comment)
     }
 
     /// 回复已有行内评论。
@@ -603,14 +679,17 @@ impl GithubClient {
             number,
             comment_id
         );
-        self.request(
-            Method::POST,
-            &endpoint,
-            Some(json!({ "body": body })),
-            "评审评论",
-            None,
-        )
-        .await
+        let reply = self
+            .request(
+                Method::POST,
+                &endpoint,
+                Some(json!({ "body": body })),
+                "评审评论",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(reply)
     }
 
     /// 解析 / 取消解析 review thread（REST 无此能力，走 GraphQL）。
@@ -621,6 +700,7 @@ impl GithubClient {
             "mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
         };
         let _: Value = self.graphql(mutation, json!({ "id": thread_id })).await?;
+        self.clear_cache();
         Ok(())
     }
 
@@ -768,6 +848,17 @@ impl GithubClient {
         ))
     }
 
+    /// 单个 Issue 详情（Issue 详情抽屉复用评论/时间线）。
+    pub async fn get_issue(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+    ) -> GithubResult<GithubIssue> {
+        let path = format!("/repos/{}/{}/issues/{}", enc(owner), enc(repo), number);
+        self.request(Method::GET, &path, None, "Issue", None).await
+    }
+
     /// 普通评论列表（Issue / PR 会话区）。
     pub async fn list_issue_comments(
         &self,
@@ -803,14 +894,17 @@ impl GithubClient {
             enc(repo),
             number
         );
-        self.request(
-            Method::POST,
-            &path,
-            Some(json!({ "body": body })),
-            "评论",
-            None,
-        )
-        .await
+        let comment = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "body": body })),
+                "评论",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(comment)
     }
 
     /// PR / Issue 时间线（含事件；GitHub 预览媒体类型）。
@@ -860,28 +954,6 @@ impl GithubClient {
             .get_cached::<CheckRunsResponse>(&url, LIST_TTL, "检查项", None)
             .await?;
         Ok(value.check_runs)
-    }
-
-    /// 分支最新提交 SHA（PR 检查用；head 分支）。
-    pub async fn branch_head_sha(
-        &self,
-        owner: &str,
-        repo: &str,
-        branch: &str,
-    ) -> GithubResult<String> {
-        let path = format!(
-            "/repos/{}/{}/branches/{}",
-            enc(owner),
-            enc(repo),
-            enc(branch)
-        );
-        let value: Value = self.request(Method::GET, &path, None, "分支", None).await?;
-        value
-            .get("commit")
-            .and_then(|c| c.get("sha"))
-            .and_then(|s| s.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| GithubError::parse("分支响应缺少 commit.sha"))
     }
 
     // ---------------- GraphQL ----------------
@@ -1073,8 +1145,15 @@ impl GithubClient {
                     .map_err(|e| GithubError::network(e.to_string()))?
             };
 
-            // 5xx 与显式 429 重试一次（幂等 GET 与写操作都安全：写操作失败即未生效）。
-            let retryable = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
+            // 5xx / 显式 429 只对**幂等方法**重试一次。
+            // W-07：POST/PATCH（创建 PR、评论、评审）绝不能自动重试——服务端可能已写入，
+            // 重试会产生重复数据。
+            let idempotent = matches!(
+                method,
+                Method::GET | Method::HEAD | Method::PUT | Method::DELETE
+            );
+            let retryable =
+                idempotent && (status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS);
             if retryable && attempt == 0 {
                 attempt += 1;
                 tokio::time::sleep(RETRY_BACKOFF).await;

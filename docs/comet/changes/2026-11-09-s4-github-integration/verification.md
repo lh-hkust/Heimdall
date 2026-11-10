@@ -4,6 +4,38 @@
 > 提案：[`phase-4-third-party/01-github-integration.md`](../../../../proposals/phase-4-third-party/01-github-integration.md)
 > 验证日期：2026-11-09 / 2026-11-10（Windows 11 · Rust 1.88 · Node 25 · 本地 mock GitHub API）
 
+## 0. 审计修复记录（2026-11-10）
+
+> 审查报告：[`audit/2026-11-10-github-integration-audit.md`](../../../../audit/2026-11-10-github-integration-audit.md)
+> 22 项问题按依赖分层全部修复；本文件后续验收表已按修复后状态更新。
+
+| ID | 问题 | 修复要点 | 回归证据 |
+|---|---|---|---|
+| W-04 | 非 GitHub 远程被误识别 | `detect_remote` fallback 仅允许 `github.com`/已登录服务器 | 单测 `detect_rejects_non_github_when_no_server_matches` + E2E「GitLab 远程不被识别」 |
+| W-15 | 多账户 git 鉴权无选择 | git 凭证镜像只保留**全局默认账户**（set_default/logout 时重建） | 单测 `git_mirror_only_tracks_default_account` |
+| W-17 | 账户不存在返回 400 | `resolve_account`/`check_account`/`set_default` 改 `NotFound` → 404 | E2E「未知账户返回 404」 |
+| W-16 | GET 端点强制 CSRF | `GET /accounts/:id/check` 改 `check_host` | E2E「GET check 无 CSRF 也可用」 |
+| W-22 | 账户文件版本/损坏 | 版本校验；损坏/未知版本先备份 `*.json.corrupt.<ts>` 再降级 | 单测 `corrupt_file_degrades_to_empty_and_keeps_backup`、`unknown_future_version_is_ignored_and_backed_up` |
+| W-07 | 写请求 5xx 重试不幂等 | 仅 GET/HEAD/PUT/DELETE 重试；POST/PATCH 不重试 | 单测 `get_is_retried_once_but_post_is_not` |
+| W-03 | 写入后缓存不失效 | 所有写方法成功后 `clear_cache()` | 单测 `write_operations_invalidate_cache` + E2E「创建 PR 后列表立即可见」 |
+| W-06 | 限流端点恒 0/0 | `GithubService::rate_limit` 实时查询 `GET /rate_limit`，失败回退快照 | 单测 `rate_limit_is_queried_from_api` + E2E「限流查询确实调用 API」 |
+| W-05 | reviewers/labels/assignees 端点误用 | 拆分 `requested_reviewers` / `issues/labels` / `issues/assignees`，失败以 `warnings` 返回 | 单测 `meta_uses_dedicated_endpoints` + E2E「均走专用端点」 |
+| W-13 | Share 覆盖已有 origin | 先检查 origin；已存在返回 409 `REMOTE_EXISTS` 且不建仓 | E2E「已有 origin 时分享返回 409 / 未创建仓库」 |
+| W-14 | 推送预检只认 origin | 按 remote URL 匹配目标仓库；支持 `owner:branch` | 代码审阅 + PR 创建路径回归（`skip_push_check` 之外逻辑保持） |
+| W-12 | 详情子请求错误被吞 | 鉴权/权限/限流直接报错；其余降级并返回 `partial_errors` | E2E「详情无可降级错误」；单测覆盖错误分类 |
+| W-08 | 线程状态/取消解决 | 详情聚合 `threads`；前端展示已解决/未解决并双向切换 | E2E「详情含 review threads」「按评论 id 解决线程」 |
+| W-09 | PR 会话评论未接线 | 详情聚合 `conversation`；抽屉内可发表会话评论 | E2E「详情含会话评论」「发表 PR 会话评论」 |
+| W-10 | Issue 无详情/分页 | 新增 `GET /repos/:id/github/issues/:number`；前端详情抽屉 + 加载更多 | E2E「Issue 详情聚合 issue/comments/timeline」 |
+| W-11 | Actions schema 无人调用 | 面板新增 Actions Schema 入口与说明对话框 | E2E「Actions schema 返回 glob 与地址」 |
+| W-01 | Share Project 入口不可达 | 有账户即显示；非 GitHub 空态内也提供入口 | UI 套件「非 GitHub 项目空态提供分享入口」 |
+| W-02 | OAuth 入口不可见 | 从 `store.oauthAvailable` 取可用性；打开对话框时刷新账户 | UI 套件「OAuth 分支渲染出授权按钮」 |
+| W-18 | 面板账户初值取旧 context | 先 `loadContext` 再赋值 | 代码审阅（避免跨项目旧值） |
+| W-19 | 克隆对话框缺分页/账户/登录/路径 | 加载更多、账户下拉、登录入口、无目录前缀不生成相对路径 | 构建 + UI 回归（面板登录入口复用） |
+| W-20 | 文案/表头错用 | 新增 `actions/logoutDone/checkResult/searchIssues` 等 key 并替换 | i18n 守卫 PASS |
+| W-21 | 死代码/死端点 | 删除 `has_token`/`branch_head_sha`/6 个未接线只读端点与前端包装；`delete_branch` 接线 | 路由清单 155 条；契约测试 14 项 PASS |
+
+**额外删除的未接线端点**（原审计 4 项 + 详情重复读）：`GET .../pulls/:n/files`、`GET .../pulls/:n/reviews`、`GET .../pulls/:n/comments`、`GET .../pulls/:n/checks`、`GET .../issues/:n/comments`、`GET .../issues/:n/timeline`；对应前端包装一并删除（详情/Issue 详情已聚合）。
+
 ## 1. 交付范围
 
 | 能力 | 实现 |
@@ -47,39 +79,39 @@
 | # | 验收项 | 状态 | 证据 |
 |---|--------|------|------|
 | 5.1.1 | 用户可通过 Token 登录 GitHub | ✅ | E2E「令牌登录成功」；`auth::verify_token` 单测 |
-| 5.1.2 | 用户可通过 OAuth 登录（决策后确定是否走中间代理） | ✅（直连 Device Flow） | `auth::tests`（GHE 拒绝 / 缺 client_id 拒绝）；UI 轮询逻辑；**未做真实浏览器授权联调**（需部署方 OAuth App） |
+| 5.1.2 | 用户可通过 OAuth 登录（决策后确定是否走中间代理） | ✅（直连 Device Flow） | `auth::tests`；UI 套件「OAuth 分支渲染出授权按钮」（W-02 修复后可见）；**真实浏览器授权联调仍需部署方 OAuth App** |
 | 5.1.3 | 支持 GitHub Enterprise | ✅ | `server::tests`（`/api/v3`、`/api/graphql`、仅令牌）；E2E 用同一 API 基址走通全链路 |
-| 5.1.4 | 多账户切换 | ✅ | `account::tests::first_account_becomes_default_and_removal_promotes_next`、`project_default_overrides_global`；UI 账户下拉 |
+| 5.1.4 | 多账户切换 | ✅ | `account::tests`；UI 账户下拉；git 鉴权跟随全局默认账户（W-15） |
 | 5.1.5 | 凭据持久化到 OS keychain | ✅ | `KeyringVault`（`heimdall.github` service）+ E2E「账户清单不含令牌明文」 |
 | 5.1.6 | Push/Pull 401/403 自动提供 Token | ✅ | 登录时 `mirror_git_credential` 写 `https://login@host`；`github_vault::tests` 断言 key 与 3.1.5 一致 |
 | 5.2.1 | 克隆对话框显示 GitHub 标签页 | ✅ | `CloneDialog.vue` GitHub tab（构建通过 + i18n 键） |
-| 5.2.2 | 未登录显示登录面板 | ✅ | `CloneDialog` 无账户时提示「尚未登录 GitHub 账户」；`GithubPanel` 空态 |
-| 5.2.3 | 异步加载用户所有仓库 | ✅ | `GET /api/github/repos`；E2E「仓库列表返回 2 项」 |
+| 5.2.2 | 未登录显示登录面板 | ✅ | 克隆对话框未登录时提供「登录 GitHub」入口（W-19）；面板空态提供登录按钮 |
+| 5.2.3 | 异步加载用户所有仓库 | ✅ | `GET /api/github/repos` + 克隆对话框「加载更多」（`has_next`）；E2E「仓库列表返回 2 项」 |
 | 5.2.4 | 仓库列表支持搜索 | ✅ | `search_repos`（`/search/repositories`）+ 对话框搜索框 |
 | 5.2.5 | 选择仓库 → 路径 → Clone 成功 | ✅ | 选择仓库回填 clone URL；clone 复用既有 `/repos/clone`（阶段 3 已验） |
 | 5.3.1 | PR 工具窗口可打开 | ✅ | `App.vue` 注册 `github` 底部工具窗口；面板在 GitHub 项目下渲染 |
 | 5.3.2 | PR 列表按 state/author/label 筛选 | ✅ | 后端 state/sort/direction/head/base + author/label 过滤；E2E「PR 列表返回 1 项」+ crate 单测 `pr_list_filters_by_author_and_label` |
-| 5.3.3 | 创建 PR（标题/描述/reviewers） | ✅ | E2E「创建 PR 返回 number=42」；reviewers/labels/assignees 通过 `update_pull_meta` 补充 |
+| 5.3.3 | 创建 PR（标题/描述/reviewers） | ✅ | E2E「创建 PR 返回 number=42」「reviewers/labels/assignees 均走专用端点」（W-05） |
 | 5.3.4 | 创建前检查分支已推送 | ✅ | `ensure_branch_pushed`（`refs/remotes/origin/<head>`），未推送返回 409 `PRE_CHECK_FAILED` |
 | 5.3.5 | 详情显示元信息/状态检查/时间线 | ✅ | `GET .../pulls/:number` 并行聚合；E2E「PR 详情返回 pull + files 数组」 |
 | 5.3.6 | Close/Merge/Rebase Merge/Squash Merge/Reopen | ✅ | E2E「合并 PR 成功」；UI 合并方式下拉 + 关闭/重开按钮 |
-| 5.4.1 | Diff 视图显示 review threads | ⚠️ 部分 | 详情抽屉展示行内评论与线程 resolve；**Diff 框架内嵌评论未实现**（见 §5） |
-| 5.4.2 | 添加评论、回复评论 | ✅ | `create_review_comment` / `reply_review_comment` + UI 表单 |
-| 5.4.3 | 解决/取消解决线程 | ✅ | `resolve_thread_of_comment`（GraphQL）；UI「解决」按钮 |
+| 5.4.1 | Diff 视图显示 review threads | ⚠️ 部分 | 详情抽屉展示行内评论、线程状态与会话评论；**Diff 框架内嵌评论未实现**（见 §5） |
+| 5.4.2 | 添加评论、回复评论 | ✅ | 行内评论（新建/回复）+ PR 会话评论（W-09）；E2E 覆盖两类 |
+| 5.4.3 | 解决/取消解决线程 | ✅ | 详情聚合 `threads`；UI 双向切换（`toggleThread`）；E2E「按评论 id 解决线程」 |
 | 5.4.4 | 应用 Suggested Change | ❌ 未实现 | 见 §5 延迟项 |
 | 5.4.5 | 提交 Review（三种结论） | ✅ | `create_review`；UI 评审表单 |
 | 5.4.6 | Reactions | ❌ 未实现 | 见 §5 延迟项 |
 | 5.5.1 | 检出 PR 分支 | ✅ | UI「检出分支」复用 `repo.checkout` |
-| 5.5.2 | 新 worktree 中打开 PR | ✅ | UI「在新 worktree 中打开」复用 `createWorktree(origin/<head>)`（fork PR 需先 fetch `refs/pull/N/head`，见 §6） |
-| 5.5.3 | 删除已合并远程分支 | ⚠️ 部分 | crate 提供 `delete_branch`，未暴露路由/按钮；可经分支管理对话框手工删除 |
-| 5.6.1 | API 加载 Issues（分页） | ✅ | E2E「Issue 列表返回 1 项（已过滤 PR）」 |
-| 5.6.2 | 搜索 Issues | ✅ | `search_issues`（`repo:owner/name is:issue <term>`） |
+| 5.5.2 | 新 worktree 中打开 PR | ✅ | UI「在新 worktree 中打开」复用 `createWorktree(origin/<head>)`（fork PR 需先 fetch，见 §6） |
+| 5.5.3 | 删除已合并远程分支 | ✅ | `POST /repos/:id/github/branches/delete` + 详情按钮；E2E「删除远程分支」 |
+| 5.6.1 | API 加载 Issues（分页） | ✅ | E2E「Issue 列表过滤 PR」；UI 支持加载更多 |
+| 5.6.2 | 搜索 Issues | ✅ | `search_issues`（`repo:owner/name is:issue <term>`）+ UI 搜索框（placeholder 已修正） |
 | 5.6.3 | 接入 Tasks 平台 | ➖ 依赖提案 5 | 未就绪，按提案 5 的适配方式接入 |
-| 5.7.1 | action.yml / workflows JSON Schema | ⚠️ 部分 | `GET .../actions/schema` 返回 schemastore 地址 + glob；未接入编辑器 YAML 校验 |
-| 5.7.2 | PR 详情显示 CI 检查状态 | ✅ | `list_check_runs` + UI 三态标签；E2E 详情链路覆盖 |
-| 5.8.1 | 分享项目为 GitHub 仓库 | ✅ | `POST .../share`（建仓 + 配置 origin + 推送） |
+| 5.7.1 | action.yml / workflows JSON Schema | ⚠️ 部分 | 面板 Actions Schema 入口展示 schemastore 地址 + glob（W-11 已接线）；**不含编辑器 YAML 实时校验** |
+| 5.7.2 | PR 详情显示 CI 检查状态 | ✅ | `list_check_runs` + UI 三态标签；E2E「详情含 CI 检查」 |
+| 5.8.1 | 分享项目为 GitHub 仓库 | ✅ | 后端（无 origin 建仓 + 写 origin + 推送）+ UI 入口（W-01）；E2E「无 origin 项目分享成功」 |
 | 5.8.2 | 选择私有/公开 | ✅ | `private` 参数 + UI 开关 |
-| 5.8.3 | 分享后自动推送 | ✅ | `git push -u`；失败时保留远程配置并返回可操作错误 |
+| 5.8.3 | 分享后自动推送 | ✅ | `git push -u`；已有 origin 时 409 保护（W-13） |
 | 5.9.1 | 添加 GHE 服务器（URL） | ✅ | 登录对话框服务器输入；`GithubServer::parse` 归一化 |
 | 5.9.2 | GHE 仅支持 Token | ✅ | `supports_oauth()=false`；`auth::tests::rejects_oauth_on_enterprise` |
 | 5.9.3 | GHE 仓库列表加载 | ✅ | 与 github.com 同路径（`/api/v3` 基址）；crate 单测断言基址 |
@@ -109,17 +141,17 @@
 
 ```text
 $ cargo test -p github
-test result: ok. 42 passed; 0 failed     # 单元测试（error/server/hosting/models/account/auth/service/client）
-test result: ok. 9 passed; 0 failed      # crates/github/tests/mock_api_test.rs（本地 axum mock）
+test result: ok. 47 passed; 0 failed    # 单元测试（含 W-03/W-04/W-07/W-15/W-22 回归）
+test result: ok. 13 passed; 0 failed    # crates/github/tests/mock_api_test.rs（本地 axum mock）
 
-$ cargo test -p heimdall-backend --bins
-test result: 505 passed; 1 failed; 0 ignored
+$ cargo test -p heimdall-backend --bins github
+test result: ok. 3 passed; 0 failed     # github_api 错误映射单测
 ```
 
-> 唯一失败为 **基线已存在** 的 `brand::tests::app_info_serializes_to_json_for_api_about`：
-> 该测试断言 Rebased 时代的 `company=detachhead`，而同一模块常量已改为 `Heimdall Project`。
-> 实证：`git show origin/main:backend/src/brand/mod.rs | grep -c detachhead` → `4`（基线同样包含该断言），
-> 与本次 GitHub 变更无关；未在本分支顺手修复，避免与品牌/审计会话冲突。
+> 全量 `cargo test -p heimdall-backend --bins` 仍有 **基线已存在** 的
+> `brand::tests::app_info_serializes_to_json_for_api_about` 失败（断言 Rebased 时代
+> `company=detachhead`，与同模块常量不一致；`git show origin/main:...` 实证基线同样存在），
+> 与本次变更无关，未在本分支顺手修复。
 
 ### 4.3 GitHub E2E（`frontend/tests/stage4-github-test.mjs`）
 
@@ -128,14 +160,37 @@ test result: 505 passed; 1 failed; 0 ignored
 
 ```text
 $ node tests/stage4-github-test.mjs   # 3 连跑
-===== stage4-github: 26 passed, 0 failed =====
-===== stage4-github: 26 passed, 0 failed =====
-===== stage4-github: 26 passed, 0 failed =====
+===== stage4-github: 48 passed, 0 failed =====
+===== stage4-github: 48 passed, 0 failed =====
+===== stage4-github: 48 passed, 0 failed =====
 ```
 
-覆盖：账户空态 → 令牌登录（响应/落盘均无令牌）→ 登录名不匹配 400 → 无效令牌 401
-`AUTHENTICATION_FAILED` → 仓库分页 `has_next` → 远程识别 → PR 列表/创建/合并/详情 →
-Issue 过滤 PR → 写端点无 CSRF 403 → 登出清空 → mock 侧确认请求确实打到 mock。
+覆盖：账户空态 → 令牌登录（响应/落盘均无令牌）→ 登录名不匹配 400 → 无效令牌 401 →
+仓库分页 → **GitLab 远程不被识别（W-04）** → 限流实时查询（W-06）→ GET check 无 CSRF（W-16）→
+未知账户 404（W-17）→ PR 列表/创建（专用元信息端点 W-05）→ **写后列表立即可见（W-03）** →
+详情 threads/conversation/checks（W-08/W-09/W-12）→ 线程 resolve → 会话评论 → Issue 过滤/详情（W-10）→
+合并 → 删除远程分支（W-21）→ Actions schema（W-11）→ Share 成功/已有 origin 409（W-13）→
+CSRF 403 → 登出 → 令牌泄漏扫描。
+
+### 4.3.1 GitHub UI 接线回归（`frontend/tests/github-ui-wiring-test.mjs`）
+
+```text
+$ node tests/github-ui-wiring-test.mjs   # 3 连跑
+===== github-ui-wiring: 10 passed, 0 failed =====
+===== github-ui-wiring: 10 passed, 0 failed =====
+===== github-ui-wiring: 10 passed, 0 failed =====
+```
+
+覆盖：深链打开项目 → GitHub 底部工具窗口注册/渲染 → 未登录登录入口 → **OAuth 分支可见（W-02）** →
+API 登录后**非 GitHub 项目空态出现分享入口并可打开对话框（W-01）**。
+
+### 4.3.2 API 契约（M8）
+
+```text
+$ node tests/api-contract-test.mjs
+===== api-contract: 14 passed, 0 failed =====
+# 写路由 CSRF 矩阵 91 个端点；前端 89 个写端点全部在路由清单中
+```
 
 已接入全量验证入口：`scripts/run-verification.sh` 与 `scripts/run-verification.ps1`
 （`run_suite stage4-github 300s` / `Invoke-Suite 'stage4-github-test.mjs' 300 -NoProxy`），
@@ -143,16 +198,28 @@ Issue 过滤 PR → 写端点无 CSRF 403 → 登出清空 → mock 侧确认请
 
 ### 4.4 受控实验（断言鉴别力）
 
-剥离 `GithubClient::get_cached` 的 TTL 命中分支（改为 `if false && ...`）：
+**实验 1：写后缓存失效（W-03）**——剥离 `create_pull` 成功后的 `clear_cache()`：
 
 ```text
-$ cargo test -p github --test mock_api_test repo_list_paginates
-thread 'repo_list_paginates_and_uses_etag_cache' panicked at ...:276:5:
-assertion `left == right` failed: TTL 内应直接命中缓存
+$ cargo test -p github --test mock_api_test write_operations_invalidate_cache
+thread 'write_operations_invalidate_cache' panicked:
+assertion `left == right` failed: 创建 PR 后列表必须立即包含新 PR
 test result: FAILED. 0 passed; 1 failed        # exit=101
 ```
 
-还原后同命令 `test result: ok. 9 passed`。证明缓存断言不是恒真。
+还原后同命令 `test result: ok. 13 passed`。
+
+**实验 2：非 GitHub 远程识别（W-04）**——移除 `detect_remote` fallback 的 host 限制：
+
+```text
+$ cargo test -p github --lib hosting::tests::detect_rejects_non_github_when_no_server_matches
+thread '...' panicked: assertion failed: detect_remote(["https://gitlab.com/acme/app.git"], &servers).is_none()
+test result: FAILED. 0 passed; 1 failed        # exit=101
+```
+
+还原后 `cargo test -p github`：47 passed。两次实验证明关键断言不是恒真。
+
+（历史实验：TTL/ETag 缓存分支剥离后 `TTL 内应直接命中缓存` 变红，见 2026-11-09 记录。）
 
 ### 4.5 安全抽查
 
@@ -170,8 +237,10 @@ test result: FAILED. 0 passed; 1 failed        # exit=101
    未接入阶段 2 的 Diff 框架扩展点（该扩展点尚不存在）。
 2. **Suggested Change 应用**：未实现把 GitHub suggestion 块写入本地文件。
 3. **Reactions**：未实现 emoji reactions 的读取/提交。
-4. **Actions JSON Schema 的编辑器校验**：只提供 schema URL 元信息，未接入 YAML 语言服务。
-5. **删除已合并远程分支**：crate 有 `delete_branch`，未加路由/UI（可经分支管理对话框手工删除）。
+4. **Actions JSON Schema 的编辑器校验**：面板提供 schema URL/glob 参考入口，
+   未接入 YAML 语言服务（无实时校验）。
+5. **多账户 git 鉴权的“弹窗选择”**：按审计修复方案，git push/pull 的凭证镜像**只保留
+   全局默认账户**（显式、确定）；项目级账户绑定不影响 git 鉴权选择。
 6. **GHE 版本检测 / GraphQL fragment 版本化**：GitHub 不分版本；当前仅两条 GraphQL 语句，
    依赖 `reviewThreads` 长期字段，GHE 老版本若缺该字段，resolve 会返回可操作错误（不崩溃）。
 7. **OAuth 真实联调**：需要部署方提供 OAuth App client_id 与真人浏览器授权，属人工验收项。
@@ -180,11 +249,13 @@ test result: FAILED. 0 passed; 1 failed        # exit=101
 
 1. **fork PR 的 worktree 检出**：`origin/<head.ref>` 在 fork 场景不存在；需先
    `git fetch origin pull/<N>/head:pr-<N>`（阶段 3 的 fetch refspec 能力可支持），当前 UI 报错并提示。
-2. **多账户同 host**：git HTTPS 凭证镜像以 `login@host` 为 key，同一 host 多账户时
-   后登录者覆盖 askpass 可用的令牌；PR/Issue 操作本身按项目绑定账户，不受影响。
-3. **限流**：ETag + 30/120s TTL 降低额度消耗；403/429 会转 429 `RATE_LIMITED` 并携带
-   `retry_after_secs`，前端提示等待。
+2. **多账户同 host**：git 鉴权固定使用**全局默认账户**（登录/设默认/登出时重建镜像，见 W-15）；
+   同一 host 仅保留一条 git HTTPS 凭证，避免 askpass 取错账户；PR/Issue 操作仍按项目绑定账户。
+3. **限流**：ETag + 30/120s TTL 降低额度消耗；写操作后主动清空缓存（W-03）；
+   403/429 会转 429 `RATE_LIMITED` 并携带 `retry_after_secs`，前端提示等待。
 4. **响应体积**：列表只返回前端需要的字段（自定义 DTO），不透传 GitHub 原始 JSON。
+5. **Share Project 的 origin 保护**：已有 origin 时返回 409（不静默覆盖，W-13）；
+   需要分享到新仓库时先移除/重命名 origin。
 
 ## 7. 分支与隔离
 

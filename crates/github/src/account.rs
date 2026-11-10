@@ -20,6 +20,9 @@ use crate::server::GithubServer;
 /// 令牌在 keychain 中使用的 service 名。
 pub const GITHUB_CREDENTIAL_SERVICE: &str = "heimdall.github";
 
+/// 账户清单当前格式版本（读取时校验，未知版本按空清单处理并保留原文件备份）。
+const ACCOUNTS_VERSION: u32 = 1;
+
 /// 令牌存取抽象。
 ///
 /// 由 backend 用既有 `CredentialStoreManager`（3.1.5 OS keychain）实现；
@@ -141,26 +144,46 @@ pub struct AccountStore {
 impl AccountStore {
     /// 打开（或创建）账户清单。
     ///
-    /// 同步读取：只在启动时调用一次（文件很小），避免把 `AppState` 构造改成异步；
-    /// 文件损坏时降级为空清单并记录 warning——避免把应用启动卡在一个坏文件上。
+    /// 同步读取：只在启动时调用一次（文件很小），避免把 `AppState` 构造改成异步。
+    ///
+    /// 健壮性（W-22）：
+    /// - 解析失败时先把原文件重命名为 `*.json.corrupt.<秒级时间戳>` 备份，
+    ///   再降级为空清单——既不阻塞启动，也不静默丢掉用户账户；
+    /// - `version` 高于当前支持版本时按空清单处理（避免误读未来格式），
+    ///   并保留原文件（下一次写入会被覆盖，故先备份）。
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let mut file = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str::<AccountsFile>(&text).unwrap_or_else(|e| {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %e,
-                    "GitHub 账户清单解析失败，已按空清单处理"
-                );
-                AccountsFile::default()
-            }),
+            Ok(text) => match serde_json::from_str::<AccountsFile>(&text) {
+                Ok(parsed) if parsed.version <= ACCOUNTS_VERSION => parsed,
+                Ok(parsed) => {
+                    let backup = Self::backup_corrupt(&path);
+                    tracing::warn!(
+                        path = %path.display(),
+                        version = parsed.version,
+                        backup = %backup.display(),
+                        "GitHub 账户清单版本过新，已备份并按空清单处理"
+                    );
+                    AccountsFile::default()
+                }
+                Err(e) => {
+                    let backup = Self::backup_corrupt(&path);
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %e,
+                        backup = %backup.display(),
+                        "GitHub 账户清单解析失败，已备份原文件并按空清单处理"
+                    );
+                    AccountsFile::default()
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => AccountsFile::default(),
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "GitHub 账户清单读取失败，已按空清单处理");
                 AccountsFile::default()
             }
         };
-        file.version = 1;
+        file.version = ACCOUNTS_VERSION;
         // 清理悬空的默认账户引用（清单被手工编辑时可能出现）。
         let valid_ids: Vec<&str> = file.accounts.iter().map(|a| a.id.as_str()).collect();
         if let Some(default_id) = file.default_id.clone() {
@@ -172,6 +195,17 @@ impl AccountStore {
             path,
             inner: Mutex::new(file),
         }
+    }
+
+    /// 把损坏/未知版本的清单备份为 `*.json.corrupt.<ts>`，返回备份路径。
+    fn backup_corrupt(path: &Path) -> PathBuf {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = path.with_extension(format!("json.corrupt.{secs}"));
+        let _ = std::fs::rename(path, &backup);
+        backup
     }
 
     /// 账户清单文件路径。
@@ -267,9 +301,7 @@ impl AccountStore {
     pub async fn set_default(&self, id: &str) -> GithubResult<()> {
         let mut guard = self.inner.lock().await;
         if !guard.accounts.iter().any(|a| a.id == id) {
-            return Err(GithubError::config(
-                "要设为默认的 GitHub 账户不存在，请刷新账户列表后重试",
-            ));
+            return Err(GithubError::not_found("GitHub 账户"));
         }
         guard.default_id = Some(id.to_string());
         Self::persist_locked(&guard, &self.path)
@@ -285,9 +317,7 @@ impl AccountStore {
         match account_id {
             Some(id) => {
                 if !guard.accounts.iter().any(|a| a.id == id) {
-                    return Err(GithubError::config(
-                        "项目要绑定的 GitHub 账户不存在，请刷新账户列表后重试",
-                    ));
+                    return Err(GithubError::not_found("GitHub 账户"));
                 }
                 guard
                     .project_defaults
@@ -468,12 +498,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn corrupt_file_degrades_to_empty() {
+    async fn corrupt_file_degrades_to_empty_and_keeps_backup() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bad.json");
         tokio::fs::write(&path, "{not json").await.unwrap();
         let store = AccountStore::open(&path);
         assert!(store.list().await.is_empty());
+        let backups: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains("corrupt"))
+            .collect();
+        assert_eq!(backups.len(), 1, "损坏文件应保留一份备份: {backups:?}");
+    }
+
+    #[tokio::test]
+    async fn unknown_future_version_is_ignored_and_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future.json");
+        tokio::fs::write(
+            &path,
+            r#"{"version":99,"accounts":[{"id":"github.com#alice","login":"alice","server":"github.com"}]}"#,
+        )
+        .await
+        .unwrap();
+        let store = AccountStore::open(&path);
+        assert!(store.list().await.is_empty(), "未知版本不得被误读");
+        let backups = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains("corrupt"))
+            .count();
+        assert_eq!(backups, 1);
     }
 
     #[tokio::test]
@@ -481,6 +538,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = AccountStore::open(dir.path().join("a.json"));
         let err = store.set_default("github.com#ghost").await.unwrap_err();
+        assert_eq!(err.kind, crate::error::GithubErrorKind::NotFound);
         assert!(err.message.contains('请'));
     }
 

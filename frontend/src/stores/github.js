@@ -20,7 +20,9 @@ import {
   githubCreatePullComment,
   githubReplyPullComment,
   githubResolvePullComment,
-  githubChecks,
+  githubIssueDetail,
+  githubCreateIssueComment,
+  githubDeleteBranch,
 } from '../api'
 
 /**
@@ -62,6 +64,10 @@ export const useGithubStore = defineStore('github', {
     selectedNumber: null,
     detail: null,
     detailLoading: false,
+
+    selectedIssueNumber: null,
+    issueDetail: null,
+    issueLoading: false,
 
     lastError: '',
   }),
@@ -191,15 +197,9 @@ export const useGithubStore = defineStore('github', {
       this.detailLoading = true
       this.selectedNumber = number
       try {
-        const detail = await githubPull(projectId, number)
-        // 详情响应不含 threads；单独补一次（失败不影响主体展示）。
-        try {
-          const checks = await githubChecks(projectId, number)
-          detail.checks = checks || detail.checks || []
-        } catch {
-          /* 保留后端并行返回的 checks */
-        }
-        this.detail = detail
+        // 后端详情已聚合 checks/threads/conversation/partial_errors（W-08/W-12），
+        // 前端不再二次请求，避免缓存窗口与额外限流消耗。
+        this.detail = await githubPull(projectId, number)
       } finally {
         this.detailLoading = false
       }
@@ -209,6 +209,42 @@ export const useGithubStore = defineStore('github', {
     clearDetail() {
       this.selectedNumber = null
       this.detail = null
+    },
+
+    async loadIssue(projectId, number) {
+      this.issueLoading = true
+      this.selectedIssueNumber = number
+      try {
+        this.issueDetail = await githubIssueDetail(projectId, number)
+      } finally {
+        this.issueLoading = false
+      }
+      return this.issueDetail
+    },
+
+    clearIssue() {
+      this.selectedIssueNumber = null
+      this.issueDetail = null
+    },
+
+    async addConversationComment(projectId, number, body) {
+      const comment = await githubCreateIssueComment(projectId, number, body)
+      if (this.selectedNumber === number) await this.loadDetail(projectId, number)
+      return comment
+    },
+
+    async addIssueComment(projectId, number, body) {
+      const comment = await githubCreateIssueComment(projectId, number, body)
+      if (this.selectedIssueNumber === number) await this.loadIssue(projectId, number)
+      return comment
+    },
+
+    async deleteRemoteBranch(projectId, branch) {
+      const result = await githubDeleteBranch(projectId, branch)
+      if (this.detail?.pull?.merged) {
+        await this.loadDetail(projectId, this.detail.pull.number)
+      }
+      return result
     },
 
     async createPull(projectId, payload) {

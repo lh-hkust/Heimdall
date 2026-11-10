@@ -418,6 +418,8 @@ Invoke-Suite 'stage4-product-ux-test.mjs' 300 -NoProxy
 # 本地 mock GitHub API：令牌不外泄、仓库分页、远程识别、PR 全链路、Issue 过滤 PR、CSRF、登出。
 # 测试自带后端实例（动态端口 + 临时配置 + HEIMDALL_GITHUB_API_BASE），不依赖共享实例。
 Invoke-Suite 'stage4-github-test.mjs' 300 -NoProxy
+# ---- 阶段 4 · 3.5.1 GitHub UI 接线（浏览器）----
+Invoke-Suite 'github-ui-wiring-test.mjs' 180 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

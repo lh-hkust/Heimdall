@@ -19,16 +19,36 @@
       </el-tab-pane>
       <el-tab-pane :label="t('repo.clone.githubTab')" name="github">
         <div class="gh-clone-toolbar">
+          <el-select
+            v-if="accounts.length > 1"
+            v-model="accountId"
+            size="small"
+            style="width: 170px"
+            data-testid="clone-github-account"
+            @change="loadRepos()"
+          >
+            <el-option
+              v-for="account in accounts"
+              :key="account.id"
+              :label="account.name || account.login"
+              :value="account.id"
+            />
+          </el-select>
           <el-input
             v-model="search"
             size="small"
             :placeholder="t('repo.clone.searchPlaceholder')"
             data-testid="clone-github-search"
-            @keyup.enter="loadRepos"
+            @keyup.enter="loadRepos()"
           />
-          <el-button size="small" :loading="reposLoading" @click="loadRepos">{{ t('github.refresh') }}</el-button>
+          <el-button size="small" :loading="reposLoading" @click="loadRepos()">{{ t('github.refresh') }}</el-button>
         </div>
-        <div v-if="!accounts.length" class="gh-empty">{{ t('github.accountsEmpty') }}</div>
+        <div v-if="!accounts.length" class="gh-empty">
+          <p>{{ t('github.accountsEmpty') }}</p>
+          <el-button size="small" type="primary" data-testid="clone-github-login" @click="loginVisible = true">
+            {{ t('github.login') }}
+          </el-button>
+        </div>
         <ul v-else v-loading="reposLoading" class="gh-clone-list" data-testid="clone-github-repos">
           <li
             v-for="repo in repos"
@@ -44,6 +64,15 @@
           </li>
           <li v-if="!repos.length && !reposLoading" class="gh-empty">{{ t('repo.clone.reposEmpty') }}</li>
         </ul>
+        <el-button
+          v-if="reposHasNext"
+          size="small"
+          class="gh-more"
+          data-testid="clone-github-load-more"
+          @click="loadRepos({ append: true })"
+        >
+          {{ t('github.loadMore') }}
+        </el-button>
         <el-form label-width="90px" style="margin-top: 8px">
           <el-form-item :label="t('repo.clone.url')">
             <el-input v-model="url" size="small" data-testid="clone-github-url" />
@@ -61,6 +90,7 @@
       </el-button>
     </template>
   </el-dialog>
+  <GithubLoginDialog v-model="loginVisible" @done="onLoggedIn" />
 </template>
 
 <script setup>
@@ -69,6 +99,7 @@ import { ElMessage } from 'element-plus'
 import { cloneRepo, reportError, githubAccounts, githubRepos } from '../api'
 import { t } from '../i18n/index.js'
 import { useProjectStore } from '../stores/project'
+import GithubLoginDialog from './github/GithubLoginDialog.vue'
 
 const props = defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue', 'done'])
@@ -77,14 +108,18 @@ const source = ref('url')
 const url = ref('')
 const path = ref('')
 const cloning = ref(false)
+const loginVisible = ref(false)
 const projectStore = useProjectStore()
 
 // GitHub 仓库列表（克隆对话框的 GitHub 标签页，3.5.1）
 const accounts = ref([])
 const repos = ref([])
 const reposLoading = ref(false)
+const reposPage = ref(1)
+const reposHasNext = ref(false)
 const search = ref('')
 const selectedRepo = ref('')
+const accountId = ref('')
 
 watch(
   () => props.modelValue,
@@ -99,17 +134,28 @@ async function loadAccounts() {
   try {
     const data = await githubAccounts()
     accounts.value = data.accounts || []
+    accountId.value = data.default_id || accounts.value[0]?.id || ''
     if (accounts.value.length) await loadRepos()
   } catch {
     accounts.value = []
   }
 }
 
-async function loadRepos() {
+/** 加载仓库列表；`append` 用于「加载更多」（W-19：不再固定只取 50 条）。 */
+async function loadRepos({ append = false } = {}) {
   reposLoading.value = true
   try {
-    const data = await githubRepos({ page: 1, perPage: 50, search: search.value.trim() })
-    repos.value = data.items || []
+    const page = append ? reposPage.value + 1 : 1
+    const data = await githubRepos({
+      page,
+      perPage: 50,
+      search: search.value.trim(),
+      accountId: accountId.value || null,
+    })
+    const items = data.items || []
+    repos.value = append ? [...repos.value, ...items] : items
+    reposPage.value = data.page || page
+    reposHasNext.value = !!data.has_next
   } catch (e) {
     reportError(e, t('github.loadFailed'))
   } finally {
@@ -117,11 +163,18 @@ async function loadRepos() {
   }
 }
 
+function onLoggedIn() {
+  loadAccounts()
+}
+
 function selectRepo(repo) {
   selectedRepo.value = repo.full_name
   url.value = repo.clone_url || `https://github.com/${repo.full_name}.git`
-  const name = repo.name || repo.full_name.split('/').pop()
-  if (!path.value) path.value = `${defaultParent()}${name}`
+  // W-19：只有已有目录前缀时才自动补全，避免生成相对路径被后端解析到进程目录。
+  if (!path.value) {
+    const parent = defaultParent()
+    if (parent) path.value = `${parent}${repo.name || repo.full_name.split('/').pop()}`
+  }
 }
 
 /** 用 URL 里的仓库名推断一个默认目标路径（仅首次选择仓库时填充）。 */
