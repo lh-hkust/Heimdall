@@ -889,6 +889,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitlab"
+version = "0.2.1"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "glib"
 version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1044,6 +1057,7 @@ dependencies = [
  "git-repo",
  "git-worktree",
  "github",
+ "gitlab",
  "hex",
  "keyring",
  "lru",

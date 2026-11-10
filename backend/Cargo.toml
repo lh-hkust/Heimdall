@@ -28,6 +28,8 @@ git-cmd = { path = "../crates/git-cmd" }
 git-changes = { path = "../crates/git-changes" }
 # 3.5.1 github-integration：GitHub 账户 / REST 客户端 / PR / Issues / Actions
 github = { path = "../crates/github" }
+# 3.5.2 gitlab-integration：GitLab 账户 / REST v4 客户端 / MR / Issues / CI Pipeline
+gitlab = { path = "../crates/gitlab" }
 # 既有依赖保持不变
 axum = "0.7"
 tokio = { version = "1", features = ["rt", "macros", "process", "sync", "time", "io-util", "fs", "signal"] }

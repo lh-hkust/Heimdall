@@ -89,6 +89,8 @@ import GitWorkspace from './toolwindow/GitWorkspace.vue'
 import ChangesPanel from './toolwindow/ChangesPanel.vue'
 // 3.5.1 GitHub 集成：底部工具窗口（PR / Issue / Review）
 import GithubPanel from './components/github/GithubPanel.vue'
+// 3.5.2 GitLab 集成：底部工具窗口（MR / 评论 / CI）
+import GitlabPanel from './components/gitlab/GitlabPanel.vue'
 import IdeEditorSurface from './layout/IdeEditorSurface.vue'
 import ProjectTreeView from './projecttree/ProjectTreeView.vue'
 // R4 P2-6（A33/A39）：showLogInEditor=false 时 Log 显示在工具窗口
@@ -206,6 +208,15 @@ function registerToolWindows() {
     side: 'bottom',
     order: 4,
     component: GithubPanel,
+  })
+  // 3.5.2 GitLab 集成：底部工具窗口（MR / 评论 / CI），仅在项目中可用。
+  tw.register({
+    id: 'gitlab',
+    title: 'GitLab',
+    icon: ChangesIcon,
+    side: 'bottom',
+    order: 5,
+    component: GitlabPanel,
   })
   // R4 P2-6（A33/A39）：`Show the log in the editor window` 关闭时，
   // Log 作为工具窗口注册（与编辑器 Tab 互斥，切换设置后不重启应用即可生效）。

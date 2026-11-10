@@ -63,6 +63,8 @@ pub struct AppState {
     pub log_index_manager: Arc<crate::log_index::LogIndexManager>,
     /// 3.5.1 GitHub 集成——账户 / 令牌 / REST 客户端门面。
     pub github: Arc<github::GithubService>,
+    /// 3.5.2 GitLab 集成——账户 / 令牌 / REST v4 客户端门面。
+    pub gitlab: Arc<gitlab::GitlabService>,
     /// ChangeListManager（3.3.2 git-change-track）—— 维护 ProjectId → LocalChangeList 映射。
     pub change_list_manager: Arc<git_changes::ChangeListManager>,
     /// GitStageTracker（3.3.2 git-change-track）—— 项目级 Staging Area 状态跟踪（三方投影）。
@@ -226,6 +228,26 @@ impl AppState {
             std::env::var("HEIMDALL_GITHUB_OAUTH_CLIENT_ID").ok(),
             github_api_base,
         ));
+        // 3.5.2 GitLab 集成：账户清单落 config_dir（尊重 HEIMDALL_CONFIG_PATH），
+        // 令牌只进 keychain（KeyringVault）；OAuth client_id 由部署方通过环境变量提供。
+        let gitlab_vault: Arc<dyn gitlab::TokenVault> = Arc::new(
+            crate::gitlab_vault::KeyringVault::new(credential_store.clone()),
+        );
+        let gitlab_api_base = if std::env::var("HEIMDALL_TEST").ok().as_deref() == Some("1") {
+            std::env::var("HEIMDALL_GITLAB_API_BASE").ok()
+        } else {
+            None
+        };
+        let gitlab_oauth_redirect = std::env::var("HEIMDALL_GITLAB_OAUTH_REDIRECT_URI")
+            .ok()
+            .filter(|uri| !uri.trim().is_empty());
+        let gitlab = Arc::new(gitlab::GitlabService::with_api_base(
+            heimdall_dir.join("gitlab_accounts.json"),
+            gitlab_vault,
+            std::env::var("HEIMDALL_GITLAB_OAUTH_CLIENT_ID").ok(),
+            gitlab_oauth_redirect,
+            gitlab_api_base,
+        ));
         // 3.3.2 git-change-track：ChangeListManager + GitStageTracker（初始为空，POST /api/projects 时填充）
         let change_list_manager = Arc::new(git_changes::ChangeListManager::new());
         let git_stage_tracker = Arc::new(git_changes::GitStageTracker::new());
@@ -330,6 +352,7 @@ impl AppState {
             revision_cache,
             log_index_manager,
             github,
+            gitlab,
             change_list_manager,
             git_stage_tracker,
             vcslog_provider,
@@ -580,6 +603,15 @@ mod tests {
                     std::process::id()
                 )),
                 Arc::new(github::account::MemoryVault::default()) as Arc<dyn github::TokenVault>,
+                None,
+            )),
+            // 3.5.2 GitLab 集成：测试 fixture 用内存令牌库，避免污染真实 keychain。
+            gitlab: Arc::new(gitlab::GitlabService::new(
+                std::env::temp_dir().join(format!(
+                    "heimdall-gitlab-fixture-{}.json",
+                    std::process::id()
+                )),
+                Arc::new(gitlab::account::MemoryVault::default()) as Arc<dyn gitlab::TokenVault>,
                 None,
             )),
             change_list_manager: Arc::new(git_changes::ChangeListManager::new()),

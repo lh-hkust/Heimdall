@@ -78,6 +78,7 @@ import SystemSettings from './pages/SystemSettings.vue'
 import IndexingSettings from './pages/IndexingSettings.vue'
 import CredentialsSettings from './pages/CredentialsSettings.vue'
 import GithubSettings from './pages/GithubSettings.vue'
+import GitlabSettings from './pages/GitlabSettings.vue'
 
 const settings = useSettingsStore()
 const themeStore = useThemeStore()
@@ -161,6 +162,9 @@ const settingsTree = [
       // 3.5.1 GitHub 集成：账户登录/默认账户/登出
       { id: 'github', title: t('settings.pages.github'), component: GithubSettings,
         keywords: ['github', 'gh', 'account', '账户', 'token', '令牌', 'oauth', 'enterprise', 'ghe'] },
+      // 3.5.2 GitLab 集成：账户登录/默认账户/登出
+      { id: 'gitlab', title: t('settings.pages.gitlab'), component: GitlabSettings,
+        keywords: ['gitlab', 'gl', 'account', '账户', 'token', '令牌', 'oauth', 'merge request', 'mr', 'ci'] },
     ],
   },
 ]

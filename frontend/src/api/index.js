@@ -358,3 +358,82 @@ export const githubCreateIssueComment = (id, number, body) =>
 export const githubShareProject = (id, payload) =>
   client.post(`/repos/${id}/github/share`, payload)
 export const githubActionsSchema = (id) => client.get(`/repos/${id}/github/actions/schema`)
+
+// ==================== GitLab 集成（3.5.2）====================
+
+// ---- 账户 ----
+export const gitlabAccounts = () => client.get('/gitlab/accounts')
+export const gitlabLoginToken = (server, token, login = null) =>
+  client.post('/gitlab/accounts/token', { server, token, login })
+export const gitlabOAuthAuthorize = (server = null) =>
+  client.post('/gitlab/accounts/oauth/authorize', { server })
+export const gitlabOAuthCallback = (server, code, codeVerifier) =>
+  client.post('/gitlab/accounts/oauth/callback', { server, code, code_verifier: codeVerifier })
+export const gitlabLogout = (accountId) =>
+  client.delete(`/gitlab/accounts/${encodeURIComponent(accountId)}`)
+export const gitlabSetDefaultAccount = (accountId) =>
+  client.post(`/gitlab/accounts/${encodeURIComponent(accountId)}/default`)
+export const gitlabCheckAccount = (accountId) =>
+  client.get(`/gitlab/accounts/${encodeURIComponent(accountId)}/check`)
+export const gitlabAccountRateLimit = (accountId) =>
+  client.get(`/gitlab/accounts/${encodeURIComponent(accountId)}/rate-limit`)
+export const gitlabDefaultRateLimit = () => client.get('/gitlab/rate-limit')
+export const gitlabServerVersion = () => client.get('/gitlab/version')
+
+// ---- 项目列表（克隆对话框）----
+export const gitlabProjects = ({ page = 1, perPage = 20, search = '', membership = true } = {}) =>
+  client.get('/gitlab/projects', { params: { page, per_page: perPage, search, membership } })
+
+// ---- 项目上下文 ----
+export const gitlabRepoContext = (id) => client.get(`/repos/${id}/gitlab/context`)
+export const gitlabSetProjectAccount = (id, accountId) =>
+  client.put(`/repos/${id}/gitlab/account`, { account_id: accountId })
+export const gitlabSetProjectRemote = (id, name) =>
+  client.put(`/repos/${id}/gitlab/remote`, { name })
+
+// ---- Merge Request ----
+export const gitlabMrs = (id, params = {}) =>
+  client.get(`/repos/${id}/gitlab/mrs`, { params })
+export const gitlabCreateMr = (id, payload) =>
+  client.post(`/repos/${id}/gitlab/mrs`, payload)
+export const gitlabMr = (id, iid) => client.get(`/repos/${id}/gitlab/mrs/${iid}`)
+export const gitlabSetMrState = (id, iid, stateEvent) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/state`, { state_event: stateEvent })
+export const gitlabMergeMr = (id, iid, payload = {}) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/merge`, payload)
+export const gitlabMrChanges = (id, iid) =>
+  client.get(`/repos/${id}/gitlab/mrs/${iid}/changes`)
+export const gitlabMrDiscussions = (id, iid) =>
+  client.get(`/repos/${id}/gitlab/mrs/${iid}/discussions`)
+export const gitlabCreateMrNote = (id, iid, body) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/notes`, { body })
+export const gitlabResolveDiscussion = (id, iid, discussionId, resolved) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/discussions/${discussionId}/resolve`, { resolved })
+
+// ---- Issues ----
+export const gitlabIssues = (id, params = {}) =>
+  client.get(`/repos/${id}/gitlab/issues`, { params })
+export const gitlabIssueDetail = (id, iid) =>
+  client.get(`/repos/${id}/gitlab/issues/${iid}`)
+export const gitlabCreateIssueNote = (id, iid, body) =>
+  client.post(`/repos/${id}/gitlab/issues/${iid}/notes`, { body })
+
+// ---- Branches ----
+export const gitlabBranches = (id, { page = 1, perPage = 20 } = {}) =>
+  client.get(`/repos/${id}/gitlab/branches`, { params: { page, per_page: perPage } })
+export const gitlabDeleteBranch = (id, branch) =>
+  client.post(`/repos/${id}/gitlab/branches/delete`, { branch })
+
+// ---- CI Pipelines ----
+export const gitlabPipelines = (id, { page = 1, perPage = 20 } = {}) =>
+  client.get(`/repos/${id}/gitlab/pipelines`, { params: { page, per_page: perPage } })
+export const gitlabPipelineJobs = (id, pipelineId) =>
+  client.get(`/repos/${id}/gitlab/pipelines/${pipelineId}/jobs`)
+
+// ---- Snippets ----
+export const gitlabCreateSnippet = (id, payload) =>
+  client.post(`/repos/${id}/gitlab/snippets`, payload)
+
+// ---- Share Project ----
+export const gitlabShareProject = (id, payload) =>
+  client.post(`/repos/${id}/gitlab/share`, payload)

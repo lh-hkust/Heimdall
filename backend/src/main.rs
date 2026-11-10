@@ -40,6 +40,8 @@ mod git_repo_adapter;
 mod github_actions;
 mod github_api;
 mod github_vault;
+mod gitlab_api;
+mod gitlab_vault;
 mod gitignore_mgr;
 mod hooks;
 mod indexing;
