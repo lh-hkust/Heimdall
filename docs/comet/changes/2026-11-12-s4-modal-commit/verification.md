@@ -78,12 +78,18 @@ AppState 配置初始化与运行时切换、Author 合法/非法/注入。
 cd frontend && timeout 300 node tests/stage4-modal-commit-test.mjs
 ```
 
-| 轮次 | 结果 | 退出码 |
-|---|---|---|
-| #1 | `48 passed, 0 failed` | 0 |
-| #2 | `48 passed, 0 failed` | 0 |
-| #3 | `48 passed, 0 failed` | 0 |
-| #4（受控实验还原后） | `48 passed, 0 failed` | 0 |
+| 轮次 | 构建形态 | 结果 | 退出码 |
+|---|---|---|---|
+| #1 | 模态对话框静态引入 | `48 passed, 0 failed` | 0 |
+| #2 | 模态对话框静态引入 | `48 passed, 0 failed` | 0 |
+| #3 | 模态对话框静态引入 | `48 passed, 0 failed` | 0 |
+| #4 | 受控实验还原后 | `48 passed, 0 failed` | 0 |
+| #5 | **最终版**（`defineAsyncComponent` 按需 chunk） | `48 passed, 0 failed` | 0 |
+| #6 | **最终版**（按需 chunk） | `48 passed, 0 failed` | 0 |
+| #7 | **最终版**（按需 chunk） | `48 passed, 0 failed` | 0 |
+| #8 | **合并后**（feature/third-party `75775e0`） | `48 passed, 0 failed` | 0 |
+
+> 3 连跑判定以最终版（#5–#7）为准；#1–#3 为按需 chunk 改造前的同套件结果，#8 验证合入公共分支后行为一致。
 
 套件自带后端实例（动态空闲端口 + 临时 `HEIMDALL_CONFIG_PATH`），不占用 2652，不污染 `~/.heimdall`。
 
