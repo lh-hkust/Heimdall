@@ -81,11 +81,28 @@
       <el-button v-if="detail.mr.state === 'opened'" size="small" type="success" @click="merge" data-testid="gitlab-mr-merge">
         {{ t('gitlab.merge') }}
       </el-button>
+      <el-button v-if="detail.mr.state === 'opened'" size="small" @click="approve" data-testid="gitlab-mr-approve">
+        {{ t('gitlab.approve') }}
+      </el-button>
+      <el-button v-if="detail.mr.state === 'opened'" size="small" @click="unapprove" data-testid="gitlab-mr-unapprove">
+        {{ t('gitlab.unapprove') }}
+      </el-button>
       <el-button v-if="detail.mr.state === 'opened'" size="small" @click="closeMr" data-testid="gitlab-mr-close">
         {{ t('gitlab.closeMr') }}
       </el-button>
       <el-button v-if="detail.mr.state === 'closed'" size="small" @click="reopen" data-testid="gitlab-mr-reopen">
         {{ t('gitlab.reopen') }}
+      </el-button>
+    </div>
+
+    <!-- 讨论回复输入框 -->
+    <div class="gl-mr-section" data-testid="gitlab-mr-reply">
+      <el-select v-model="replyDiscussionId" size="small" style="width: 200px" :placeholder="t('gitlab.selectDiscussion')">
+        <el-option v-for="d in (detail.discussions || []).filter(d => !d.individual_note)" :key="d.id" :label="d.notes[0]?.body?.slice(0, 30) || d.id" :value="d.id" />
+      </el-select>
+      <el-input v-model="replyBody" type="textarea" :rows="2" :placeholder="t('gitlab.replyPlaceholder')" />
+      <el-button size="small" type="primary" :loading="replyLoading" @click="postReply" data-testid="gitlab-mr-post-reply">
+        {{ t('gitlab.reply') }}
       </el-button>
     </div>
   </div>
@@ -106,6 +123,9 @@ const store = useGitlabStore()
 const detail = computed(() => store.detail || { mr: {}, changes: [], discussions: [] })
 const noteBody = ref('')
 const noteLoading = ref(false)
+const replyBody = ref('')
+const replyDiscussionId = ref('')
+const replyLoading = ref(false)
 
 function stateTagType(state) {
   if (state === 'merged') return 'success'
@@ -159,6 +179,36 @@ async function merge() {
     await store.mergeMr(props.projectId, detail.value.mr.iid)
   } catch (err) {
     // ignore
+  }
+}
+
+async function approve() {
+  try {
+    await store.approveMr(props.projectId, detail.value.mr.iid)
+  } catch (err) {
+    // ignore
+  }
+}
+
+async function unapprove() {
+  try {
+    await store.unapproveMr(props.projectId, detail.value.mr.iid)
+  } catch (err) {
+    // ignore
+  }
+}
+
+async function postReply() {
+  if (!replyBody.value.trim() || !replyDiscussionId.value) return
+  replyLoading.value = true
+  try {
+    await store.replyDiscussion(props.projectId, detail.value.mr.iid, replyDiscussionId.value, replyBody.value.trim())
+    replyBody.value = ''
+    replyDiscussionId.value = ''
+  } catch (err) {
+    // ignore
+  } finally {
+    replyLoading.value = false
   }
 }
 

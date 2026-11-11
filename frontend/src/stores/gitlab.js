@@ -23,6 +23,11 @@ import {
   gitlabDeleteBranch,
   gitlabSetProjectRemote,
   gitlabPipelines,
+  gitlabApproveMr,
+  gitlabUnapproveMr,
+  gitlabUpdateMrReviewers,
+  gitlabReplyDiscussion,
+  gitlabRefreshToken,
 } from '../api'
 
 /**
@@ -272,6 +277,47 @@ export const useGitlabStore = defineStore('gitlab', {
 
     async loadRate() {
       this.rate = await gitlabDefaultRateLimit()
+    },
+
+    // P0-1: OAuth Token 自动刷新
+    async refreshToken(accountId) {
+      const result = await gitlabRefreshToken(accountId)
+      return result
+    },
+
+    // P1-2: MR 讨论内回复评论
+    async replyDiscussion(projectId, iid, discussionId, body) {
+      const result = await gitlabReplyDiscussion(projectId, iid, discussionId, body)
+      if (this.detail?.mr?.iid === iid) {
+        await this.loadMr(projectId, iid)
+      }
+      return result
+    },
+
+    // P1-3: MR approve（提交 Review）
+    async approveMr(projectId, iid) {
+      const result = await gitlabApproveMr(projectId, iid)
+      if (this.detail?.mr?.iid === iid) {
+        await this.loadMr(projectId, iid)
+      }
+      return result
+    },
+
+    // P1-3: MR unapprove
+    async unapproveMr(projectId, iid) {
+      await gitlabUnapproveMr(projectId, iid)
+      if (this.detail?.mr?.iid === iid) {
+        await this.loadMr(projectId, iid)
+      }
+    },
+
+    // P1-4: MR 请求/移除 reviewer
+    async updateReviewers(projectId, iid, reviewerIds) {
+      const result = await gitlabUpdateMrReviewers(projectId, iid, reviewerIds)
+      if (this.detail?.mr?.iid === iid) {
+        await this.loadMr(projectId, iid)
+      }
+      return result
     },
   },
 })

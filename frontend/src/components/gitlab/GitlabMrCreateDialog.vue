@@ -25,6 +25,15 @@
       <el-form-item :label="t('gitlab.mrLabels')">
         <el-input v-model="labelsInput" :placeholder="t('gitlab.mrLabelsPlaceholder')" data-testid="gitlab-mr-labels" />
       </el-form-item>
+      <el-form-item :label="t('gitlab.mrAssignees')">
+        <el-input v-model="assigneeInput" :placeholder="t('gitlab.mrAssigneesPlaceholder')" data-testid="gitlab-mr-assignees" />
+      </el-form-item>
+      <el-form-item :label="t('gitlab.mrReviewers')">
+        <el-input v-model="reviewerInput" :placeholder="t('gitlab.mrReviewersPlaceholder')" data-testid="gitlab-mr-reviewers" />
+      </el-form-item>
+      <el-form-item :label="t('gitlab.mrMilestone')">
+        <el-input v-model="milestoneInput" :placeholder="t('gitlab.mrMilestonePlaceholder')" data-testid="gitlab-mr-milestone" />
+      </el-form-item>
       <el-form-item :label="t('gitlab.mrDraft')">
         <el-switch v-model="form.draft" data-testid="gitlab-mr-draft" />
       </el-form-item>
@@ -54,6 +63,9 @@ const store = useGitlabStore()
 
 const branches = ref([])
 const labelsInput = ref('')
+const assigneeInput = ref('')
+const reviewerInput = ref('')
+const milestoneInput = ref('')
 const loading = ref(false)
 const error = ref('')
 const form = reactive({
@@ -93,12 +105,30 @@ async function submit() {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
+    const assigneeIds = assigneeInput.value
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => parseInt(s))
+      .filter((n) => !isNaN(n))
+    const reviewerIds = reviewerInput.value
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => parseInt(s))
+      .filter((n) => !isNaN(n))
+    const milestoneId = milestoneInput.value
+      ? parseInt(milestoneInput.value) || undefined
+      : undefined
     const result = await store.createMr(props.projectId, {
       title: form.title.trim(),
       source_branch: form.source_branch,
       target_branch: form.target_branch,
       description: form.description || undefined,
       labels,
+      assignee_ids: assigneeIds,
+      reviewer_ids: reviewerIds,
+      milestone_id: milestoneId,
       draft: form.draft,
     })
     emit('created', result)
