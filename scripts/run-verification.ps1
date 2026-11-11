@@ -420,6 +420,10 @@ Invoke-Suite 'stage4-product-ux-test.mjs' 300 -NoProxy
 Invoke-Suite 'stage4-github-test.mjs' 300 -NoProxy
 # ---- 阶段 4 · 3.5.1 GitHub UI 接线（浏览器）----
 Invoke-Suite 'github-ui-wiring-test.mjs' 180 -NoProxy
+# ---- 阶段 4 · 3.5.3 Modal Commit ----
+# 默认模态开关 + 首次启动一次性同步 + 运行时切换持久化 + Author 覆盖真实生效 +
+# UI：Ctrl+K 弹对话框（vs 非模态聚焦工具窗）/消息历史/ESC/Ctrl+Shift+K 推送预检。
+Invoke-Suite 'stage4-modal-commit-test.mjs' 300 -NoProxy
 # credential-store-test.mjs：A3/A4 ASKPASS 两阶段流程、A7 API CRUD、A8 向后兼容、
 # A9 多账号隔离、A10 多平台隔离、A11 认证失败检测
 # （独立 spawn 后端，临时 HEIMDALL_CONFIG_PATH + 专用端口 2960）

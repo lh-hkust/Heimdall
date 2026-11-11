@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### Modal Commit（2026-11-12，阶段 4 · 3.5.3）
+
+- **模态提交对话框**：`Ctrl+K` 弹出模态提交窗口（变更列表勾选、提交消息 + 历史、详细描述、
+  Commit Options：amend / 签名 / sign-off / 跳过 hooks / fixup、Author 覆盖、冲突与 detached 提示），
+  提交完成关闭对话框并给出通知；`Ctrl+Shift+K` 直接打开推送预检。
+- **`git.non.modal.commit` 开关**（Settings → Version Control）：默认 `false`（模态，对齐 Rebased），
+  切换立即生效无需重启；`true` 时 `Ctrl+K` 聚焦 Changes 工具窗口的提交消息。
+- **首次启动一次性同步**：对齐上游 `ModalCommitToggler`，旧版等效 `COMMIT_FROM_LOCAL_CHANGES`
+  取反写入；写入 `modal_commit_first_run_done` 标记，后续启动不覆盖用户修改；配置文件损坏时不回写。
+- **Author 覆盖**：`POST /repos/:id/commit` 新增 `author`（`姓名 <邮箱>`），后端统一校验
+  （控制字符/参数注入防护）后以 `git commit --author=` 生效，不修改 git 配置。
+- **提交消息历史**：localStorage 环形 20 条 + 仓库最近提交 subject 合并去重（纯本地，无新表）。
+- **性能**：模态对话框为按需 chunk（`ModalCommitDialog.js` 12KB / CSS 2.6KB，不进首屏）；
+  设置真值在后端原子变量，前端仅启动拉取一次 + PUT 回写。
+- **测试**：`frontend/tests/stage4-modal-commit-test.mjs`（48 项 API + 浏览器 E2E，3 连跑稳定，
+  含受控实验 9 项变红）+ 11 项 Rust 单测；关联回归 settings-general 47/0、config-bootstrap 14/0、
+  e2e-chain 9/0、stage3-12-13 45/0、ui-framework 73/0。
+- **门禁修复**：GitLab 克隆页「登录」对话框从未挂载（点了没反应）已接线；补齐
+  `repo.clone.urlLabel/pathLabel` i18n key；同步 `/api/about` 品牌断言；bundle 基线按实测登记
+  （index.js 1,419,485B，含 3.5.1/3.5.2 之后的既有增长）并登记两个按需 chunk。
+
 ### GitHub 集成（2026-11-09，阶段 4 · 3.5.1）
 
 - **新增 `github` crate**：GitHub 账户/令牌、远程 URL 识别、REST 客户端（ETag 条件请求 +

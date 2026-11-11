@@ -59,6 +59,13 @@
     <SettingsDialog v-model:visible="settingsVisible" />
     <FolderPickerModal v-if="pickerVisible" v-model="pickerVisible" @select="handleOpen" />
     <CloneDialog v-if="cloneVisible" v-model="cloneVisible" @done="handleCloneDone" />
+    <!-- 3.5.3 Modal Commit：模态提交对话框（懒挂载，避免启动即进 DOM） -->
+    <ModalCommitDialog
+      v-if="modalCommitVisible"
+      v-model="modalCommitVisible"
+      :project-id="currentProject?.id || ''"
+      @committed="onCommitted"
+    />
 
     <!-- 关于对话框（懒挂载：未打开过时不进 DOM，避免启动即挂载 15 个 overlay 的问题） -->
     <el-dialog v-if="aboutVisible" v-model="aboutVisible" title="关于 Heimdall" width="420px" class="ide-about-dialog">
@@ -76,7 +83,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useThemeStore } from './stores/theme'
 import { useProjectStore } from './stores/project'
@@ -109,6 +116,13 @@ import { setActionContext, runAction } from './actions/registry'
 import { registerBuiltinActions } from './actions/definitions'
 import { isWindowVisible } from './layout/toolwindowMenu'
 
+// 3.5.3 Modal Commit：模态提交对话框按需加载（首次 Ctrl+K 才拉取该 chunk）。
+// 理由：它不是首屏路径的一部分，拆出独立 chunk 既降低首屏 bundle，又让
+// bundle 预算门禁能区分「首屏增长」与「按需功能增长」。
+const ModalCommitDialog = defineAsyncComponent(
+  () => import('./components/ModalCommitDialog.vue'),
+)
+
 const themeStore = useThemeStore()
 const projectStore = useProjectStore()
 const tw = useToolWindowStore()
@@ -120,6 +134,8 @@ const UI_PREFS_KEY = 'heimdall-ui-prefs'
 
 const currentProject = ref(null)
 const settingsVisible = ref(false)
+// 3.5.3：模态提交对话框（false 时按 Ctrl+K 聚焦 Changes 工具窗口）
+const modalCommitVisible = ref(false)
 const pickerVisible = ref(false)
 const cloneVisible = ref(false)
 const aboutVisible = ref(false)
@@ -268,6 +284,34 @@ function dispatchRepoAction(action) {
     return
   }
   window.dispatchEvent(new CustomEvent('heimdall:repo-action', { detail: { action } }))
+}
+
+/**
+ * 3.5.3 提交入口统一路由（Ctrl+K / Git 菜单共享）。
+ *
+ * 模式由后端设置 `git_non_modal_commit` 决定（settings store 的 commitMode getter）：
+ * - modal（默认）→ 打开模态提交对话框；
+ * - non-modal → 激活 Changes 工具窗口并把焦点送进提交消息输入框。
+ *
+ * 所有入口必须走这里，禁止各自判断布尔值（单一真值源，切设置立即生效）。
+ */
+function openCommit() {
+  if (!currentProject.value) {
+    ElMessage.info('需要先打开项目')
+    return
+  }
+  if (settingsStore.commitMode === 'non-modal') {
+    tw.activate('changes')
+    // 工具窗口内容按需挂载：等 Vue 完成本次更新后再请求聚焦
+    nextTick(() => window.dispatchEvent(new CustomEvent('heimdall:commit-focus')))
+    return
+  }
+  modalCommitVisible.value = true
+}
+
+/** 模态提交完成：对话框已自行关闭，这里刷新仓库状态（徽标/变更列表同步）。 */
+function onCommitted() {
+  repo.refreshStatus(true).catch(() => { /* 下一轮 SSE/轮询兜底 */ })
 }
 
 // ---------------- 打开 / 关闭项目 ----------------
@@ -668,6 +712,8 @@ setActionContext({
     if (projectId) editorStore.openVcsLogTab(projectId)
     else ElMessage.info('需要先打开项目')
   },
+  // 3.5.3：Git → 提交按 modal/non-modal 模式路由（不再固定激活工具窗口）
+  openCommit,
   openChangesPanel: () => tw.activate('changes'),
   stageAll,
   unstageAll,
@@ -717,11 +763,21 @@ function persistBoundsForDiagnostics() {
 function onKeydown(e) {
   const tag = e.target?.tagName
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable
+  // 文本输入框内的组合键属于输入本身；编辑器正文（contenteditable）仍允许全局提交快捷键
+  const isTextField = tag === 'INPUT' || tag === 'TEXTAREA'
 
   if (e.ctrlKey && e.altKey && (e.key === 's' || e.key === 'S')) {
     if (typing) return
     e.preventDefault()
     settingsVisible.value = true
+    return
+  }
+  // 3.5.3 Modal Commit：Ctrl+K 提交（按模式路由），Ctrl+Shift+K 推送。
+  // 注：仅在文本输入框内让行；编辑器正文（contenteditable）仍可触发提交。
+  if (e.ctrlKey && !e.altKey && !isTextField && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault()
+    if (e.shiftKey) dispatchRepoAction('push')
+    else openCommit()
     return
   }
   if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === 'g' || e.key === 'G')) {
