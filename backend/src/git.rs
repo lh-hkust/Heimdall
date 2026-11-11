@@ -962,6 +962,7 @@ impl GitExecutor {
             signing_key: None,
             signoff,
             no_verify,
+            author: None,
         };
         self.commit_spec(repo_root, &spec).await
     }
@@ -4605,6 +4606,8 @@ pub struct CommitSpec<'a> {
     pub signing_key: Option<&'a str>,
     pub signoff: bool,
     pub no_verify: bool,
+    /// 3.5.3 Modal Commit：本次提交覆盖作者（`姓名 <邮箱>`），不写入 git 配置。
+    pub author: Option<&'a str>,
 }
 
 /// Push 预检的领先提交摘要（最多 50 条，另有 ahead_count 总数）。
@@ -4706,6 +4709,61 @@ fn looks_like_signing_failure(text: &str) -> bool {
         || lower.contains("gpg.program")
 }
 
+/// 3.5.3：校验提交作者覆盖格式（`姓名 <邮箱>`）。
+///
+/// 规则（与 `git commit --author` 语法一致，但在前端可读的中文错误里先失败）：
+/// - 非空、长度 ≤ 256（避免超长 argv / 日志污染）；
+/// - 不含控制字符（换行会注入额外的 git 参数行）；
+/// - 必须形如 `Name <email>`：name 非空、email 含 `@`、`>` 位于末尾；
+/// - 拒绝以 `-` 开头的值（避免被 git 当成选项）。
+pub fn validate_commit_author(author: &str) -> AppResult<&str> {
+    let trimmed = author.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad_request(
+            "作者不能为空：请填写「姓名 <邮箱>」或留空使用默认作者",
+        ));
+    }
+    if trimmed.chars().count() > 256 {
+        return Err(AppError::bad_request("作者过长：请精简到 256 字符以内"));
+    }
+    if trimmed.starts_with('-') {
+        return Err(AppError::bad_request(
+            "作者格式无效：不能以 - 开头，请填写「姓名 <邮箱>」",
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(AppError::bad_request(
+            "作者不能包含换行或控制字符：请填写单行「姓名 <邮箱>」",
+        ));
+    }
+    let Some(open) = trimmed.find('<') else {
+        return Err(AppError::bad_request("作者格式无效：请填写「姓名 <邮箱>」"));
+    };
+    let Some(close) = trimmed.rfind('>') else {
+        return Err(AppError::bad_request(
+            "作者格式无效：邮箱缺少右尖括号，请填写「姓名 <邮箱>」",
+        ));
+    };
+    if close <= open || close + 1 != trimmed.len() {
+        return Err(AppError::bad_request(
+            "作者格式无效：请填写「姓名 <邮箱>」（邮箱须在末尾的尖括号内）",
+        ));
+    }
+    let name = trimmed[..open].trim();
+    let email = trimmed[open + 1..close].trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request(
+            "作者姓名不能为空：请填写「姓名 <邮箱>」",
+        ));
+    }
+    if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+        return Err(AppError::bad_request(
+            "作者邮箱无效：请填写「姓名 <邮箱>」，邮箱需包含 @",
+        ));
+    }
+    Ok(trimmed)
+}
+
 impl GitExecutor {
     /// 3.4.12：按 [`CommitSpec`] 提交（旧 [`commit_opts`] 保持为兼容包装）。
     pub async fn commit_spec(&self, repo_root: &Path, spec: &CommitSpec<'_>) -> AppResult<()> {
@@ -4746,6 +4804,12 @@ impl GitExecutor {
                     args.push(desc.to_string());
                 }
             }
+        }
+        if let Some(author) = spec.author {
+            // 先校验再拼参：非法值不得进入 argv（也避免把控制字符写进日志）。
+            let author = validate_commit_author(author)?;
+            args.push("--author".to_string());
+            args.push(author.to_string());
         }
         if spec.sign {
             args.push("-S".to_string());
@@ -5312,6 +5376,62 @@ impl GitExecutor {
             None => serde_json::Value::Null,
         };
         serde_json::json!({ "op": op, "commit": commit })
+    }
+}
+
+#[cfg(test)]
+mod commit_author_tests {
+    use super::validate_commit_author;
+
+    #[test]
+    fn accepts_name_and_email() {
+        let author = "Alice Doe <alice@example.com>";
+        assert_eq!(validate_commit_author(author).expect("合法作者"), author);
+        // 前后空白会被裁剪
+        assert_eq!(
+            validate_commit_author("  Bob <bob@example.com>  ").expect("合法作者"),
+            "Bob <bob@example.com>"
+        );
+        // 姓名可含空格；邮箱允许 + / 子域
+        assert!(validate_commit_author("Zhang San <z.san+git@mail.example.com>").is_ok());
+        // 允许非 ASCII 姓名（中文）
+        assert!(validate_commit_author("张三 <zhangsan@example.com>").is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_and_oversized() {
+        assert!(validate_commit_author("").is_err());
+        assert!(validate_commit_author("   ").is_err());
+        let long = format!("{} <a@b.c>", "x".repeat(300));
+        assert!(validate_commit_author(&long).is_err());
+    }
+
+    #[test]
+    fn rejects_control_characters_and_option_like_values() {
+        let nl = format!("Alice <a@b.c>{}--no-verify", '\n');
+        assert!(validate_commit_author(&nl).is_err());
+        let tab = format!("Alice{}<a@b.c>", '\t');
+        assert!(validate_commit_author(&tab).is_err());
+        assert!(validate_commit_author("--author=evil <a@b.c>").is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_shapes() {
+        // 缺尖括号
+        assert!(validate_commit_author("Alice a@b.c").is_err());
+        // 缺右尖括号
+        assert!(validate_commit_author("Alice <a@b.c").is_err());
+        // 空姓名
+        assert!(validate_commit_author(" <a@b.c>").is_err());
+        // 邮箱无 @
+        assert!(validate_commit_author("Alice <abc>").is_err());
+        // email 以 @ 开头/结尾
+        assert!(validate_commit_author("Alice <@b.c>").is_err());
+        assert!(validate_commit_author("Alice <a@>").is_err());
+        // 尖括号后还有内容（`>` 必须在末尾）
+        assert!(validate_commit_author("Alice <a@b.c> extra").is_err());
+        // 右尖括号在左尖括号之前
+        assert!(validate_commit_author("Alice >a@b.c<").is_err());
     }
 }
 

@@ -3179,6 +3179,8 @@ async fn commit(
         signoff: req.signoff.unwrap_or(false),
         // 自定义 hook 已执行 → 让 git 跳过原生 hook，避免重复执行。
         no_verify: no_verify || hook_outcome.is_some(),
+        // 3.5.3 Modal Commit：Author 覆盖（格式校验在 git::commit_spec 内统一执行）
+        author: req.author.as_deref(),
     };
     let result = git.commit_spec(&root, &spec).await;
     ip_lock.release().await;
@@ -7086,6 +7088,11 @@ struct GeneralSettings {
     pub vcslog_show_in_editor: bool,
     /// 是否启用文件索引（与 /settings 共享同一运行时状态）。
     pub indexing: bool,
+    /// 3.5.3 Modal Commit：`false` = 模态提交（默认），`true` = 非模态。
+    ///
+    /// 对齐 Rebased Advanced Setting `git.non.modal.commit`（命名上游即如此，
+    /// 值语义「false=模态」容易误读，故在契约层固定并测试）。
+    pub git_non_modal_commit: bool,
 }
 
 /// 构造当前通用设置的响应快照。
@@ -7096,6 +7103,7 @@ fn current_general_settings(state: &AppState) -> GeneralSettings {
             .vcslog_show_in_editor
             .load(std::sync::atomic::Ordering::SeqCst),
         indexing: state.indexing_service.is_enabled(),
+        git_non_modal_commit: state.git_non_modal_commit(),
     }
 }
 
@@ -7131,6 +7139,9 @@ struct GeneralSettingsReq {
     pub vcslog_show_in_editor: Option<bool>,
     #[serde(default)]
     pub indexing: Option<bool>,
+    /// 3.5.3 Modal Commit：仅更新显式提供的字段（缺省保持原值）。
+    #[serde(default)]
+    pub git_non_modal_commit: Option<bool>,
 }
 
 /// 应用运行时设置变更（/settings 与 /settings/general 共用，P2-10 去重）。
@@ -7142,21 +7153,23 @@ struct GeneralSettingsReq {
 /// - indexing=false→true 切换后重新扫描已打开项目（重复 true 不重扫）
 /// - 持 `config_rw_lock()` 串行化 read-modify-write（并发 PUT 不丢更新）
 /// - 持久化失败返回 500（不静默吞错）
-async fn apply_general_settings(
-    state: &AppState,
-    patch: SettingsPatch,
-    store: Option<bool>,
-) -> AppResult<()> {
+async fn apply_general_settings(state: &AppState, req: GeneralSettingsReq) -> AppResult<()> {
     // ---- 1. 更新内存值（切换不重启应用）----
-    if let Some(v) = store {
+    if let Some(v) = req.store_project_settings_in_project_root {
         state.set_store_project_settings_in_project_root(v);
     }
-    if let Some(v) = patch.vcslog_show_in_editor {
+    if let Some(v) = req.vcslog_show_in_editor {
         state
             .vcslog_show_in_editor
             .store(v, std::sync::atomic::Ordering::SeqCst);
     }
-    if let Some(indexing) = patch.indexing {
+    // 3.5.3 Modal Commit：切换立即生效（前端 store 由响应值更新，无需重启）
+    if let Some(v) = req.git_non_modal_commit {
+        state.set_git_non_modal_commit(v);
+    }
+    // 提取为局部变量，避免与下方持久化段重复解构
+    let indexing_patch = req.indexing;
+    if let Some(indexing) = indexing_patch {
         // 区分"从 false 切换到 true"与"重复 true"——避免重复全量重建
         let was_enabled = state.indexing_service.is_enabled();
         state.indexing_service.set_enabled(indexing);
@@ -7175,14 +7188,17 @@ async fn apply_general_settings(
     // 用 load_for_update_async 而非 load：避免 HEIMDALL_PORT 环境变量被持久化进
     // 用户配置文件，且不阻塞 current_thread reactor（同步 read_to_string）。
     let mut config = crate::config::AppConfig::load_for_update_async().await;
-    if let Some(v) = store {
+    if let Some(v) = req.store_project_settings_in_project_root {
         config.store_project_settings_in_project_root = v;
     }
-    if let Some(indexing) = patch.indexing {
+    if let Some(indexing) = indexing_patch {
         config.indexing = indexing;
     }
-    if let Some(v) = patch.vcslog_show_in_editor {
+    if let Some(v) = req.vcslog_show_in_editor {
         config.vcslog_show_in_editor = v;
+    }
+    if let Some(v) = req.git_non_modal_commit {
+        config.git_non_modal_commit = v;
     }
     config.save_atomic().await.map_err(|e| {
         eprintln!("Heimdall: 持久化设置失败: {e}");
@@ -7203,16 +7219,7 @@ async fn update_general_settings(
     check_csrf_and_host(&state, &headers)?;
     let req: GeneralSettingsReq = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad_request(format!("无效请求体: {e}")))?;
-    let patch = SettingsPatch {
-        indexing: req.indexing,
-        vcslog_show_in_editor: req.vcslog_show_in_editor,
-    };
-    apply_general_settings(
-        state.as_ref(),
-        patch,
-        req.store_project_settings_in_project_root,
-    )
-    .await?;
+    apply_general_settings(state.as_ref(), req).await?;
     Ok(Json(current_general_settings(&state)))
 }
 
@@ -7231,7 +7238,17 @@ async fn update_settings(
 ) -> Result<Json<crate::config::Settings>, AppError> {
     // P1 修复：写端点须 CSRF + Host 校验（原仅 check_host，缺 CSRF）
     check_csrf_and_host(&state, &headers)?;
-    apply_general_settings(state.as_ref(), patch, None).await?;
+    // 兼容端点：只接受 indexing / vcslog_show_in_editor，不触碰
+    // store_project_settings_in_project_root 与 3.5.3 的 git_non_modal_commit。
+    apply_general_settings(
+        state.as_ref(),
+        GeneralSettingsReq {
+            indexing: patch.indexing,
+            vcslog_show_in_editor: patch.vcslog_show_in_editor,
+            ..Default::default()
+        },
+    )
+    .await?;
     Ok(Json(crate::config::Settings {
         indexing: state.indexing_service.is_enabled(),
         vcslog_show_in_editor: state

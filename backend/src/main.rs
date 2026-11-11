@@ -40,9 +40,9 @@ mod git_repo_adapter;
 mod github_actions;
 mod github_api;
 mod github_vault;
+mod gitignore_mgr;
 mod gitlab_api;
 mod gitlab_vault;
-mod gitignore_mgr;
 mod hooks;
 mod indexing;
 mod lifecycle;
@@ -116,6 +116,11 @@ async fn main() {
     // - 失败时降级到 stderr-only（不阻塞启动）
     crate::logging::init();
     tracing::info!("Heimdall 启动中（version=0.2.1）");
+
+    // 3.5.3 Modal Commit：首次启动设置同步（ModalCommitToggler 等价）。
+    // 必须在 AppConfig::load() 前完成：读-改-写路径不应用 HEIMDALL_PORT 覆盖，
+    // 避免把环境变量端口持久化进用户 config.toml。
+    AppConfig::ensure_modal_commit_first_run_sync().await;
 
     // 加载全局配置（环境变量 > 配置文件 > 默认值）。
     // 配置文件不存在用默认值；解析失败/IO 错误降级默认值并记录错误。
