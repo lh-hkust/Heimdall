@@ -41,13 +41,17 @@
               size="small"
               link
               @click="resolve(d.id, true)"
-            >{{ t('gitlab.resolve') }}</el-button>
+            >
+{{ t('gitlab.resolve') }}
+</el-button>
             <el-button
               v-if="note.resolvable && note.resolved"
               size="small"
               link
               @click="resolve(d.id, false)"
-            >{{ t('gitlab.unresolve') }}</el-button>
+            >
+{{ t('gitlab.unresolve') }}
+</el-button>
           </div>
           <div class="gl-note-body">{{ note.body }}</div>
         </div>

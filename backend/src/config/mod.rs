@@ -11,8 +11,8 @@
 //! 预留配置中心化项目键算法接口（沿用 Rebased 相对路径算法），供 3.2.4 阶段使用。
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,45 @@ pub struct AppConfig {
     /// 是否在编辑器窗口显示 VcsLog（默认 true，Rebased 行为）。
     /// 运行时可改，通过 GET/PUT /api/settings/general 读写。
     pub vcslog_show_in_editor: bool,
+    /// 3.5.3 Modal Commit：模态提交开关（对齐 Rebased 的 `git.non.modal.commit`）。
+    ///
+    /// 命名与语义刻意保持上游一致（容易误读，故在此固定）：
+    /// - `false`（默认）→ 使用**模态**提交对话框（Ctrl+K 弹出 Commit Dialog）；
+    /// - `true` → 非模态，Ctrl+K 聚焦 Changes 工具窗口。
+    /// 运行时可改，通过 GET/PUT /api/settings/general 读写（无需重启）。
+    pub git_non_modal_commit: bool,
+    /// 3.5.3：首次启动设置同步（`ModalCommitToggler` 等价）是否已执行。
+    ///
+    /// 跨项目共享的一次性标记（对齐上游 `runOnceForApp("git.modal.commit.toggle")`）。
+    /// 写入后不再重复同步，避免覆盖用户后续的手动修改。
+    pub modal_commit_first_run_done: bool,
+    /// 配置文件来源 + 是否为显式配置（非持久化，仅启动期的一次性同步使用）。
+    ///
+    /// 用 `#[serde(skip)]`：不写入 config.toml，也不允许用户通过 TOML 指定。
+    #[serde(skip)]
+    pub provenance: ConfigProvenance,
+}
+
+/// 配置文件来源（决定能否在启动期安全回写 config.toml）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConfigSource {
+    /// 配置文件不存在（首次启动）——可安全创建。
+    #[default]
+    Absent,
+    /// 配置文件成功解析。
+    File,
+    /// 配置文件存在但解析失败/IO 失败——**禁止回写**，否则会把用户可能想手工修复的
+    /// 内容静默洗成默认值（数据丢失）。
+    ParseFailed,
+}
+
+/// 配置来源元信息（`#[serde(skip)]`，不持久化）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConfigProvenance {
+    /// 配置从何处加载而来。
+    pub source: ConfigSource,
+    /// config.toml 中是否**显式**写了 `git_non_modal_commit`（用户已表态）。
+    pub modal_commit_explicit: bool,
 }
 
 /// 默认端口：2652。
@@ -105,6 +144,15 @@ pub const DEFAULT_INDEXING: bool = true;
 /// 默认在编辑器窗口显示 VcsLog（Rebased 行为）
 pub const DEFAULT_VCSLOG_SHOW_IN_EDITOR: bool = true;
 
+/// 3.5.3 默认使用**模态**提交界面（对齐 Rebased `git.non.modal.commit = false`）。
+///
+/// 变量名与取值都跟随上游：`git_non_modal_commit = false` 表示「模态」。
+pub const DEFAULT_GIT_NON_MODAL_COMMIT: bool = false;
+
+/// 3.5.3 旧版等效设置 `COMMIT_FROM_LOCAL_CHANGES`（Heimdall ≤0.2.1 行为：在 Changes
+/// 工具窗口提交，即非模态）。首次启动同步时把它取反写入 `git_non_modal_commit`。
+pub const LEGACY_COMMIT_FROM_LOCAL_CHANGES: bool = true;
+
 /// 索引/搜索扫描排除目录（单一来源常量，扫描和搜索共用）。
 /// 覆盖主流语言构建产物与 VCS 目录。
 pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
@@ -130,6 +178,9 @@ impl Default for AppConfig {
             store_project_settings_in_project_root: true,
             indexing: DEFAULT_INDEXING,
             vcslog_show_in_editor: DEFAULT_VCSLOG_SHOW_IN_EDITOR,
+            git_non_modal_commit: DEFAULT_GIT_NON_MODAL_COMMIT,
+            modal_commit_first_run_done: false,
+            provenance: ConfigProvenance::default(),
         }
     }
 }
@@ -209,8 +260,23 @@ impl AppConfig {
     }
 
     /// 从 TOML 字符串解析配置。解析失败时返回 Err。
+    ///
+    /// 解析后写入非持久化的 `provenance`：
+    /// - `source = File`（内容已成功解析）
+    /// - `modal_commit_explicit`：TOML 中是否显式出现 `git_non_modal_commit`
+    ///   （用于首次启动同步时尊重用户显式配置）
+    ///
+    /// 实现说明：先用 `toml::Value` 解析一次以探测显式字段，再 `try_into` 得到结构体，
+    /// 避免"解析两次字符串"的启动期开销（配置文件在启动关键路径上）。
     pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(s)
+        let value: toml::Value = toml::from_str(s)?;
+        let explicit = value.get("git_non_modal_commit").is_some();
+        let mut config: Self = value.try_into()?;
+        config.provenance = ConfigProvenance {
+            source: ConfigSource::File,
+            modal_commit_explicit: explicit,
+        };
+        Ok(config)
     }
 
     /// 原子保存配置到配置文件（temp + rename）。
@@ -228,7 +294,10 @@ impl AppConfig {
 
     async fn save_atomic_to_inner(&self, path: &Path) -> std::io::Result<()> {
         let data = toml::to_string_pretty(self).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("序列化配置失败: {e}"))
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("序列化配置失败: {e}"),
+            )
         })?;
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -277,9 +346,68 @@ impl AppConfig {
     pub async fn load_for_update_async() -> Self {
         let path = Self::config_file_path();
         match tokio::fs::read_to_string(&path).await {
-            Ok(content) => Self::from_toml_str(&content).unwrap_or_default(),
+            Ok(content) => match Self::from_toml_str(&content) {
+                Ok(c) => c,
+                Err(e) => {
+                    // 解析失败同样标记 ParseFailed：读-改-写路径不得覆盖用户待修复的配置。
+                    eprintln!("Heimdall: 配置文件 {path:?} 解析失败: {e}，使用默认配置");
+                    let mut config = Self::default();
+                    config.provenance.source = ConfigSource::ParseFailed;
+                    config
+                }
+            },
             Err(_) => Self::default(),
         }
+    }
+
+    /// 3.5.3：启动期执行一次 Modal Commit 设置同步并落盘（对齐 Rebased `ModalCommitToggler`）。
+    ///
+    /// 必须在 `AppConfig::load()` **之前**调用：
+    /// - `load_for_update_async()` 不应用 `HEIMDALL_PORT` 环境变量覆盖，避免把测试/临时端口
+    ///   写进用户 config.toml（项目已知缺陷模式）；
+    /// - 落盘后常规 `load()` 读到的是同一份真值（启动期只有一份真相）。
+    ///
+    /// 失败只记录日志，绝不阻塞启动（下次启动会重试）。
+    pub async fn ensure_modal_commit_first_run_sync() {
+        let mut config = Self::load_for_update_async().await;
+        if !config.apply_modal_commit_first_run_sync() {
+            return;
+        }
+        match config.save_atomic().await {
+            Ok(()) => tracing::info!(
+                git_non_modal_commit = config.git_non_modal_commit,
+                "Modal Commit 首次启动设置同步完成（已落盘）"
+            ),
+            Err(e) => tracing::warn!(
+                error = %e,
+                "Modal Commit 首次启动设置同步落盘失败（下次启动重试，不阻塞启动）"
+            ),
+        }
+    }
+
+    /// 首次启动执行一次 Modal Commit 设置同步（对齐 Rebased `ModalCommitToggler`）。
+    ///
+    /// 语义（提案 3.5.3 §3.3）：
+    /// 1. 仅执行一次（`modal_commit_first_run_done` 为跨项目共享标记）；
+    /// 2. 读取旧版等效设置 `COMMIT_FROM_LOCAL_CHANGES`，**取反**写入
+    ///    `git_non_modal_commit`（旧版在 Changes 工具窗口提交 = 非模态 → 取反 = 模态）；
+    /// 3. 用户已在 config.toml 显式写 `git_non_modal_commit` → 尊重用户值，只落标记；
+    /// 4. config.toml 解析失败 → 不同步也不回写（避免把用户待修复的配置洗成默认值）。
+    ///
+    /// 返回 `true` 表示调用方应持久化（`save_atomic`）。
+    pub fn apply_modal_commit_first_run_sync(&mut self) -> bool {
+        if self.modal_commit_first_run_done {
+            return false;
+        }
+        if self.provenance.source == ConfigSource::ParseFailed {
+            // 配置文件损坏/不可读：不覆盖用户文件（风险 7.1.5 的缓解）。
+            return false;
+        }
+        if !self.provenance.modal_commit_explicit {
+            self.git_non_modal_commit = !LEGACY_COMMIT_FROM_LOCAL_CHANGES;
+        }
+        self.modal_commit_first_run_done = true;
+        true
     }
 
     /// 从配置文件加载，文件不存在或解析失败时降级到默认值。
@@ -291,10 +419,10 @@ impl AppConfig {
             Ok(content) => match Self::from_toml_str(&content) {
                 Ok(c) => (c, true),
                 Err(e) => {
-                    eprintln!(
-                        "Heimdall: 配置文件 {path:?} 解析失败: {e}，使用默认配置启动"
-                    );
-                    (Self::default(), false)
+                    eprintln!("Heimdall: 配置文件 {path:?} 解析失败: {e}，使用默认配置启动");
+                    let mut config = Self::default();
+                    config.provenance.source = ConfigSource::ParseFailed;
+                    (config, false)
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -303,10 +431,10 @@ impl AppConfig {
             }
             Err(e) => {
                 // 其他 IO 错误（权限/目录）→ 记录错误并降级默认值
-                eprintln!(
-                    "Heimdall: 读取配置文件 {path:?} 失败: {e}，使用默认配置启动"
-                );
-                (Self::default(), false)
+                eprintln!("Heimdall: 读取配置文件 {path:?} 失败: {e}，使用默认配置启动");
+                let mut config = Self::default();
+                config.provenance.source = ConfigSource::ParseFailed;
+                (config, false)
             }
         }
     }
@@ -492,9 +620,9 @@ impl Settings {
 /// 仅比对首段会漏掉 `frontend/node_modules/...`、`backend/target/...` 等嵌套路径，
 /// 导致文件计数虚高（实测 196K vs 真实 168K，虚高 28K），触发 20K 上限使全文索引整体跳过。
 pub fn is_excluded_dir(rel_path: &str) -> bool {
-    rel_path.split('/').any(|segment| {
-        DEFAULT_EXCLUDED_DIRS.contains(&segment)
-    })
+    rel_path
+        .split('/')
+        .any(|segment| DEFAULT_EXCLUDED_DIRS.contains(&segment))
 }
 
 #[cfg(test)]
@@ -551,6 +679,78 @@ mod tests {
         let config = AppConfig::from_toml_str(toml).expect("解析");
         assert!(!config.vcslog_show_in_editor);
         assert!(!Settings::from_config(&config).vcslog_show_in_editor);
+    }
+
+    // ---- 3.5.3 Modal Commit（git.non.modal.commit 等价配置）----
+
+    #[test]
+    fn modal_commit_defaults_to_modal() {
+        // 验收 5.1：默认 false（启用模态提交），对齐 Rebased。
+        let config = AppConfig::default();
+        assert!(!config.git_non_modal_commit);
+        assert!(!config.modal_commit_first_run_done);
+        assert_eq!(config.provenance.source, ConfigSource::Absent);
+        assert!(!config.provenance.modal_commit_explicit);
+        // 旧 config.toml 缺该字段 → serde 默认值 false（模态）
+        let partial = AppConfig::from_toml_str("port = 4000\n").expect("解析部分 TOML");
+        assert!(!partial.git_non_modal_commit);
+        // 显式 true → 非模态
+        let explicit =
+            AppConfig::from_toml_str("git_non_modal_commit = true\n").expect("解析显式配置");
+        assert!(explicit.git_non_modal_commit);
+        assert!(explicit.provenance.modal_commit_explicit);
+    }
+
+    #[test]
+    fn modal_commit_first_run_sync_sets_modal_and_marker() {
+        // 首次启动：旧版等效 COMMIT_FROM_LOCAL_CHANGES=true → 取反 = false（模态）
+        let mut config = AppConfig::default();
+        assert!(
+            config.apply_modal_commit_first_run_sync(),
+            "首次应触发同步并需持久化"
+        );
+        assert!(!config.git_non_modal_commit);
+        assert!(config.modal_commit_first_run_done);
+        // 仅执行一次：再次调用不再改动/不写盘
+        config.git_non_modal_commit = true;
+        assert!(!config.apply_modal_commit_first_run_sync());
+        assert!(config.git_non_modal_commit, "标记已存在时不得覆盖用户修改");
+    }
+
+    #[test]
+    fn modal_commit_first_run_sync_respects_explicit_value() {
+        // 用户在 config.toml 显式写了 git_non_modal_commit=true → 尊重用户值，只落标记
+        let mut config =
+            AppConfig::from_toml_str("git_non_modal_commit = true\n").expect("解析显式配置");
+        assert!(config.apply_modal_commit_first_run_sync());
+        assert!(config.git_non_modal_commit, "显式配置不得被首次同步覆盖");
+        assert!(config.modal_commit_first_run_done);
+    }
+
+    #[test]
+    fn modal_commit_first_run_sync_skips_broken_config_file() {
+        // 配置文件解析失败：不同步、不落标记、不回写（避免洗掉用户待修复内容）
+        let mut config = AppConfig::default();
+        config.provenance.source = ConfigSource::ParseFailed;
+        assert!(!config.apply_modal_commit_first_run_sync());
+        assert!(!config.modal_commit_first_run_done);
+        assert!(!config.git_non_modal_commit);
+    }
+
+    #[test]
+    fn modal_commit_config_roundtrip_persists_both_fields() {
+        let mut config = AppConfig::default();
+        config.git_non_modal_commit = true;
+        config.modal_commit_first_run_done = true;
+        let text = toml::to_string_pretty(&config).expect("序列化");
+        assert!(text.contains("git_non_modal_commit = true"));
+        assert!(text.contains("modal_commit_first_run_done = true"));
+        // provenance 是运行期元信息，不得写入配置文件
+        assert!(!text.contains("provenance"));
+        let loaded = AppConfig::from_toml_str(&text).expect("回读");
+        assert!(loaded.git_non_modal_commit);
+        assert!(loaded.modal_commit_first_run_done);
+        assert!(loaded.provenance.modal_commit_explicit);
     }
 
     #[test]
@@ -622,7 +822,10 @@ indexing = false
             .map(|p| p.to_path_buf())
             .unwrap();
         assert_eq!(dir, expected);
-        assert!(dir.ends_with(".heimdall"), "默认应为 ~/.heimdall，实际 {dir:?}");
+        assert!(
+            dir.ends_with(".heimdall"),
+            "默认应为 ~/.heimdall，实际 {dir:?}"
+        );
     }
 
     /// AppConfig::config_dir 尊重 HEIMDALL_CONFIG_PATH 环境变量（测试隔离）。
@@ -654,7 +857,11 @@ indexing = false
         }
 
         let dirs = AppConfig::dirs();
-        assert_eq!(dirs.base(), base.as_path(), "状态根应等于 config.toml 父目录");
+        assert_eq!(
+            dirs.base(),
+            base.as_path(),
+            "状态根应等于 config.toml 父目录"
+        );
 
         // 每个派生路径都必须带 config_dir 前缀（而非 ~/.heimdall）
         let derived = [
@@ -689,9 +896,18 @@ indexing = false
         let dirs = HeimdallDirs::from_config_file(Path::new("/tmp/hd-state/config.toml"));
         assert_eq!(dirs.base(), Path::new("/tmp/hd-state"));
         assert_eq!(dirs.config_file(), Path::new("/tmp/hd-state/config.toml"));
-        assert_eq!(dirs.projects_file(), Path::new("/tmp/hd-state/projects.json"));
-        assert_eq!(dirs.ui_config_file(), Path::new("/tmp/hd-state/ui-config.json"));
-        assert_eq!(dirs.view_states_dir(), Path::new("/tmp/hd-state/view-states"));
+        assert_eq!(
+            dirs.projects_file(),
+            Path::new("/tmp/hd-state/projects.json")
+        );
+        assert_eq!(
+            dirs.ui_config_file(),
+            Path::new("/tmp/hd-state/ui-config.json")
+        );
+        assert_eq!(
+            dirs.view_states_dir(),
+            Path::new("/tmp/hd-state/view-states")
+        );
         assert_eq!(dirs.diff_cache_dir(), Path::new("/tmp/hd-state/diff-cache"));
         assert_eq!(dirs.locks_dir(), Path::new("/tmp/hd-state/locks"));
         assert_eq!(dirs.logs_dir(), Path::new("/tmp/hd-state/logs"));
@@ -723,10 +939,8 @@ indexing = false
     #[test]
     fn save_atomic_concurrent_writes_do_not_lose_updates() {
         let _guard = env_lock().lock().unwrap();
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "heimdall-config-concurrent-{}",
-            std::process::id()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("heimdall-config-concurrent-{}", std::process::id()));
         std::fs::create_dir_all(&tmp_dir).expect("创建临时目录");
         let path = tmp_dir.join("config.toml");
         std::fs::write(
@@ -946,7 +1160,9 @@ csrf_token_header = "x-custom"
     #[test]
     fn config_file_path_respects_env_override() {
         let _guard = env_lock().lock().unwrap();
-        let tmp = std::env::temp_dir().join("heimdall-test-config").join("config.toml");
+        let tmp = std::env::temp_dir()
+            .join("heimdall-test-config")
+            .join("config.toml");
         unsafe {
             std::env::set_var(CONFIG_PATH_ENV, &tmp);
         }
@@ -961,7 +1177,8 @@ csrf_token_header = "x-custom"
     fn save_atomic_roundtrip_preserves_config() {
         let _guard = env_lock().lock().unwrap();
         // 用 HEIMDALL_CONFIG_PATH 隔离测试路径，避免污染 ~/.heimdall/
-        let tmp_dir = std::env::temp_dir().join(format!("heimdall-config-test-{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("heimdall-config-test-{}", std::process::id()));
         let path = tmp_dir.join("config.toml");
         unsafe {
             std::env::set_var(CONFIG_PATH_ENV, &path);
@@ -975,6 +1192,7 @@ csrf_token_header = "x-custom"
             store_project_settings_in_project_root: true,
             indexing: true,
             vcslog_show_in_editor: true,
+            ..AppConfig::default()
         };
         // save_atomic 是 async，用 current_thread runtime 同步执行
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -984,8 +1202,8 @@ csrf_token_header = "x-custom"
         rt.block_on(config.save_atomic()).expect("原子保存");
 
         // 从文件加载，验证 roundtrip
-        let loaded = AppConfig::from_toml_str(&std::fs::read_to_string(&path).expect("读取"))
-            .expect("解析");
+        let loaded =
+            AppConfig::from_toml_str(&std::fs::read_to_string(&path).expect("读取")).expect("解析");
         assert_eq!(loaded.port, 3000);
         assert_eq!(loaded.api_prefix, "/api");
         assert_eq!(loaded.max_body_size, 2048);
@@ -1001,7 +1219,8 @@ csrf_token_header = "x-custom"
     #[test]
     fn load_applies_env_over_file_over_default() {
         let _guard = env_lock().lock().unwrap();
-        let tmp_dir = std::env::temp_dir().join(format!("heimdall-load-test-{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("heimdall-load-test-{}", std::process::id()));
         let path = tmp_dir.join("config.toml");
         // 写 config.toml port=3000
         let config = AppConfig {
@@ -1012,7 +1231,8 @@ csrf_token_header = "x-custom"
             .enable_all()
             .build()
             .expect("runtime");
-        rt.block_on(config.save_atomic_to(&path)).expect("保存测试配置");
+        rt.block_on(config.save_atomic_to(&path))
+            .expect("保存测试配置");
         unsafe {
             std::env::set_var(CONFIG_PATH_ENV, &path);
             std::env::remove_var("HEIMDALL_PORT");
@@ -1042,7 +1262,8 @@ csrf_token_header = "x-custom"
     fn load_for_update_does_not_apply_env_port_override() {
         // 写端点用 load_for_update 读-改-写：HEIMDALL_PORT 不得泄漏进 config.toml
         let _guard = env_lock().lock().unwrap();
-        let tmp_dir = std::env::temp_dir().join(format!("heimdall-load-for-update-{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("heimdall-load-for-update-{}", std::process::id()));
         let path = tmp_dir.join("config.toml");
         let config = AppConfig {
             port: 4651,
@@ -1052,7 +1273,8 @@ csrf_token_header = "x-custom"
             .enable_all()
             .build()
             .expect("runtime");
-        rt.block_on(config.save_atomic_to(&path)).expect("保存测试配置");
+        rt.block_on(config.save_atomic_to(&path))
+            .expect("保存测试配置");
         unsafe {
             std::env::set_var(CONFIG_PATH_ENV, &path);
             std::env::set_var("HEIMDALL_PORT", "4652");
@@ -1073,7 +1295,8 @@ csrf_token_header = "x-custom"
     #[test]
     fn load_missing_file_uses_default() {
         let _guard = env_lock().lock().unwrap();
-        let tmp_dir = std::env::temp_dir().join(format!("heimdall-missing-test-{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("heimdall-missing-test-{}", std::process::id()));
         let path = tmp_dir.join("nonexistent-config.toml");
         unsafe {
             std::env::set_var(CONFIG_PATH_ENV, &path);
@@ -1093,7 +1316,8 @@ csrf_token_header = "x-custom"
     #[test]
     fn load_invalid_env_port_logs_and_ignores() {
         let _guard = env_lock().lock().unwrap();
-        let tmp_dir = std::env::temp_dir().join(format!("heimdall-invalid-env-test-{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("heimdall-invalid-env-test-{}", std::process::id()));
         let path = tmp_dir.join("config.toml");
         unsafe {
             std::env::set_var(CONFIG_PATH_ENV, &path);

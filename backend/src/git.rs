@@ -5,17 +5,16 @@ use tokio::io::AsyncReadExt;
 
 use crate::error::{AppError, AppResult};
 use crate::model::{
-    BranchInfo, ChangeEntry, CommitEntry, FileHistoryEntry, RemoteInfo, StashEntry,
-    StatusResponse,
+    BranchInfo, ChangeEntry, CommitEntry, FileHistoryEntry, RemoteInfo, StashEntry, StatusResponse,
 };
 // Re-export from process module for backward compatibility.
+use crate::process::event::ConflictDetector;
+use crate::process::event::EventDetector;
+pub(crate) use crate::process::event::CONFLICT_SIGNALS;
 pub use crate::process::git_executor::{
     GitCommandBudget, GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT,
     NETWORK_OP_TIMEOUT, SIMPLE_OP_TIMEOUT,
 };
-pub(crate) use crate::process::event::CONFLICT_SIGNALS;
-use crate::process::event::ConflictDetector;
-use crate::process::event::EventDetector;
 
 /// 还原 `git` 引用路径（`"..."` + `\\`/八进制转义，core.quotePath 行为）。
 fn unquote_git_path(raw: &str) -> String {
@@ -86,12 +85,8 @@ pub fn is_auth_failure(stderr: &str) -> bool {
 }
 
 /// git-cmd-framework：磁盘满 stderr 模式。
-pub(crate) const DISK_FULL_SIGNALS: &[&str] = &[
-    "No space left",
-    "no space left",
-    "disk full",
-    "Disk full",
-];
+pub(crate) const DISK_FULL_SIGNALS: &[&str] =
+    &["No space left", "no space left", "disk full", "Disk full"];
 
 /// 检查 git stderr 是否包含磁盘满模式。
 pub fn is_disk_full(stderr: &str) -> bool {
@@ -229,9 +224,13 @@ mod auth_failure_tests {
 
     #[test]
     fn detects_authentication_failed() {
-        assert!(is_auth_failure("fatal: Authentication failed for 'https://github.com/'"));
+        assert!(is_auth_failure(
+            "fatal: Authentication failed for 'https://github.com/'"
+        ));
         assert!(is_auth_failure("remote: Invalid username or password"));
-        assert!(is_auth_failure("fatal: could not read Username for 'https://github.com': terminal prompts disabled"));
+        assert!(is_auth_failure(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        ));
         assert!(is_auth_failure("Permission denied (publickey)."));
     }
 
@@ -244,8 +243,12 @@ mod auth_failure_tests {
 
     #[test]
     fn does_not_detect_network_errors() {
-        assert!(!is_auth_failure("fatal: unable to access 'https://github.com/': Could not resolve host"));
-        assert!(!is_auth_failure("fatal: unable to access 'https://github.com/': Operation timed out"));
+        assert!(!is_auth_failure(
+            "fatal: unable to access 'https://github.com/': Could not resolve host"
+        ));
+        assert!(!is_auth_failure(
+            "fatal: unable to access 'https://github.com/': Operation timed out"
+        ));
     }
 
     #[test]
@@ -303,7 +306,9 @@ mod error_pattern_tests {
 
     #[test]
     fn detects_network_reset() {
-        assert!(is_network_reset("fatal: unable to access: Connection reset by peer"));
+        assert!(is_network_reset(
+            "fatal: unable to access: Connection reset by peer"
+        ));
         assert!(is_network_reset("SSL error: certificate verify failed"));
         assert!(is_network_reset("RPC failed; HTTP 503"));
         assert!(is_network_reset("Could not resolve host"));
@@ -315,7 +320,9 @@ mod error_pattern_tests {
     fn detects_permission_denied() {
         // 纯文件系统权限
         assert!(is_permission_denied("fatal: Permission denied"));
-        assert!(is_permission_denied("error: cannot open '.git/index.lock': Permission denied"));
+        assert!(is_permission_denied(
+            "error: cannot open '.git/index.lock': Permission denied"
+        ));
         assert!(is_permission_denied("Operation not permitted"));
         // 认证失败的 "Permission denied (publickey)" 不归文件系统权限
         assert!(!is_permission_denied("Permission denied (publickey)"));
@@ -329,10 +336,16 @@ mod error_pattern_tests {
             assert!(is_disk_full(signal), "DISK_FULL_SIGNALS 项未识别: {signal}");
         }
         for signal in REPO_CORRUPT_SIGNALS {
-            assert!(is_repo_corrupt(signal), "REPO_CORRUPT_SIGNALS 项未识别: {signal}");
+            assert!(
+                is_repo_corrupt(signal),
+                "REPO_CORRUPT_SIGNALS 项未识别: {signal}"
+            );
         }
         for signal in NETWORK_RESET_SIGNALS {
-            assert!(is_network_reset(signal), "NETWORK_RESET_SIGNALS 项未识别: {signal}");
+            assert!(
+                is_network_reset(signal),
+                "NETWORK_RESET_SIGNALS 项未识别: {signal}"
+            );
         }
         // PERMISSION_DENIED_SIGNALS 中 "Permission denied" 单独测试（需排除 publickey）
         assert!(is_permission_denied("Permission denied"));
@@ -523,7 +536,10 @@ pub(crate) fn extract_pull_request_links(messages: &[String]) -> Vec<String> {
     for message in messages {
         for token in message.split_whitespace() {
             let trimmed = token.trim_matches(|c: char| {
-                matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '.' | '"' | '\'')
+                matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '.' | '"' | '\''
+                )
             });
             if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
                 continue;
@@ -583,12 +599,12 @@ impl GitExecutor {
         let (header, body) = split_status_branch_header(&out.stdout);
         let info = parse_status_branch_header(header.as_deref());
         let mut resp = parse_status(body, repo_root).await?;
-    // 3.4.15：冲突文件的二进制判定需要看 stage2/stage3（工作区可能只剩一侧且无 NUL）。
-    for entry in resp.conflicted.iter_mut() {
-        if !entry.binary {
-            entry.binary = conflict_stages_binary(self, repo_root, &entry.path).await;
+        // 3.4.15：冲突文件的二进制判定需要看 stage2/stage3（工作区可能只剩一侧且无 NUL）。
+        for entry in resp.conflicted.iter_mut() {
+            if !entry.binary {
+                entry.binary = conflict_stages_binary(self, repo_root, &entry.path).await;
+            }
         }
-    }
         resp.ahead = info.ahead;
         resp.behind = info.behind;
         resp.upstream = info.upstream;
@@ -741,7 +757,11 @@ impl GitExecutor {
             let author = parts.next().unwrap_or("").trim();
             let date = parts.next().unwrap_or("").trim();
             let remote_field = if kind == "local" {
-                if upstream.is_empty() { None } else { Some(upstream.to_string()) }
+                if upstream.is_empty() {
+                    None
+                } else {
+                    Some(upstream.to_string())
+                }
             } else {
                 remote
             };
@@ -749,16 +769,36 @@ impl GitExecutor {
                 name,
                 current,
                 remote: remote_field,
-                last_commit: if commit.is_empty() { None } else { Some(commit.to_string()) },
-                last_author: if author.is_empty() { None } else { Some(author.to_string()) },
-                last_date: if date.is_empty() { None } else { Some(date.to_string()) },
+                last_commit: if commit.is_empty() {
+                    None
+                } else {
+                    Some(commit.to_string())
+                },
+                last_author: if author.is_empty() {
+                    None
+                } else {
+                    Some(author.to_string())
+                },
+                last_date: if date.is_empty() {
+                    None
+                } else {
+                    Some(date.to_string())
+                },
                 kind: Some(kind.to_string()),
             });
         }
         // 本地在前、远程在后；组内按名称排序（UTF-8 字节序，稳定可预期）。
         result.sort_by(|a, b| {
-            let ka = if a.kind.as_deref() == Some("local") { 0 } else { 1 };
-            let kb = if b.kind.as_deref() == Some("local") { 0 } else { 1 };
+            let ka = if a.kind.as_deref() == Some("local") {
+                0
+            } else {
+                1
+            };
+            let kb = if b.kind.as_deref() == Some("local") {
+                0
+            } else {
+                1
+            };
             ka.cmp(&kb).then_with(|| a.name.cmp(&b.name))
         });
         Ok(result)
@@ -792,7 +832,9 @@ impl GitExecutor {
                 || name.contains("..")
                 || name.ends_with('/')
             {
-                return Err(AppError::bad_request(format!("invalid branch name: {name}")));
+                return Err(AppError::bad_request(format!(
+                    "invalid branch name: {name}"
+                )));
             }
         }
         let out = self
@@ -801,10 +843,14 @@ impl GitExecutor {
         if !out.success {
             let stderr = stderr_detail(&out);
             if stderr.contains("not found") {
-                return Err(AppError::branch_not_found(format!("branch {old} not found")));
+                return Err(AppError::branch_not_found(format!(
+                    "branch {old} not found"
+                )));
             }
             if stderr.contains("already exists") {
-                return Err(AppError::bad_request(format!("branch {new} already exists")));
+                return Err(AppError::bad_request(format!(
+                    "branch {new} already exists"
+                )));
             }
             return Err(classify_git_error(&out));
         }
@@ -838,7 +884,12 @@ impl GitExecutor {
     ) -> AppResult<Option<Vec<u8>>> {
         let spec = format!("{reference}:{path}");
         let out = self
-            .run_raw(repo_root, &["cat-file", "blob", &spec], None, Duration::from_secs(15))
+            .run_raw(
+                repo_root,
+                &["cat-file", "blob", &spec],
+                None,
+                Duration::from_secs(15),
+            )
             .await?;
         if !out.success {
             return Ok(None);
@@ -875,8 +926,17 @@ impl GitExecutor {
         message: &str,
         description: Option<&str>,
     ) -> AppResult<()> {
-        self.commit_opts(repo_root, message, description, false, None, false, false, false)
-            .await
+        self.commit_opts(
+            repo_root,
+            message,
+            description,
+            false,
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
     }
 
     /// 3.4.3: full commit options (amend / fixup / sign / signoff / skip hooks).
@@ -902,6 +962,7 @@ impl GitExecutor {
             signing_key: None,
             signoff,
             no_verify,
+            author: None,
         };
         self.commit_spec(repo_root, &spec).await
     }
@@ -997,20 +1058,47 @@ impl GitExecutor {
         // Build the patch from the appropriate side content.
         let (patch, apply_args): (Vec<u8>, Vec<&str>) = match action {
             "stage" => {
-                let patch = self.build_unidiff_patch(repo_root, path, ranges, "stage").await?;
-                (patch, vec!["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"])
+                let patch = self
+                    .build_unidiff_patch(repo_root, path, ranges, "stage")
+                    .await?;
+                (
+                    patch,
+                    vec![
+                        "apply",
+                        "--cached",
+                        "--unidiff-zero",
+                        "--whitespace=nowarn",
+                        "-",
+                    ],
+                )
             }
             "unstage" => {
                 // index → HEAD direction, applied forward (no -R): the staged
                 // lines are replaced by their HEAD content rather than
                 // reversed, which would duplicate the line.
-                let patch = self.build_unidiff_patch(repo_root, path, ranges, "unstage").await?;
-                (patch, vec!["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"])
+                let patch = self
+                    .build_unidiff_patch(repo_root, path, ranges, "unstage")
+                    .await?;
+                (
+                    patch,
+                    vec![
+                        "apply",
+                        "--cached",
+                        "--unidiff-zero",
+                        "--whitespace=nowarn",
+                        "-",
+                    ],
+                )
             }
             "revert" => {
                 // Revert needs the worktree side patch reversed against HEAD.
-                let patch = self.build_unidiff_patch(repo_root, path, ranges, "revert").await?;
-                (patch, vec!["apply", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"])
+                let patch = self
+                    .build_unidiff_patch(repo_root, path, ranges, "revert")
+                    .await?;
+                (
+                    patch,
+                    vec!["apply", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"],
+                )
             }
             _ => return Err(AppError::bad_request("未知的行级操作类型")),
         };
@@ -1063,7 +1151,9 @@ impl GitExecutor {
                     .await;
                 let old_bytes = match old {
                     Ok(o) if o.success => o.stdout.into_bytes(),
-                    _ => tokio::fs::read(repo_root.join(path)).await.unwrap_or_default(),
+                    _ => tokio::fs::read(repo_root.join(path))
+                        .await
+                        .unwrap_or_default(),
                 };
                 let new = self
                     .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
@@ -1083,7 +1173,9 @@ impl GitExecutor {
                     .await;
                 let old_bytes = match old {
                     Ok(o) if o.success => o.stdout.into_bytes(),
-                    _ => tokio::fs::read(repo_root.join(path)).await.unwrap_or_default(),
+                    _ => tokio::fs::read(repo_root.join(path))
+                        .await
+                        .unwrap_or_default(),
                 };
                 let new_bytes = tokio::fs::read(repo_root.join(path))
                     .await
@@ -1262,7 +1354,11 @@ impl GitExecutor {
             let _upstream = parts.next().unwrap_or("").to_string();
             let peeled = parts.next().unwrap_or("").trim().to_string();
             // annotated tag 的 objectname 是 tag 对象；展示/跳转应使用 peel 后的 commit。
-            let target = if peeled.is_empty() { object_short } else { peeled };
+            let target = if peeled.is_empty() {
+                object_short
+            } else {
+                peeled
+            };
             if name.is_empty() {
                 continue;
             }
@@ -1290,7 +1386,12 @@ impl GitExecutor {
         // git ls-remote origin refs/tags/* — quick-fail on offline/unreachable:
         // wrap in a short timeout so a dead remote cannot stall the tags view.
         let out = self
-            .run_with_stdin(repo_root, &["ls-remote", "origin", "refs/tags/*"], None, Duration::from_secs(5))
+            .run_with_stdin(
+                repo_root,
+                &["ls-remote", "origin", "refs/tags/*"],
+                None,
+                Duration::from_secs(5),
+            )
             .await;
         match out {
             Ok(o) if o.success => o
@@ -1314,19 +1415,19 @@ impl GitExecutor {
     }
 
     /// 3.4.3: whether the repository has any active (non-.sample) hook scripts.
-fn has_git_hooks(repo_root: &Path) -> bool {
-    let gitdir = worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
-    let hooks = gitdir.join("hooks");
-    let Ok(entries) = std::fs::read_dir(&hooks) else {
-        return false;
-    };
-    entries.flatten().any(|e| {
-        let name = e.file_name().to_string_lossy().to_string();
-        !name.ends_with(".sample") && e.path().is_file()
-    })
-}
+    fn has_git_hooks(repo_root: &Path) -> bool {
+        let gitdir = worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
+        let hooks = gitdir.join("hooks");
+        let Ok(entries) = std::fs::read_dir(&hooks) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            !name.ends_with(".sample") && e.path().is_file()
+        })
+    }
 
-/// 3.4.4: create lightweight / annotated tag.
+    /// 3.4.4: create lightweight / annotated tag.
     pub async fn tag_create_opts(
         &self,
         repo_root: &Path,
@@ -1502,10 +1603,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             let parent_list: Vec<String> = if parents.is_empty() {
                 Vec::new()
             } else {
-                parents
-                    .split_whitespace()
-                    .map(|s| s.to_string())
-                    .collect()
+                parents.split_whitespace().map(|s| s.to_string()).collect()
             };
             nodes.push(crate::model::GraphNode {
                 short_hash: hash.chars().take(7).collect(),
@@ -1592,9 +1690,18 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         let ours = self.read_stage(repo_root, 2, path).await?;
         let theirs = self.read_stage(repo_root, 3, path).await?;
         // Binary detection via NUL sniff.
-        let binary = base.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false)
-            || ours.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false)
-            || theirs.as_ref().map(|s| s.as_bytes().contains(&0)).unwrap_or(false);
+        let binary = base
+            .as_ref()
+            .map(|s| s.as_bytes().contains(&0))
+            .unwrap_or(false)
+            || ours
+                .as_ref()
+                .map(|s| s.as_bytes().contains(&0))
+                .unwrap_or(false)
+            || theirs
+                .as_ref()
+                .map(|s| s.as_bytes().contains(&0))
+                .unwrap_or(false);
         // Compute line-level three-way alignment blocks for non-binary conflicts.
         let blocks = if !binary {
             let b = base.as_deref().unwrap_or("");
@@ -1644,18 +1751,27 @@ fn has_git_hooks(repo_root: &Path) -> bool {
                 }
             }
         }
-        match (stages.contains(&1), stages.contains(&2), stages.contains(&3)) {
-            (true, true, true) => "UU".to_string(),  // both modified
-            (true, false, true) => "DU".to_string(), // deleted by us: base+theirs, no ours
-            (true, true, false) => "UD".to_string(), // deleted by them: base+ours, no theirs
-            (true, false, false) => "DD".to_string(), // both deleted: base only
-            (false, true, true) => "AA".to_string(), // both added: ours+theirs, no base
+        match (
+            stages.contains(&1),
+            stages.contains(&2),
+            stages.contains(&3),
+        ) {
+            (true, true, true) => "UU".to_string(),    // both modified
+            (true, false, true) => "DU".to_string(),   // deleted by us: base+theirs, no ours
+            (true, true, false) => "UD".to_string(),   // deleted by them: base+ours, no theirs
+            (true, false, false) => "DD".to_string(),  // both deleted: base only
+            (false, true, true) => "AA".to_string(),   // both added: ours+theirs, no base
             (false, false, false) => "AA".to_string(), // fallback: treat as both added
             _ => "UU".to_string(),
         }
     }
 
-    async fn read_stage(&self, repo_root: &Path, stage: u8, path: &str) -> AppResult<Option<String>> {
+    async fn read_stage(
+        &self,
+        repo_root: &Path,
+        stage: u8,
+        path: &str,
+    ) -> AppResult<Option<String>> {
         let out = self
             .run_utf8(repo_root, &["show", &format!(":{}:{}", stage, path)], false)
             .await?;
@@ -1700,11 +1816,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
     ///
     /// 修复前 UD 场景选 theirs（对方删除了文件）会写入 0 字节文件并 `git add`，
     /// 留下错误的空文件。正确语义是删除工作区文件并清除索引项。
-    pub async fn conflict_resolve_delete(
-        &self,
-        repo_root: &Path,
-        path: &str,
-    ) -> AppResult<()> {
+    pub async fn conflict_resolve_delete(&self, repo_root: &Path, path: &str) -> AppResult<()> {
         self.ensure_unmerged_stage(repo_root, path).await?;
         let full = repo_root.join(path);
         if full.exists() {
@@ -1836,11 +1948,19 @@ fn has_git_hooks(repo_root: &Path) -> bool {
 
     // ---- stash show (Phase 2) ----
 
-    pub async fn stash_show(&self, repo_root: &Path, id: u32) -> AppResult<crate::model::StashShowEntry> {
+    pub async fn stash_show(
+        &self,
+        repo_root: &Path,
+        id: u32,
+    ) -> AppResult<crate::model::StashShowEntry> {
         let stash_ref = format!("stash@{{{}}}", id);
         // `-p --stat`：--stat 输出 "path | N ++--" 行供 files 解析；-p 输出 diff 正文。
         let out = self
-            .run_utf8(repo_root, &["stash", "show", "-p", "--stat", &stash_ref], false)
+            .run_utf8(
+                repo_root,
+                &["stash", "show", "-p", "--stat", &stash_ref],
+                false,
+            )
             .await?;
         if !out.success {
             let stderr = stderr_detail(&out);
@@ -1885,11 +2005,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
                 });
             }
         }
-        Ok(crate::model::StashShowEntry {
-            id,
-            files,
-            diff,
-        })
+        Ok(crate::model::StashShowEntry { id, files, diff })
     }
 
     // ---- log ----
@@ -2054,7 +2170,9 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         if !out.success && !out.stderr.contains("No stash entries found") {
             let stderr = stderr_detail(&out);
             if ConflictDetector::detect_conflict(&stderr).is_some() {
-                return Err(AppError::conflict("Stash pop 冲突：stash 已保留，请解决冲突文件后重试"));
+                return Err(AppError::conflict(
+                    "Stash pop 冲突：stash 已保留，请解决冲突文件后重试",
+                ));
             }
             return Err(classify_git_error(&out));
         }
@@ -2077,7 +2195,9 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             // stash apply/pop 与工作区变更冲突时 git 在 stderr 输出 CONFLICT 信号；
             // 按审计要求返回 409 CONFLICT 而非 500 GIT_ERROR。
             if ConflictDetector::detect_conflict(&stderr).is_some() {
-                return Err(AppError::conflict("Stash 应用冲突：stash 已保留，请解决冲突文件后重试"));
+                return Err(AppError::conflict(
+                    "Stash 应用冲突：stash 已保留，请解决冲突文件后重试",
+                ));
             }
             return Err(classify_git_error(&out));
         }
@@ -2207,11 +2327,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
     }
 
     /// 3.4.5: pull using the current branch upstream (no remote/branch args).
-    pub async fn pull_default(
-        &self,
-        repo_root: &Path,
-        strategy: Option<&str>,
-    ) -> AppResult<()> {
+    pub async fn pull_default(&self, repo_root: &Path, strategy: Option<&str>) -> AppResult<()> {
         let mut args = vec!["pull"];
         match strategy.unwrap_or("") {
             "rebase" => args.push("--rebase"),
@@ -2305,12 +2421,7 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         // args 中 remote（索引 1 或 2，取决于 force 标志）可能含 user:token@host 凭证
         let remote_idx = if force_with_lease || force { 2 } else { 1 };
         let out = self
-            .run_utf8_with_sensitive(
-                repo_root,
-                &args,
-                GitCommandBudget::Network,
-                &[remote_idx],
-            )
+            .run_utf8_with_sensitive(repo_root, &args, GitCommandBudget::Network, &[remote_idx])
             .await?;
         // 3.4.5: parse porcelain ref lines + remote messages (PR links / hooks).
         let mut outcome = PushOutcome::default();
@@ -2325,8 +2436,11 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             if line.starts_with('+') || line.contains("forced update") {
                 outcome.forced = true;
             }
-            if line.starts_with('=') || line.starts_with('*') || line.starts_with('!')
-                || line.starts_with('+') || line.starts_with('-')
+            if line.starts_with('=')
+                || line.starts_with('*')
+                || line.starts_with('!')
+                || line.starts_with('+')
+                || line.starts_with('-')
             {
                 outcome.refs.push(line.to_string());
                 let mut cols = line.split('\t');
@@ -2337,7 +2451,12 @@ fn has_git_hooks(repo_root: &Path) -> bool {
                     .split_once(':')
                     .map(|(a, b)| (a.to_string(), b.to_string()))
                     .unwrap_or_else(|| (refspec.to_string(), String::new()));
-                outcome.ref_updates.push(PushRefUpdate { flag, from, to, summary });
+                outcome.ref_updates.push(PushRefUpdate {
+                    flag,
+                    from,
+                    to,
+                    summary,
+                });
             }
         }
         for line in out.stderr.lines() {
@@ -2399,14 +2518,19 @@ fn has_git_hooks(repo_root: &Path) -> bool {
                 continue;
             }
             let fields: Vec<&str> = line.split('\t').collect();
-            if fields.len() >= 4 && fields[0].len() >= 7
+            if fields.len() >= 4
+                && fields[0].len() >= 7
                 && fields[0].chars().all(|c| c.is_ascii_hexdigit())
             {
                 let ts = fields[2].trim().parse::<i64>().unwrap_or(0);
                 current = Some((
                     fields[0].to_string(),
                     fields[1].to_string(),
-                    if ts > 0 { relative_time(ts) } else { String::new() },
+                    if ts > 0 {
+                        relative_time(ts)
+                    } else {
+                        String::new()
+                    },
                     fields[3..].join("\t"),
                 ));
                 continue;
@@ -2457,7 +2581,12 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             .collect();
         let stdin = format!("{}\n", paths.join("\n"));
         let out = self
-            .run_utf8_with_stdin(repo_root, &["check-ignore", "-v", "--stdin"], stdin.as_bytes(), false)
+            .run_utf8_with_stdin(
+                repo_root,
+                &["check-ignore", "-v", "--stdin"],
+                stdin.as_bytes(),
+                false,
+            )
             .await?;
         // exit code 1 = none ignored (not an error)
         if !out.success && out.exit_code != Some(1) {
@@ -2474,9 +2603,10 @@ fn has_git_hooks(repo_root: &Path) -> bool {
             // `check-ignore -v` 会引用含特殊字符/非 ASCII 的路径（core.quotePath），
             // 反引号包裹 + `\` 转义；还原成普通路径，前端/审计断言才能比对。
             let source = unquote_git_path(parts.next().unwrap_or(""));
-            if let Some(entry) = results.iter_mut().find(|e| {
-                e.get("path").and_then(|v| v.as_str()) == Some(path)
-            }) {
+            if let Some(entry) = results
+                .iter_mut()
+                .find(|e| e.get("path").and_then(|v| v.as_str()) == Some(path))
+            {
                 // 3.4.19：`git check-ignore -v` 也会输出「命中否定规则」的行（`!pattern`），
                 // 此时路径并未被忽略（exit 0 但仍不是忽略）。必须显式区分为 ignored=false，
                 // 否则 UI/调用方会把 `!keep.log` 误判为被忽略。
@@ -2666,7 +2796,13 @@ fn has_git_hooks(repo_root: &Path) -> bool {
         let out = self
             .run_raw(
                 root,
-                &["status", "--porcelain=v1", "-z", "-M", "--untracked-files=all"],
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "-M",
+                    "--untracked-files=all",
+                ],
                 None,
                 SIMPLE_OP_TIMEOUT,
             )
@@ -2773,7 +2909,11 @@ fn strip_graph_prefix(line: &str) -> &str {
             .rfind("* ")
             .map(|i| i + 2)
             .unwrap_or(first_tab);
-        let rec_start = if rec_start <= first_tab { rec_start } else { first_tab };
+        let rec_start = if rec_start <= first_tab {
+            rec_start
+        } else {
+            first_tab
+        };
         &line[rec_start.min(line.len())..]
     } else {
         line
@@ -3123,18 +3263,18 @@ impl GitExecutor {
         for h in hashes {
             // Verify it resolves to a commit object.
             let verify = self
-                .run_utf8(repo_root, &["rev-parse", "--verify", &format!("{h}^{{commit}}")], false)
+                .run_utf8(
+                    repo_root,
+                    &["rev-parse", "--verify", &format!("{h}^{{commit}}")],
+                    false,
+                )
                 .await?;
             if !verify.success {
                 return Err(AppError::not_found(format!("提交不存在: {h}")));
             }
             // Count parents.
             let out = self
-                .run_utf8(
-                    repo_root,
-                    &["rev-list", "--parents", "-n", "1", h],
-                    false,
-                )
+                .run_utf8(repo_root, &["rev-list", "--parents", "-n", "1", h], false)
                 .await?;
             let mut fields = out.stdout.split_whitespace();
             let _commit = fields.next();
@@ -3153,7 +3293,9 @@ impl GitExecutor {
     }
 
     pub async fn cherry_pick_abort(&self, repo_root: &Path) -> AppResult<()> {
-        let out = self.run_utf8(repo_root, &["cherry-pick", "--abort"], false).await?;
+        let out = self
+            .run_utf8(repo_root, &["cherry-pick", "--abort"], false)
+            .await?;
         if !out.success {
             return Err(classify_git_error(&out));
         }
@@ -3161,7 +3303,8 @@ impl GitExecutor {
     }
 
     pub async fn cherry_pick_skip(&self, repo_root: &Path) -> AppResult<GitOutput> {
-        self.run_utf8(repo_root, &["cherry-pick", "--skip"], false).await
+        self.run_utf8(repo_root, &["cherry-pick", "--skip"], false)
+            .await
     }
 
     /// `git revert <hash>...` — reverse commits onto HEAD.
@@ -3172,7 +3315,9 @@ impl GitExecutor {
     }
 
     pub async fn revert_abort(&self, repo_root: &Path) -> AppResult<()> {
-        let out = self.run_utf8(repo_root, &["revert", "--abort"], false).await?;
+        let out = self
+            .run_utf8(repo_root, &["revert", "--abort"], false)
+            .await?;
         if !out.success {
             return Err(classify_git_error(&out));
         }
@@ -3192,10 +3337,16 @@ impl GitExecutor {
     ) -> AppResult<Vec<crate::model::RebaseTodoEntry>> {
         // Validate upstream resolves to a commit.
         let verify = self
-            .run_utf8(repo_root, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")], false)
+            .run_utf8(
+                repo_root,
+                &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")],
+                false,
+            )
             .await?;
         if !verify.success {
-            return Err(AppError::branch_not_found(format!("起点引用不存在: {upstream}")));
+            return Err(AppError::branch_not_found(format!(
+                "起点引用不存在: {upstream}"
+            )));
         }
         let range = format!("{upstream}..HEAD");
         let out = self
@@ -3345,11 +3496,19 @@ impl GitExecutor {
         // GIT_SEQUENCE_EDITOR: `<exe> _heimdall-seq-editor <source>`.
         // git appends the target todo path as $1 → args become:
         //   <exe> _heimdall-seq-editor <source> <git-todo>
-        let seq_env = format!("\"{}\" _heimdall-seq-editor \"{}\"", exe_str, todo_file.to_string_lossy().replace('\\', "/"));
+        let seq_env = format!(
+            "\"{}\" _heimdall-seq-editor \"{}\"",
+            exe_str,
+            todo_file.to_string_lossy().replace('\\', "/")
+        );
         // GIT_EDITOR: `<exe> _heimdall-msg-editor <queue>`.
         // git appends the COMMIT_EDITMSG path as $1 → args become:
         //   <exe> _heimdall-msg-editor <queue> <git-target>
-        let msg_env = format!("\"{}\" _heimdall-msg-editor \"{}\"", exe_str, queue_file.to_string_lossy().replace('\\', "/"));
+        let msg_env = format!(
+            "\"{}\" _heimdall-msg-editor \"{}\"",
+            exe_str,
+            queue_file.to_string_lossy().replace('\\', "/")
+        );
         let out = self
             .run_with_env(
                 repo_root,
@@ -3394,18 +3553,27 @@ impl GitExecutor {
             let exe = std::env::current_exe()
                 .map_err(|e| AppError::internal(format!("无法解析当前可执行文件路径: {e}")))?;
             let exe_str = exe.to_string_lossy().replace('\\', "/");
-            let msg_env = format!("\"{}\" _heimdall-msg-editor \"{}\"", exe_str, queue_file.to_string_lossy().replace('\\', "/"));
+            let msg_env = format!(
+                "\"{}\" _heimdall-msg-editor \"{}\"",
+                exe_str,
+                queue_file.to_string_lossy().replace('\\', "/")
+            );
             let out = self
                 .run_with_env(
                     repo_root,
                     &["-c", "sequence.editor=true", "rebase", "--continue"],
                     SIMPLE_OP_TIMEOUT,
-                    &[("GIT_EDITOR", msg_env), ("GIT_TERMINAL_PROMPT", "0".to_string())],
+                    &[
+                        ("GIT_EDITOR", msg_env),
+                        ("GIT_TERMINAL_PROMPT", "0".to_string()),
+                    ],
                 )
                 .await;
             // Consumed fully? Drop the queue when empty so a later continue
             // falls back to the plain editor skip.
-            if out.as_ref().map(|o| o.success).unwrap_or(false) && queue_file.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+            if out.as_ref().map(|o| o.success).unwrap_or(false)
+                && queue_file.metadata().map(|m| m.len()).unwrap_or(0) == 0
+            {
                 let _ = std::fs::remove_file(&queue_file);
             }
             out
@@ -3421,7 +3589,6 @@ impl GitExecutor {
             })
         }
     }
-
 
     /// `git worktree list --porcelain` → parsed entries.
     pub async fn worktrees(&self, repo_root: &Path) -> AppResult<Vec<crate::model::WorktreeEntry>> {
@@ -3449,12 +3616,16 @@ impl GitExecutor {
                 crate::model::WorktreeEntry {
                     path: gw.path,
                     branch: gw.branch,
-                    head: if gw.head.is_empty() { None } else { Some(gw.head) },
+                    head: if gw.head.is_empty() {
+                        None
+                    } else {
+                        Some(gw.head)
+                    },
                     detached,
-                    locked: gw.locked,            // R3 D-R3-2: 直通解析器（不再硬编码 false）
-                    prunable: gw.prunable,        // R3 D-R3-2: 同上
-                    bare: gw.bare,                // R3 D-R3-3
-                    main: false,                  // 后续 canonicalize 比对补标记
+                    locked: gw.locked, // R3 D-R3-2: 直通解析器（不再硬编码 false）
+                    prunable: gw.prunable, // R3 D-R3-2: 同上
+                    bare: gw.bare,     // R3 D-R3-3
+                    main: false,       // 后续 canonicalize 比对补标记
                 }
             })
             .collect();
@@ -3462,7 +3633,9 @@ impl GitExecutor {
         let root_canon = crate::fsutil::canonicalize_quiet(repo_root);
         for e in &mut entries {
             if let Some(rc) = &root_canon {
-                if crate::fsutil::canonicalize_quiet(Path::new(&e.path)).as_deref() == Some(rc.as_str()) {
+                if crate::fsutil::canonicalize_quiet(Path::new(&e.path)).as_deref()
+                    == Some(rc.as_str())
+                {
                     e.main = true;
                 }
             }
@@ -3492,7 +3665,12 @@ impl GitExecutor {
     }
 
     /// `git worktree remove [--force] <path>`
-    pub async fn worktree_remove(&self, repo_root: &Path, path: &Path, force: bool) -> AppResult<GitOutput> {
+    pub async fn worktree_remove(
+        &self,
+        repo_root: &Path,
+        path: &Path,
+        force: bool,
+    ) -> AppResult<GitOutput> {
         let mut args: Vec<String> = vec!["worktree".into(), "remove".into()];
         if force {
             args.push("--force".into());
@@ -3504,16 +3682,21 @@ impl GitExecutor {
 
     pub async fn worktree_lock(&self, repo_root: &Path, path: &Path) -> AppResult<GitOutput> {
         let p = path.to_string_lossy();
-        self.run_utf8(repo_root, &["worktree", "lock", p.as_ref()], false).await
+        self.run_utf8(repo_root, &["worktree", "lock", p.as_ref()], false)
+            .await
     }
 
     pub async fn worktree_unlock(&self, repo_root: &Path, path: &Path) -> AppResult<GitOutput> {
         let p = path.to_string_lossy();
-        self.run_utf8(repo_root, &["worktree", "unlock", p.as_ref()], false).await
+        self.run_utf8(repo_root, &["worktree", "unlock", p.as_ref()], false)
+            .await
     }
 
     /// List submodules: parse .gitmodules (if present) + `git submodule status`.
-    pub async fn submodules(&self, repo_root: &Path) -> AppResult<Vec<crate::model::SubmoduleEntry>> {
+    pub async fn submodules(
+        &self,
+        repo_root: &Path,
+    ) -> AppResult<Vec<crate::model::SubmoduleEntry>> {
         // D-12 决策（R2 跨 change 对接）：submodules 保留既有实现，不迁移到
         // `git_discovery::parse_gitmodules_content`。
         //
@@ -3546,7 +3729,9 @@ impl GitExecutor {
             // Bad config line.
             let msg = stderr_detail(&cfg);
             if msg.contains("bad config") {
-                return Err(AppError::bad_request(format!(".gitmodules 格式错误: {msg}")));
+                return Err(AppError::bad_request(format!(
+                    ".gitmodules 格式错误: {msg}"
+                )));
             }
             return Err(AppError::git_error(format!("解析 .gitmodules 失败: {msg}")));
         }
@@ -3560,15 +3745,9 @@ impl GitExecutor {
                 // Keys look like submodule.<name>.path / .url
                 let rest = k.strip_prefix("submodule.").unwrap_or(k);
                 if let Some(name) = rest.strip_suffix(".path") {
-                    by_name
-                        .entry(name.to_string())
-                        .or_insert((None, None))
-                        .0 = Some(v.to_string());
+                    by_name.entry(name.to_string()).or_insert((None, None)).0 = Some(v.to_string());
                 } else if let Some(name) = rest.strip_suffix(".url") {
-                    by_name
-                        .entry(name.to_string())
-                        .or_insert((None, None))
-                        .1 = Some(v.to_string());
+                    by_name.entry(name.to_string()).or_insert((None, None)).1 = Some(v.to_string());
                 }
             }
         }
@@ -3594,11 +3773,7 @@ impl GitExecutor {
                     // Strip the trailing " (branch)" annotation; the path is
                     // everything before " (" (or the whole remainder).
                     let path_raw = parts.next().unwrap_or("").trim();
-                    let path = path_raw
-                        .split(" (")
-                        .next()
-                        .unwrap_or(path_raw)
-                        .trim();
+                    let path = path_raw.split(" (").next().unwrap_or(path_raw).trim();
                     let status_flag = match flag {
                         "-" => "uninitialized",
                         "+" => "out-of-date",
@@ -3608,7 +3783,11 @@ impl GitExecutor {
                     entries.push(crate::model::SubmoduleEntry {
                         path: path.to_string(),
                         url: urls.get(path).cloned(),
-                        head: if sha.is_empty() { None } else { Some(sha.to_string()) },
+                        head: if sha.is_empty() {
+                            None
+                        } else {
+                            Some(sha.to_string())
+                        },
                         status: status_flag.to_string(),
                     });
                 }
@@ -3630,11 +3809,21 @@ impl GitExecutor {
 
     /// `git submodule update --init --recursive`
     pub async fn submodule_update(&self, repo_root: &Path) -> AppResult<GitOutput> {
-        self.run_utf8(repo_root, &["submodule", "update", "--init", "--recursive"], true).await
+        self.run_utf8(
+            repo_root,
+            &["submodule", "update", "--init", "--recursive"],
+            true,
+        )
+        .await
     }
 
     /// `git submodule add <url> <path>`
-    pub async fn submodule_add(&self, repo_root: &Path, url: &str, path: &str) -> AppResult<GitOutput> {
+    pub async fn submodule_add(
+        &self,
+        repo_root: &Path,
+        url: &str,
+        path: &str,
+    ) -> AppResult<GitOutput> {
         // `protocol.file.allow=always`: git blocks file:// submodule clones by
         // default (CVE-2022-39253 hardening). The URL has already passed the
         // protocol whitelist; local file:// submodules are a valid workflow.
@@ -3645,7 +3834,14 @@ impl GitExecutor {
         // 更早误杀。
         self.run_utf8_with_sensitive(
             repo_root,
-            &["-c", "protocol.file.allow=always", "submodule", "add", url, path],
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                url,
+                path,
+            ],
             GitCommandBudget::Network,
             &[4],
         )
@@ -3653,7 +3849,12 @@ impl GitExecutor {
     }
 
     /// `git remote add <name> <url>`
-    pub async fn remote_add(&self, repo_root: &Path, name: &str, url: &str) -> AppResult<GitOutput> {
+    pub async fn remote_add(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        url: &str,
+    ) -> AppResult<GitOutput> {
         // R6 修复（B13）：url 索引 3 可能含 user:token@host 凭证，声明 sensitive_args 脱敏
         self.run_utf8_with_sensitive(
             repo_root,
@@ -3665,12 +3866,23 @@ impl GitExecutor {
     }
 
     /// `git remote rename <old> <new>`
-    pub async fn remote_rename(&self, repo_root: &Path, old: &str, new: &str) -> AppResult<GitOutput> {
-        self.run_utf8(repo_root, &["remote", "rename", old, new], false).await
+    pub async fn remote_rename(
+        &self,
+        repo_root: &Path,
+        old: &str,
+        new: &str,
+    ) -> AppResult<GitOutput> {
+        self.run_utf8(repo_root, &["remote", "rename", old, new], false)
+            .await
     }
 
     /// `git remote set-url <name> <url>`
-    pub async fn remote_set_url(&self, repo_root: &Path, name: &str, url: &str) -> AppResult<GitOutput> {
+    pub async fn remote_set_url(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        url: &str,
+    ) -> AppResult<GitOutput> {
         // R6 修复（B13）：url 索引 3 可能含 user:token@host 凭证，声明 sensitive_args 脱敏
         self.run_utf8_with_sensitive(
             repo_root,
@@ -3683,11 +3895,16 @@ impl GitExecutor {
 
     /// `git remote remove <name>`
     pub async fn remote_remove(&self, repo_root: &Path, name: &str) -> AppResult<GitOutput> {
-        self.run_utf8(repo_root, &["remote", "remove", name], false).await
+        self.run_utf8(repo_root, &["remote", "remove", name], false)
+            .await
     }
 
     /// Clean branch.<name>.remote entries pointing at a removed remote.
-    pub async fn cleanup_branch_remote_refs(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
+    pub async fn cleanup_branch_remote_refs(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+    ) -> AppResult<()> {
         let out = self
             .run_utf8(
                 repo_root,
@@ -3714,9 +3931,15 @@ impl GitExecutor {
     }
 
     /// Delete a remote tag: `git push <remote> :refs/tags/<name>`
-    pub async fn delete_remote_tag(&self, repo_root: &Path, remote: &str, tag: &str) -> AppResult<GitOutput> {
+    pub async fn delete_remote_tag(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        tag: &str,
+    ) -> AppResult<GitOutput> {
         let refspec = format!(":refs/tags/{tag}");
-        self.run_utf8(repo_root, &["push", remote, &refspec], true).await
+        self.run_utf8(repo_root, &["push", remote, &refspec], true)
+            .await
     }
 
     /// Commit search: message/author via --grep/--author (--fixed-strings),
@@ -3747,7 +3970,10 @@ impl GitExecutor {
         match search_type {
             "hash" => {
                 // Validate hex prefix 7..40.
-                if query.len() < 7 || query.len() > 40 || !query.chars().all(|c| c.is_ascii_hexdigit()) {
+                if query.len() < 7
+                    || query.len() > 40
+                    || !query.chars().all(|c| c.is_ascii_hexdigit())
+                {
                     return Err(AppError::bad_request("hash 搜索需为 7-40 位 hex 字符"));
                 }
                 // Hash search returns exactly one commit: `git log <prefix> -1`.
@@ -3844,7 +4070,11 @@ impl GitExecutor {
 /// (ours == theirs) or "conflict" (diverging sides). Line numbers are 1-based;
 /// 0 means that side has no lines in the block (pure insertions/deletions).
 /// P0-4：委托 `diff::algo::diff3_blocks`（唯一实现，避免双份 bug）。
-pub(crate) fn diff3_blocks(base: &str, ours: &str, theirs: &str) -> Vec<crate::model::ConflictBlock> {
+pub(crate) fn diff3_blocks(
+    base: &str,
+    ours: &str,
+    theirs: &str,
+) -> Vec<crate::model::ConflictBlock> {
     // P0-4 修复：统一委托 `diff::algo::compare_lines_three_way`（公开算法入口，
     // 含 only_one_side_changed / both_sides_same 的正确 context 判定与阈值保护），
     // 避免旧实现 bug 双份存在，同时保证该算法入口被生产代码真实使用。
@@ -4041,7 +4271,10 @@ mod conflict_reconstruct_tests {
     fn reconstruct_context_block_uses_theirs_when_only_theirs_changed() {
         let blocks = vec![context_block(&["l1"], &["l1"], &["Y"], Some("theirs"))];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "Y\n", "仅 theirs 修改的 context 块必须保留 theirs，实际: {out:?}");
+        assert_eq!(
+            out, "Y\n",
+            "仅 theirs 修改的 context 块必须保留 theirs，实际: {out:?}"
+        );
     }
 
     /// 仅 ours 修改的 context 块取 ours。
@@ -4049,7 +4282,10 @@ mod conflict_reconstruct_tests {
     fn reconstruct_context_block_uses_ours_when_only_ours_changed() {
         let blocks = vec![context_block(&["l1"], &["X"], &["l1"], Some("ours"))];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "X\n", "仅 ours 修改的 context 块应保留 ours，实际: {out:?}");
+        assert_eq!(
+            out, "X\n",
+            "仅 ours 修改的 context 块应保留 ours，实际: {out:?}"
+        );
     }
 
     /// 三侧相同的真 context 块取 ours（与 theirs 等价）。
@@ -4057,8 +4293,11 @@ mod conflict_reconstruct_tests {
     fn reconstruct_true_context_uses_ours() {
         let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], Some("both"))];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "l1
-");
+        assert_eq!(
+            out,
+            "l1
+"
+        );
     }
 
     /// 兼容旧数据：context 块无 resolution_side 且 ours == theirs 时回退 ours。
@@ -4066,8 +4305,11 @@ mod conflict_reconstruct_tests {
     fn reconstruct_context_without_side_falls_back_to_ours() {
         let blocks = vec![context_block(&["l1"], &["l1"], &["l1"], None)];
         let out = reconstruct_from_choices(&blocks, &[]);
-        assert_eq!(out, "l1
-");
+        assert_eq!(
+            out,
+            "l1
+"
+        );
     }
 
     /// 端到端语义：context(theirs 改) + conflict(选 ours) 组合后两侧改动都保留。
@@ -4075,7 +4317,12 @@ mod conflict_reconstruct_tests {
     fn reconstruct_mixed_blocks_keeps_both_sides_changes() {
         let blocks = vec![
             // ours == base（ours 未改 l2），仅 theirs 改了 l2 → 必须保留 THEIRS2
-            context_block(&["l1", "l2", "l3"], &["l1", "l2", "l3"], &["l1", "THEIRS2", "l3"], Some("theirs")),
+            context_block(
+                &["l1", "l2", "l3"],
+                &["l1", "l2", "l3"],
+                &["l1", "THEIRS2", "l3"],
+                Some("theirs"),
+            ),
             ConflictBlock {
                 block_type: "conflict".to_string(),
                 ours_start: 4,
@@ -4094,8 +4341,11 @@ mod conflict_reconstruct_tests {
         let out = reconstruct_from_choices(&blocks, &[(1, "ours".to_string(), None)]);
         // P2-1：输出含尾随换行，用 lines() 更准确
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines, vec!["l1", "THEIRS2", "l3", "OURS4", "l5"],
-            "theirs 单侧修改不得丢失，实际: {out:?}");
+        assert_eq!(
+            lines,
+            vec!["l1", "THEIRS2", "l3", "OURS4", "l5"],
+            "theirs 单侧修改不得丢失，实际: {out:?}"
+        );
     }
 
     // ---- merge_resolution_side 分支覆盖 ----
@@ -4103,18 +4353,39 @@ mod conflict_reconstruct_tests {
     /// 相同生效侧可合并。
     #[test]
     fn merge_resolution_side_same_side_merges() {
-        assert_eq!(merge_resolution_side(Some("both"), Some("both")), Some(Some("both")));
-        assert_eq!(merge_resolution_side(Some("ours"), Some("ours")), Some(Some("ours")));
-        assert_eq!(merge_resolution_side(Some("theirs"), Some("theirs")), Some(Some("theirs")));
+        assert_eq!(
+            merge_resolution_side(Some("both"), Some("both")),
+            Some(Some("both"))
+        );
+        assert_eq!(
+            merge_resolution_side(Some("ours"), Some("ours")),
+            Some(Some("ours"))
+        );
+        assert_eq!(
+            merge_resolution_side(Some("theirs"), Some("theirs")),
+            Some(Some("theirs"))
+        );
     }
 
     /// both + 单侧 → 取单侧（both 段任一侧取值都正确）。
     #[test]
     fn merge_resolution_side_both_with_one_side() {
-        assert_eq!(merge_resolution_side(Some("both"), Some("ours")), Some(Some("ours")));
-        assert_eq!(merge_resolution_side(Some("ours"), Some("both")), Some(Some("ours")));
-        assert_eq!(merge_resolution_side(Some("both"), Some("theirs")), Some(Some("theirs")));
-        assert_eq!(merge_resolution_side(Some("theirs"), Some("both")), Some(Some("theirs")));
+        assert_eq!(
+            merge_resolution_side(Some("both"), Some("ours")),
+            Some(Some("ours"))
+        );
+        assert_eq!(
+            merge_resolution_side(Some("ours"), Some("both")),
+            Some(Some("ours"))
+        );
+        assert_eq!(
+            merge_resolution_side(Some("both"), Some("theirs")),
+            Some(Some("theirs"))
+        );
+        assert_eq!(
+            merge_resolution_side(Some("theirs"), Some("both")),
+            Some(Some("theirs"))
+        );
     }
 
     /// ours + theirs 不可合并（否则再次丢数据）。
@@ -4137,18 +4408,20 @@ mod conflict_reconstruct_tests {
     #[test]
     fn diff3_blocks_keeps_ours_and_theirs_context_changes() {
         // base: a / mid / b；ours 改 a；theirs 改 b；mid 为共同锚点。
-        let blocks = diff3_blocks(
-            "a\nmid\nb\n",
-            "A\nmid\nb\n",
-            "a\nmid\nB\n",
-        );
+        let blocks = diff3_blocks("a\nmid\nb\n", "A\nmid\nb\n", "a\nmid\nB\n");
         let sides: Vec<Option<&str>> = blocks
             .iter()
             .filter(|b| b.block_type == "context")
             .map(|b| b.resolution_side.as_deref())
             .collect();
-        assert!(sides.contains(&Some("ours")), "应存在仅 ours 修改的 context 块: {sides:?}");
-        assert!(sides.contains(&Some("theirs")), "应存在仅 theirs 修改的 context 块: {sides:?}");
+        assert!(
+            sides.contains(&Some("ours")),
+            "应存在仅 ours 修改的 context 块: {sides:?}"
+        );
+        assert!(
+            sides.contains(&Some("theirs")),
+            "应存在仅 theirs 修改的 context 块: {sides:?}"
+        );
         let out = reconstruct_from_choices(&blocks, &[]);
         assert_eq!(out, "A\nmid\nB\n", "两侧单改都必须保留，实际: {out:?}");
     }
@@ -4314,7 +4587,6 @@ mod quote_path_tests {
     }
 }
 
-
 // ============================================================================
 // 3.4.12 提交签名 / 3.4.13 Push 预检 + Fetch 增强
 // ============================================================================
@@ -4334,6 +4606,8 @@ pub struct CommitSpec<'a> {
     pub signing_key: Option<&'a str>,
     pub signoff: bool,
     pub no_verify: bool,
+    /// 3.5.3 Modal Commit：本次提交覆盖作者（`姓名 <邮箱>`），不写入 git 配置。
+    pub author: Option<&'a str>,
 }
 
 /// Push 预检的领先提交摘要（最多 50 条，另有 ahead_count 总数）。
@@ -4435,6 +4709,61 @@ fn looks_like_signing_failure(text: &str) -> bool {
         || lower.contains("gpg.program")
 }
 
+/// 3.5.3：校验提交作者覆盖格式（`姓名 <邮箱>`）。
+///
+/// 规则（与 `git commit --author` 语法一致，但在前端可读的中文错误里先失败）：
+/// - 非空、长度 ≤ 256（避免超长 argv / 日志污染）；
+/// - 不含控制字符（换行会注入额外的 git 参数行）；
+/// - 必须形如 `Name <email>`：name 非空、email 含 `@`、`>` 位于末尾；
+/// - 拒绝以 `-` 开头的值（避免被 git 当成选项）。
+pub fn validate_commit_author(author: &str) -> AppResult<&str> {
+    let trimmed = author.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad_request(
+            "作者不能为空：请填写「姓名 <邮箱>」或留空使用默认作者",
+        ));
+    }
+    if trimmed.chars().count() > 256 {
+        return Err(AppError::bad_request("作者过长：请精简到 256 字符以内"));
+    }
+    if trimmed.starts_with('-') {
+        return Err(AppError::bad_request(
+            "作者格式无效：不能以 - 开头，请填写「姓名 <邮箱>」",
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(AppError::bad_request(
+            "作者不能包含换行或控制字符：请填写单行「姓名 <邮箱>」",
+        ));
+    }
+    let Some(open) = trimmed.find('<') else {
+        return Err(AppError::bad_request("作者格式无效：请填写「姓名 <邮箱>」"));
+    };
+    let Some(close) = trimmed.rfind('>') else {
+        return Err(AppError::bad_request(
+            "作者格式无效：邮箱缺少右尖括号，请填写「姓名 <邮箱>」",
+        ));
+    };
+    if close <= open || close + 1 != trimmed.len() {
+        return Err(AppError::bad_request(
+            "作者格式无效：请填写「姓名 <邮箱>」（邮箱须在末尾的尖括号内）",
+        ));
+    }
+    let name = trimmed[..open].trim();
+    let email = trimmed[open + 1..close].trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request(
+            "作者姓名不能为空：请填写「姓名 <邮箱>」",
+        ));
+    }
+    if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+        return Err(AppError::bad_request(
+            "作者邮箱无效：请填写「姓名 <邮箱>」，邮箱需包含 @",
+        ));
+    }
+    Ok(trimmed)
+}
+
 impl GitExecutor {
     /// 3.4.12：按 [`CommitSpec`] 提交（旧 [`commit_opts`] 保持为兼容包装）。
     pub async fn commit_spec(&self, repo_root: &Path, spec: &CommitSpec<'_>) -> AppResult<()> {
@@ -4475,6 +4804,12 @@ impl GitExecutor {
                     args.push(desc.to_string());
                 }
             }
+        }
+        if let Some(author) = spec.author {
+            // 先校验再拼参：非法值不得进入 argv（也避免把控制字符写进日志）。
+            let author = validate_commit_author(author)?;
+            args.push("--author".to_string());
+            args.push(author.to_string());
         }
         if spec.sign {
             args.push("-S".to_string());
@@ -4720,13 +5055,14 @@ impl GitExecutor {
             let old_raw = parts[0];
             let new_raw = parts[1];
             let ref_name = parts[2].to_string();
-            let (kind, old_hash, new_hash) = if flag == '-' || (zero_oid(new_raw) && !zero_oid(old_raw)) {
-                ("deleted", hash_or_none(old_raw), None)
-            } else if flag == '*' || zero_oid(old_raw) {
-                ("new", None, hash_or_none(new_raw))
-            } else {
-                ("updated", hash_or_none(old_raw), hash_or_none(new_raw))
-            };
+            let (kind, old_hash, new_hash) =
+                if flag == '-' || (zero_oid(new_raw) && !zero_oid(old_raw)) {
+                    ("deleted", hash_or_none(old_raw), None)
+                } else if flag == '*' || zero_oid(old_raw) {
+                    ("new", None, hash_or_none(new_raw))
+                } else {
+                    ("updated", hash_or_none(old_raw), hash_or_none(new_raw))
+                };
             if new_hash.is_none() && old_hash.is_none() {
                 continue;
             }
@@ -4735,7 +5071,13 @@ impl GitExecutor {
                 .and_then(|s| s.split('/').next())
                 .map(|s| s.to_string())
                 .or_else(|| opts.remote.clone())
-                .unwrap_or_else(|| if opts.all { "all".into() } else { "origin".into() });
+                .unwrap_or_else(|| {
+                    if opts.all {
+                        "all".into()
+                    } else {
+                        "origin".into()
+                    }
+                });
             updates.push(FetchRefUpdate {
                 remote,
                 ref_name,
@@ -4747,7 +5089,6 @@ impl GitExecutor {
         Ok(updates)
     }
 }
-
 
 // ============================================================================
 // 3.4.14 历史重写补全 / 3.4.15 冲突增强
@@ -4825,7 +5166,11 @@ impl GitExecutor {
             .await?;
         let base = if base_out.success {
             let b = base_out.stdout.trim();
-            if b.is_empty() { None } else { Some(b.to_string()) }
+            if b.is_empty() {
+                None
+            } else {
+                Some(b.to_string())
+            }
         } else {
             None
         };
@@ -5000,8 +5345,8 @@ impl GitExecutor {
 
     /// 3.4.15：Skip 前展示将跳过的 commit（按操作类型读取 *_HEAD）。
     pub async fn skip_preview(&self, repo_root: &Path) -> serde_json::Value {
-        let gitdir = crate::git::worktree_gitdir(repo_root)
-            .unwrap_or_else(|| repo_root.join(".git"));
+        let gitdir =
+            crate::git::worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
         let (op, head_file) = if crate::git::is_rebase_in_progress(repo_root) {
             ("rebase", gitdir.join("REBASE_HEAD"))
         } else if gitdir.join("CHERRY_PICK_HEAD").exists() {
@@ -5020,11 +5365,7 @@ impl GitExecutor {
         let commit = match hash {
             Some(h) => {
                 let subject = self
-                    .run_utf8(
-                        repo_root,
-                        &["log", "-1", "--format=%s", &h],
-                        false,
-                    )
+                    .run_utf8(repo_root, &["log", "-1", "--format=%s", &h], false)
                     .await
                     .ok()
                     .filter(|o| o.success)
@@ -5038,6 +5379,61 @@ impl GitExecutor {
     }
 }
 
+#[cfg(test)]
+mod commit_author_tests {
+    use super::validate_commit_author;
+
+    #[test]
+    fn accepts_name_and_email() {
+        let author = "Alice Doe <alice@example.com>";
+        assert_eq!(validate_commit_author(author).expect("合法作者"), author);
+        // 前后空白会被裁剪
+        assert_eq!(
+            validate_commit_author("  Bob <bob@example.com>  ").expect("合法作者"),
+            "Bob <bob@example.com>"
+        );
+        // 姓名可含空格；邮箱允许 + / 子域
+        assert!(validate_commit_author("Zhang San <z.san+git@mail.example.com>").is_ok());
+        // 允许非 ASCII 姓名（中文）
+        assert!(validate_commit_author("张三 <zhangsan@example.com>").is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_and_oversized() {
+        assert!(validate_commit_author("").is_err());
+        assert!(validate_commit_author("   ").is_err());
+        let long = format!("{} <a@b.c>", "x".repeat(300));
+        assert!(validate_commit_author(&long).is_err());
+    }
+
+    #[test]
+    fn rejects_control_characters_and_option_like_values() {
+        let nl = format!("Alice <a@b.c>{}--no-verify", '\n');
+        assert!(validate_commit_author(&nl).is_err());
+        let tab = format!("Alice{}<a@b.c>", '\t');
+        assert!(validate_commit_author(&tab).is_err());
+        assert!(validate_commit_author("--author=evil <a@b.c>").is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_shapes() {
+        // 缺尖括号
+        assert!(validate_commit_author("Alice a@b.c").is_err());
+        // 缺右尖括号
+        assert!(validate_commit_author("Alice <a@b.c").is_err());
+        // 空姓名
+        assert!(validate_commit_author(" <a@b.c>").is_err());
+        // 邮箱无 @
+        assert!(validate_commit_author("Alice <abc>").is_err());
+        // email 以 @ 开头/结尾
+        assert!(validate_commit_author("Alice <@b.c>").is_err());
+        assert!(validate_commit_author("Alice <a@>").is_err());
+        // 尖括号后还有内容（`>` 必须在末尾）
+        assert!(validate_commit_author("Alice <a@b.c> extra").is_err());
+        // 右尖括号在左尖括号之前
+        assert!(validate_commit_author("Alice >a@b.c<").is_err());
+    }
+}
 
 #[cfg(test)]
 mod push_link_tests {

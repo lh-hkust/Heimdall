@@ -330,6 +330,11 @@ pub struct CommitReq {
     /// 3.4.12：本次提交覆盖 `user.signingkey`（不写入配置）。
     #[serde(default)]
     pub signing_key: Option<String>,
+    /// 3.5.3 Modal Commit：本次提交覆盖作者（`姓名 <邮箱>`），不写入 git 配置。
+    ///
+    /// 校验在 `git::commit_spec` 内统一进行（API 层与命令行共用同一规则）。
+    #[serde(default)]
+    pub author: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

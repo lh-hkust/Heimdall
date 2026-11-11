@@ -138,9 +138,11 @@ console.log('\n[Scenario A5+A1+A9] config.toml port=3000 生效 + health/about �
   let aboutOk = false;
   try {
     const j = JSON.parse(about.body);
-    aboutOk = j.product_name === 'Heimdall' && j.company === 'detachhead' &&
-              j.company_url === 'https://github.com/detachhead' &&
-              j.motto === 'A git client based on the Intellij platform' &&
+    // 2026-11-12 修正：断言仍是 Rebased 时期的 detachhead 品牌（3.6.1 品牌切换后未同步），
+    // 与 backend/src/brand/mod.rs 的 Heimdall 品牌真值不一致。改为断言当前品牌。
+    aboutOk = j.product_name === 'Heimdall' && j.company === 'Heimdall Project' &&
+              j.company_url === 'https://github.com/heimdall-project' &&
+              j.motto === 'Local-first Git client by Heimdall' &&
               typeof j.version === 'string' && j.show_splash === false && j.show_ai_promotion === false;
   } catch (_) {}
   check('A9 /api/about 返回品牌信息 JSON', aboutOk, about.body);

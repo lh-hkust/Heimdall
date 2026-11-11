@@ -93,7 +93,8 @@
           <el-select v-model="gitlabAccount" size="small" style="width: 160px" data-testid="clone-gitlab-account">
             <el-option v-for="a in gitlabAccountList" :key="a.id" :label="a.login" :value="a.id" />
           </el-select>
-          <el-input v-model="gitlabSearch" size="small" :placeholder="t('gitlab.searchPlaceholder')"
+          <el-input
+v-model="gitlabSearch" size="small" :placeholder="t('gitlab.searchPlaceholder')"
             style="width: 200px" @keyup.enter="loadGitlabRepos()" data-testid="clone-gitlab-search" />
           <el-button size="small" :loading="gitlabLoading" @click="loadGitlabRepos()">{{ t('gitlab.refresh') }}</el-button>
         </div>
@@ -103,7 +104,8 @@
             <el-tag v-if="proj.visibility === 'private'" size="small" type="warning">{{ t('gitlab.private') }}</el-tag>
           </li>
         </ul>
-        <el-button v-if="gitlabHasNext" size="small" text :loading="gitlabLoading"
+        <el-button
+v-if="gitlabHasNext" size="small" text :loading="gitlabLoading"
           @click="loadGitlabRepos({ append: true })" data-testid="clone-gitlab-load-more">
           {{ t('gitlab.loadMore') }}
         </el-button>
@@ -125,6 +127,9 @@
     </template>
   </el-dialog>
   <GithubLoginDialog v-model="loginVisible" @done="onLoggedIn" />
+  <!-- 3.5.2 修复：GitLab 克隆页的「登录」按钮此前只改 gitlabLoginVisible，
+       对话框从未挂载（登录入口点了没反应）。补挂载，与 GitHub 分支对齐。 -->
+  <GitlabLoginDialog v-model="gitlabLoginVisible" @done="onGitlabLogin" />
 </template>
 
 <script setup>

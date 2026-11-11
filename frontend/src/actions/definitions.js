@@ -188,12 +188,14 @@ export function registerBuiltinActions() {
     {
       id: 'git.commit',
       title: '提交...',
+      // 3.5.3 Modal Commit：Ctrl+K 是提交入口（modal 弹对话框 / non-modal 聚焦工具窗）
+      shortcut: 'Ctrl+K',
       place: 'main-menu:Git',
       menuOrder: M.GIT,
       order: 10,
       enabled: (ctx) => ctx.hasRepo(),
       disabledReason: '需要先打开 Git 仓库',
-      run: (ctx) => ctx.openChangesPanel(),
+      run: (ctx) => ctx.openCommit(),
     },
     {
       id: 'git.stage-all',
@@ -239,6 +241,8 @@ export function registerBuiltinActions() {
     {
       id: 'git.push',
       title: '推送（Push）',
+      // 3.5.3：提交后 Ctrl+Shift+K 推送（与 IntelliJ 默认键位一致）
+      shortcut: 'Ctrl+Shift+K',
       place: 'main-menu:Git',
       menuOrder: M.GIT,
       order: 60,

@@ -56,17 +56,29 @@ export const useSettingsStore = defineStore('settings', {
       showLogInEditor: saved?.showLogInEditor ?? true,
       autoFetch: saved?.autoFetch ?? false,
       maxCommitLength: saved?.maxCommitLength ?? 72,
+      // 3.5.3 Modal Commit：false = 模态提交对话框（默认，对齐 Rebased）；true = 非模态。
+      // 后端字段名 `git_non_modal_commit`，映射在 loadFromBackend/saveToBackend 内完成。
+      nonModalCommit: saved?.nonModalCommit ?? false,
       // 索引开关（与后端 /settings/general 的 indexing 字段同名，供 saveToBackend 回传；
       // 独立设置页 views/Settings.vue 走 /settings 端点，两者共享后端同一运行时状态）
       indexing: saved?.indexing ?? true,
       // 后端同步标记：避免重复请求（_ 前缀表示内部状态，不参与 UI 绑定）
       _backendLoaded: false,
       // 后端型设置的最近一次已知值（用于 Cancel 回滚时**不**覆盖后端真值）
-      _backendValues: { showLogInEditor: null, indexing: null },
+      _backendValues: { showLogInEditor: null, indexing: null, nonModalCommit: null },
       // 后端读取失败标记（供 UI 显示"已回退到本地副本"的可见降级提示）
       _backendError: false,
       _backendErrorDetail: '',
     }
+  },
+  getters: {
+    /**
+     * 3.5.3 当前提交界面模式：`'modal'` | `'non-modal'`。
+     *
+     * 语义与后端 `git_non_modal_commit` 严格对应：false → modal（默认）。
+     * 所有提交入口（Ctrl+K / Git 菜单）都读这个 getter，禁止各自判断布尔值。
+     */
+    commitMode: (state) => (state.nonModalCommit ? 'non-modal' : 'modal'),
   },
   actions: {
     // 将当前设置项持久化到 localStorage
@@ -81,6 +93,7 @@ export const useSettingsStore = defineStore('settings', {
         autoFetch: this.autoFetch,
         maxCommitLength: this.maxCommitLength,
         indexing: this.indexing,
+        nonModalCommit: this.nonModalCommit,
       })
     },
     // 保存当前 settings state 的快照——SettingsDialog 打开时调用
@@ -108,6 +121,8 @@ export const useSettingsStore = defineStore('settings', {
       const patch = { ...this._snapshot }
       if (typeof backend.showLogInEditor === 'boolean') patch.showLogInEditor = backend.showLogInEditor
       if (typeof backend.indexing === 'boolean') patch.indexing = backend.indexing
+      // 3.5.3：Modal Commit 同样是后端型设置（Cancel 回滚到后端最近已知值）
+      if (typeof backend.nonModalCommit === 'boolean') patch.nonModalCommit = backend.nonModalCommit
       this.$patch(patch)
       this._snapshot = null
     },
@@ -124,6 +139,7 @@ export const useSettingsStore = defineStore('settings', {
       // 记录请求发出前的值：异步返回时若用户已手动修改，则不覆盖用户输入（避免竞态）
       const beforeShow = this.showLogInEditor
       const beforeIndexing = this.indexing
+      const beforeNonModal = this.nonModalCommit
       try {
         const res = await getGeneralSettings()
         // 响应拦截器已解包 response.data，此处兼容未解包场景
@@ -143,6 +159,13 @@ export const useSettingsStore = defineStore('settings', {
           this._backendValues.indexing = data.indexing
           if (this.indexing === beforeIndexing) {
             this.indexing = data.indexing
+          }
+        }
+        // 3.5.3 Modal Commit：后端字段 git_non_modal_commit → 本地 nonModalCommit
+        if (typeof data.git_non_modal_commit === 'boolean') {
+          this._backendValues.nonModalCommit = data.git_non_modal_commit
+          if (this.nonModalCommit === beforeNonModal) {
+            this.nonModalCommit = data.git_non_modal_commit
           }
         }
         this._backendError = false
@@ -169,6 +192,7 @@ export const useSettingsStore = defineStore('settings', {
       const res = await updateGeneralSettings({
         vcslog_show_in_editor: this.showLogInEditor,
         indexing: this.indexing,
+        git_non_modal_commit: this.nonModalCommit,
       })
       const data = res?.data ?? res
       // 三处同步：后端已确认 → 更新"后端已知值"与 localStorage，保证 Cancel/重启后一致
@@ -180,6 +204,10 @@ export const useSettingsStore = defineStore('settings', {
         if (typeof data.indexing === 'boolean') {
           this._backendValues.indexing = data.indexing
           this.indexing = data.indexing
+        }
+        if (typeof data.git_non_modal_commit === 'boolean') {
+          this._backendValues.nonModalCommit = data.git_non_modal_commit
+          this.nonModalCommit = data.git_non_modal_commit
         }
       }
       this._backendError = false

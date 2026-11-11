@@ -90,6 +90,11 @@ pub struct AppState {
     pub vcslog_refresher: Arc<crate::vcslog::VcsLogRefresher>,
     /// 运行时设置 `vcslog_show_in_editor`（默认 true）—— 内存值，GET/PUT /api/settings/general 读写。
     pub vcslog_show_in_editor: Arc<std::sync::atomic::AtomicBool>,
+    /// 3.5.3 Modal Commit：运行时设置 `git_non_modal_commit`（默认 false = 模态）。
+    ///
+    /// 内存值，GET/PUT /api/settings/general 读写；切换后立即生效（无需重启）。
+    /// 单一真值源：前端 `settings` store 是它的本地投影，不做第二份持久化。
+    pub git_non_modal_commit: Arc<std::sync::atomic::AtomicBool>,
     /// 60s 定期刷新任务的 JoinHandle（N-7 修复：shutdown 时可取消，避免后台任务悬挂）。
     pub refresh_task: RefreshTaskHandle,
     /// GitDir sink 刷新任务的在跑标志（R4-1：AtomicBool 轻量门闩，替代 D-R3-6 的 std Mutex）。
@@ -368,6 +373,10 @@ impl AppState {
             vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
                 config.vcslog_show_in_editor,
             )),
+            // 3.5.3 Modal Commit：读取持久化配置（默认 false = 模态）。
+            git_non_modal_commit: Arc::new(std::sync::atomic::AtomicBool::new(
+                config.git_non_modal_commit,
+            )),
             refresh_task,
             // R4-1：AtomicBool 轻量门闩（替代 D-R3-6 的 std Mutex，避免跨线程死锁）
             git_refresh_inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -417,6 +426,16 @@ impl AppState {
     pub fn set_store_project_settings_in_project_root(&self, value: bool) {
         self.store_project_settings_in_project_root
             .store(value, Ordering::SeqCst);
+    }
+
+    /// 3.5.3 读取 `git_non_modal_commit`（false = 模态提交）。
+    pub fn git_non_modal_commit(&self) -> bool {
+        self.git_non_modal_commit.load(Ordering::SeqCst)
+    }
+
+    /// 3.5.3 更新 `git_non_modal_commit`（运行时切换，立即生效，无需重启）。
+    pub fn set_git_non_modal_commit(&self, value: bool) {
+        self.git_non_modal_commit.store(value, Ordering::SeqCst);
     }
 
     pub async fn read_projects(&self) -> Vec<ProjectInfo> {
@@ -642,6 +661,10 @@ mod tests {
             vcslog_show_in_editor: Arc::new(std::sync::atomic::AtomicBool::new(
                 config.vcslog_show_in_editor,
             )),
+            // 3.5.3 Modal Commit：读取持久化配置（默认 false = 模态）。
+            git_non_modal_commit: Arc::new(std::sync::atomic::AtomicBool::new(
+                config.git_non_modal_commit,
+            )),
             // 测试 fixture 不启动 60s 刷新任务（无 tokio runtime 依赖），句柄为空
             refresh_task: Arc::new(std::sync::Mutex::new(None)),
             // R4-1：与 new_with_config 同步构造 AtomicBool 门闩
@@ -835,6 +858,33 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             "应从 config.vcslog_show_in_editor=false 初始化（而非默认常量 true）"
         );
+    }
+
+    /// 3.5.3 回归保护：git_non_modal_commit 默认 false（模态提交）。
+    #[tokio::test]
+    async fn git_non_modal_commit_defaults_to_modal() {
+        let state = isolated_state(true);
+        assert!(
+            !state.git_non_modal_commit(),
+            "默认 git_non_modal_commit=false 表示启用模态提交（对齐 Rebased）"
+        );
+    }
+
+    /// 3.5.3 回归保护：持久化配置 `git_non_modal_commit=true` 启动即生效（无模态）。
+    #[tokio::test]
+    async fn git_non_modal_commit_reads_config_and_switches_at_runtime() {
+        let mut config = AppConfig::default();
+        config.git_non_modal_commit = true;
+        let state = isolated_state_with_config(true, config);
+        assert!(
+            state.git_non_modal_commit(),
+            "应从 config 初始化（而非默认常量）"
+        );
+        // 运行时切换立即生效（PUT /settings/general 语义）
+        state.set_git_non_modal_commit(false);
+        assert!(!state.git_non_modal_commit());
+        state.set_git_non_modal_commit(true);
+        assert!(state.git_non_modal_commit());
     }
 
     /// N-7：cancel_refresh_task 幂等——句柄为空时重复调用不 panic。

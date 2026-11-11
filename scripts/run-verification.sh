@@ -332,6 +332,11 @@ run_suite stage4-github 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localh
 # ---- 阶段 4 · 3.5.1 GitHub UI 接线 ----
 # 浏览器回归：GitHub 工具窗口注册、OAuth 分支可见、非 GitHub 项目分享入口可见。
 run_suite github-ui-wiring 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" node tests/github-ui-wiring-test.mjs
+# ---- 阶段 4 · 3.5.3 Modal Commit ----
+# 默认模态开关 + 首次启动一次性同步（不改写损坏配置）+ 运行时切换持久化 + Author 覆盖真实生效 +
+# UI：Ctrl+K 弹对话框/文件勾选/消息历史/ESC/设置页切换立即生效/non-modal 聚焦工具窗/Ctrl+Shift+K 推送预检。
+# 自带后端实例（动态空闲端口 + 临时 HEIMDALL_CONFIG_PATH），不依赖共享 2652 实例。
+run_suite stage4-modal-commit 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" node tests/stage4-modal-commit-test.mjs
 
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）

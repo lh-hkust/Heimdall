@@ -1,5 +1,5 @@
 <template>
-  <div class="changes-panel" data-test="changes-toolwindow">
+  <div ref="panelEl" class="changes-panel" data-test="changes-toolwindow">
     <OperationBanner
       :op="opInProgress"
       :conflicted-count="conflicted.length"
@@ -67,7 +67,7 @@
  * 不修改 components/ 下的任何文件），数据源统一走 repo store，因此与编辑器区的
  * RepoView 变更面板是同一份数据（不产生第二套变更语义）。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 import { useEditorStore } from '../stores/editor'
@@ -92,6 +92,7 @@ const editorStore = useEditorStore()
 const projectStore = useProjectStore()
 const settingsStore = useSettingsStore()
 
+const panelEl = ref(null)
 const selected = ref([])
 const opLoading = ref(false)
 
@@ -344,17 +345,44 @@ function isRelevantEvent(payload) {
   return key === mine
 }
 
+/**
+ * 3.5.3 Modal Commit（non-modal 分支）：Ctrl+K 激活 Changes 工具窗口后，
+ * App 通过 `heimdall:commit-focus` 事件请求把焦点送进提交消息输入框。
+ *
+ * 工具窗内容按需挂载，事件可能早于 DOM 就绪：短轮询重试（≤500ms），
+ * 避免用固定 sleep 掩盖时序问题（也便于 E2E 断言“焦点真的在输入框”）。
+ */
+function onCommitFocus() {
+  let attempts = 0
+  const tryFocus = () => {
+    // Element Plus 的 ElInput 会把 data-testid 透传到内层 input 元素，
+    // 因此既可能是「本身即输入框」，也可能是「容器内含输入框」——两种都处理。
+    const box = panelEl.value?.querySelector('[data-testid="commit-message"]')
+    const el = box && (box.tagName === 'INPUT' || box.tagName === 'TEXTAREA')
+      ? box
+      : box?.querySelector('input, textarea')
+    if (el) {
+      el.focus()
+      return
+    }
+    if (++attempts < 10) window.setTimeout(tryFocus, 50)
+  }
+  nextTick(tryFocus)
+}
+
 onMounted(() => {
   load()
   // 审计 N2-03：使用全局单例订阅（不再每条面板各建一条 EventSource）
   unsubscribeEvents = subscribeProjectEvents((payload) => {
     if (isRelevantEvent(payload)) scheduleRefresh()
   })
+  window.addEventListener('heimdall:commit-focus', onCommitFocus)
 })
 onUnmounted(() => {
   if (changeTimer) { clearTimeout(changeTimer); changeTimer = null }
   unsubscribeEvents?.()
   unsubscribeEvents = null
+  window.removeEventListener('heimdall:commit-focus', onCommitFocus)
 })
 watch(() => props.projectId, load)
 

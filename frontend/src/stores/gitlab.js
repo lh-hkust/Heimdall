@@ -19,7 +19,6 @@ import {
   gitlabCreateMrNote,
   gitlabResolveDiscussion,
   gitlabIssueDetail,
-  gitlabCreateIssueNote,
   gitlabDeleteBranch,
   gitlabSetProjectRemote,
   gitlabPipelines,
