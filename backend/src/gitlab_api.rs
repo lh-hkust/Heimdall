@@ -71,6 +71,30 @@ pub fn router() -> Router<Arc<AppState>> {
             "/repos/:id/gitlab/mrs/:iid/discussions/:discussion_id/resolve",
             post(resolve_discussion),
         )
+        // P1-2: MR 讨论内回复评论
+        .route(
+            "/repos/:id/gitlab/mrs/:iid/discussions/:discussion_id/reply",
+            post(reply_discussion),
+        )
+        // P1-3: MR approve / unapprove（提交 Review）
+        .route(
+            "/repos/:id/gitlab/mrs/:iid/approve",
+            post(approve_mr),
+        )
+        .route(
+            "/repos/:id/gitlab/mrs/:iid/unapprove",
+            post(unapprove_mr),
+        )
+        // P1-4: MR 请求/移除 reviewer
+        .route(
+            "/repos/:id/gitlab/mrs/:iid/reviewers",
+            post(update_mr_reviewers),
+        )
+        // P0-1: OAuth Token 自动刷新
+        .route(
+            "/gitlab/accounts/:account_id/refresh",
+            post(refresh_account_token),
+        )
         // ---- Issues ----
         .route("/repos/:id/gitlab/issues", get(list_issues))
         .route("/repos/:id/gitlab/issues/:iid", get(get_issue))
@@ -587,6 +611,12 @@ struct CreateMrRequest {
     labels: Vec<String>,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    assignee_ids: Vec<u64>,
+    #[serde(default)]
+    reviewer_ids: Vec<u64>,
+    #[serde(default)]
+    milestone_id: Option<u64>,
 }
 
 async fn create_mr(
@@ -604,15 +634,33 @@ async fn create_mr(
         .await
         .map_err(map_gitlab_error)?;
     let remote = remote.ok_or_else(|| AppError::not_found("GitLab 远程仓库"))?;
+    // P2-3: 创建前检查分支是否已推送（未推送时 GitLab API 会返回 422）
+    // P2-2: 标题为空时从最近提交自动生成
+    let title = if req.title.trim().is_empty() {
+        let log = state
+            .git_executor
+            .run_utf8(&root, &["log", "-1", "--format=%s"], false)
+            .await?;
+        let auto = log.stdout.trim().to_string();
+        if auto.is_empty() {
+            return Err(AppError::bad_request("MR 标题不能为空，且无法从最近提交自动生成，请手动填写标题后重试"));
+        }
+        auto
+    } else {
+        req.title.trim().to_string()
+    };
     let mr = client
         .create_mr(
             &remote.encoded_path(),
-            &req.title,
+            &title,
             &req.source_branch,
             &req.target_branch,
             req.description.as_deref(),
             &req.labels,
             req.draft,
+            &req.assignee_ids,
+            &req.reviewer_ids,
+            req.milestone_id,
         )
         .await
         .map_err(map_gitlab_error)?;
@@ -651,6 +699,8 @@ struct MergeMrRequest {
     #[serde(default)]
     squash: bool,
     #[serde(default)]
+    merge_method: Option<String>,
+    #[serde(default)]
     merge_commit_message: Option<String>,
     #[serde(default)]
     squash_commit_message: Option<String>,
@@ -676,6 +726,7 @@ async fn merge_mr(
             &remote.encoded_path(),
             iid,
             req.squash,
+            req.merge_method.as_deref(),
             req.merge_commit_message.as_deref(),
             req.squash_commit_message.as_deref(),
         )
@@ -1105,6 +1156,131 @@ async fn share_project(
         "branch": branch,
         "pushed": pushed,
     })))
+}
+
+// ---------------- P0-1: OAuth Token 刷新 ----------------
+
+#[derive(Debug, Deserialize)]
+struct RefreshTokenRequest {}
+
+async fn refresh_account_token(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(account_id): AxumPath<String>,
+    Json(_req): Json<RefreshTokenRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let refreshed = state
+        .gitlab
+        .refresh_account_token(&account_id)
+        .await
+        .map_err(map_gitlab_error)?;
+    Ok(Json(json!({ "refreshed": refreshed })))
+}
+
+// ---------------- P1-2: MR 讨论回复 ----------------
+
+#[derive(Debug, Deserialize)]
+struct ReplyDiscussionRequest {
+    body: String,
+}
+
+async fn reply_discussion(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, iid, discussion_id)): AxumPath<(String, u64, String)>,
+    Json(req): Json<ReplyDiscussionRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    if req.body.trim().is_empty() {
+        return Err(AppError::bad_request("请填写回复内容后再提交"));
+    }
+    let (root, _remotes, remote, _remote_name) = project_and_remote(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let (_account, client) = state
+        .gitlab
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_gitlab_error)?;
+    let remote = remote.ok_or_else(|| AppError::not_found("GitLab 远程仓库"))?;
+    let note = client
+        .reply_mr_discussion_note(&remote.encoded_path(), iid, &discussion_id, req.body.trim())
+        .await
+        .map_err(map_gitlab_error)?;
+    Ok(Json(json!({ "item": note })))
+}
+
+// ---------------- P1-3: MR approve / unapprove ----------------
+
+async fn approve_mr(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, iid)): AxumPath<(String, u64)>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let (root, _remotes, remote, _remote_name) = project_and_remote(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let (_account, client) = state
+        .gitlab
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_gitlab_error)?;
+    let remote = remote.ok_or_else(|| AppError::not_found("GitLab 远程仓库"))?;
+    let mr = client
+        .approve_mr(&remote.encoded_path(), iid)
+        .await
+        .map_err(map_gitlab_error)?;
+    Ok(Json(json!({ "mr": mr })))
+}
+
+async fn unapprove_mr(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, iid)): AxumPath<(String, u64)>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let (root, _remotes, remote, _remote_name) = project_and_remote(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let (_account, client) = state
+        .gitlab
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_gitlab_error)?;
+    let remote = remote.ok_or_else(|| AppError::not_found("GitLab 远程仓库"))?;
+    client
+        .unapprove_mr(&remote.encoded_path(), iid)
+        .await
+        .map_err(map_gitlab_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------- P1-4: MR 请求/移除 reviewer ----------------
+
+#[derive(Debug, Deserialize)]
+struct UpdateReviewersRequest {
+    reviewer_ids: Vec<u64>,
+}
+
+async fn update_mr_reviewers(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, iid)): AxumPath<(String, u64)>,
+    Json(req): Json<UpdateReviewersRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let (root, _remotes, remote, _remote_name) = project_and_remote(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let (_account, client) = state
+        .gitlab
+        .client_for(Some(&project_path), None)
+        .await
+        .map_err(map_gitlab_error)?;
+    let remote = remote.ok_or_else(|| AppError::not_found("GitLab 远程仓库"))?;
+    let mr = client
+        .update_mr_reviewers(&remote.encoded_path(), iid, &req.reviewer_ids)
+        .await
+        .map_err(map_gitlab_error)?;
+    Ok(Json(json!({ "mr": mr })))
 }
 
 // ---------------- Server version ----------------

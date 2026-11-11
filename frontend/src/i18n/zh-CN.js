@@ -648,6 +648,11 @@ export default {
     pipelines: 'CI 流水线',
     pipelineStatus: '状态',
     pipelineRef: '分支',
+    tab: 'GitLab',
+    searchPlaceholder: '搜索项目…',
+    private: '私有',
+    loadFailed: '加载失败',
+    openInBrowser: '在浏览器中打开',
   },
 
   repo: {
@@ -849,6 +854,7 @@ export default {
       title: '克隆远程仓库',
       urlTab: '仓库 URL',
       githubTab: 'GitHub',
+      gitlabTab: 'GitLab',
       url: '仓库 URL',
       urlPlaceholder: 'https://github.com/user/repo.git 或 file:///...',
       target: '目标路径',

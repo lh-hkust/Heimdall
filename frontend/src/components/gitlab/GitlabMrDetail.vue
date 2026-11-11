@@ -54,6 +54,20 @@
       </div>
     </div>
 
+    <!-- CI 流水线状态（P0-2 修复：展示 head_pipeline） -->
+    <div v-if="detail.mr.head_pipeline" class="gl-mr-section" data-testid="gitlab-mr-pipeline">
+      <div class="gl-mr-section-title">{{ t('gitlab.pipelines') }}</div>
+      <el-tag size="small" :type="pipelineTagType(detail.mr.head_pipeline.status)">
+        {{ detail.mr.head_pipeline.status }}
+      </el-tag>
+      <span v-if="detail.mr.head_pipeline.ref_name" class="gl-pipeline-ref">
+        {{ detail.mr.head_pipeline.ref_name }}
+      </span>
+      <el-button v-if="detail.mr.head_pipeline.web_url" size="small" link @click="openPipelineUrl">
+        {{ t('gitlab.openInBrowser') }}
+      </el-button>
+    </div>
+
     <!-- 新评论 -->
     <div class="gl-mr-section" data-testid="gitlab-mr-new-note">
       <el-input v-model="noteBody" type="textarea" :rows="2" :placeholder="t('gitlab.notePlaceholder')" />
@@ -97,6 +111,19 @@ function stateTagType(state) {
   if (state === 'merged') return 'success'
   if (state === 'closed') return 'info'
   return 'warning'
+}
+
+function pipelineTagType(status) {
+  if (status === 'success') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'running' || status === 'pending') return 'warning'
+  return 'info'
+}
+
+function openPipelineUrl() {
+  if (detail.value.mr?.head_pipeline?.web_url) {
+    window.open(detail.value.mr.head_pipeline.web_url, '_blank')
+  }
 }
 
 function mergeStatusType(status) {

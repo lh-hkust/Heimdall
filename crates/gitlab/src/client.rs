@@ -280,6 +280,9 @@ impl GitlabClient {
         description: Option<&str>,
         labels: &[String],
         draft: bool,
+        assignee_ids: &[u64],
+        reviewer_ids: &[u64],
+        milestone_id: Option<u64>,
     ) -> GitlabResult<GitlabMergeRequest> {
         let mut body = json!({
             "title": if draft { format!("Draft: {title}") } else { title.to_string() },
@@ -290,12 +293,94 @@ impl GitlabClient {
         if !labels.is_empty() {
             body["labels"] = json!(labels.join(","));
         }
+        if !assignee_ids.is_empty() {
+            body["assignee_ids"] = json!(assignee_ids);
+        }
+        if !reviewer_ids.is_empty() {
+            body["reviewer_ids"] = json!(reviewer_ids);
+        }
+        if let Some(mid) = milestone_id {
+            body["milestone_id"] = json!(mid);
+        }
         let path = format!("/projects/{}/merge_requests", encoded_path);
         let mr = self
             .request(Method::POST, &path, Some(body), "合并请求", None)
             .await?;
         self.clear_cache();
         Ok(mr)
+    }
+
+    /// 更新 MR 的 reviewer（GitLab `PUT /merge_requests/:iid` 支持 `reviewer_ids`）。
+    pub async fn update_mr_reviewers(
+        &self,
+        encoded_path: &str,
+        iid: u64,
+        reviewer_ids: &[u64],
+    ) -> GitlabResult<GitlabMergeRequest> {
+        let path = format!("/projects/{}/merge_requests/{}", encoded_path, iid);
+        let mr = self
+            .request(
+                Method::PUT,
+                &path,
+                Some(json!({ "reviewer_ids": reviewer_ids })),
+                "合并请求",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(mr)
+    }
+
+    /// 批准 MR（GitLab `POST /merge_requests/:iid/approve`）。
+    pub async fn approve_mr(
+        &self,
+        encoded_path: &str,
+        iid: u64,
+    ) -> GitlabResult<GitlabMergeRequest> {
+        let path = format!("/projects/{}/merge_requests/{}/approve", encoded_path, iid);
+        let mr = self
+            .request(Method::POST, &path, None, "合并请求审批", None)
+            .await?;
+        self.clear_cache();
+        Ok(mr)
+    }
+
+    /// 撤销批准 MR（GitLab `POST /merge_requests/:iid/unapprove`）。
+    pub async fn unapprove_mr(
+        &self,
+        encoded_path: &str,
+        iid: u64,
+    ) -> GitlabResult<()> {
+        let path = format!("/projects/{}/merge_requests/{}/unapprove", encoded_path, iid);
+        let resp = self.send(Method::POST, &path, None, None, None).await?;
+        self.ensure_success(&resp, "合并请求审批")?;
+        self.clear_cache();
+        Ok(())
+    }
+
+    /// 在讨论内回复评论（GitLab `POST /merge_requests/:iid/discussions/:discussion_id/notes`）。
+    pub async fn reply_mr_discussion_note(
+        &self,
+        encoded_path: &str,
+        iid: u64,
+        discussion_id: &str,
+        body: &str,
+    ) -> GitlabResult<GitlabNote> {
+        let path = format!(
+            "/projects/{}/merge_requests/{}/discussions/{}/notes",
+            encoded_path, iid, discussion_id
+        );
+        let note = self
+            .request(
+                Method::POST,
+                &path,
+                Some(json!({ "body": body })),
+                "评论回复",
+                None,
+            )
+            .await?;
+        self.clear_cache();
+        Ok(note)
     }
 
     pub async fn update_mr_state(
@@ -323,14 +408,22 @@ impl GitlabClient {
         encoded_path: &str,
         iid: u64,
         should_squash: bool,
+        merge_method: Option<&str>,
         merge_commit_message: Option<&str>,
         squash_commit_message: Option<&str>,
     ) -> GitlabResult<MergeResult> {
         let path = format!("/projects/{}/merge_requests/{}/merge", encoded_path, iid);
         let mut body = json!({
-            "squash": should_squash,
             "should_remove_source_branch": false,
         });
+        // GitLab merge 支持三种方式：merge / squash / rebase
+        // squash=true 时 GitLab 自动 squash；merge_method=rebase 直接 rebase
+        if should_squash {
+            body["squash"] = json!(true);
+        }
+        if let Some(method) = merge_method {
+            body["merge_method"] = json!(method);
+        }
         if let Some(msg) = merge_commit_message {
             body["merge_commit_message"] = json!(msg);
         }

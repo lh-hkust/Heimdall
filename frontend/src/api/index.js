@@ -437,3 +437,15 @@ export const gitlabCreateSnippet = (id, payload) =>
 // ---- Share Project ----
 export const gitlabShareProject = (id, payload) =>
   client.post(`/repos/${id}/gitlab/share`, payload)
+
+// ---- GitLab MR Review（审核/批准/讨论回复/审查者）----
+export const gitlabApproveMr = (id, iid) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/approve`)
+export const gitlabUnapproveMr = (id, iid) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/unapprove`)
+export const gitlabUpdateMrReviewers = (id, iid, reviewerIds) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/reviewers`, { reviewer_ids: reviewerIds })
+export const gitlabReplyDiscussion = (id, iid, discussionId, body) =>
+  client.post(`/repos/${id}/gitlab/mrs/${iid}/discussions/${discussionId}/reply`, { body })
+export const gitlabRefreshToken = (accountId) =>
+  client.post(`/gitlab/accounts/${encodeURIComponent(accountId)}/refresh`, {})

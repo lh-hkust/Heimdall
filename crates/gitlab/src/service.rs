@@ -37,6 +37,7 @@ pub struct GitlabService {
     oauth_client_id: Option<String>,
     oauth_redirect_uri: Option<String>,
     api_base: Option<String>,
+    refresh_tokens: Mutex<HashMap<String, String>>,
 }
 
 impl GitlabService {
@@ -62,6 +63,7 @@ impl GitlabService {
             oauth_client_id: oauth_client_id.filter(|id| !id.trim().is_empty()),
             oauth_redirect_uri: oauth_redirect_uri.filter(|uri| !uri.trim().is_empty()),
             api_base: api_base.filter(|base| !base.trim().is_empty()),
+            refresh_tokens: Mutex::new(HashMap::new()),
         }
     }
 
@@ -235,7 +237,57 @@ impl GitlabService {
         let account = self
             .login_with_token(server.host(), &callback.access_token, None)
             .await?;
+        // OAuth 登录时保存 refresh_token，用于后续令牌自动刷新（P0-1 修复）
+        if let Some(rt) = &callback.refresh_token {
+            self.refresh_tokens
+                .lock()
+                .await
+                .insert(account.id.clone(), rt.clone());
+        }
         Ok(OAuthLoginState::Authorized { account })
+    }
+
+    /// 尝试用 refresh_token 刷新 access_token（P0-1 修复：OAuth Token 自动刷新）。
+    ///
+    /// 当 API 返回 401 且该账户有 refresh_token 时，自动调用此方法换取新令牌。
+    /// 刷新成功后更新 keychain 中的令牌与客户端缓存，返回 true。
+    pub async fn refresh_account_token(&self, account_id: &str) -> GitlabResult<bool> {
+        let account = self
+            .store
+            .get(account_id)
+            .await
+            .ok_or_else(|| GitlabError::not_found("GitLab 账户"))?;
+        let client_id = self.oauth_client_id.clone().ok_or_else(|| {
+            GitlabError::config("未配置 GitLab OAuth App，无法刷新令牌，请改用个人访问令牌登录后重试")
+        })?;
+        let redirect_uri = self.oauth_redirect_uri.clone().ok_or_else(|| {
+            GitlabError::config("未配置 GitLab OAuth 回调地址，请检查配置后重试")
+        })?;
+        let rt = {
+            let guard = self.refresh_tokens.lock().await;
+            guard.get(account_id).cloned()
+        };
+        let Some(rt) = rt else {
+            return Ok(false);
+        };
+        let callback = auth::refresh_token(
+            &account.server,
+            &client_id,
+            &rt,
+            &redirect_uri,
+        )
+        .await?;
+        // 用新 access_token 重新登录（更新 keychain + 客户端缓存）
+        self.login_with_token(account.server.host(), &callback.access_token, Some(&account.login))
+            .await?;
+        // 保存新的 refresh_token
+        if let Some(new_rt) = &callback.refresh_token {
+            self.refresh_tokens
+                .lock()
+                .await
+                .insert(account_id.to_string(), new_rt.clone());
+        }
+        Ok(true)
     }
 
     pub async fn logout(&self, account_id: &str) -> GitlabResult<bool> {
@@ -243,6 +295,7 @@ impl GitlabService {
             return Ok(false);
         };
         self.clients.lock().await.remove(account_id);
+        self.refresh_tokens.lock().await.remove(account_id);
         if let Err(err) = self.vault.delete_token(&account.credential_key()) {
             tracing::warn!(account = %account_id, error = %err, "删除 GitLab 令牌失败");
         }

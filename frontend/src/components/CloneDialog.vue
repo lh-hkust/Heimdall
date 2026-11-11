@@ -82,6 +82,40 @@
           </el-form-item>
         </el-form>
       </el-tab-pane>
+      <el-tab-pane :label="t('gitlab.tab')" name="gitlab" data-testid="clone-gitlab-tab">
+        <div v-if="!gitlabAccountList.length" class="gh-clone-empty">
+          <p>{{ t('gitlab.accountsEmpty') }}</p>
+          <el-button size="small" type="primary" data-testid="clone-gitlab-login" @click="gitlabLoginVisible = true">
+            {{ t('gitlab.login') }}
+          </el-button>
+        </div>
+        <div v-else class="gh-clone-toolbar">
+          <el-select v-model="gitlabAccount" size="small" style="width: 160px" data-testid="clone-gitlab-account">
+            <el-option v-for="a in gitlabAccountList" :key="a.id" :label="a.login" :value="a.id" />
+          </el-select>
+          <el-input v-model="gitlabSearch" size="small" :placeholder="t('gitlab.searchPlaceholder')"
+            style="width: 200px" @keyup.enter="loadGitlabRepos()" data-testid="clone-gitlab-search" />
+          <el-button size="small" :loading="gitlabLoading" @click="loadGitlabRepos()">{{ t('gitlab.refresh') }}</el-button>
+        </div>
+        <ul v-if="gitlabProjectList.length" class="gh-clone-list" data-testid="clone-gitlab-repos">
+          <li v-for="proj in gitlabProjectList" :key="proj.id" @click="selectGitlabProject(proj)">
+            <span class="gh-repo-name">{{ proj.name_with_namespace }}</span>
+            <el-tag v-if="proj.visibility === 'private'" size="small" type="warning">{{ t('gitlab.private') }}</el-tag>
+          </li>
+        </ul>
+        <el-button v-if="gitlabHasNext" size="small" text :loading="gitlabLoading"
+          @click="loadGitlabRepos({ append: true })" data-testid="clone-gitlab-load-more">
+          {{ t('gitlab.loadMore') }}
+        </el-button>
+        <el-form v-if="url" label-width="auto" style="margin-top: 12px">
+          <el-form-item :label="t('repo.clone.urlLabel')">
+            <el-input v-model="url" size="small" data-testid="clone-gitlab-url" />
+          </el-form-item>
+          <el-form-item :label="t('repo.clone.pathLabel')">
+            <el-input v-model="path" size="small" data-testid="clone-gitlab-path" />
+          </el-form-item>
+        </el-form>
+      </el-tab-pane>
     </el-tabs>
     <template #footer>
       <el-button @click="$emit('update:modelValue', false)">{{ t('common.cancel') }}</el-button>
@@ -96,10 +130,11 @@
 <script setup>
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { cloneRepo, reportError, githubAccounts, githubRepos } from '../api'
+import { cloneRepo, reportError, githubAccounts, githubRepos, gitlabAccounts, gitlabProjects } from '../api'
 import { t } from '../i18n/index.js'
 import { useProjectStore } from '../stores/project'
 import GithubLoginDialog from './github/GithubLoginDialog.vue'
+import GitlabLoginDialog from './gitlab/GitlabLoginDialog.vue'
 
 const props = defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue', 'done'])
@@ -118,6 +153,15 @@ const reposLoading = ref(false)
 const reposPage = ref(1)
 const reposHasNext = ref(false)
 const search = ref('')
+// GitLab 仓库列表（克隆对话框的 GitLab 标签页，3.5.2 P2-1 修复）
+const gitlabAccountList = ref([])
+const gitlabProjectList = ref([])
+const gitlabLoading = ref(false)
+const gitlabPage = ref(1)
+const gitlabHasNext = ref(false)
+const gitlabSearch = ref('')
+const gitlabAccount = ref(null)
+const gitlabLoginVisible = ref(false)
 const selectedRepo = ref('')
 const accountId = ref('')
 
@@ -136,6 +180,8 @@ async function loadAccounts() {
     accounts.value = data.accounts || []
     accountId.value = data.default_id || accounts.value[0]?.id || ''
     if (accounts.value.length) await loadRepos()
+    await loadGitlabAccounts()
+    if (gitlabAccountList.value.length) await loadGitlabRepos()
   } catch {
     accounts.value = []
   }
@@ -182,6 +228,43 @@ function defaultParent() {
   const last = path.value.replace(/[\\/]+$/, '')
   const index = Math.max(last.lastIndexOf('/'), last.lastIndexOf('\\'))
   return index >= 0 ? last.slice(0, index + 1) : ''
+}
+
+async function loadGitlabAccounts() {
+  try {
+    const data = await gitlabAccounts()
+    gitlabAccountList.value = data.accounts || []
+  } catch { /* ignore */ }
+}
+
+async function loadGitlabRepos({ append = false } = {}) {
+  if (!append) gitlabPage.value = 1
+  gitlabLoading.value = true
+  try {
+    const data = await gitlabProjects({ page: gitlabPage.value, perPage: 20, search: gitlabSearch.value })
+    if (append) {
+      gitlabProjectList.value.push(...(data.items || []))
+    } else {
+      gitlabProjectList.value = data.items || []
+    }
+    gitlabHasNext.value = !!data.has_next
+  } catch (e) {
+    reportError(e, t('gitlab.loadFailed'))
+  } finally {
+    gitlabLoading.value = false
+  }
+}
+
+function selectGitlabProject(proj) {
+  url.value = proj.http_url_to_repo || ''
+  if (!path.value && proj.name) {
+    path.value = proj.name
+  }
+}
+
+function onGitlabLogin() {
+  gitlabLoginVisible.value = false
+  loadGitlabAccounts()
 }
 
 async function doClone() {

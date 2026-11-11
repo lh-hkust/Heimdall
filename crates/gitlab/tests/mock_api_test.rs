@@ -290,6 +290,9 @@ async fn create_mr_returns_created_merge_request() {
             Some("Description"),
             &[],
             false,
+            &[],
+            &[],
+            None,
         )
         .await
         .unwrap();
@@ -303,7 +306,7 @@ async fn merge_mr_returns_merge_result() {
     let base = start_mock().await;
     let client = GitlabClient::with_base(GitlabServer::gitlab_com(), "glpat-test", Some(base));
     let result = client
-        .merge_mr("group%2Fproject-a", 1, false, None, None)
+        .merge_mr("group%2Fproject-a", 1, false, None, None, None)
         .await
         .unwrap();
     assert_eq!(result.state, "merged");
