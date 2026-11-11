@@ -12,6 +12,9 @@
         </div>
         <el-tag v-if="account.id === store.defaultId" size="small" type="success">{{ t('gitlab.default') }}</el-tag>
         <el-button v-else size="small" link @click="setDefault(account.id)">{{ t('gitlab.setDefault') }}</el-button>
+        <el-button size="small" link @click="refreshToken(account.id)" data-testid="gitlab-account-refresh">
+          {{ t('gitlab.refreshToken') }}
+        </el-button>
         <el-button size="small" link type="danger" @click="logout(account.id)" data-testid="gitlab-account-logout">
           {{ t('gitlab.logout') }}
         </el-button>
@@ -39,6 +42,14 @@ const accounts = computed(() => store.accounts)
 
 function setDefault(id) {
   store.setDefaultAccount(id)
+}
+
+async function refreshToken(id) {
+  try {
+    await store.refreshToken(id)
+  } catch (err) {
+    // ignore
+  }
 }
 
 function logout(id) {

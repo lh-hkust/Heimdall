@@ -95,6 +95,16 @@
       </el-button>
     </div>
 
+    <!-- 审查人管理（P1-4 接线） -->
+    <div class="gl-mr-section" data-testid="gitlab-mr-reviewers">
+      <div class="gl-mr-section-title">{{ t('gitlab.mrReviewers') }}</div>
+      <span v-for="r in (detail.mr.reviewers || [])" :key="r.id" class="gl-reviewer-tag">
+        <el-tag size="small" closable @close="removeReviewer(r.id)">{{ r.username }}</el-tag>
+      </span>
+      <el-input v-model="newReviewerId" size="small" style="width: 120px" :placeholder="t('gitlab.mrReviewersPlaceholder')" />
+      <el-button size="small" @click="addReviewer" data-testid="gitlab-mr-add-reviewer">{{ t('gitlab.addReviewer') }}</el-button>
+    </div>
+
     <!-- 讨论回复输入框 -->
     <div class="gl-mr-section" data-testid="gitlab-mr-reply">
       <el-select v-model="replyDiscussionId" size="small" style="width: 200px" :placeholder="t('gitlab.selectDiscussion')">
@@ -196,6 +206,28 @@ async function unapprove() {
   } catch (err) {
     // ignore
   }
+}
+
+const newReviewerId = ref('')
+
+async function addReviewer() {
+  if (!newReviewerId.value.trim()) return
+  const currentIds = (detail.value.mr.reviewers || []).map((r) => r.id)
+  const newId = parseInt(newReviewerId.value)
+  if (!isNaN(newId)) {
+    currentIds.push(newId)
+    try {
+      await store.updateReviewers(props.projectId, detail.value.mr.iid, currentIds)
+    } catch (err) { /* ignore */ }
+    newReviewerId.value = ''
+  }
+}
+
+async function removeReviewer(userId) {
+  const currentIds = (detail.value.mr.reviewers || []).map((r) => r.id).filter((id) => id !== userId)
+  try {
+    await store.updateReviewers(props.projectId, detail.value.mr.iid, currentIds)
+  } catch (err) { /* ignore */ }
 }
 
 async function postReply() {

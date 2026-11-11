@@ -653,6 +653,8 @@ export default {
     mrReviewersPlaceholder: '用户 ID，逗号分隔（如：4,5,6）',
     mrMilestone: '里程碑',
     mrMilestonePlaceholder: '里程碑 ID（可选）',
+    addReviewer: '添加审查人',
+    refreshToken: '刷新令牌',
     filePath: '文件',
     settingsTitle: 'GitLab 账户',
     // Pipeline
