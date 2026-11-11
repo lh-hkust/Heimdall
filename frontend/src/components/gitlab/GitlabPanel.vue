@@ -99,13 +99,17 @@
                 size="small"
                 link
                 @click.stop="mergeMr(row)"
-              >{{ t('gitlab.merge') }}</el-button>
+              >
+{{ t('gitlab.merge') }}
+</el-button>
               <el-button
                 v-if="row.state === 'opened'"
                 size="small"
                 link
                 @click.stop="closeMr(row)"
-              >{{ t('gitlab.close') }}</el-button>
+              >
+{{ t('gitlab.close') }}
+</el-button>
             </template>
           </el-table-column>
         </el-table>
