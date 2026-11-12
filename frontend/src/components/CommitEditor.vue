@@ -18,9 +18,15 @@
     />
     <div class="commit-options">
       <el-checkbox v-model="amend" size="small" :disabled="!canCommit" data-testid="commit-amend">修正上次提交（amend）</el-checkbox>
-      <el-checkbox v-model="sign" size="small" :disabled="!canCommit" data-testid="commit-sign">
-        {{ signLabel }}
-      </el-checkbox>
+      <!-- 3.5.3 审查 M-01：签名开关/覆盖 key/配置提示抽为共享组件（模态对话框复用同一实现） -->
+      <CommitSigningOptions
+        :sign="sign"
+        :signing-key="signingKey"
+        :signing-config="signingConfig"
+        :disabled="!canCommit"
+        @update:sign="sign = $event"
+        @update:signing-key="signingKey = $event"
+      />
       <el-checkbox v-model="signoff" size="small" :disabled="!canCommit">Sign-off</el-checkbox>
       <el-checkbox v-model="noVerify" size="small" :disabled="!canCommit">跳过 Git Hooks</el-checkbox>
       <el-checkbox v-model="fixup" size="small" :disabled="!canCommit" data-testid="commit-fixup">
@@ -42,28 +48,6 @@
         />
       </el-select>
     </div>
-    <div v-if="sign" class="signing-box">
-      <el-input
-        v-model="signingKey"
-        size="small"
-        clearable
-        data-testid="commit-signing-key"
-        placeholder="可选：本次提交覆盖 user.signingkey（不修改配置）"
-      />
-      <div class="signing-hint" data-testid="commit-signing-hint">
-        <template v-if="signingConfig && !signingConfig.configured">
-          <el-tag size="small" type="warning">未配置签名</el-tag>
-          <span class="signing-text">
-            git config user.signingkey &lt;key&gt;
-            <template v-if="signingFormat === 'ssh'">；SSH 签名还需 git config gpg.format ssh</template>
-          </span>
-        </template>
-        <template v-else-if="signingConfig">
-          <el-tag size="small" type="success">{{ signingFormat }}</el-tag>
-          <span class="signing-text">{{ signingConfig.key || '（使用默认 key）' }}</span>
-        </template>
-      </div>
-    </div>
     <el-button
       type="primary"
       size="small"
@@ -84,8 +68,9 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import CommitSigningOptions from './CommitSigningOptions.vue'
 
 const props = defineProps({
   stagedCount: { type: Number, default: 0 },
@@ -111,11 +96,6 @@ const noVerify = ref(false)
 const fixup = ref(false)
 const fixupTarget = ref('HEAD')
 const signingKey = ref('')
-const signingFormat = computed(() => props.signingConfig?.format || 'openpgp')
-const signLabel = computed(() => {
-  if (signingFormat.value === 'ssh') return 'SSH 签名（-S）'
-  return 'GPG 签名（-S）'
-})
 
 watch(() => props.stagedCount, (n) => {
   if (n === 0) message.value = ''
@@ -156,7 +136,4 @@ async function doCommit() {
 .commit-editor { padding: 8px; }
 .commit-options { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .hint { margin-top: 8px; }
-.signing-box { margin-top: 6px; }
-.signing-hint { margin-top: 4px; display: flex; gap: 6px; align-items: center; }
-.signing-text { font-size: 12px; color: var(--el-text-color-secondary); word-break: break-all; }
 </style>

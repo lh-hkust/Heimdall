@@ -144,7 +144,10 @@ const settingsTree = [
     title: t('settings.groups.vcs'),
     pages: [
       { id: 'vcs', title: t('settings.pages.vcs'), component: VersionControlSettings, rebased: true,
-        keywords: ['vcs', 'git', 'log', '日志', 'show log', 'auto-fetch', 'fetch', 'commit', '提交', 'max', 'length', '长度', 'version control'] },
+        // 3.5.3 审查 M-05：新增「模态提交」开关后必须参与搜索（modal / 模态 / commit dialog），
+        // 否则用户按设置搜索找不到该开关（功能存在但不可发现）。
+        keywords: ['vcs', 'git', 'log', '日志', 'show log', 'auto-fetch', 'fetch', 'commit', '提交',
+          'max', 'length', '长度', 'version control', 'modal', 'modal commit', '模态', '提交对话框', 'commit dialog'] },
     ],
   },
   {
