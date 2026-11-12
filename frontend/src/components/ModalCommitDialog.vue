@@ -8,7 +8,6 @@
     class="modal-commit-dialog"
     data-testid="modal-commit-dialog"
     @update:model-value="onVisibleChange"
-    @open="onOpen"
   >
     <template #header>
       <div class="mc-header">
@@ -138,9 +137,18 @@
           <el-checkbox v-model="amend" data-testid="modal-commit-amend">
             {{ t('modalCommit.optionAmend') }}
           </el-checkbox>
-          <el-checkbox v-model="sign" data-testid="modal-commit-sign">
-            {{ t('modalCommit.optionSign') }}
-          </el-checkbox>
+          <!-- 3.5.3 审查 M-01：与 CommitEditor 共用签名选项组件（配置提示 + 本次 key 覆盖） -->
+          <CommitSigningOptions
+            :sign="sign"
+            :signing-key="signingKey"
+            :signing-config="signingConfig"
+            :disabled="committing"
+            test-id="modal-commit-sign"
+            key-test-id="modal-commit-signing-key"
+            hint-test-id="modal-commit-signing-hint"
+            @update:sign="sign = $event"
+            @update:signing-key="signingKey = $event"
+          />
           <el-checkbox v-model="signoff">{{ t('modalCommit.optionSignoff') }}</el-checkbox>
           <el-checkbox v-model="noVerify">{{ t('modalCommit.optionNoVerify') }}</el-checkbox>
           <el-checkbox v-model="fixup" data-testid="modal-commit-fixup">
@@ -168,8 +176,23 @@
           />
         </div>
 
+        <!-- 3.5.3 审查 M-02：Hook 输出（before/after-checkin 的可见证据）此前只在工具窗展示 -->
+        <div v-if="showHookPanel" class="mc-hooks" data-testid="modal-commit-hooks">
+          <div class="mc-hooks-title">{{ t('modalCommit.hookOutputTitle') }}</div>
+          <CommitHooksPanel
+            :hooks="hooks"
+            :skipped="hooksSkipped"
+            :signed="hookSigned"
+            :original-message="hookOriginalMessage"
+            :final-message="hookFinalMessage"
+          />
+        </div>
+
         <div class="mc-notes">
           <el-tag v-if="conflicted.length" size="small" type="danger">{{ t('modalCommit.conflictBlocked') }}</el-tag>
+          <el-tag v-else-if="opInProgress" size="small" type="danger" data-testid="modal-commit-op-in-progress">
+            {{ t('modalCommit.operationBlocked', { op: opInProgress }) }}
+          </el-tag>
           <el-tag v-else-if="repo.head?.detached" size="small" type="warning">{{ t('modalCommit.detachedBlocked') }}</el-tag>
           <el-tag v-else-if="!canSubmit" size="small" type="info">{{ t('modalCommit.noStagedBlocked') }}</el-tag>
           <span class="mc-options-note">{{ t('modalCommit.optionsNote') }}</span>
@@ -179,16 +202,22 @@
 
     <template #footer>
       <div class="mc-footer">
-        <el-button data-testid="modal-commit-cancel" @click="close">{{ t('modalCommit.cancel') }}</el-button>
-        <el-button
-          type="primary"
-          :loading="committing"
-          :disabled="!canSubmit"
-          data-testid="modal-commit-submit"
-          @click="submit"
-        >
-          {{ submitLabel }}
+        <!-- 成功且存在 Hook 输出：提交已完成，停留展示输出，用户确认后关闭 -->
+        <el-button v-if="postCommit" type="primary" data-testid="modal-commit-done" @click="close">
+          {{ t('modalCommit.done') }}
         </el-button>
+        <template v-else>
+          <el-button data-testid="modal-commit-cancel" @click="close">{{ t('modalCommit.cancel') }}</el-button>
+          <el-button
+            type="primary"
+            :loading="committing"
+            :disabled="!canSubmit"
+            data-testid="modal-commit-submit"
+            @click="submit"
+          >
+            {{ submitLabel }}
+          </el-button>
+        </template>
       </div>
     </template>
   </el-dialog>
@@ -205,12 +234,15 @@
  *   复用既有 `repo.stage` / `repo.unstage`，不新增后端 pathspec 提交路径。
  * - 提交完成 → 关闭对话框 + 显示通知（含 Ctrl+Shift+K 推送提示）。
  */
-import { computed, nextTick, ref } from 'vue'
-import { ElMessage, ElNotification } from 'element-plus'
+import { computed, nextTick, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 import { useSettingsStore } from '../stores/settings'
-import { reportError } from '../api'
+import { getSigningConfig, reportError } from '../api'
+import { normalizeError } from '../api/error.js'
 import { t } from '../i18n/index.js'
+import CommitHooksPanel from './CommitHooksPanel.vue'
+import CommitSigningOptions from './CommitSigningOptions.vue'
 import {
   MAX_HISTORY,
   mergeCommitHistory,
@@ -237,9 +269,28 @@ const fixup = ref(false)
 const fixupTarget = ref('HEAD')
 const author = ref('')
 const committing = ref(false)
-const selected = ref({})
+// 勾选默认值在 setup 阶段同步取 store 中当前已暂存文件：
+// 刷新返回前（异步窗口）用户就能看到/操作正确的默认勾选，避免出现"全空→稍后才有"的闪烁；
+// 刷新完成后再按最新 staged 覆盖（仅当用户未操作过选择）。
+function stagedSelectionSnapshot() {
+  const next = {}
+  for (const f of repo.status?.staged || []) next[f.path] = true
+  return next
+}
+const selected = ref(stagedSelectionSnapshot())
 const localHistory = ref(readCommitHistory())
 const messageRef = ref(null)
+// 3.5.3 审查 M-01：签名配置（GET /repos/:id/signing-config，打开时加载）
+const signingConfig = ref(null)
+const signingKey = ref('')
+// 3.5.3 审查 M-02：Hook 结果（成功展示 + 失败原因）
+const hooks = ref([])
+const hooksSkipped = ref(false)
+const hookSigned = ref(false)
+const hookOriginalMessage = ref('')
+const hookFinalMessage = ref('')
+// 提交已成功但仍有 Hook 输出待确认（此时不关闭对话框）
+const postCommit = ref(false)
 
 const staged = computed(() => repo.status?.staged || [])
 const unstaged = computed(() => repo.status?.unstaged || [])
@@ -259,8 +310,18 @@ const selectedCount = computed(() => {
   return all.filter((f) => selected.value[f.path]).length
 })
 
+// 与工具窗语义对齐（ChangesPanel: canCommit = staged>0 && !opInProgress）：
+// merge/rebase/cherry-pick 进行中时不允许从模态发起提交。
+const opInProgress = computed(() => repo.status?.op_in_progress || null)
+const showHookPanel = computed(
+  () => hooks.value.length > 0 || hooksSkipped.value || hookSigned.value,
+)
+
 const canSubmit = computed(
-  () => selectedCount.value > 0 && !conflicted.value.length && !committing.value,
+  () => selectedCount.value > 0
+    && !conflicted.value.length
+    && !opInProgress.value
+    && !committing.value,
 )
 
 const submitLabel = computed(() => {
@@ -309,6 +370,15 @@ function applyHistory(item) {
   message.value = item.message
 }
 
+// 3.5.3 审查 M-10：本组件由父级 `v-if` 懒挂载，挂载时 modelValue 已为 true，
+// el-dialog 的 `@open` 在此场景不会触发（与 R4 P0-2 的 FolderPickerModal 同类）。
+// 因此改用 watcher（immediate 覆盖首次挂载，后续切换也覆盖）。
+watch(
+  () => props.modelValue,
+  (visible) => { if (visible) onOpen() },
+  { immediate: true },
+)
+
 function onVisibleChange(visible) {
   emit('update:modelValue', visible)
   if (!visible) resetForm()
@@ -329,11 +399,30 @@ function resetForm() {
   fixup.value = false
   fixupTarget.value = 'HEAD'
   author.value = ''
+  signingKey.value = ''
   selected.value = {}
+  hooks.value = []
+  hooksSkipped.value = false
+  hookSigned.value = false
+  hookOriginalMessage.value = ''
+  hookFinalMessage.value = ''
+  postCommit.value = false
 }
 
-/** 打开时刷新变更并重置勾选（已暂存文件默认勾选）。 */
+// amend 与 fixup 互斥：git 实测 `--amend --fixup` 不报错而是静默按 fixup 提交，
+// 必须拦截「同时勾选」的组合（工具窗 CommitEditor 已有同样互斥，此处补齐同类模式）。
+watch(amend, (v) => { if (v) fixup.value = false })
+watch(fixup, (v) => { if (v) amend.value = false })
+
+/**
+ * 打开时刷新变更并重置勾选（已暂存文件默认勾选）。
+ *
+ * 时序注意：本函数在挂载时即执行（见 modelValue watcher），刷新是异步的；
+ * 用户在刷新返回前可能已经手动勾选文件——默认勾选只在「用户未操作」时应用，
+ * 否则会把用户的勾选覆盖成空（E2E E6 曾因此出现提交按钮一直禁用）。
+ */
 async function onOpen() {
+  const selectionBeforeLoad = selected.value
   try {
     const id = props.projectId || repo.id
     if (id && repo.id !== id) await repo.loadAll(id)
@@ -342,10 +431,16 @@ async function onOpen() {
     // 请求层已 toast 一次（reportError 去重）；这里不再二次弹窗
     reportError(e, t('repo.commitAction.failed'))
   }
-  const next = {}
-  for (const f of staged.value) next[f.path] = true
-  selected.value = next
+  if (selected.value === selectionBeforeLoad) {
+    selected.value = stagedSelectionSnapshot()
+  }
   localHistory.value = readCommitHistory()
+  // 签名配置：失败降级为 null（不阻塞提交，仅少一条提示）
+  try {
+    signingConfig.value = await getSigningConfig(props.projectId || repo.id)
+  } catch {
+    signingConfig.value = null
+  }
   await nextTick()
   // 焦点进入提交消息输入框：打开即可直接输入（对齐模态对话框的键盘流）
   const el = messageRef.value?.$el?.querySelector?.('textarea')
@@ -368,6 +463,10 @@ function authorValid(value) {
 
 async function submit() {
   if (!canSubmit.value || committing.value) return
+  if (opInProgress.value) {
+    ElMessage.warning(t('modalCommit.operationBlocked', { op: opInProgress.value }))
+    return
+  }
   if (!amend.value && !fixup.value && !message.value.trim()) {
     ElMessage.warning(t('modalCommit.messageRequired'))
     return
@@ -384,6 +483,10 @@ async function submit() {
   }
 
   committing.value = true
+  hooks.value = []
+  hooksSkipped.value = false
+  hookSigned.value = false
+  const originalMessage = message.value.trim()
   try {
     // 1) 按勾选调整暂存区（增量 stage/unstage，复用既有命令路径）
     const toStage = [...staged.value, ...unstaged.value, ...untracked.value]
@@ -401,23 +504,56 @@ async function submit() {
       no_verify: noVerify.value,
       fixup: fixup.value ? (fixupTarget.value || 'HEAD') : undefined,
       author: author.value.trim() || undefined,
+      // 3.5.3 审查 M-01：本次签名 key 覆盖（不写 git 配置）
+      signing_key: sign.value && signingKey.value.trim() ? signingKey.value.trim() : undefined,
     })
 
     localHistory.value = recordCommitMessage(message.value)
     const subject = String(message.value || '').split('\n')[0].trim()
-    const hookCount = Array.isArray(result?.hooks) ? result.hooks.length : 0
+    hooks.value = Array.isArray(result?.hooks) ? result.hooks : []
+    hooksSkipped.value = !!result?.hooks_skipped
+    hookSigned.value = !!result?.signed
+    hookOriginalMessage.value = originalMessage
+    hookFinalMessage.value = result?.message || ''
     ElNotification({
       type: 'success',
       title: t('modalCommit.commitSuccessNoSubject'),
-      message: hookCount
-        ? `${subject || t('modalCommit.commitSuccessNoSubject')} · Git Hooks: ${hookCount} · Ctrl+Shift+K`
+      message: hooks.value.length
+        ? `${subject || t('modalCommit.commitSuccessNoSubject')} · Git Hooks: ${hooks.value.length} · Ctrl+Shift+K`
         : `${subject || t('modalCommit.commitSuccessNoSubject')} · Ctrl+Shift+K`,
       duration: 6000,
     })
-    emit('committed', { result, subject })
-    close()
+    if (showHookPanel.value) {
+      // 3.5.3 审查 M-02：成功但包含 Hook 输出 → 留在对话框展示，用户确认后关闭
+      // （无 Hook 时保持「提交后立即关闭 + 通知」的既有流程）
+      postCommit.value = true
+    } else {
+      close()
+    }
   } catch (e) {
-    // 统一走错误契约：提交失败/HOOK 拒绝/签名失败都由 reportError 归一化并单次提示
+    // 3.5.3 审查 M-02：Hook 失败必须给出 before-checkin 的输出（stderr/stdout），
+    // 否则用户只看到一句「提交失败」，无法自助修复。语义与 RepoView 保持一致。
+    const err = normalizeError(e, t('repo.commitAction.failed'))
+    if (Array.isArray(err.hooks) && err.hooks.length) {
+      hooks.value = err.hooks
+      hooksSkipped.value = false
+      hookSigned.value = false
+      hookOriginalMessage.value = originalMessage
+      hookFinalMessage.value = ''
+    }
+    if (err.code === 'HOOK_FAILED' || err.code === 'HOOK_TIMEOUT'
+        || err.code === 'HOOK_INTERPRETER_MISSING') {
+      ElMessageBox.alert(err.detail || err.message, t('repo.hookRejectedTitle'), { type: 'error' })
+      return
+    }
+    if (String(err.code || '').startsWith('SIGNING_')) {
+      ElMessageBox.alert(
+        `${err.message}\n\n${signingConfig.value?.config_hint || ''}`,
+        t('repo.signingFailedTitle'),
+        { type: 'error' },
+      )
+      return
+    }
     reportError(e, t('repo.commitAction.failed'))
   } finally {
     committing.value = false
@@ -541,6 +677,17 @@ defineExpose({ submit, onOpen })
 }
 .mc-fixup-target {
   width: 240px;
+}
+.mc-hooks {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+.mc-hooks-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+  margin-bottom: 4px;
 }
 .mc-notes {
   display: flex;

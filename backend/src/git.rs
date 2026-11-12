@@ -4716,6 +4716,21 @@ fn looks_like_signing_failure(text: &str) -> bool {
 /// - 不含控制字符（换行会注入额外的 git 参数行）；
 /// - 必须形如 `Name <email>`：name 非空、email 含 `@`、`>` 位于末尾；
 /// - 拒绝以 `-` 开头的值（避免被 git 当成选项）。
+/// 3.5.3 审查 M-03：提交参数组合校验（amend 与 fixup 互斥）。
+///
+/// 背景：`git commit --amend --fixup=<target>` 实测**不会报错**——git 静默按
+/// fixup 提交（amend 被忽略，提交消息被丢弃）。工具窗 UI 已有互斥，但后端是
+/// 所有调用方（UI / 脚本 / 未来的自动化）的唯一收口，必须同样拒绝非法组合，
+/// 避免"用户以为在修正上次提交、实际生成一条 fixup"的语义错位。
+pub fn validate_commit_options(amend: bool, fixup: Option<&str>) -> AppResult<()> {
+    if amend && fixup.is_some() {
+        return Err(AppError::bad_request(
+            "不能同时指定 amend 与 fixup：请二选一（修正上次提交 / 生成 fixup 提交）",
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_commit_author(author: &str) -> AppResult<&str> {
     let trimmed = author.trim();
     if trimmed.is_empty() {
@@ -4767,6 +4782,7 @@ pub fn validate_commit_author(author: &str) -> AppResult<&str> {
 impl GitExecutor {
     /// 3.4.12：按 [`CommitSpec`] 提交（旧 [`commit_opts`] 保持为兼容包装）。
     pub async fn commit_spec(&self, repo_root: &Path, spec: &CommitSpec<'_>) -> AppResult<()> {
+        validate_commit_options(spec.amend, spec.fixup)?;
         if spec.message_file.is_none() && spec.message.is_none() {
             return Err(AppError::bad_request("提交消息不能为空"));
         }
@@ -5376,6 +5392,25 @@ impl GitExecutor {
             None => serde_json::Value::Null,
         };
         serde_json::json!({ "op": op, "commit": commit })
+    }
+}
+
+#[cfg(test)]
+mod commit_options_tests {
+    use super::validate_commit_options;
+
+    #[test]
+    fn rejects_amend_combined_with_fixup() {
+        // git 实测不会报错而是静默按 fixup 提交，因此必须在参数层拒绝
+        assert!(validate_commit_options(true, Some("HEAD")).is_err());
+        assert!(validate_commit_options(true, Some("abc1234")).is_err());
+    }
+
+    #[test]
+    fn accepts_amend_or_fixup_alone() {
+        assert!(validate_commit_options(true, None).is_ok());
+        assert!(validate_commit_options(false, Some("HEAD")).is_ok());
+        assert!(validate_commit_options(false, None).is_ok());
     }
 }
 

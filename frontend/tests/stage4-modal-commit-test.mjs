@@ -14,7 +14,7 @@
  *   cd frontend && node tests/stage4-modal-commit-test.mjs
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -309,6 +309,13 @@ function tmpRoot(tag) {
 
     const injection = await commitWith({ author: 'A <a@b.c>\n--no-verify' }, 'feat: injection')
     check('D5 作者含换行（参数注入）→ 400', injection.status === 400, `status=${injection.status}`)
+
+    // D6（审查 M-03）：amend 与 fixup 组合必须被后端拒绝（git 实测不报错而是静默按 fixup 提交）
+    const combo = await commitWith({ amend: true, fixup: 'HEAD' }, 'feat: amend+fixup combo')
+    check('D6 amend + fixup 组合 → 400（后端参数校验）', combo.status === 400,
+      `status=${combo.status} body=${combo.body.slice(0, 200)}`)
+    const headAfterCombo = gitIn(repo, 'log', '-1', '--format=%s')
+    check('D6 amend+fixup 未产生提交', headAfterCombo === 'feat: default author', `head=${headAfterCombo}`)
   } finally {
     stopBackend(child)
     rmSync(dir, { recursive: true, force: true })
@@ -341,6 +348,22 @@ function tmpRoot(tag) {
   const project = JSON.parse(opened.body)
   check('E1 项目注册成功（UI 前置）', !!project.id, `body=${opened.body.slice(0, 160)}`)
 
+  // 3.5.3 审查 M-02：Git Hook fixture（与 stage3-12-13 同款：写 .git/hooks/<name>，Windows 下由 git 自带 sh 执行）
+  const hooksDir = path.join(repo, '.git', 'hooks')
+  function writeHook(name, lines) {
+    mkdirSync(hooksDir, { recursive: true })
+    for (const f of readdirSync(hooksDir)) {
+      if (f === name || f.startsWith(`${name}.`)) rmSync(path.join(hooksDir, f), { force: true })
+    }
+    writeFileSync(path.join(hooksDir, name), lines.join(String.fromCharCode(10)))
+  }
+  function clearHooks() {
+    if (!existsSync(hooksDir)) return
+    for (const f of readdirSync(hooksDir)) {
+      if (/^(pre-commit|commit-msg|prepare-commit-msg)(\.|$)/.test(f)) rmSync(path.join(hooksDir, f), { force: true })
+    }
+  }
+
   try {
     await withBrowser(async (page) => {
       const errors = []
@@ -352,6 +375,21 @@ function tmpRoot(tag) {
       async function blurFocus() {
         await page.evaluate(() => document.activeElement?.blur?.())
       }
+      /**
+       * 幂等勾选：已暂存文件在打开对话框时默认勾选，盲目 click 会反选导致提交按钮禁用。
+       * 以 .mc-file-row.selected 为准，只在未选中时点击，并等待提交按钮恢复可用。
+       */
+      async function ensureSelected(path) {
+        const row = page.locator(`[data-testid="modal-commit-files"] [data-path="${path}"]`)
+        await row.waitFor({ state: 'visible', timeout: 8000 })
+        const already = await row.evaluate((el) => el.classList.contains('selected'))
+        if (!already) await row.click()
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="modal-commit-submit"]')?.disabled,
+          null, { timeout: 5000 },
+        ).catch(() => {})
+      }
+
       async function pressCommitShortcut() {
         await blurFocus()
         await page.keyboard.press('Control+k')
@@ -391,7 +429,7 @@ function tmpRoot(tag) {
       check('E5 未勾选任何文件时提交按钮禁用（列表已加载后）', rowsReady && submitDisabled)
 
       // ---- E6: 勾选文件 → 填消息/作者 → 提交 ----
-      await page.locator('[data-testid="modal-commit-files"] [data-path="mod.txt"]').first().click()
+      await ensureSelected('mod.txt')
       await page.waitForTimeout(150)
       const submitEnabled = !(await page.locator('[data-testid="modal-commit-submit"]').isDisabled())
       check('E6 勾选文件后提交按钮可用', submitEnabled)
@@ -555,6 +593,208 @@ function tmpRoot(tag) {
         `status=${previewResp ? previewResp.status() : 'no-request'}`,
       )
       await page.keyboard.press('Escape')
+
+      // ================= 3.5.3 审查修复回归（M-01/M-03/M-05/M-06/M-09）=================
+
+      // ---- E19（M-05）：设置搜索能定位「模态提交」开关 ----
+      await blurFocus()
+      await page.keyboard.press('Control+Alt+s')
+      await page.waitForSelector('.settings-dialog', { timeout: 8000 })
+      await page.locator('.settings-search-input').fill('modal')
+      await page.waitForTimeout(300)
+      const searchedPages = await page.locator('.settings-page:visible').allInnerTexts()
+      check('E19 设置搜索 "modal" 能定位 VCS Settings（M-05）',
+        searchedPages.join(' ').includes('VCS Settings'), `visible=${searchedPages.join('|')}`)
+      await page.locator('.settings-search-input').fill('')
+      await page.locator('.settings-close').click()
+      await page.waitForSelector('.settings-dialog', { state: 'hidden', timeout: 5000 }).catch(() => {})
+
+      // ---- E20（M-05）：快捷键帮助登记 Ctrl+K / Ctrl+Shift+K ----
+      await blurFocus()
+      await page.locator('.ide-menubar .ide-menu-item', { hasText: 'Help' }).first().click()
+      await page.locator('.ide-menu-dropdown').first().waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.ide-menu-dropdown .ide-menu-action', { hasText: '键盘快捷键' }).first().click()
+      await page.waitForSelector('.el-message-box', { state: 'visible', timeout: 8000 })
+      const helpText = await page.locator('.el-message-box').innerText()
+      check('E20 快捷键帮助包含 Ctrl+K 与 Ctrl+Shift+K（M-05）',
+        helpText.includes('Ctrl+K') && helpText.includes('Ctrl+Shift+K'), `help=${helpText.slice(0, 160)}`)
+      await page.locator('.el-message-box__btns .el-button--primary').click()
+      await page.waitForTimeout(300)
+
+      // ---- E21a（M-10）：打开即刷新状态 + 已暂存文件默认勾选（回归护栏）----
+      const statusRefresh = page.waitForResponse(
+        (r) => /\/api\/repos\/[^/]+\/status/.test(r.url()) && r.request().method() === 'GET',
+        { timeout: 8000 },
+      ).catch(() => null)
+      await pressCommitShortcut()
+      await dialog.waitFor({ state: 'visible', timeout: 8000 })
+      const statusResp = await statusRefresh
+      check('E21a 打开对话框触发一次 /status 刷新（M-10：v-if 懒挂载下 @open 不触发）',
+        statusResp !== null && statusResp.status() === 200,
+        `status=${statusResp ? statusResp.status() : 'no-request'}`)
+      await page.locator('[data-testid="modal-commit-files"] [data-path]').first()
+        .waitFor({ state: 'visible', timeout: 8000 })
+      const autoSelectedOk = await page.waitForFunction(
+        (path) => Array.from(
+          document.querySelectorAll('[data-testid="modal-commit-files"] .mc-file-row.selected'),
+        ).some((r) => r.dataset.path === path),
+        'new.txt', { timeout: 5000 },
+      ).then(() => true).catch(() => false)
+      const autoSelectedPaths = await page
+        .locator('[data-testid="modal-commit-files"] .mc-file-row.selected')
+        .evaluateAll((rows) => rows.map((r) => r.dataset.path))
+      check('E21a 已暂存文件在打开时默认勾选（M-10）',
+        autoSelectedOk && autoSelectedPaths.includes('new.txt'),
+        `selected=${JSON.stringify(autoSelectedPaths)}`)
+      const submitEnabledByDefault = await page.waitForFunction(
+        () => !document.querySelector('[data-testid="modal-commit-submit"]')?.disabled,
+        null, { timeout: 5000 },
+      ).then(() => true).catch(() => false)
+      check('E21a 默认勾选后提交按钮可用（M-10）', submitEnabledByDefault)
+
+      // ---- E21/E22（M-01）：模态签名配置提示 + signing_key 真实转发 ----
+      await page.locator('[data-testid="modal-commit-sign"]').click()
+      await page.waitForSelector('input[data-testid="modal-commit-signing-key"]', { timeout: 5000 })
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="modal-commit-signing-hint"]')?.innerText || '').trim().length > 0,
+        null, { timeout: 5000 },
+      ).catch(() => {})
+      const modalSigningHint = await page.locator('[data-testid="modal-commit-signing-hint"]').innerText().catch(() => '')
+      check('E21 模态勾选签名后展示当前签名配置提示（M-01）',
+        modalSigningHint.length > 0, `hint=${modalSigningHint.slice(0, 160)}`)
+      await page.locator('input[data-testid="modal-commit-signing-key"]').fill('MODAL-SIGN-KEY')
+      await page.locator('textarea[data-testid="modal-commit-message"]').fill('feat: modal signing payload')
+      let commitPostData = null
+      await page.route('**/api/repos/*/commit', async (route) => {
+        commitPostData = route.request().postData()
+        await route.abort()
+      })
+      await page.locator('[data-testid="modal-commit-submit"]').click()
+      await page.waitForTimeout(900)
+      await page.unroute('**/api/repos/*/commit').catch(() => {})
+      check('E22 模态提交请求体转发 signing_key（M-01，拦截真实请求断言）',
+        !!commitPostData && commitPostData.includes('"signing_key":"MODAL-SIGN-KEY"'),
+        `body=${String(commitPostData).slice(0, 320)}`)
+      await page.locator('[data-testid="modal-commit-cancel"]').click()
+      await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+
+      // ---- E23（M-03）：模态内 amend / fixup 前端互斥 ----
+      await pressCommitShortcut()
+      await dialog.waitFor({ state: 'visible', timeout: 8000 })
+      await page.locator('[data-testid="modal-commit-amend"]').click()
+      await page.locator('[data-testid="modal-commit-fixup"]').click()
+      check('E23 勾选 fixup 后 amend 自动取消（M-03）',
+        (await page.locator('[data-testid="modal-commit-amend"] input').isChecked()) === false)
+      await page.locator('[data-testid="modal-commit-fixup"]').click()
+      await page.locator('[data-testid="modal-commit-amend"]').click()
+      check('E23 勾选 amend 后 fixup 自动取消（M-03）',
+        (await page.locator('[data-testid="modal-commit-fixup"] input').isChecked()) === false)
+      await page.locator('[data-testid="modal-commit-cancel"]').click()
+      await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+
+      // ---- E24（M-06）：真实 merge 进行中（冲突已解决、未提交）→ 提交禁用并提示 ----
+      // 用真实仓库状态而不是注入 store：既避免依赖内部实现，也顺带验证后端 op_in_progress 语义。
+      const baseBranch = gitIn(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
+      gitIn(repo, 'checkout', '-q', '-b', 'modal-merge-side')
+      writeFileSync(path.join(repo, 'mod.txt'), 'side line' + String.fromCharCode(10))
+      gitIn(repo, 'add', 'mod.txt')
+      gitIn(repo, 'commit', '-q', '-m', 'side change')
+      gitIn(repo, 'checkout', '-q', baseBranch)
+      writeFileSync(path.join(repo, 'mod.txt'), 'main line' + String.fromCharCode(10))
+      gitIn(repo, 'add', 'mod.txt')
+      gitIn(repo, 'commit', '-q', '-m', 'main change')
+      // 预期冲突：spawnSync 不抛错，退出码非 0 即进入 merge 状态
+      spawnSync('git', ['merge', 'modal-merge-side'], { cwd: repo, encoding: 'utf8', windowsHide: true })
+      writeFileSync(path.join(repo, 'mod.txt'), 'resolved line' + String.fromCharCode(10))
+      gitIn(repo, 'add', 'mod.txt') // 解决冲突，但 merge 仍未提交
+      await page.evaluate(async () => {
+        await window.__pinia._s.get('repo').refreshStatus(true)
+      })
+      await pressCommitShortcut()
+      await dialog.waitFor({ state: 'visible', timeout: 8000 })
+      await page.locator('[data-testid="modal-commit-op-in-progress"]')
+        .waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+      const opHint = await page.locator('[data-testid="modal-commit-op-in-progress"]').innerText().catch(() => '')
+      check('E24 merge 进行中给出可见提示（M-06）', opHint.includes('merge'), `hint=${opHint}`)
+      const disabledInMerge = await page.waitForFunction(
+        () => !!document.querySelector('[data-testid="modal-commit-submit"]')?.disabled,
+        null, { timeout: 5000 },
+      ).then(() => true).catch(() => false)
+      check('E24 merge 进行中提交按钮禁用（M-06）', disabledInMerge)
+      await page.locator('[data-testid="modal-commit-cancel"]').click()
+      await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+      // 清理：中止 merge 并删除临时分支，保证后续用例从干净状态开始
+      spawnSync('git', ['merge', '--abort'], { cwd: repo, encoding: 'utf8', windowsHide: true })
+      gitIn(repo, 'branch', '-D', 'modal-merge-side')
+      await page.evaluate(async () => {
+        await window.__pinia._s.get('repo').refreshStatus(true)
+      })
+
+      // ---- E25（M-09）：设置对话框打开时 Ctrl+K 不叠加模态 ----
+      await blurFocus()
+      await page.keyboard.press('Control+Alt+s')
+      await page.waitForSelector('.settings-dialog', { timeout: 8000 })
+      await blurFocus()
+      await page.keyboard.press('Control+k')
+      await page.waitForTimeout(400)
+      check('E25 设置打开时 Ctrl+K 不叠加模态对话框（M-09）', (await dialog.count()) === 0)
+      await page.locator('.settings-close').click()
+      await page.waitForSelector('.settings-dialog', { state: 'hidden', timeout: 5000 }).catch(() => {})
+
+      // ---- E26-E28（M-02）：Hook 成功 → 模态内展示输出并等待确认 ----
+      writeHook('pre-commit', ['#!/bin/sh', 'echo "MODAL-HOOK-OK"', 'exit 0', ''])
+      writeFileSync(path.join(repo, 'hook-file.txt'), 'hook success' + String.fromCharCode(10))
+      await page.evaluate(async () => {
+        await window.__pinia._s.get('repo').stage(['hook-file.txt'])
+      })
+      await pressCommitShortcut()
+      await dialog.waitFor({ state: 'visible', timeout: 8000 })
+      await ensureSelected('hook-file.txt')
+      await page.locator('textarea[data-testid="modal-commit-message"]').fill('feat: modal hook output')
+      await page.locator('[data-testid="modal-commit-submit"]').click()
+      await page.waitForSelector('[data-testid="modal-commit-hooks"]', { state: 'visible', timeout: 15000 })
+        .catch(() => {})
+      await page.locator('[data-testid="modal-commit-hooks"] .el-collapse-item__header').first().click().catch(() => {})
+      const hookPanelText = await page.locator('[data-testid="modal-commit-hooks"]').innerText().catch(() => '')
+      check('E26 提交成功后模态展示 Hook 输出（M-02）',
+        hookPanelText.includes('MODAL-HOOK-OK') && hookPanelText.includes('pre-commit'),
+        `panel=${hookPanelText.slice(0, 240)}`)
+      const doneVisible = (await page.locator('[data-testid="modal-commit-done"]').count()) > 0
+      check('E27 有 Hook 输出时提交后对话框保持打开（M-02）', doneVisible)
+      if (doneVisible) await page.locator('[data-testid="modal-commit-done"]').click()
+      await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+      check('E28 点击完成关闭对话框（M-02）', (await dialog.count()) === 0)
+      check('E28 Hook 成功的提交真实落库',
+        gitIn(repo, 'log', '-1', '--format=%s') === 'feat: modal hook output',
+        `head=${gitIn(repo, 'log', '-1', '--format=%s')}`)
+
+      // ---- E29/E30（M-02）：Hook 失败 → 拒绝原因（stderr）可见，且不产生提交 ----
+      writeHook('pre-commit', ['#!/bin/sh', 'echo "MODAL-HOOK-BLOCKED" >&2', 'exit 1', ''])
+      writeFileSync(path.join(repo, 'hook-fail.txt'), 'hook fail' + String.fromCharCode(10))
+      await page.evaluate(async () => {
+        await window.__pinia._s.get('repo').stage(['hook-fail.txt'])
+      })
+      const headBeforeHookFail = gitIn(repo, 'rev-parse', 'HEAD')
+      await pressCommitShortcut()
+      await dialog.waitFor({ state: 'visible', timeout: 8000 })
+      await ensureSelected('hook-fail.txt')
+      await page.locator('textarea[data-testid="modal-commit-message"]').fill('feat: modal hook blocked')
+      await page.locator('[data-testid="modal-commit-submit"]').click()
+      await page.waitForSelector('.el-message-box', { state: 'visible', timeout: 15000 })
+      const hookAlertText = await page.locator('.el-message-box').innerText()
+      check('E29 Hook 失败弹出可读原因（含 stderr，M-02）',
+        hookAlertText.includes('MODAL-HOOK-BLOCKED'), `alert=${hookAlertText.slice(0, 240)}`)
+      await page.locator('.el-message-box__btns .el-button--primary').click()
+      await page.waitForTimeout(400)
+      await page.locator('[data-testid="modal-commit-hooks"] .el-collapse-item__header').first().click().catch(() => {})
+      const failPanelText = await page.locator('[data-testid="modal-commit-hooks"]').innerText().catch(() => '')
+      check('E30 Hook 失败后对话框内展示 stderr（M-02）',
+        failPanelText.includes('MODAL-HOOK-BLOCKED'), `panel=${failPanelText.slice(0, 240)}`)
+      check('E30 Hook 失败未产生提交',
+        gitIn(repo, 'rev-parse', 'HEAD') === headBeforeHookFail)
+      await page.locator('[data-testid="modal-commit-cancel"]').click()
+      await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+      clearHooks()
 
       check('E18 浏览器无未捕获异常', errors.length === 0, `errors=${errors.slice(0, 3).join(' | ')}`)
     })

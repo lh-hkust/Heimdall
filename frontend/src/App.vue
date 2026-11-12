@@ -64,7 +64,6 @@
       v-if="modalCommitVisible"
       v-model="modalCommitVisible"
       :project-id="currentProject?.id || ''"
-      @committed="onCommitted"
     />
 
     <!-- 关于对话框（懒挂载：未打开过时不进 DOM，避免启动即挂载 15 个 overlay 的问题） -->
@@ -300,6 +299,8 @@ function openCommit() {
     ElMessage.info('需要先打开项目')
     return
   }
+  // 3.5.3 审查 M-09：已有弹层（设置/模态提交）时不再叠加打开，避免焦点与 Esc 语义含糊
+  if (settingsVisible.value || modalCommitVisible.value) return
   if (settingsStore.commitMode === 'non-modal') {
     tw.activate('changes')
     // 工具窗口内容按需挂载：等 Vue 完成本次更新后再请求聚焦
@@ -309,10 +310,6 @@ function openCommit() {
   modalCommitVisible.value = true
 }
 
-/** 模态提交完成：对话框已自行关闭，这里刷新仓库状态（徽标/变更列表同步）。 */
-function onCommitted() {
-  repo.refreshStatus(true).catch(() => { /* 下一轮 SSE/轮询兜底 */ })
-}
 
 // ---------------- 打开 / 关闭项目 ----------------
 function onToggleTheme() {
@@ -621,6 +618,8 @@ function showShortcuts() {
     '<div style="line-height:1.9">',
     '<b>Ctrl+Alt+S</b> — 打开设置<br/>',
     '<b>Ctrl+O</b> — 打开项目<br/>',
+    '<b>Ctrl+K</b> — 提交（模态对话框 / 聚焦 Changes 工具窗口）<br/>',
+    '<b>Ctrl+Shift+K</b> — 推送（Push）<br/>',
     '<b>F11</b> — 切换全屏<br/>',
     '<b>Alt+G</b> — 新建日志 Tab<br/>',
     '<b>Alt+1..9</b> — 切换到第 N 个工具窗口<br/>',
@@ -712,9 +711,8 @@ setActionContext({
     if (projectId) editorStore.openVcsLogTab(projectId)
     else ElMessage.info('需要先打开项目')
   },
-  // 3.5.3：Git → 提交按 modal/non-modal 模式路由（不再固定激活工具窗口）
+  // 3.5.3：Git → 提交按 modal/non-modal 模式路由（M-04：删除已无调用方的 openChangesPanel 死接线）
   openCommit,
-  openChangesPanel: () => tw.activate('changes'),
   stageAll,
   unstageAll,
   fetchRemote,
@@ -776,6 +774,8 @@ function onKeydown(e) {
   // 注：仅在文本输入框内让行；编辑器正文（contenteditable）仍可触发提交。
   if (e.ctrlKey && !e.altKey && !isTextField && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault()
+    // 3.5.3 审查 M-09：设置/提交模态打开时，推送快捷键不得在弹层之上再拉起对话框
+    if (settingsVisible.value || modalCommitVisible.value) return
     if (e.shiftKey) dispatchRepoAction('push')
     else openCommit()
     return
