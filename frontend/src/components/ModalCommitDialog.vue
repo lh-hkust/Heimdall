@@ -254,7 +254,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   projectId: { type: String, default: '' },
 })
-const emit = defineEmits(['update:modelValue', 'committed'])
+const emit = defineEmits(['update:modelValue'])
 
 const repo = useRepoStore()
 const settings = useSettingsStore()
@@ -523,9 +523,9 @@ async function submit() {
         : `${subject || t('modalCommit.commitSuccessNoSubject')} · Ctrl+Shift+K`,
       duration: 6000,
     })
-    if (showHookPanel.value) {
-      // 3.5.3 审查 M-02：成功但包含 Hook 输出 → 留在对话框展示，用户确认后关闭
-      // （无 Hook 时保持「提交后立即关闭 + 通知」的既有流程）
+    if (hooks.value.length) {
+      // 3.5.3 审查 M-02：成功且存在 Hook 输出 → 留在对话框展示，用户确认后关闭
+      // （无 Hook 时保持「提交后立即关闭 + 通知」；签名-only 也不阻断关闭）
       postCommit.value = true
     } else {
       close()

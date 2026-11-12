@@ -148,6 +148,8 @@ IntelliJ 的模态对话框允许勾选「本次提交哪些文件」。Heimdall
 | M-08 | 未使用 i18n key | 删除 `commitSuccess`/`pushAfterCommit`/`hookRejectedTitle`/`focusInToolWindow`/`optionSign` |
 | M-09 | 弹层可叠加打开 | 设置/模态打开时忽略 `Ctrl+K`、`Ctrl+Shift+K` |
 | M-10 | `v-if` 懒挂载下 `@open` 不触发 | 改用 `watch(modelValue, …, { immediate: true })`；默认勾选在 setup 阶段同步初始化，刷新返回仅在用户未操作时覆盖（identity guard）；补 `/status` 与默认勾选断言 |
+| M-11 | non-modal 工具窗未接签名配置与 Hook 结果 | `ChangesPanel` 接入 `getSigningConfig()` + `CommitHooksPanel`，错误按 `HOOK_*`/`SIGNING_*` 分类（与 RepoView 同语义） |
+| M-12 | `postCommit` 条件过宽 + 死事件 | 仅「存在 Hook 输出」才停留；删除未使用的 `committed` 事件声明 |
 
 关键教训（与 R4 P0-2 `FolderPickerModal` 同类）：**懒挂载组件的初始化必须用 `onMounted`/`watch(immediate)`，
 不能依赖 `el-dialog` 的 `@open`**。旧 E2E 只断言「文件列表有内容」，而页面级 `loadAll` 恰好已填充数据，

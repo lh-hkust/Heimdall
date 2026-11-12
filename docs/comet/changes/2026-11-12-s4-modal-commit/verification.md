@@ -243,3 +243,44 @@ FAIL E27 有 Hook 输出时提交后对话框保持打开（M-02）
 - bundle 预算：`ModalCommitDialog.js` 12,027→14,322、`.css` 2,614→2,840、`index.js` +1,150（入口守卫与快捷键帮助），
   均为功能接线（Hook 面板 + 共享签名选项），按实测登记并在 `ci/quality-baseline.json` 的 `_comment` 说明；
   `node scripts/check-bundle-budget.mjs` → PASS。
+
+## 9. 第二轮复核与修复（2026-11-12）
+
+> 修复交付后按同一份报告再复核（重点：同一功能在 modal / non-modal 两个入口的接线一致性）。
+> 第一轮 10 项全部确认落地；追加 2 项并修复，套件扩至 **72 项**。
+
+| 审查项 | 问题 | 修复 | 断言 |
+|---|---|---|---|
+| M-11（P2） | `CommitEditor` 的另一使用方 `ChangesPanel`（non-modal 提交入口）未传 `signing-config`、未展示 Hook 结果/详情 | `ChangesPanel` 加载签名配置并传入；`handleCommit` 用 `normalizeError` 区分 `HOOK_*`（detail 弹窗）/`SIGNING_*`，成功/失败都渲染 `CommitHooksPanel` | `E15a`（签名提示非「签名配置未知」）、`E15b`（弹窗含 `TW-HOOK-BLOCKED`）、`E15b`（面板含 stderr） |
+| M-12（P3） | `postCommit` 由 `showHookPanel`（含 signed）决定 → 签名-only 提交也停留；`committed` 事件为死声明 | 改判 `hooks.value.length > 0`；删除事件声明 | 代码审阅 + 既有 E7/E28（无 Hook 关闭、有 Hook 停留） |
+
+### 9.1 3 连跑（第二轮最终构建，72 项）
+
+| 轮次 | 结果 | 退出码 |
+|---|---|---|
+| #1 | `72 passed, 0 failed` | 0 |
+| #2 | `72 passed, 0 failed` | 0 |
+| #3 | `72 passed, 0 failed` | 0 |
+
+### 9.2 受控实验（M-11 鉴别力）
+
+剥离 `ChangesPanel` 的签名配置与 Hook 处理（恢复旧的「一句 toast」）后：`69 passed, 3 failed`，**exit=1**，变红项：
+
+```
+FAIL E15a 非模态工具窗展示真实签名配置（M-11）
+FAIL E15b 工具窗 Hook 失败弹出可读原因（M-11）
+FAIL E15b 工具窗展示 Hook stderr（M-11）
+```
+
+还原后恢复 `72 passed / exit=0`。
+
+### 9.3 关联回归（第二轮）
+
+| 套件 | 结果 | 关注点 |
+|---|---|---|
+| `stage3-r3-regressions-test.mjs` | **15 passed / 0 failed** | 工具窗提交/fixup/冲突 + Hook 失败摘要（本次改动直接相关） |
+| `audit-ui-fix-test.mjs` | **33 passed / 0 failed** | Changes 工具窗真实内容、菜单/布局回归 |
+| `stage3-12-13-test.mjs` | **45 passed / 0 failed** | 签名 UI（共享组件）与 Hook 输出面板 |
+| `e2e-chain-test.mjs` | **9 passed / 0 failed** | UI 提交 → git log 真变（工具窗提交路径） |
+| `agent-preflight --full` | **PASS（10/10）** | 门禁全绿 |
+| bundle 预算 | PASS（index.js 1,421,918；`ModalCommitDialog` 14,316） | 工具窗接线 +1.3KB，按实测登记 |

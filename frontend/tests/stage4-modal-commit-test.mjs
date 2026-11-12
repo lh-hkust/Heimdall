@@ -146,7 +146,7 @@ function tmpRoot(tag) {
     )
   } finally {
     stopBackend(child)
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
 
@@ -170,7 +170,7 @@ function tmpRoot(tag) {
     )
   } finally {
     stopBackend(child)
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 
   // B2：config.toml 解析失败 → 不同步也不回写（避免把用户待修复内容洗成默认值）
@@ -190,7 +190,7 @@ function tmpRoot(tag) {
     )
   } finally {
     stopBackend(b.child)
-    rmSync(broken.dir, { recursive: true, force: true })
+    rmSync(broken.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
 
@@ -248,7 +248,7 @@ function tmpRoot(tag) {
     )
   } finally {
     stopBackend(srv.child)
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
 
@@ -318,7 +318,7 @@ function tmpRoot(tag) {
     check('D6 amend+fixup 未产生提交', headAfterCombo === 'feat: default author', `head=${headAfterCombo}`)
   } finally {
     stopBackend(child)
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
 
@@ -371,6 +371,8 @@ function tmpRoot(tag) {
 
       await page.goto(`${base}/#/repo/${project.id}`, { waitUntil: 'domcontentloaded' })
       await page.waitForSelector('.ide-frame', { timeout: 20000 })
+
+      const NL = String.fromCharCode(10)
 
       async function blurFocus() {
         await page.evaluate(() => document.activeElement?.blur?.())
@@ -550,6 +552,44 @@ function tmpRoot(tag) {
         .then(() => true)
         .catch(() => false)
       check('E15 非模态模式 Ctrl+K 后焦点进入提交消息输入框', focusedInCommit)
+
+      // ---- E15a（M-11）：non-modal 工具窗已接线签名配置（不再显示"签名配置未知"）----
+      await page.locator('.changes-panel [data-testid="commit-sign"]').click()
+      await page.waitForSelector('.changes-panel [data-testid="commit-signing-key"]', { timeout: 5000 })
+      await page.waitForTimeout(300)
+      const twHint = await page.locator('.changes-panel [data-testid="commit-signing-hint"]').innerText().catch(() => '')
+      check('E15a 非模态工具窗展示真实签名配置（M-11）',
+        twHint.length > 0 && !twHint.includes('签名配置未知'),
+        `hint=${twHint.slice(0, 160)}`)
+      await page.locator('.changes-panel [data-testid="commit-sign"]').click()
+
+      // ---- E15b（M-11）：工具窗 Hook 失败必须给出 stderr（此前只有一句 toast）----
+      writeHook('pre-commit', ['#!/bin/sh', 'echo "TW-HOOK-BLOCKED" >&2', 'exit 1', ''])
+      writeFileSync(path.join(repo, 'tw-hook.txt'), 'tw hook' + NL)
+      await page.evaluate(async () => {
+        await window.__pinia._s.get('repo').stage(['tw-hook.txt'])
+      })
+      await page.locator('.changes-panel input[data-testid="commit-message"]').fill('feat: tw hook blocked')
+      await page.waitForFunction(
+        () => !document.querySelector('.changes-panel [data-testid="commit-submit"]')?.disabled,
+        null, { timeout: 8000 },
+      ).catch(() => {})
+      await page.locator('.changes-panel [data-testid="commit-submit"]').click()
+      // 不直接 waitForSelector（缺陷形态下不会弹窗，会让整套件中断）；改为可失败断言
+      const twAlertShown = await page
+        .waitForSelector('.el-message-box', { state: 'visible', timeout: 15000 })
+        .then(() => true)
+        .catch(() => false)
+      const twAlert = twAlertShown ? await page.locator('.el-message-box').innerText() : ''
+      check('E15b 工具窗 Hook 失败弹出可读原因（M-11）',
+        twAlertShown && twAlert.includes('TW-HOOK-BLOCKED'), `shown=${twAlertShown} alert=${twAlert.slice(0, 200)}`)
+      if (twAlertShown) await page.locator('.el-message-box__btns .el-button--primary').click()
+      await page.waitForTimeout(400)
+      await page.locator('.changes-panel [data-testid="commit-hooks-panel"] .el-collapse-item__header')
+        .first().click().catch(() => {})
+      const twPanel = await page.locator('.changes-panel [data-testid="commit-hooks-panel"]').innerText().catch(() => '')
+      check('E15b 工具窗展示 Hook stderr（M-11）', twPanel.includes('TW-HOOK-BLOCKED'), `panel=${twPanel.slice(0, 200)}`)
+      clearHooks()
 
       // ---- E16: 切回模态 → Ctrl+K 立即恢复弹窗（无需重启）----
       // 焦点刚在提交消息输入框内：Ctrl+Alt+S 在文本输入框内按约定让行给输入，
@@ -800,7 +840,7 @@ function tmpRoot(tag) {
     })
   } finally {
     stopBackend(child)
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
 
