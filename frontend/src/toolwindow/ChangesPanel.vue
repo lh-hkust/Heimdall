@@ -35,8 +35,18 @@
       :can-commit="canCommit"
       :merge-in-progress="opInProgress === 'merge'"
       :detached="head?.detached"
+      :signing-config="signingConfig"
       :recent-commits="repo.log || []"
       @commit="handleCommit"
+    />
+    <!-- 3.5.3 审查 M-11：工具窗（non-modal 模式）与编辑器区共用同一套 Hook 输出展示 -->
+    <CommitHooksPanel
+      v-if="showCommitHooks"
+      :hooks="commitHooks"
+      :skipped="commitHooksSkipped"
+      :signed="commitSigned"
+      :original-message="commitOriginalMessage"
+      :final-message="commitFinalMessage"
     />
 
     <!-- R3 E1：工具窗冲突双击 → 三栏 Merge UI（与编辑器区同一数据/组件） -->
@@ -68,13 +78,16 @@
  * RepoView 变更面板是同一份数据（不产生第二套变更语义）。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRepoStore } from '../stores/repo'
 import { useEditorStore } from '../stores/editor'
 import { useProjectStore } from '../stores/project'
 import { useSettingsStore } from '../stores/settings'
 import { subscribeProjectEvents } from '../stores/events'
-import { handleError } from '../api'
+import { getSigningConfig, handleError } from '../api'
+import { normalizeError } from '../api/error.js'
+import { t } from '../i18n/index.js'
+import CommitHooksPanel from '../components/CommitHooksPanel.vue'
 import ChangeFileList from '../components/ChangeFileList.vue'
 import CommitEditor from '../components/CommitEditor.vue'
 import ConflictViewer from '../components/ConflictViewer.vue'
@@ -95,6 +108,26 @@ const settingsStore = useSettingsStore()
 const panelEl = ref(null)
 const selected = ref([])
 const opLoading = ref(false)
+// 3.5.3 审查 M-11：non-modal 模式（本工具窗）此前未加载签名配置、也不展示 Hook 输出，
+// 与编辑器区 RepoView 行为不一致。这里补齐同一套接线（同一 API、同一组件）。
+const signingConfig = ref(null)
+const commitHooks = ref([])
+const commitHooksSkipped = ref(false)
+const commitSigned = ref(false)
+const commitOriginalMessage = ref('')
+const commitFinalMessage = ref('')
+const showCommitHooks = computed(
+  () => commitHooks.value.length > 0 || commitHooksSkipped.value || commitSigned.value,
+)
+
+async function loadSigningConfig() {
+  if (!repo.id) return
+  try {
+    signingConfig.value = await getSigningConfig(repo.id)
+  } catch {
+    signingConfig.value = null
+  }
+}
 
 const staged = computed(() => repo.status?.staged || [])
 const unstaged = computed(() => repo.status?.unstaged || [])
@@ -260,9 +293,14 @@ async function handleCommit({ message, description, amend, sign, signoff, no_ver
     ElMessage.warning(`提交消息首行超过 ${limit} 个字符（当前 ${firstLine.length}），请精简后再提交`)
     return
   }
+  commitOriginalMessage.value = message
+  commitHooks.value = []
+  commitHooksSkipped.value = false
+  commitSigned.value = false
+  commitFinalMessage.value = ''
   try {
     // R3 A1：工具窗与编辑器区必须使用同一组提交选项，禁止只转发 message/description。
-    await repo.commitChanges(message, description, {
+    const result = await repo.commitChanges(message, description, {
       amend: !!amend,
       sign: !!sign,
       signoff: !!signoff,
@@ -270,9 +308,36 @@ async function handleCommit({ message, description, amend, sign, signoff, no_ver
       signing_key: signing_key || undefined,
       fixup: fixup || undefined,
     })
+    commitHooks.value = Array.isArray(result?.hooks) ? result.hooks : []
+    commitHooksSkipped.value = !!result?.hooks_skipped
+    commitSigned.value = !!result?.signed
+    commitFinalMessage.value = result?.message || message
     ElMessage.success('提交成功')
+    // 签名配置可能在本次提交后仍保持；刷新以反映 commit.gpgsign 等变化（缓存 5s）。
+    loadSigningConfig()
   } catch (e) {
-    ElMessage.error(handleError(e, '提交失败'))
+    // 3.5.3 审查 M-11：与 RepoView 同语义——Hook 拒绝必须给出 stderr（before-checkin 证据）
+    const err = normalizeError(e, '提交失败')
+    if (Array.isArray(err.hooks) && err.hooks.length) {
+      commitHooks.value = err.hooks
+      commitHooksSkipped.value = false
+      commitSigned.value = false
+      commitFinalMessage.value = ''
+    }
+    if (err.code === 'HOOK_FAILED' || err.code === 'HOOK_TIMEOUT'
+        || err.code === 'HOOK_INTERPRETER_MISSING') {
+      ElMessageBox.alert(err.detail || err.message, t('repo.hookRejectedTitle'), { type: 'error' })
+      return
+    }
+    if (String(err.code || '').startsWith('SIGNING_')) {
+      ElMessageBox.alert(
+        `${err.message}\n\n${signingConfig.value?.config_hint || ''}`,
+        t('repo.signingFailedTitle'),
+        { type: 'error' },
+      )
+      return
+    }
+    ElMessage.error(err.message || '提交失败')
   }
 }
 
@@ -372,6 +437,7 @@ function onCommitFocus() {
 
 onMounted(() => {
   load()
+  loadSigningConfig()
   // 审计 N2-03：使用全局单例订阅（不再每条面板各建一条 EventSource）
   unsubscribeEvents = subscribeProjectEvents((payload) => {
     if (isRelevantEvent(payload)) scheduleRefresh()
@@ -385,6 +451,8 @@ onUnmounted(() => {
   window.removeEventListener('heimdall:commit-focus', onCommitFocus)
 })
 watch(() => props.projectId, load)
+// 项目切换后 repo.id 异步写入，签名配置需随之刷新
+watch(() => repo.id, (v) => { if (v) loadSigningConfig() })
 
 </script>
 
