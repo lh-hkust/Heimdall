@@ -25,6 +25,23 @@
   `repo.clone.urlLabel/pathLabel` i18n key；同步 `/api/about` 品牌断言；bundle 基线按实测登记
   （index.js 1,419,485B，含 3.5.1/3.5.2 之后的既有增长）并登记两个按需 chunk。
 
+### Modal Commit 审查修复（2026-11-12）
+
+按提案逐项复审（报告见工作区外 `heimdall-project/audit/2026-11-12-modal-commit-audit.md`，10 项）：
+
+- **M-10（P1）**：模态对话框由父级 `v-if` 懒挂载，`el-dialog @open` 不触发 → 打开时不刷新状态、
+  不加载签名配置、默认勾选失效。改用 `watch(modelValue, immediate)`，并同步初始化默认勾选
+  （刷新返回仅在没有用户操作时覆盖）。
+- **M-01（P1）**：签名配置与 `signing_key` 覆盖接入模态（抽出共享 `CommitSigningOptions.vue`，
+  工具窗与模态共用同一实现）。
+- **M-02（P1）**：Git Hook 结果接入模态——成功展示输出并等待「完成」，失败弹可读原因 + 面板展示
+  `stderr`（此前只显示「Git Hooks: N」/一句 toast）。
+- **M-03（P2）**：amend 与 fixup 互斥（前端 + 后端 400；`git --amend --fixup` 实测会静默按 fixup 提交）。
+- **M-04/M-07/M-08（P2/P3）**：删除 `openChangesPanel` 死接线、`committed` 冗余刷新、5 个未使用 i18n key。
+- **M-05（P2）**：快捷键帮助登记 `Ctrl+K`/`Ctrl+Shift+K`；设置搜索支持 `modal`/`模态`。
+- **M-06（P2）**：merge/rebase 进行中禁用模态提交并提示（与工具窗语义一致）。
+- **M-09（P3）**：设置/模态打开时不再响应全局提交/推送快捷键，避免弹层叠加。
+
 ### GitHub 集成（2026-11-09，阶段 4 · 3.5.1）
 
 - **新增 `github` crate**：GitHub 账户/令牌、远程 URL 识别、REST 客户端（ETag 条件请求 +

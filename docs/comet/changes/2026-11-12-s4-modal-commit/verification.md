@@ -72,7 +72,7 @@ cargo test --manifest-path backend/Cargo.toml --bin heimdall commit_author  # 4 
 覆盖：默认值、TOML 回读、首次同步幂等、显式配置尊重、坏配置跳过、provenance 不落盘、
 AppState 配置初始化与运行时切换、Author 合法/非法/注入。
 
-### 4.2 E2E 套件（48 项，3 连跑稳定）
+### 4.2 E2E 套件（首版 48 项，3 连跑稳定；审查修复后扩至 69 项，见 §8）
 
 ```bash
 cd frontend && timeout 300 node tests/stage4-modal-commit-test.mjs
@@ -173,3 +173,73 @@ timeout 300 node tests/stage4-modal-commit-test.mjs
 cargo test --manifest-path backend/Cargo.toml --bin heimdall modal_commit
 cargo test --manifest-path backend/Cargo.toml --bin heimdall commit_author
 ```
+
+## 8. 审查修复验证（2026-11-12）
+
+> 审查报告：`heimdall-project/audit/2026-11-12-modal-commit-audit.md`（工作区外，未入库；10 项：P1 3 / P2 4 / P3 3）。
+> 修复提交：见 `feature/modal-commit-audit` 分支；本套件检查项由 48 扩至 **69**。
+
+### 8.1 修复与断言映射
+
+| 审查项 | 修复 | 断言（套件内 check 名） |
+|---|---|---|
+| M-01 签名未接线 | 共享 `CommitSigningOptions` + `getSigningConfig` + `signing_key` 转发 | `E21`（配置提示可见）、`E22`（**拦截真实 POST** 断言 body 含 `"signing_key":"MODAL-SIGN-KEY"`） |
+| M-02 Hook 结果丢失 | 模态内置 `CommitHooksPanel`；成功保留对话框、失败弹 detail | `E26`（面板含 `MODAL-HOOK-OK` + `pre-commit`）、`E27`（完成后仍打开）、`E28`（完成关闭 + 提交落库）、`E29`（失败弹窗含 stderr）、`E30`（面板含 stderr + HEAD 未前进） |
+| M-03 amend/fixup 冲突 | 前端互斥 + 后端 400 | `E23`（两次互斥断言）、`D6`（API 400 + HEAD 未前进）、Rust 单测 `commit_options_tests`（2 项） |
+| M-04 死接线 | 删除 `openChangesPanel` | 静态：`grep -rn openChangesPanel frontend/src` 无引用（ESLint/预检兜底） |
+| M-05 发现性 | 快捷键帮助 + 设置搜索关键词 | `E19`（搜索 "modal" 定位 VCS Settings）、`E20`（帮助含 `Ctrl+K`/`Ctrl+Shift+K`） |
+| M-06 进行中语义 | `op_in_progress` 禁用 + 提示 | `E24`（**真实 merge 状态**：解决冲突未提交 → 按钮禁用 + 提示含 merge） |
+| M-07 冗余刷新 | 删除 `committed` 事件/监听 | 行为：提交后不再额外请求 `/status`（`commitChanges` 内 `loadAll` 已覆盖）；无独立断言（死代码由 lint/审阅保证） |
+| M-08 死文案 | 删除 5 个未使用 key | `r2-i18n-check`（key 唯一/引用存在）+ 人工核对 |
+| M-09 弹层叠加 | 设置/模态打开时忽略全局提交快捷键 | `E25`（设置打开时 Ctrl+K 不叠加） |
+| M-10 懒挂载钩子 | `watch(immediate)` + 同步默认勾选 + identity guard | `E21a`（打开触发 `/status`；已暂存文件默认勾选；按钮可用） |
+
+### 8.2 3 连跑（最终构建）
+
+```bash
+cd frontend && timeout 420 node tests/stage4-modal-commit-test.mjs
+```
+
+| 轮次 | 结果 | 退出码 |
+|---|---|---|
+| #1 | `69 passed, 0 failed` | 0 |
+| #2 | `69 passed, 0 failed` | 0 |
+| #3 | `69 passed, 0 failed` | 0 |
+
+### 8.3 受控实验（鉴别力）
+
+真实回退 4 处接线后跑同一套件（同一构建流程）：
+
+- M-10：恢复 `@open`、删除 modelValue watcher；
+- M-01：`signing_key` 固定为 `undefined`；
+- M-02：永不进入 Hook 面板分支（`if (false)`）；
+- M-06：`canSubmit` 去掉 `!opInProgress` 条件。
+
+结果：`64 passed, 5 failed`，**exit=1**，变红项：
+
+```
+FAIL E21a 打开对话框触发一次 /status 刷新（M-10）
+FAIL E22 模态提交请求体转发 signing_key（M-01）
+FAIL E24 merge 进行中提交按钮禁用（M-06）
+FAIL E26 提交成功后模态展示 Hook 输出（M-02）
+FAIL E27 有 Hook 输出时提交后对话框保持打开（M-02）
+```
+
+还原后恢复 `69 passed / exit=0`（§8.2）。
+
+### 8.4 关联回归（修复未破坏既有能力）
+
+| 套件 | 结果 | 关注点 |
+|---|---|---|
+| `stage3-12-13-test.mjs` | **45 passed / 0 failed** | `CommitEditor` 签名 UI 重构后（共享组件）签名开关/key 覆盖/配置提示、Hook 面板、推送预检仍通过 |
+| `ui-framework-test.mjs` | **73 passed / 0 failed** | 设置对话框结构/搜索/Apply 与 A18 初值一致性 |
+| `settings-general-test.mjs` | **47 passed / 0 failed** | `/settings/general` 往返、CSRF、config.toml 持久化 |
+| `e2e-chain-test.mjs` | **9 passed / 0 failed** | UI 提交 → git log 真变、CSRF 全覆盖 |
+| Rust 单测 | `commit_options_tests` 2 / `commit_author_tests` 4 | 组合校验与作者校验 |
+
+### 8.5 门禁与预算
+
+- `node scripts/agent-preflight.mjs --full` → **PASS（10/10）**。
+- bundle 预算：`ModalCommitDialog.js` 12,027→14,322、`.css` 2,614→2,840、`index.js` +1,150（入口守卫与快捷键帮助），
+  均为功能接线（Hook 面板 + 共享签名选项），按实测登记并在 `ci/quality-baseline.json` 的 `_comment` 说明；
+  `node scripts/check-bundle-budget.mjs` → PASS。

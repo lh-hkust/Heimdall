@@ -129,3 +129,26 @@ IntelliJ 的模态对话框允许勾选「本次提交哪些文件」。Heimdall
 | Mercurial / 其他 DVCS 的 modal commit | ❌ 不在范围 | 仅 Git |
 | 跨进程设置广播（多开浏览器窗口即时同步） | ❌ 未做 | 单实例单窗口架构；如需多窗口另立提案 |
 | `--author` 旁的历史作者选择器（Author 下拉） | ⚠️ 手填 | 需求只要 Author 选项；自动补全需读取 `git shortlog`，成本与收益不匹配 |
+
+## 6. 审查修复（2026-11-12）
+
+> 审查报告：`heimdall-project/audit/2026-11-12-modal-commit-audit.md`（工作区外知识库，未入库）。
+> 结论：提案 5.1/5.2/5.4/5.5 完整落地；5.3/5.6 存在「已实现未接线」与「懒挂载钩子不触发」共 10 项问题，
+> 本轮的修复不改变既有决策，只补齐接线与一致性。
+
+| ID | 问题 | 修复 |
+|---|---|---|
+| M-01 | 签名配置/`signing_key` 覆盖未接入模态 | 抽出 `CommitSigningOptions.vue`（`display: contents` 保持原布局），`CommitEditor` 与模态共用；模态打开时 `getSigningConfig()`，提交转发 `signing_key`；配置未知时给中性提示 |
+| M-02 | Hook 结果在模态路径丢失 | 模态内置 `CommitHooksPanel`：成功且有 hooks → 保留对话框 + 「完成」按钮；失败 → 展示 `err.hooks` + `ElMessageBox(detail)`（复用 `repo.hookRejectedTitle`） |
+| M-03 | amend 与 fixup 可同时提交 | 前端互斥 watch（与工具窗一致）+ 后端 `validate_commit_options()` 返回 400（`git --amend --fixup` 实测不报错、静默按 fixup 提交） |
+| M-04 | `openChangesPanel` 死接线 | 删除 action context 中的废弃字段 |
+| M-05 | 快捷键帮助/设置搜索未登记新入口 | 帮助新增 `Ctrl+K`/`Ctrl+Shift+K`；VCS 页 keywords 增加 `modal`/`模态`/`commit dialog` |
+| M-06 | merge/rebase 进行中无语义 | 模态读取 `op_in_progress`：禁用提交 + 可见提示（与 `ChangesPanel`: `staged>0 && !opInProgress` 对齐） |
+| M-07 | `committed` 事件只做重复刷新 | 删除事件与监听（`commitChanges` 内已 `loadAll`），少一轮 `/status` + `/diff/stat` |
+| M-08 | 未使用 i18n key | 删除 `commitSuccess`/`pushAfterCommit`/`hookRejectedTitle`/`focusInToolWindow`/`optionSign` |
+| M-09 | 弹层可叠加打开 | 设置/模态打开时忽略 `Ctrl+K`、`Ctrl+Shift+K` |
+| M-10 | `v-if` 懒挂载下 `@open` 不触发 | 改用 `watch(modelValue, …, { immediate: true })`；默认勾选在 setup 阶段同步初始化，刷新返回仅在用户未操作时覆盖（identity guard）；补 `/status` 与默认勾选断言 |
+
+关键教训（与 R4 P0-2 `FolderPickerModal` 同类）：**懒挂载组件的初始化必须用 `onMounted`/`watch(immediate)`，
+不能依赖 `el-dialog` 的 `@open`**。旧 E2E 只断言「文件列表有内容」，而页面级 `loadAll` 恰好已填充数据，
+掩盖了「打开钩子未执行」——本轮补的 `E21a`（真实 `/status` 请求 + 默认勾选 + 按钮可用）才具备失败能力。
