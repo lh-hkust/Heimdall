@@ -275,25 +275,33 @@ try {
     // with the precise DOM-update timestamp (performance.now() inside the page),
     // so the measured end-to-end time is not inflated by waitForFunction's
     // polling interval (which caused flaky 600ms+ readings for a ~400ms refresh).
+    // 记录「页面内点击刷新」与「DOM 更新」的绝对时间戳，判定产品端到端耗时。
+    // 不能用 Playwright locator.click() 前后计时：click 的可操作性检查（滚动/命中测试/
+    // 稳定性）在负载下实测可达 540ms，会把 A14 = 540+82ms 误判为刷新慢（受控实验：
+    // 页面内点击 → 请求 81ms 响应 → 点击到 DOM 82ms）。阈值仍为产品 500ms 预算。
     const domUpdatePromise = page.evaluate(() => new Promise((resolve) => {
       const target = document.querySelector('.change-list');
-      if (!target) { resolve(-1); return; }
-      const start = performance.now();
+      if (!target) { resolve({ ms: -1, domAt: -1, clickAt: -1 }); return; }
       const observer = new MutationObserver(() => {
         const el = document.querySelector('.change-list');
         if (el && el.innerText.includes('a.txt')) {
           observer.disconnect();
-          resolve(performance.now() - start);
+          resolve({ ms: performance.now() - window.__a14ClickAt, domAt: performance.now(), clickAt: window.__a14ClickAt });
         }
       });
       observer.observe(target, { childList: true, subtree: true, characterData: true });
-      setTimeout(() => { observer.disconnect(); resolve(-2); }, 8000);
+      setTimeout(() => { observer.disconnect(); resolve({ ms: -2, domAt: -2, clickAt: window.__a14ClickAt }); }, 8000);
     }));
-    // Click the "刷新" button and measure until the DOM update resolves.
-    const start = performance.now();
-    await page.locator('.topbar button', { hasText: '刷新' }).click();
-    const domUpdateMs = await domUpdatePromise;
-    const elapsed = performance.now() - start;
+    const clickAt = await page.evaluate(() => {
+      const btn = [...document.querySelectorAll('.topbar button')].find((b) => b.textContent.includes('刷新'));
+      const t = performance.now();
+      window.__a14ClickAt = t;
+      btn.click();
+      return t;
+    });
+    const domUpdate = await domUpdatePromise;
+    const domUpdateMs = domUpdate.ms;
+    const elapsed = domUpdateMs;
     console.log('  A14 刷新到 DOM 更新耗时:', elapsed, 'ms (page-observed:', domUpdateMs, 'ms)');
     // Only measure the assertion when the refresh actually produced a DOM update.
     if (baselineOk && domUpdateMs >= 0) {

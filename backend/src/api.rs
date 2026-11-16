@@ -3072,6 +3072,19 @@ async fn commit(
             status.conflicted.len()
         )));
     }
+    // detached HEAD 下任何提交都不可能成功：必须在「暂存区为空」等预检之前拒绝，
+    // 否则返回 PRE_CHECK_FAILED 会掩盖真实原因（契约要求 DETACHED_HEAD，见 A34）。
+    // 用 symbolic-ref 直接判定（与下方持锁后的二次校验同一口径），不依赖 status 缓存/解析分支。
+    let detached_now = git_pre
+        .run_utf8(&root, &["symbolic-ref", "--short", "HEAD"], false)
+        .await
+        .map(|o| !o.success || o.stdout.trim().is_empty() || o.stdout.trim() == "HEAD")
+        .unwrap_or(false);
+    if detached_now {
+        return Err(AppError::detached_head(
+            "当前处于 detached HEAD 状态，无法提交，请先切换到分支",
+        ));
+    }
     let amend = req.amend.unwrap_or(false);
     let mut warnings: Vec<String> = Vec::new();
     if !amend && req.fixup.is_none() {

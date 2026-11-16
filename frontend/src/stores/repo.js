@@ -66,6 +66,9 @@ export const useRepoStore = defineStore('repo', {
           listStash(id),
           listRemotes(id),
           repoLog(id, 1, 50),
+          // R5 U3：每文件 +/- 统计与状态互不依赖，并入同一批并行请求，
+          // 避免「先 status 再 diff/stat」串行导致打开/刷新耗时相加。
+          diffStat(id),
         ])
         this.status = results[0].status === 'fulfilled' ? results[0].value : null
         this.branches = results[1].status === 'fulfilled' ? results[1].value : []
@@ -75,7 +78,7 @@ export const useRepoStore = defineStore('repo', {
         this.remotes = results[5].status === 'fulfilled' ? results[5].value : []
         this.log = results[6].status === 'fulfilled' ? results[6].value : []
         // 统计失败不应影响主状态加载（降级为不显示 +/-）。
-        await this.loadDiffStat().catch(() => {})
+        this.fileStats = results[7].status === 'fulfilled' ? (results[7].value?.files || {}) : {}
         return this.status
       } finally {
         this.loading = false
@@ -83,8 +86,11 @@ export const useRepoStore = defineStore('repo', {
     },
     async refreshStatus(force = false) {
       if (!this.id) return null
+      // R5 后 /diff/stat 是额外一次 git 子进程请求；await 它会把刷新耗时相加
+      // （实测 606ms+，超出 A14「刷新到 DOM <500ms」预算）。+/- 统计是装饰性信息，
+      // 因此不阻塞状态刷新：后台补齐后自行触发重渲染；失败仅降级为不显示统计。
       this.status = await repoStatus(this.id, force)
-      await this.loadDiffStat().catch(() => {})
+      this.loadDiffStat().catch(() => {})
       return this.status
     },
     async loadDiffStat() {
