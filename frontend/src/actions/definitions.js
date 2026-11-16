@@ -304,6 +304,14 @@ export function registerBuiltinActions() {
 
     // ---------------- Help ----------------
     {
+      id: 'help.git-tutorial',
+      title: 'Git 交互式教程',
+      place: 'main-menu:Help',
+      menuOrder: M.HELP,
+      order: 5,
+      run: () => window.dispatchEvent(new CustomEvent('heimdall:open-trainer')),
+    },
+    {
       id: 'help.about',
       title: '关于 Heimdall',
       place: 'main-menu:Help',

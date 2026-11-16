@@ -272,6 +272,10 @@ pub fn router() -> Router<Arc<AppState>> {
         // 路由表拆分到 `backend/src/gitlab_api.rs`（避免 api.rs 继续膨胀）；
         // 路由清单生成器同时扫描该文件，M8 契约测试仍覆盖新端点。
         .merge(crate::gitlab_api::router())
+        // 3.5.4 git-features-trainer：交互式 Git 教程课程 / 进度 / 示例项目
+        // 路由表拆分到 `backend/src/trainer_api.rs`（避免 api.rs 继续膨胀）；
+        // 路由清单生成器同时扫描该文件，M8 契约测试仍覆盖新端点。
+        .merge(crate::trainer_api::router())
 }
 
 // ---- VcsLog 框架端点（3.3.4-a，对齐 D24 决策）----
