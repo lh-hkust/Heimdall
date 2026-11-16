@@ -1,6 +1,6 @@
 [package]
 name = "heimdall-backend"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Heimdall - low-memory Web Git management tool backend"
 license = "MIT"

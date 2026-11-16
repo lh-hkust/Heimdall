@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-17
+
+### Git Features Trainer（2026-11-16，阶段 4 · 3.5.4）
+
+- **新增交互式教程框架**：`backend/src/trainer/`（课程目录、进度持久化、示例工程生成）
+  + `trainer_api.rs` 路由 + 前端 `TrainerPanel` / `TrainerStepView` / `trainer` store，
+  提供可跟做的 Git 操作步骤与进度记录；新增 `frontend/tests/git-features-trainer-test.mjs`
+  覆盖框架主链路。
+
 ### Modal Commit（2026-11-12，阶段 4 · 3.5.3）
 
 - **模态提交对话框**：`Ctrl+K` 弹出模态提交窗口（变更列表勾选、提交消息 + 历史、详细描述、

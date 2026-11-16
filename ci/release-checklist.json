@@ -1,6 +1,6 @@
 {
   "_comment": "发行级 Definition of Done（机器可读）。每个 required 项在发布前必须有 evidence（命令输出/日志路径/测试结果）。scripts/check-release-readiness.mjs 校验结构完整性。",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "items": [
     {
       "id": "version-consistency",

@@ -163,7 +163,7 @@ const trainerVisible = ref(false)
 const encoding = ref('UTF-8')
 const eol = ref('LF')
 
-const appVersion = '0.2.1'
+const appVersion = '0.3.0'
 
 /** UI 偏好（与主题分开存储）：原生编辑器 / 兼容视图 */
 function loadUiPrefs() {

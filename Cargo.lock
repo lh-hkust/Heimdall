@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "git-changes"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "git-repo",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "git-cmd"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "git-discovery"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "git-remote",
  "git-worktree",
@@ -845,14 +845,14 @@ dependencies = [
 
 [[package]]
 name = "git-remote"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "git-repo"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "dunce",
@@ -870,14 +870,14 @@ dependencies = [
 
 [[package]]
 name = "git-worktree"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "github"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "axum",
  "reqwest",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "gitlab"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "axum",
  "reqwest",
@@ -1042,7 +1042,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "heimdall-backend"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-stream",
  "async-trait",

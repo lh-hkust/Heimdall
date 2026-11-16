@@ -1,6 +1,6 @@
 [package]
 name = "git-cmd"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "GitCommandExecutor 包装器 + GitCommandRunnerExt trait（git4idea-cmd-framework change，D1）"

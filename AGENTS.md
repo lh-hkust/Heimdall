@@ -7,7 +7,7 @@
 - **中文优先项目**：文档与提交信息以中文为主；项目当前不做多语言 i18n（README 全中文，不强制提供英文摘要）。
 - **技术栈**：Rust 后端（Axum + tokio `current_thread`）+ Vue 3 前端（Vite 构建），前端内嵌为单个可执行文件。
 - **工作流**：Comet Native。`.comet/config.yaml` 为刻意入库跟踪的配置，勿删除、勿修改 `schema` 值。
-- **当前版本**：`0.2.1`（SemVer；发布流程见 `RELEASING.md`）。
+- **当前版本**：`0.3.0`（SemVer；发布流程见 `RELEASING.md`）。
 
 ## 构建命令
 

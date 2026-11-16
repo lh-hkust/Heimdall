@@ -1,6 +1,6 @@
 [package]
 name = "gitlab"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "GitLab 平台集成：账户/令牌、REST v4 客户端、MR / Issues / CI Pipeline（3.5.2 gitlab-integration）"

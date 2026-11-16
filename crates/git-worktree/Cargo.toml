@@ -1,6 +1,6 @@
 [package]
 name = "git-worktree"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "GitWorktree 识别（仅 list，不含 add/remove）（git-repo-model change，D9）"

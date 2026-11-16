@@ -117,7 +117,7 @@ async fn main() {
     // - 控制台模式（--show-console 或 dev）：控制台 + 文件双输出
     // - 失败时降级到 stderr-only（不阻塞启动）
     crate::logging::init();
-    tracing::info!("Heimdall 启动中（version=0.2.1）");
+    tracing::info!("Heimdall 启动中（version=0.3.0）");
 
     // 3.5.3 Modal Commit：首次启动设置同步（ModalCommitToggler 等价）。
     // 必须在 AppConfig::load() 前完成：读-改-写路径不应用 HEIMDALL_PORT 覆盖，

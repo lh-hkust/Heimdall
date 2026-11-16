@@ -1,6 +1,6 @@
 [package]
 name = "git-changes"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Git 变更跟踪：porcelain 解析 + GitFileStatus + ChangeType 分类 + ConflictType + ChangeListManager + GitStageTracker + LineStatusTracker + GitStageLineStatusTracker（git-change-track change）"

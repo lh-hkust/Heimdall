@@ -1,6 +1,6 @@
 [package]
 name = "git-repo"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "GitRepository 抽象 + 状态机 + Manager（git-repo-model change，D9）"

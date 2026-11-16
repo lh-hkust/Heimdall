@@ -1,6 +1,6 @@
 [package]
 name = "github"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "GitHub 平台集成：账户/令牌、REST 客户端、PR / Issues / Actions（3.5.1 github-integration）"

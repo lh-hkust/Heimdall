@@ -42,7 +42,7 @@ strip = true
 
 # workspace 共享元信息（D6）
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/heimdall-project/heimdall"

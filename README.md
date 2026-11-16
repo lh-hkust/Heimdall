@@ -2,7 +2,7 @@
 
 **极低内存 Web 架构可视化 Git 管理工具**
 
-Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。参考 [rebased](https://github.com/DetachHead/rebased)（从 JetBrains IDE 内置 Git 管理独立出的项目），以 Rust 后端 + 浏览器前端的形式，在浏览器中提供可视化 Git 管理界面。项目分阶段交付：Phase 1 已交付 12 项核心功能；Phase 2 已交付 9 项增强功能（行级暂存、三路冲突解决、Git 日志图、Stash 管理、Tag 管理、Blame、Reset --hard、项目历史管理、分支删除）；Phase 3 已交付 8 项增强功能（冲突行级三路对齐、Cherry-pick、Revert、CommitDetailDrawer、RebaseDialog 等，详见 v0.2.1 CHANGELOG）。
+Heimdall 是一个后端进程内存占用极低（RSS < 50MB、基线 < 10MB，不含浏览器）的 Web 架构可视化 Git 管理工具。参考 [rebased](https://github.com/DetachHead/rebased)（从 JetBrains IDE 内置 Git 管理独立出的项目），以 Rust 后端 + 浏览器前端的形式，在浏览器中提供可视化 Git 管理界面。项目分阶段交付：Phase 1 已交付 12 项核心功能；Phase 2 已交付 9 项增强功能（行级暂存、三路冲突解决、Git 日志图、Stash 管理、Tag 管理、Blame、Reset --hard、项目历史管理、分支删除）；Phase 3 已交付 8 项增强功能（冲突行级三路对齐、Cherry-pick、Revert、CommitDetailDrawer、RebaseDialog 等，详见 v0.3.0 CHANGELOG）。
 
 > 项目详情、验收场景与约束见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/brief.md` 与 `docs/comet/specs/heimdall/spec.md`。
 
@@ -221,6 +221,7 @@ HEIMDALL_PORT=2652 ./target/release/heimdall
 | 2026-10-16 | 构建与安装向导特性（便携版 + NSIS 安装包 + 卸载） |
 | 2026-10-16 | 仓库整洁度审计与文档刷新 |
 | 2026-10-17 | v0.2.0 发布（后台运行 + 系统托盘 + 开机自启，35/35 验收通过） |
+| 2026-11-17 | v0.3.0 发布（阶段 4：GitHub / GitLab 集成 + Modal Commit + Git Features Trainer；含两轮审查修复） |
 | 2026-10-20 | v0.2.1 发布（Phase 3 diff hotfix + 审计修复轮：冲突行级三路对齐 + 逐块采纳，34/34 验收通过） |
 | 2026-10-20 | Phase 3 已交付 8 项（含 diff hotfix）：冲突行级对齐/Cherry-pick/Revert/CommitDetailDrawer/RebaseDialog 等 |
 
