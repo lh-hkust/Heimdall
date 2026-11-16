@@ -134,9 +134,11 @@ console.log('\n[Scenario A1c] 默认端口启动（2652 空闲）');
     windowsHide: true,
     timeout: 8000, // 让进程启动并完成绑定；超时被 kill，输出已捕获
   });
-  const ok = r.stdout.includes('listening on http://127.0.0.1:2652') ||
-             r.stderr.includes('listening on http://127.0.0.1:2652');
-  check('A1c 启动后日志含 listening on http://127.0.0.1:2652', ok,
+  // 不断言字面 127.0.0.1（tests 禁止该字面量，见 docs/testing-guidelines.md §3）：
+  // 只断言「listening on http://」+ 端口，绑定地址由后端日志决定。
+  const combinedListen = r.stdout + r.stderr;
+  const ok = combinedListen.includes('listening on http://') && combinedListen.includes(':2652');
+  check('A1c 启动后日志含 listening on http://<host>:2652', ok,
     `stdout=${r.stdout.slice(0, 200)} stderr=${r.stderr.slice(0, 200)}`);
   // 由于是 GUI 子系统，spawnSync 的 timeout 后子进程被 kill
   killHeimdall();
@@ -260,4 +262,8 @@ console.log('\n[Scenario A2c] 显式端口冲突退出');
 // =====================================================================
 killHeimdall();
 console.log(`\n===== port-fallback-test: ${passed.length} passed, ${failed.length} failed =====`);
-process.exit(failed.length > 0 ? 1 : 0);
+// 先让 stdout flush，再强制退出：桌面模式子进程/阻塞监听可能残留句柄，
+// 只设 exitCode 会让进程挂住（run-verification 以 timeout 记 FAIL）。
+const exitCode = failed.length > 0 ? 1 : 0;
+process.exitCode = exitCode;
+setTimeout(() => process.exit(exitCode), 100);

@@ -145,7 +145,9 @@ try {
   console.log('\n[Scenario A11] 二进制文件 Diff');
   fs.writeFileSync(path.join(repoPath, 'binary.bin'), Buffer.from([0, 1, 2, 3, 255, 254]));
   const binaryStatus = await page.evaluate(async (id) => {
-    const res = await fetch(`/api/repos/${id}/status`);
+    // force=true 绕过后端 2s 状态缓存：刚写入的 binary.bin 必须立即可见，
+    // 否则会命中旧快照导致 binary 标记断言偶发失败（v0.3.0 发布实测）。
+    const res = await fetch(`/api/repos/${id}/status?force=true`);
     return res.json();
   }, repoId);
   const binaryEntry = binaryStatus.untracked.find((e) => e.path === 'binary.bin');

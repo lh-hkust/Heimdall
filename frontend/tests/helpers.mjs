@@ -336,7 +336,9 @@ export function killHeimdallByPort(port) {
         // "  TCP    127.0.0.1:2652   0.0.0.0:0   LISTENING   12345"
         if (!line.includes(`:${port}`) || !line.includes('LISTENING')) continue;
         const pid = line.trim().split(/\s+/).pop();
-        if (/^\d+$/.test(pid)) pids.add(pid);
+        // 不得杀死自身：端口可能正是本测试进程为「端口占用」场景打开的 blocker，
+        // 误杀会表现为套件无输出直接退出（v0.3.0 发布实测 port-fallback 静默 exit=1）。
+        if (/^\d+$/.test(pid) && pid !== String(process.pid)) pids.add(pid);
       }
     }
     for (const pid of pids) {
