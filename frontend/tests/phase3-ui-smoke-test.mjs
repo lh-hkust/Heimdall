@@ -152,8 +152,17 @@ try {
     const abortBtn = page.locator('.banner-actions .el-button', { hasText: '中止' });
     check('U6 abort button', await abortBtn.count() > 0);
   }
-  // abort to clean up
+  // abort to clean up —— R3 起中止操作需二次确认（ElMessageBox.confirm），
+  // 旧断言只点「中止」不点确认，banner 永远不消失（既有红断言，非产品缺陷）。
   await page.locator('.banner-actions .el-button', { hasText: '中止' }).first().click();
+  const confirmShown = await page
+    .waitForSelector('.el-message-box', { state: 'visible', timeout: 8000 })
+    .then(() => true)
+    .catch(() => false);
+  check('U6 中止操作弹出二次确认', confirmShown);
+  if (confirmShown) {
+    await page.locator('.el-message-box__btns .el-button--primary').click();
+  }
   await page.waitForTimeout(2500);
   check('U6 banner gone after abort', await page.locator('.operation-banner').count() === 0);
 } finally {

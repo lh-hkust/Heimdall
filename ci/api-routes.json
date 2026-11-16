@@ -1,7 +1,9 @@
 {
   "generatedFrom": [
     "backend/src/api.rs",
-    "backend/src/github_api.rs"
+    "backend/src/github_api.rs",
+    "backend/src/gitlab_api.rs",
+    "backend/src/trainer_api.rs"
   ],
   "note": "由 scripts/gen-api-route-manifest.mjs 生成；新增/变更路由必须重新 --write 并让契约测试覆盖。",
   "routes": [
@@ -137,6 +139,78 @@
       "methods": [
         "GET",
         "PUT"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/:account_id",
+      "methods": [
+        "DELETE"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/:account_id/check",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/:account_id/default",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/:account_id/rate-limit",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/:account_id/refresh",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/oauth/authorize",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/oauth/callback",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/gitlab/accounts/token",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/gitlab/projects",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/gitlab/rate-limit",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/gitlab/version",
+      "methods": [
+        "GET"
       ]
     },
     {
@@ -569,6 +643,151 @@
       ]
     },
     {
+      "path": "/api/repos/:id/gitlab/account",
+      "methods": [
+        "PUT"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/branches",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/branches/delete",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/context",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/issues",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/issues/:iid",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/issues/:iid/notes",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs",
+      "methods": [
+        "GET",
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/approve",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/changes",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/discussions",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/discussions/:discussion_id/reply",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/discussions/:discussion_id/resolve",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/merge",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/notes",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/reviewers",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/state",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/mrs/:iid/unapprove",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/pipelines",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/pipelines/:pipeline_id/jobs",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/remote",
+      "methods": [
+        "PUT"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/share",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/gitlab/snippets",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
       "path": "/api/repos/:id/graph",
       "methods": [
         "GET"
@@ -934,6 +1153,61 @@
     },
     {
       "path": "/api/system/shutdown",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/trainer/courses",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/trainer/courses/:id",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/trainer/git-available",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/trainer/progress",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/trainer/progress/:id",
+      "methods": [
+        "GET",
+        "PUT"
+      ]
+    },
+    {
+      "path": "/api/trainer/progress/:id/complete",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/trainer/progress/:id/reset",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/trainer/progress/reset-all",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/trainer/sample-project",
       "methods": [
         "POST"
       ]

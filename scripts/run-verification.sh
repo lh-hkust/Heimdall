@@ -427,7 +427,9 @@ if [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; then
   echo "SKIP: port-fallback-test.mjs / tray-smoke-test.mjs 仅 Windows 运行（依赖 GUI 子系统二进制）"
 else
   # port-fallback-test.mjs：A1c 默认端口启动、A2a/A2b 端口冲突回退、A2c 显式端口冲突退出
-  run_suite port-fallback-test 60s node tests/port-fallback-test.mjs
+  # 120s：本套件连续启动 3 个桌面模式实例（默认端口/冲突回退/显式冲突），
+  # 60s 在 Windows 实时防护下易超时（v0.3.0 发布实测）；与同级套件保持同一预算。
+  run_suite port-fallback-test 120s node tests/port-fallback-test.mjs
   # tray-smoke-test.mjs：A4a 托盘进程存活、A4b 内存预算、A4c POST /api/system/shutdown、A11a graceful shutdown 兜底
   run_suite tray-smoke-test 60s node tests/tray-smoke-test.mjs
 fi

@@ -17,9 +17,14 @@ import { fileURLToPath } from 'node:url'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
 // 路由分布在多个源文件：主 api.rs + 按领域拆分的子路由（3.5.1 起）。
+// 3.5.x 审查：原为手工维护（api.rs + github_api.rs），新增 gitlab_api / trainer_api
+// 时漏登记，导致 M8「前端写端点均在路由清单中」变红。改为自动枚举 backend/src/*_api.rs。
 const SOURCES = [
   path.join(ROOT, 'backend', 'src', 'api.rs'),
-  path.join(ROOT, 'backend', 'src', 'github_api.rs'),
+  ...fs.readdirSync(path.join(ROOT, 'backend', 'src'))
+    .filter((f) => f.endsWith('_api.rs'))
+    .sort()
+    .map((f) => path.join(ROOT, 'backend', 'src', f)),
 ]
 const OUT = path.join(ROOT, 'ci', 'api-routes.json')
 const METHODS = ['get', 'post', 'put', 'delete', 'patch']

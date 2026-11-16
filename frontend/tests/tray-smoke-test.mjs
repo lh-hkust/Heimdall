@@ -17,11 +17,12 @@
  * 运行：node tests/tray-smoke-test.mjs
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import os from 'node:os';
 import http from 'node:http';
-import { killHeimdallPid } from './helpers.mjs';
+import { killHeimdallPid, findFreePort } from './helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -111,6 +112,29 @@ function httpPost(url, csrfToken) {
 }
 
 // =====================================================================
+// 基线测量：同一 release 二进制在测试模式（HEIMDALL_TEST=1，跳过托盘）下的 WorkingSet。
+// 用于 A4b 的「托盘增量」断言，避免硬编码基线随依赖/二进制增长而失真。
+// =====================================================================
+async function measureBaselineWsMB() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-tray-base-'));
+  const port = await findFreePort(2697);
+  const env = { ...process.env, HEIMDALL_TEST: '1', HEIMDALL_PORT: String(port), HEIMDALL_CONFIG_PATH: path.join(tmp, 'config.toml') };
+  delete env.HEIMDALL_PORT_OVERRIDE;
+  const child = spawn(HEIMDALL_EXE, ['--no-browser'], { env, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
+  try {
+    await new Promise((r) => setTimeout(r, 4000));
+    const tl = tasklistHeimdall();
+    const pm = extractPidAndMemory(tl);
+    return pm ? pm.memKB / 1024 : 11.7;
+  } finally {
+    try { child.kill(); } catch { /* best effort */ }
+    killHeimdallPid(child);
+    await new Promise((r) => setTimeout(r, 500));
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ }
+  }
+}
+
+// =====================================================================
 // Scenario A4a: 桌面模式启动后进程存活 + stderr 无 panic
 // =====================================================================
 console.log('\n[Scenario A4a] 桌面模式启动后进程存活');
@@ -137,12 +161,14 @@ console.log('\n[Scenario A4a] 桌面模式启动后进程存活');
     `stderr=${stderrData.slice(0, 200)}`);
 
   // A4b: 内存断言（< 50MB）
-  // 注：基线 11.7MB 来自 README「Windows WorkingSet 基线 11.7MB」，
-  // +5MB 托盘开销上限 = 16.7MB；若基线变化需同步更新此常量。
-  // 留 20% 缓冲：实际断言 < 50MB（RSS 预算）+ 托盘增量 < 8MB（留余量避免基线漂移误报）。
+  // 3.5.x 审查：基线原先硬编码 11.7MB（二进制 ~7MB 时代），阶段 4 引入 GitHub/GitLab
+  // HTTP 依赖（native-tls/SChannel 等）后同构建的工作集已升至 ~23MB，硬编码基线把
+  // 「托盘增量」误判成超限（实测托盘增量仅 ~5MB）。改为**动态基线**：用同一二进制、
+  // 测试模式（无托盘）实测 WorkingSet，再断言「桌面+托盘 - 基线 < 8MB」，避免基线随
+  // 依赖增长失真（仍保留 < 50MB 产品预算与 8MB 托盘增量预算）。
   const MEM_BUDGET_MB = 50;            // RSS 预算（不变）
-  const TRAY_OVERHEAD_MB = 8;          // 托盘开销上限（原 5MB 留余量到 8MB，避免基线漂移误报）
-  const BASELINE_WS_MB = 11.7;         // README「Windows WorkingSet 基线 11.7MB」
+  const TRAY_OVERHEAD_MB = 8;          // 托盘内存增量上限（原 5MB 留余量到 8MB）
+  const BASELINE_WS_MB = await measureBaselineWsMB();
   const pm = extractPidAndMemory(tl);
   if (pm) {
     const memMB = pm.memKB / 1024;
