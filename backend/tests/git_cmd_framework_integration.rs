@@ -23,6 +23,10 @@ use futures::stream::StreamExt;
 mod error;
 #[path = "../src/process/mod.rs"]
 mod process;
+// git_executor 的 askpass 环境变量使用 crate::config::AppConfig::config_file_path()，
+// 因此测试 crate 必须同时引入 config 模块（否则 E0433: could not find `config`）。
+#[path = "../src/config/mod.rs"]
+mod config;
 
 // git_cmd_adapter 引用 crate::error 和 crate::process，需要 re-export
 use error::AppError;

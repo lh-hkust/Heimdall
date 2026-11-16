@@ -184,17 +184,21 @@ try {
   await page.locator('.el-tabs__item.is-active', { hasText: '远程' }).waitFor({ timeout: 10000 });
   await page.locator('.remote-panel:visible').waitFor({ state: 'visible', timeout: 10000 });
   await page.waitForTimeout(800);
-  // 用精确文本 + :visible 定位（可能同时存在多个 remote-panel，隐藏的那个不可点）
-  const fetchBtn = page.locator('.remote-panel:visible button', { hasText: /^Fetch$/ });
-  // Fetch 按钮在 remotes 为空时 disabled —— 等远程列表加载完成再点。
-  // remotes 由 RepoView 挂载时的 repoStore.loadAll 异步拉取，故给足等待时间。
+  // R5 后 Fetch 改为「Fetch ▾」弹层按钮（data-testid=remote-fetch），
+  // 精确文本 'Fetch' 已不存在——改用 data-testid（项目选择器约定）并走弹层「执行 Fetch」。
+  // remotes 由 RepoView 挂载时的 repoStore.loadAll 异步拉取；外部 `git remote add` 后
+  // store 不会自动刷新，因此显式触发一次 loadAll（等价于重新打开仓库）。
+  await page.evaluate(async () => {
+    const repoStore = window.__pinia?._s.get('repo')
+    if (repoStore?.id) await repoStore.loadAll(repoStore.id)
+  });
   await page.waitForFunction(() => {
-    const btn = [...document.querySelectorAll('.remote-panel button')]
-      .filter((b) => b.offsetParent !== null)
-      .find((b) => b.textContent.trim() === 'Fetch');
+    const btn = document.querySelector('.remote-panel [data-testid="remote-fetch"]');
     return btn && !btn.disabled;
   }, { timeout: 30000 });
-  await fetchBtn.click();
+  await page.locator('[data-testid="remote-fetch"]').click();
+  await page.waitForSelector('[data-testid="remote-fetch-run"]', { state: 'visible', timeout: 10000 });
+  await page.locator('[data-testid="remote-fetch-run"]').click();
   await page.waitForTimeout(2500);
   const msg = await page.locator('.el-message').last().innerText().catch(() => '');
   check('Fetch 完成提示', msg.includes('Fetch'));
