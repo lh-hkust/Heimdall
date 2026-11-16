@@ -449,3 +449,4 @@ export const gitlabReplyDiscussion = (id, iid, discussionId, body) =>
   client.post(`/repos/${id}/gitlab/mrs/${iid}/discussions/${discussionId}/reply`, { body })
 export const gitlabRefreshToken = (accountId) =>
   client.post(`/gitlab/accounts/${encodeURIComponent(accountId)}/refresh`, {})
+

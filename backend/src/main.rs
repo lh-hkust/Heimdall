@@ -55,6 +55,8 @@ mod project;
 mod revision;
 mod signing;
 mod state;
+mod trainer;
+mod trainer_api;
 #[cfg(target_os = "windows")]
 mod tray;
 mod vcslog;

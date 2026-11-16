@@ -66,6 +66,19 @@
       :project-id="currentProject?.id || ''"
     />
 
+    <!-- 3.5.4 Git Features Trainer：交互式教程面板（懒挂载，帮助菜单触发） -->
+    <el-drawer
+      v-if="trainerVisible"
+      v-model="trainerVisible"
+      title="Git 交互式教程"
+      direction="rtl"
+      size="400px"
+      :with-header="false"
+      class="trainer-drawer"
+    >
+      <TrainerPanel @close="trainerVisible = false" />
+    </el-drawer>
+
     <!-- 关于对话框（懒挂载：未打开过时不进 DOM，避免启动即挂载 15 个 overlay 的问题） -->
     <el-dialog v-if="aboutVisible" v-model="aboutVisible" title="关于 Heimdall" width="420px" class="ide-about-dialog">
       <div class="about-body">
@@ -106,6 +119,11 @@ import FolderPickerModal from './components/FolderPickerModal.vue'
 import BackendOfflineBanner from './components/BackendOfflineBanner.vue'
 import CloneDialog from './components/CloneDialog.vue'
 import { ProjectViewIcon, ChangesIcon } from './icons'
+// 3.5.4 Git Features Trainer：交互式教程面板（按需加载，帮助菜单触发）
+// 理由：与 ModalCommitDialog 一致——非首屏路径，拆出独立 chunk 降低首屏 bundle。
+const TrainerPanel = defineAsyncComponent(
+  () => import('./components/TrainerPanel.vue'),
+)
 import {
   initRepo, handleError, getWindowBounds, saveWindowBounds,
   deleteFile, renameFile, createFile, fetchRemote as apiFetchRemote, getProject,
@@ -138,6 +156,8 @@ const modalCommitVisible = ref(false)
 const pickerVisible = ref(false)
 const cloneVisible = ref(false)
 const aboutVisible = ref(false)
+// 3.5.4：Git 交互式教程面板
+const trainerVisible = ref(false)
 
 // 状态栏展示项：编码与行尾目前为"展示 + 明确反馈"（后端暂无对应接口，见报告）
 const encoding = ref('UTF-8')
@@ -863,8 +883,14 @@ onMounted(async () => {
   }
   // 深链恢复（#/repo/<id>）——放在项目列表加载之后，避免 getProject 早于注册。
   window.addEventListener('hashchange', syncProjectFromHash)
+  // 3.5.4：帮助菜单「Git 交互式教程」触发
+  window.addEventListener('heimdall:open-trainer', onOpenTrainer)
   await syncProjectFromHash()
 })
+
+function onOpenTrainer() {
+  trainerVisible.value = true
+}
 
 window.addEventListener('beforeunload', persistBoundsForDiagnostics)
 
@@ -873,6 +899,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', persistBoundsForDiagnostics)
   document.removeEventListener('keydown', onKeydown)
   window.removeEventListener('hashchange', syncProjectFromHash)
+  window.removeEventListener('heimdall:open-trainer', onOpenTrainer)
 })
 </script>
 
