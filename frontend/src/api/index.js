@@ -343,6 +343,22 @@ export const githubApplySuggestion = (id, number, commentId, blockIndex = 0) =>
   })
 export const githubSetProjectRemote = (id, name) =>
   client.put(`/repos/${id}/github/remote`, { name })
+
+// ---- remote 级账号绑定（多账户鉴权） ----
+export const githubListBindings = (id) =>
+  client.get(`/repos/${id}/github/bindings`)
+export const githubSetBinding = (id, remote, accountId = null) =>
+  client.put(`/repos/${id}/github/bindings`, { remote, account_id: accountId })
+export const githubDeleteBinding = (id, remote) =>
+  client.delete(`/repos/${id}/github/bindings/${encodeURIComponent(remote)}`)
+export const githubResolveAccount = (id, remote = null) =>
+  client.get(`/repos/${id}/github/resolve`, { params: { remote } })
+export const githubGetSuppress = (id) =>
+  client.get(`/repos/${id}/github/suppress`)
+export const githubSetSuppress = (id, scope, remote = null) =>
+  client.put(`/repos/${id}/github/suppress`, { scope, remote })
+export const githubResetSuppress = (id) =>
+  client.post(`/repos/${id}/github/suppress/reset`)
 export const githubAccountMeta = (accountId) =>
   client.get(`/github/accounts/${encodeURIComponent(accountId)}/meta`)
 export const githubValidateActions = (id, path, content = null) =>

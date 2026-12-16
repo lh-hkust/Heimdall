@@ -38,7 +38,10 @@ pub mod models;
 pub mod server;
 pub mod service;
 
-pub use account::{account_id, GithubAccount, TokenVault, GITHUB_CREDENTIAL_SERVICE};
+pub use account::{
+    account_id, remote_key, GithubAccount, ResolveLevel, SuppressSnapshot, TokenVault,
+    GITHUB_CREDENTIAL_SERVICE,
+};
 pub use auth::{DeviceCodeInfo, DevicePoll, TokenCheck};
 pub use client::GithubClient;
 pub use error::{GithubError, GithubErrorKind, GithubResult};

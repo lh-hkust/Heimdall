@@ -55,8 +55,8 @@ pub fn run_askpass(prompt: &str) -> ! {
             if host.is_empty() {
                 return None;
             }
-            // 多账户选择：GitHub 集成写入的 host→login 偏好优先（项目/默认账户选择），
-            // 用它精确取 `https://login@host`，避免多账号下取错或直接失败。
+            // 多账户选择：优先按 remote 绑定解析登录名，
+            // 其次按 host→login 偏好文件，最后回退到 host 下唯一凭证。
             let scheme = account.split("://").next().unwrap_or("https");
             if let Some(login) = preferred_git_login(host) {
                 if let Some(found) = manager.get(
@@ -117,13 +117,51 @@ pub fn run_askpass(prompt: &str) -> ! {
 }
 
 /// 读取 GitHub 集成写入的 host→login 偏好（不存在/损坏时返回 None）。
+///
+/// 多账户增强：当环境变量 `HEIMDALL_ASKPASS_PROJECT` + `HEIMDALL_ASKPASS_REMOTE` 存在时，
+/// 先从 `github_accounts.json` 的 `remote_defaults` 中按 `"project\tremote"` 查找绑定账号，
+/// 再从该账号的 `login` 字段取登录名。这使 askpass 能按 remote 级绑定精确返回令牌，
+/// 解决同 host 多账户冲突。环境变量不存在时回退到 host→login 偏好文件。
 fn preferred_git_login(host: &str) -> Option<String> {
+    // 1. 优先按 remote 绑定解析（环境变量由 push/fetch/pull 注入）
+    if let Some(login) = resolve_login_from_remote_binding() {
+        return Some(login);
+    }
+    // 2. 回退到 host→login 偏好文件
     let path = crate::config::AppConfig::config_dir().join("github_git_preferred.json");
     let text = std::fs::read_to_string(path).ok()?;
     let map: std::collections::HashMap<String, String> = serde_json::from_str(&text).ok()?;
     map.get(host)
         .cloned()
         .filter(|login| !login.trim().is_empty())
+}
+
+/// 从 `github_accounts.json` 的 `remote_defaults` 中按 remote 绑定解析登录名。
+///
+/// 读取环境变量 `HEIMDALL_ASKPASS_PROJECT` 和 `HEIMDALL_ASKPASS_REMOTE`，
+/// 构造 key `"project\tremote"` 查找绑定的 account_id，再从 `accounts` 列表中
+/// 取该 account_id 的 `login` 字段。
+fn resolve_login_from_remote_binding() -> Option<String> {
+    let project = std::env::var("HEIMDALL_ASKPASS_PROJECT").ok()?;
+    let remote = std::env::var("HEIMDALL_ASKPASS_REMOTE").ok()?;
+    if project.is_empty() || remote.is_empty() {
+        return None;
+    }
+    let path = crate::config::AppConfig::config_dir().join("github_accounts.json");
+    let text = std::fs::read_to_string(&path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let key = format!("{project}\t{remote}");
+    let account_id = value
+        .get("remote_defaults")
+        .and_then(|rd| rd.get(&key))
+        .and_then(|v| v.as_str())?;
+    let accounts = value.get("accounts").and_then(|a| a.as_array())?;
+    accounts
+        .iter()
+        .find(|a| a.get("id").and_then(|v| v.as_str()) == Some(account_id))
+        .and_then(|a| a.get("login"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
 }
 
 /// 3.4.13 SSH_ASKPASS 子进程入口。

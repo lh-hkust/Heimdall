@@ -3864,7 +3864,8 @@ async fn fetch(
     let ip_lock = locks::InterProcessLock::new(&root, &id);
     ip_lock.acquire().await?;
     let git = state.git_executor.clone();
-    let result = git.fetch_opts(&root, &opts).await;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let result = git.fetch_opts_with_auth(&root, &opts, &project_path).await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
     let updates = crate::auth::map_auth_failure(
@@ -3923,11 +3924,19 @@ async fn pull(
             "工作区有未提交改动，请先提交或暂存后再拉取",
         ));
     }
+    let project_path = root.to_string_lossy().replace('\\', "/");
     let result = if use_upstream {
-        git.pull_default(&root, req.strategy.as_deref()).await
-    } else {
-        git.pull(&root, remote, branch, req.strategy.as_deref())
+        git.pull_default(&root, req.strategy.as_deref(), &project_path)
             .await
+    } else {
+        git.pull_with_auth(
+            &root,
+            remote,
+            branch,
+            req.strategy.as_deref(),
+            &project_path,
+        )
+        .await
     };
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -3995,8 +4004,9 @@ async fn push(
             "未配置远程仓库 {remote}，无法推送"
         )));
     }
+    let project_path = root.to_string_lossy().replace('\\', "/");
     let result = git
-        .push(&root, remote, &branch, false, force_with_lease)
+        .push_with_auth(&root, remote, &branch, force_with_lease, &project_path)
         .await;
     ip_lock.release().await;
     locks::mark_dirty(&state.locks, &id).await;
@@ -6395,7 +6405,9 @@ async fn update_project(
     let mut results: Vec<serde_json::Value> = Vec::new();
     let mut failed = 0usize;
     for (repo_id, root) in &repo_infos {
-        match git.pull_default(root, None).await {
+        // M-3（D-20261216-04）：update_project 走 pull_default 同样注入 remote 绑定
+        let project_path = root.to_string_lossy().replace('\\', "/");
+        match git.pull_default(root, None, &project_path).await {
             Ok(()) => results.push(serde_json::json!({ "repo_id": repo_id, "ok": true })),
             Err(e) => {
                 failed += 1;

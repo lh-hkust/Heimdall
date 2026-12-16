@@ -76,9 +76,9 @@ mod tests {
     fn app_info_serializes_to_json_for_api_about() {
         let json = serde_json::to_string(&APP_INFO).expect("AppInfo 序列化");
         assert!(json.contains("\"product_name\":\"Heimdall\""));
-        assert!(json.contains("\"company\":\"detachhead\""));
-        assert!(json.contains("\"company_url\":\"https://github.com/detachhead\""));
-        assert!(json.contains("\"motto\":\"A git client based on the Intellij platform\""));
+        assert!(json.contains("\"company\":\"Heimdall Project\""));
+        assert!(json.contains("\"company_url\":\"https://github.com/heimdall-project\""));
+        assert!(json.contains("\"motto\":\"Local-first Git client by Heimdall\""));
         assert!(json.contains("\"show_splash\":false"));
         assert!(json.contains("\"show_ai_promotion\":false"));
     }

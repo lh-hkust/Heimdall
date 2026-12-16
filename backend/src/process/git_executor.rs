@@ -188,10 +188,7 @@ pub(crate) const GIT_ENV_SETS: &[(&str, &str)] = &[
     // 3.4.13：BatchMode=no + SSH_ASKPASS（见 askpass_envs）允许带 passphrase 的
     // SSH key 在非交互环境完成认证；无缓存 passphrase 时 askpass exit 1，
     // ssh 立即失败而不是挂起等待 tty。
-    (
-        "GIT_SSH_COMMAND",
-        "ssh -o BatchMode=no -o ConnectTimeout=5",
-    ),
+    ("GIT_SSH_COMMAND", "ssh -o BatchMode=no -o ConnectTimeout=5"),
     // T0: 3.1.5——忽略系统级 /etc/gitconfig 中的 credential.helper 配置，
     // 避免与 Heimdall 的 GIT_ASKPASS 机制冲突导致弹窗。
     // 注意：仅忽略系统级配置，用户级 ~/.gitconfig 中的 credential.helper 仍生效。
@@ -297,9 +294,7 @@ impl GitExecutor {
         {
             Ok(Ok(permit)) => Ok(permit),
             Ok(Err(_)) => Err(AppError::internal("信号量已关闭")),
-            Err(_) => Err(AppError::git_timeout(
-                "等待 git 进程并发信号量超时（30s）",
-            )),
+            Err(_) => Err(AppError::git_timeout("等待 git 进程并发信号量超时（30s）")),
         }
     }
 
@@ -558,6 +553,32 @@ impl GitExecutor {
         self.run_with_budget(repo_root, &prefixed, budget).await
     }
 
+    /// 多账户鉴权：基于 [`GitCommandBudget`] 执行 git 命令，注入额外环境变量。
+    ///
+    /// 用于 push/fetch/pull 时注入 `HEIMDALL_ASKPASS_PROJECT` + `HEIMDALL_ASKPASS_REMOTE`，
+    /// 使 askpass 子进程能按 remote 绑定精确解析登录名。
+    pub async fn run_utf8_with_budget_env(
+        &self,
+        repo_root: &Path,
+        args: &[&str],
+        budget: GitCommandBudget,
+        extra_envs: &[(&str, String)],
+    ) -> AppResult<GitOutput> {
+        let prefixed: Vec<&str> = [
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+        let timeout = budget.timeout().unwrap_or(Duration::from_secs(86400));
+        self.run_with_env(repo_root, &prefixed, timeout, extra_envs)
+            .await
+    }
+
     /// git-cmd-framework R2 修复（D3/D6/B2）：基于 [`GitCommandBudget`] 三档超时执行 git 命令，
     /// 加 UTF-8 前缀，并声明敏感参数索引（审计日志脱敏）。
     ///
@@ -740,9 +761,8 @@ mod tests {
         let envs = git_env_pairs();
         for key in ["LC_ALL", "LANG", "LANGUAGE"] {
             assert!(
-                envs.iter()
-                    .any(|(k, v)| k == key && v == "C"),
-                    "缺少 {key}=C：{envs:?}"
+                envs.iter().any(|(k, v)| k == key && v == "C"),
+                "缺少 {key}=C：{envs:?}"
             );
         }
     }
@@ -824,10 +844,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         // Initialize a git repo and make an initial commit
-        git_cmd(&dir)
-            .args(["init"])
-            .output()
-            .expect("git init");
+        git_cmd(&dir).args(["init"]).output().expect("git init");
         git_cmd(&dir)
             .args(["config", "user.email", "test@test.com"])
             .output()
@@ -887,7 +904,11 @@ mod tests {
             .run_utf8(&tmp.path, &["status", "--porcelain=v1"], false)
             .await
             .unwrap();
-        assert!(out.success, "git status should succeed despite inherited GIT_DIR: {}", out.stderr);
+        assert!(
+            out.success,
+            "git status should succeed despite inherited GIT_DIR: {}",
+            out.stderr
+        );
         std::env::remove_var("GIT_DIR");
     }
 
@@ -909,7 +930,11 @@ mod tests {
             .await
             .unwrap();
         assert!(out.success);
-        assert!(out.stdout.contains("café.txt"), "non-ASCII filename should not be escaped: {}", out.stdout);
+        assert!(
+            out.stdout.contains("café.txt"),
+            "non-ASCII filename should not be escaped: {}",
+            out.stdout
+        );
     }
 
     /// V5: 信号量限制并发 git 进程数
@@ -931,7 +956,10 @@ mod tests {
         // All should complete successfully
         for handle in handles {
             let result = handle.await.unwrap();
-            assert!(result.is_ok(), "all concurrent git commands should complete");
+            assert!(
+                result.is_ok(),
+                "all concurrent git commands should complete"
+            );
         }
     }
 
@@ -960,7 +988,11 @@ mod tests {
             .await
             .unwrap();
         assert!(out.success, "git log should succeed: {}", out.stderr);
-        assert!(out.stdout.len() > 64 * 1024, "output should be >64KB: {} bytes", out.stdout.len());
+        assert!(
+            out.stdout.len() > 64 * 1024,
+            "output should be >64KB: {} bytes",
+            out.stdout.len()
+        );
     }
 
     /// V10: run_raw 返回原始字节（不做 UTF-8 转换）
@@ -969,7 +1001,12 @@ mod tests {
         let tmp = setup_temp_repo();
         let git = GitExecutor::new();
         let out = git
-            .run_raw(&tmp.path, &["cat-file", "blob", "HEAD:README.md"], None, SIMPLE_OP_TIMEOUT)
+            .run_raw(
+                &tmp.path,
+                &["cat-file", "blob", "HEAD:README.md"],
+                None,
+                SIMPLE_OP_TIMEOUT,
+            )
             .await
             .unwrap();
         assert!(out.success, "git cat-file should succeed: {}", out.stderr);

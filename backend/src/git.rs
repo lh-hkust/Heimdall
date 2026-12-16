@@ -2312,6 +2312,119 @@ impl GitExecutor {
 
     // ---- fetch/pull/push ----
 
+    /// 构造多账户鉴权环境变量（注入 askpass 子进程，使其按 remote 绑定解析账号）。
+    fn remote_auth_envs(project_path: &str, remote: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("HEIMDALL_ASKPASS_PROJECT", project_path.to_string()),
+            ("HEIMDALL_ASKPASS_REMOTE", remote.to_string()),
+        ]
+    }
+
+    /// 多账户鉴权版 fetch_opts：注入 remote 绑定环境变量。
+    pub async fn fetch_opts_with_auth(
+        &self,
+        repo_root: &Path,
+        opts: &FetchOptions,
+        project_path: &str,
+    ) -> AppResult<Vec<FetchRefUpdate>> {
+        let mut args: Vec<String> = vec!["fetch".to_string(), "--porcelain".to_string()];
+        if opts.all {
+            args.push("--all".to_string());
+        }
+        if opts.prune {
+            args.push("--prune".to_string());
+        }
+        if let Some(r) = opts.refspec.as_deref().filter(|s| !s.trim().is_empty()) {
+            if r.starts_with('-') {
+                return Err(AppError::bad_request("refspec 不能以 - 开头"));
+            }
+            args.push(r.to_string());
+        } else if !opts.all {
+            args.push(opts.remote.clone().unwrap_or_else(|| "origin".to_string()));
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let remote_name = opts.remote.as_deref().unwrap_or("origin");
+        let envs = Self::remote_auth_envs(project_path, remote_name);
+        let out = self
+            .run_utf8_with_budget_env(repo_root, &refs, GitCommandBudget::Network, &envs)
+            .await?;
+        if !out.success {
+            return Err(classify_git_error(&out));
+        }
+        Self::parse_fetch_porcelain(&out.stdout, opts.remote.as_deref(), opts.all)
+    }
+
+    /// 多账户鉴权版 push：注入 remote 绑定环境变量。
+    pub async fn push_with_auth(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branch: &str,
+        force_with_lease: bool,
+        project_path: &str,
+    ) -> AppResult<PushOutcome> {
+        let mut args = vec!["push", "--porcelain"];
+        if force_with_lease {
+            args.push("--force-with-lease");
+        }
+        args.push(remote);
+        args.push(branch);
+        let has_upstream = self
+            .run_utf8(
+                repo_root,
+                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+                false,
+            )
+            .await
+            .map(|o| o.success && !o.stdout.trim().is_empty())
+            .unwrap_or(false);
+        if !has_upstream {
+            args.push("--set-upstream");
+        }
+        let envs = Self::remote_auth_envs(project_path, remote);
+        let timeout = GitCommandBudget::Network
+            .timeout()
+            .unwrap_or(Duration::from_secs(300));
+        let out = self.run_with_env(repo_root, &args, timeout, &envs).await?;
+        if !out.success {
+            return Err(classify_git_error(&out));
+        }
+        Ok(Self::parse_push_porcelain(&out.stdout, &out.stderr))
+    }
+
+    /// 多账户鉴权版 pull：注入 remote 绑定环境变量。
+    pub async fn pull_with_auth(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branch: &str,
+        strategy: Option<&str>,
+        project_path: &str,
+    ) -> AppResult<()> {
+        let mut args = vec!["pull"];
+        match strategy.unwrap_or("") {
+            "rebase" => args.push("--rebase"),
+            "ff_only" => args.push("--ff-only"),
+            _ => args.push("--no-rebase"),
+        }
+        args.push(remote);
+        args.push(branch);
+        let envs = Self::remote_auth_envs(project_path, remote);
+        let out = self
+            .run_utf8_with_budget_env(repo_root, &args, GitCommandBudget::Network, &envs)
+            .await?;
+        if !out.success {
+            let stderr = stderr_detail(&out);
+            let combined = format!("{} {}", stderr, out.stdout.trim());
+            let merge_in_progress = repo_root.join(".git").join("MERGE_HEAD").exists();
+            if merge_in_progress || ConflictDetector::detect_conflict(&combined).is_some() {
+                return Err(AppError::conflict("Pull 产生冲突：请解决冲突文件后继续"));
+            }
+            return Err(classify_git_error(&out));
+        }
+        Ok(())
+    }
+
     pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
         // git-cmd-framework R2 修复（D2/G7）：fetch 用 Network 档 300s（替代 complex=true 120s）
         let out = self
@@ -2326,16 +2439,76 @@ impl GitExecutor {
         Ok(())
     }
 
+    /// 解析当前分支上游对应的 remote 名（M-3，D-20261216-04）。
+    ///
+    /// `git rev-parse --abbrev-ref --symbolic-full-name @{u}` 输出 `<remote>/<branch>`，
+    /// 前半即 remote 名；无上游（或 detached HEAD）时返回 None。
+    /// 兜底再查 `git config branch.<name>.remote`（checkout 分支未推过时 @{u} 不可用）。
+    async fn upstream_remote_name(&self, repo_root: &Path) -> Option<String> {
+        let upstream = self
+            .run_utf8(
+                repo_root,
+                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+                false,
+            )
+            .await
+            .ok()?;
+        let text = upstream.stdout.trim();
+        if !upstream.success || text.is_empty() {
+            // 兜底：读当前分支的 branch.<name>.remote 配置
+            let branch = self
+                .run_utf8(repo_root, &["symbolic-ref", "--short", "HEAD"], false)
+                .await
+                .ok()?;
+            if !branch.success {
+                return None;
+            }
+            let name = branch.stdout.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let cfg = self
+                .run_utf8(
+                    repo_root,
+                    &["config", "--get", &format!("branch.{name}.remote")],
+                    false,
+                )
+                .await
+                .ok()?;
+            let remote = cfg.stdout.trim();
+            if cfg.success && !remote.is_empty() {
+                return Some(remote.to_string());
+            }
+            return None;
+        }
+        upstream_remote_from_abbrev(text)
+    }
+
     /// 3.4.5: pull using the current branch upstream (no remote/branch args).
-    pub async fn pull_default(&self, repo_root: &Path, strategy: Option<&str>) -> AppResult<()> {
+    ///
+    /// M-3（D-20261216-04）：注入 remote 绑定环境变量。UI pull 主路径恒传
+    /// branch='HEAD' 走本方法，此前无 envs 导致 remote 级鉴权退化为 host 级
+    /// 偏好；现从 upstream 解析实际 remote 名，与 fetch_opts_with_auth /
+    /// push_with_auth / pull_with_auth 的注入方式对齐。
+    pub async fn pull_default(
+        &self,
+        repo_root: &Path,
+        strategy: Option<&str>,
+        project_path: &str,
+    ) -> AppResult<()> {
         let mut args = vec!["pull"];
         match strategy.unwrap_or("") {
             "rebase" => args.push("--rebase"),
             "ff_only" => args.push("--ff-only"),
             _ => args.push("--no-rebase"),
         }
+        let remote_name = self
+            .upstream_remote_name(repo_root)
+            .await
+            .unwrap_or_else(|| "origin".to_string());
+        let envs = Self::remote_auth_envs(project_path, &remote_name);
         let out = self
-            .run_utf8_with_budget(repo_root, &args, GitCommandBudget::Network)
+            .run_utf8_with_budget_env(repo_root, &args, GitCommandBudget::Network, &envs)
             .await?;
         if !out.success {
             let stderr = stderr_detail(&out);
@@ -3039,6 +3212,17 @@ pub(crate) fn split_status_branch_header(raw: &[u8]) -> (Option<String>, &[u8]) 
 
 /// 解析 `## main...origin/main [ahead 1, behind 2]` / `## main` /
 /// `## HEAD (no branch)` / `## No commits yet on main`。
+/// M-3（D-20261216-04）：从 `@{u}` 的 `<remote>/<branch>` 缩写取 remote 名。
+///
+/// `origin/main` → `origin`；不含 `/` 的输出（如 detached `HEAD`）不产出 remote 名。
+fn upstream_remote_from_abbrev(abbrev: &str) -> Option<String> {
+    let first = abbrev.split('/').next().unwrap_or("");
+    if first.is_empty() || first == "HEAD" {
+        return None;
+    }
+    Some(first.to_string())
+}
+
 pub(crate) fn parse_status_branch_header(header: Option<&str>) -> StatusBranchInfo {
     let Some(header) = header else {
         return StatusBranchInfo::default();
@@ -5022,88 +5206,6 @@ impl GitExecutor {
             force_allowed: base.is_some(),
         })
     }
-
-    /// 3.4.13：Fetch 增强（`--all` / `--prune` / refspec），使用 `--porcelain` 一次拿到
-    /// old/new，无需额外 `for-each-ref` 子进程。
-    pub async fn fetch_opts(
-        &self,
-        repo_root: &Path,
-        opts: &FetchOptions,
-    ) -> AppResult<Vec<FetchRefUpdate>> {
-        let mut args: Vec<String> = vec!["fetch".to_string(), "--porcelain".to_string()];
-        if opts.all {
-            args.push("--all".to_string());
-        }
-        if opts.prune {
-            args.push("--prune".to_string());
-        }
-        if let Some(r) = opts.refspec.as_deref().filter(|s| !s.trim().is_empty()) {
-            if r.starts_with('-') {
-                return Err(AppError::bad_request("refspec 不能以 - 开头"));
-            }
-            args.push(r.to_string());
-        } else if !opts.all {
-            args.push(opts.remote.clone().unwrap_or_else(|| "origin".to_string()));
-        }
-        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        let out = self
-            .run_utf8_with_budget(repo_root, &refs, GitCommandBudget::Network)
-            .await?;
-        if !out.success {
-            return Err(classify_git_error(&out));
-        }
-        let mut updates = Vec::new();
-        for line in out.stdout.lines() {
-            let line = line.trim_end();
-            if line.trim().is_empty() {
-                continue;
-            }
-            let flag = line.chars().next().unwrap_or(' ');
-            let rest = if matches!(flag, '*' | '+' | '-' | '=' | '!') {
-                &line[1..]
-            } else {
-                line
-            };
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            if parts.len() < 3 {
-                continue;
-            }
-            let old_raw = parts[0];
-            let new_raw = parts[1];
-            let ref_name = parts[2].to_string();
-            let (kind, old_hash, new_hash) =
-                if flag == '-' || (zero_oid(new_raw) && !zero_oid(old_raw)) {
-                    ("deleted", hash_or_none(old_raw), None)
-                } else if flag == '*' || zero_oid(old_raw) {
-                    ("new", None, hash_or_none(new_raw))
-                } else {
-                    ("updated", hash_or_none(old_raw), hash_or_none(new_raw))
-                };
-            if new_hash.is_none() && old_hash.is_none() {
-                continue;
-            }
-            let remote = ref_name
-                .strip_prefix("refs/remotes/")
-                .and_then(|s| s.split('/').next())
-                .map(|s| s.to_string())
-                .or_else(|| opts.remote.clone())
-                .unwrap_or_else(|| {
-                    if opts.all {
-                        "all".into()
-                    } else {
-                        "origin".into()
-                    }
-                });
-            updates.push(FetchRefUpdate {
-                remote,
-                ref_name,
-                old_hash,
-                new_hash,
-                kind: kind.to_string(),
-            });
-        }
-        Ok(updates)
-    }
 }
 
 // ============================================================================
@@ -5393,6 +5495,116 @@ impl GitExecutor {
         };
         serde_json::json!({ "op": op, "commit": commit })
     }
+    /// 解析 `git fetch --porcelain` 输出。
+    fn parse_fetch_porcelain(
+        stdout: &str,
+        opts_remote: Option<&str>,
+        opts_all: bool,
+    ) -> AppResult<Vec<FetchRefUpdate>> {
+        let mut updates = Vec::new();
+        for line in stdout.lines() {
+            let line = line.trim_end();
+            if line.trim().is_empty() {
+                continue;
+            }
+            let flag = line.chars().next().unwrap_or(' ');
+            let rest = if matches!(flag, '*' | '+' | '-' | '=' | '!') {
+                &line[1..]
+            } else {
+                line
+            };
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let old_raw = parts[0];
+            let new_raw = parts[1];
+            let ref_name = parts[2].to_string();
+            let (kind, old_hash, new_hash) =
+                if flag == '-' || (zero_oid(new_raw) && !zero_oid(old_raw)) {
+                    ("deleted", hash_or_none(old_raw), None)
+                } else if flag == '*' || zero_oid(old_raw) {
+                    ("new", None, hash_or_none(new_raw))
+                } else {
+                    ("updated", hash_or_none(old_raw), hash_or_none(new_raw))
+                };
+            if new_hash.is_none() && old_hash.is_none() {
+                continue;
+            }
+            let remote = ref_name
+                .strip_prefix("refs/remotes/")
+                .and_then(|s| s.split('/').next())
+                .map(|s| s.to_string())
+                // N-2（D-20261216-04）：非 refs/remotes 前缀的 ref 回退到调用方
+                // remote，再退 origin（--all 时标 "all"）——恢复 origin/main 旧
+                // fetch_opts 的回退行为，替代会静默产出空串的 unwrap_or_default()。
+                .or_else(|| opts_remote.map(str::to_string))
+                .unwrap_or_else(|| {
+                    if opts_all {
+                        "all".to_string()
+                    } else {
+                        "origin".to_string()
+                    }
+                });
+            updates.push(FetchRefUpdate {
+                kind: kind.to_string(),
+                old_hash,
+                new_hash,
+                ref_name,
+                remote,
+            });
+        }
+        Ok(updates)
+    }
+
+    /// 解析 `git push --porcelain` 输出为 PushOutcome。
+    fn parse_push_porcelain(stdout: &str, stderr: &str) -> PushOutcome {
+        let mut outcome = PushOutcome::default();
+        for line in stdout.lines() {
+            let line = line.trim();
+            if line.is_empty() || line == "Done" || line.starts_with("To ") {
+                continue;
+            }
+            if line.starts_with('!') {
+                outcome.rejected = true;
+            }
+            if line.starts_with('+') || line.contains("forced update") {
+                outcome.forced = true;
+            }
+            if line.starts_with('=')
+                || line.starts_with('*')
+                || line.starts_with('!')
+                || line.starts_with('+')
+                || line.starts_with('-')
+            {
+                outcome.refs.push(line.to_string());
+                let mut cols = line.split('\t');
+                let flag = cols.next().unwrap_or("").trim().to_string();
+                let refspec = cols.next().unwrap_or("").trim();
+                let summary = cols.next().unwrap_or("").trim().to_string();
+                let (from, to) = refspec
+                    .split_once(':')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .unwrap_or_else(|| (refspec.to_string(), String::new()));
+                outcome.ref_updates.push(PushRefUpdate {
+                    flag,
+                    from,
+                    to,
+                    summary,
+                });
+            }
+        }
+        for line in stderr.lines() {
+            let line = line.trim_end();
+            if let Some(rest) = line.strip_prefix("remote:") {
+                let rest = rest.trim();
+                if !rest.is_empty() {
+                    outcome.remote_messages.push(rest.to_string());
+                }
+            }
+        }
+        outcome
+    }
 }
 
 #[cfg(test)]
@@ -5485,5 +5697,214 @@ mod push_link_tests {
         assert_eq!(links.len(), 2);
         assert!(links[0].contains("/pull/new/feat"));
         assert!(links[1].ends_with("/merge_requests/12"));
+    }
+}
+
+#[cfg(test)]
+mod m3_pull_default_remote_tests {
+    use super::{upstream_remote_from_abbrev, GitExecutor};
+
+    #[test]
+    fn abbrev_origin_main_yields_origin() {
+        assert_eq!(
+            upstream_remote_from_abbrev("origin/main").as_deref(),
+            Some("origin")
+        );
+        assert_eq!(
+            upstream_remote_from_abbrev("upstream/feature/x").as_deref(),
+            Some("upstream")
+        );
+    }
+
+    #[test]
+    fn abbrev_detached_or_empty_yields_none() {
+        assert!(upstream_remote_from_abbrev("HEAD").is_none());
+        assert!(upstream_remote_from_abbrev("").is_none());
+    }
+
+    #[test]
+    fn remote_auth_envs_carries_project_and_remote() {
+        let envs = GitExecutor::remote_auth_envs("proj/m3-path", "workremote");
+        assert_eq!(envs.len(), 2);
+        assert_eq!(envs[0].0, "HEIMDALL_ASKPASS_PROJECT");
+        assert_eq!(envs[0].1, "proj/m3-path");
+        assert_eq!(envs[1].0, "HEIMDALL_ASKPASS_REMOTE");
+        assert_eq!(envs[1].1, "workremote");
+    }
+}
+
+#[cfg(test)]
+mod n2_fetch_porcelain_remote_fallback_tests {
+    use super::GitExecutor;
+
+    #[test]
+    fn non_refs_remotes_ref_falls_back_to_opts_remote_then_origin() {
+        // 非 refs/remotes 前缀（如 refspec 直拉 tag refs/tags/v1）：
+        // 回退到调用方 remote，缺省再退 origin（N-2 恢复旧 fetch_opts 行为）。
+        let out = "!	3333333333333333333333333333333333333333	1111111111111111111111111111111111111111	refs/tags/v1";
+        let with_opts = GitExecutor::parse_fetch_porcelain(out, Some("myremote"), false);
+        assert_eq!(with_opts.unwrap()[0].remote, "myremote");
+        let no_opts = GitExecutor::parse_fetch_porcelain(out, None, false);
+        assert_eq!(no_opts.unwrap()[0].remote, "origin");
+        let all_mode = GitExecutor::parse_fetch_porcelain(out, None, true);
+        assert_eq!(all_mode.unwrap()[0].remote, "all");
+    }
+
+    #[test]
+    fn refs_remotes_ref_keeps_parsed_remote() {
+        // 常规 refs/remotes/<remote>/<branch> 仍按前缀解析 remote 名。
+        let out = "*	0000000000000000000000000000000000000000	2222222222222222222222222222222222222222	refs/remotes/upstream/main";
+        let updates = GitExecutor::parse_fetch_porcelain(out, Some("other"), false).unwrap();
+        assert_eq!(updates[0].remote, "upstream");
+    }
+}
+
+/// M-3（D-20261216-04）集成断言：pull_default 把 remote 绑定环境变量真正注入
+/// git 子进程。
+///
+/// 机制：clone 一个 file:// bare 仓库并命名为非默认 remote（`workremote`），
+/// 制造「本地有提交 + 远端有新提交」的真合并触发 post-merge hook；hook 把
+/// 自身进程环境落盘。断言快照含 `HEIMDALL_ASKPASS_PROJECT` 与
+/// `HEIMDALL_ASKPASS_REMOTE=workremote`（非 origin），证明 envs 注入与
+/// upstream remote 名解析均真实生效。剥离 pull_default 的 envs 注入
+/// （受控实验）后本断言变红。
+#[cfg(test)]
+mod m3_pull_default_env_injection_tests {
+    use super::GitExecutor;
+    use std::path::{Path, PathBuf};
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(dir)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use crate::process::spawn::CREATE_NO_WINDOW;
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output().expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} 失败: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> TempDir {
+        let dir =
+            std::env::temp_dir().join(format!("heimdall-m3-pull-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        TempDir(dir)
+    }
+
+    fn posix(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    #[tokio::test]
+    async fn pull_default_injects_remote_binding_envs_into_git_process() {
+        let base = temp_dir("env-dump");
+        let root = base.0.clone();
+        let src = root.join("src");
+        let bare = root.join("bare.git");
+        let repo_a = root.join("A");
+        let repo_b = root.join("B");
+        let dump = root.join("env-dump.txt");
+        std::fs::create_dir_all(&src).expect("mkdir src");
+
+        // 1) 种子仓库（file:// bare 链路，规避 credential 弹窗）
+        run_git(&src, &["init", "-b", "main"]);
+        run_git(&src, &["config", "user.email", "m3@test.local"]);
+        run_git(&src, &["config", "user.name", "m3"]);
+        std::fs::write(src.join("seed.txt"), "seed\n").expect("write seed");
+        run_git(&src, &["add", "seed.txt"]);
+        run_git(&src, &["commit", "-m", "seed"]);
+        run_git(
+            &src,
+            &[
+                "clone",
+                "--bare",
+                &format!("file:///{}", posix(&src)),
+                &posix(&bare),
+            ],
+        );
+
+        // 2) A：远端故意命名为 workremote（非 origin）→ upstream 解析出的 remote 名必须等于它
+        run_git(
+            &root,
+            &[
+                "clone",
+                "--origin",
+                "workremote",
+                &format!("file:///{}", posix(&bare)),
+                &posix(&repo_a),
+            ],
+        );
+        run_git(&repo_a, &["config", "user.email", "a@test.local"]);
+        run_git(&repo_a, &["config", "user.name", "A"]);
+        run_git(&repo_a, &["config", "core.editor", "true"]); // 防 merge 编辑器挂起
+
+        // 3) B：推一个新提交到 bare（远端前进）
+        run_git(
+            &root,
+            &[
+                "clone",
+                &format!("file:///{}", posix(&bare)),
+                &posix(&repo_b),
+            ],
+        );
+        run_git(&repo_b, &["config", "user.email", "b@test.local"]);
+        run_git(&repo_b, &["config", "user.name", "B"]);
+        std::fs::write(repo_b.join("b.txt"), "b\n").expect("write b");
+        run_git(&repo_b, &["add", "b.txt"]);
+        run_git(&repo_b, &["commit", "-m", "b"]);
+        run_git(&repo_b, &["push", "origin", "main"]);
+
+        // 4) A：本地另一提交 → pull 必为真合并，post-merge hook 必触发
+        std::fs::write(repo_a.join("a.txt"), "a\n").expect("write a");
+        run_git(&repo_a, &["add", "a.txt"]);
+        run_git(&repo_a, &["commit", "-m", "a"]);
+        let hooks = repo_a.join(".git").join("hooks");
+        std::fs::create_dir_all(&hooks).expect("mkdir hooks");
+        // hook 内容仅 LF 行尾（sh 解释器不接受 CRLF shebang）
+        let hook = format!("#!/bin/sh\nenv > \"{}\"\n", posix(&dump));
+        std::fs::write(hooks.join("post-merge"), hook.as_bytes()).expect("write hook");
+
+        // 5) 被测路径：pull_default（upstream 主路径）注入 envs
+        let git = GitExecutor::new();
+        git.pull_default(&repo_a, None, "proj/m3-path")
+            .await
+            .expect("pull_default 应成功（file:// 远端无认证需求）");
+
+        // 6) 断言 env 快照：remote 绑定变量已进入 git 子进程环境
+        let dumped = std::fs::read_to_string(&dump).expect("post-merge hook 应落盘 env 快照");
+        let lines: Vec<&str> = dumped.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| *l == "HEIMDALL_ASKPASS_PROJECT=proj/m3-path"),
+            "env 快照缺 HEIMDALL_ASKPASS_PROJECT（剥离 envs 注入时本断言变红）"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| *l == "HEIMDALL_ASKPASS_REMOTE=workremote"),
+            "env 快照 HEIMDALL_ASKPASS_REMOTE 应为 workremote（upstream 解析），实际:\n{dumped}"
+        );
     }
 }

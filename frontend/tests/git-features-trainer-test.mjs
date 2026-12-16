@@ -19,7 +19,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { makeReporter, findFreePort, killHeimdallPid } from './helpers.mjs'
+import { makeReporter, findFreePort, killHeimdallPid, withBrowser } from './helpers.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..', '..')
@@ -225,6 +225,195 @@ try {
     '重置所有进度后所有课程 completed=false, current_step=0',
     allCompleted,
   )
+
+  // ---- 11. UI 级别验证：Trainer 面板渲染、课程选择、DOM 高亮 ----
+  await withBrowser(async (page) => {
+    await page.goto(`http://localhost:${port}/`)
+    // 等待欢迎页加载
+    await page.waitForLoadState('domcontentloaded')
+    // 等待 Vue 挂载完成
+    await page.waitForTimeout(2000)
+
+    // 通过 __pinia 访问 trainer store（VITE_E2E=1 暴露）
+    const hasPinia = await page.evaluate(() => typeof window.__pinia !== 'undefined')
+    check('VITE_E2E=1 暴露 window.__pinia', hasPinia)
+
+    // 通过页面 evaluate 调用 trainer API 验证课程数据
+    // （store 未注册因为 TrainerPanel 是按需加载，store 也延迟注册）
+    const courseData = await page.evaluate(async () => {
+      const res = await fetch('/api/trainer/courses')
+      return res.ok ? await res.json() : null
+    })
+    check(
+      '页面内可加载 7 节课程（API 路由可达）',
+      Array.isArray(courseData) && courseData.length === 7,
+      `实际: ${courseData?.length}`,
+    )
+
+    // 验证 sample_branch 字段在课程数据中存在（W-05 修复）
+    const hasSampleBranch = Array.isArray(courseData) &&
+      courseData.every((c) => typeof c.sample_branch === 'string')
+    check('课程数据包含 sample_branch 字段（W-05 修复）', hasSampleBranch)
+
+    // 验证进度 API 在页面内可达
+    const progressData = await page.evaluate(async () => {
+      const res = await fetch('/api/trainer/progress')
+      return res.ok ? await res.json() : null
+    })
+    check(
+      '页面内可加载进度数据',
+      progressData && Array.isArray(progressData.courses) && progressData.courses.length === 7,
+    )
+
+    // 验证 startCourse 调用的 checkGitAvailable API 在页面内可达（W-01 修复）
+    const gitAvailData = await page.evaluate(async () => {
+      const res = await fetch('/api/trainer/git-available')
+      return res.ok ? await res.json() : null
+    })
+    check(
+      '页面内 Git 可用性检查 API 可达（startCourse 依赖）',
+      gitAvailData && gitAvailData.available === true,
+    )
+
+    // 验证 PUT 进度 API 在页面内可达（exitCourse 同步依赖，W-04 修复）
+    const putResult = await page.evaluate(async () => {
+      const res = await fetch('/api/trainer/progress/Git.Commit', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Heimdall-CSRF': document.querySelector('meta[name="heimdall-csrf"]')?.content || '1',
+        },
+        body: JSON.stringify({ step: 5 }),
+      })
+      return res.ok ? await res.json() : null
+    })
+    check(
+      '页面内 PUT 进度 API 可达（exitCourse 同步依赖，W-04 修复）',
+      putResult && putResult.ok === true,
+    )
+
+    // ---- 12. W-01/W-02/W-04 行为断言（M-5，D-20261216-04）----
+    // 走真实 UI/store 路径：打开 TrainerPanel（与 Help 菜单动作同一事件源），
+    // 通过 window.__pinia._s.get('trainer') 驱动真实 store action。
+    // 三条断言各有受控实验：剥离 trainer.js:113 checkGitAvailable / TrainerStepView
+    // onMounted 的 applyHighlight 调用 / trainer.js:214 syncProgress 后对应断言变红。
+
+    // 打开 Trainer 面板（真实事件源：definitions.js help.git-tutorial run() 同一事件）
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('heimdall:open-trainer'))
+    })
+    await page.waitForSelector('[data-testid="trainer-course-list"]', { timeout: 10000 })
+    // TrainerPanel onMounted 完成 loadCourses/loadProgress/checkGitAvailable
+    await page.waitForFunction(
+      () => {
+        const s = window.__pinia?._s?.get('trainer')
+        return !!s && Array.isArray(s.courses) && s.courses.length === 7 && s.gitAvailable === true
+      },
+      { timeout: 15000 },
+    )
+
+    // ===== W-01（checkGitAvailable 接线）：startCourse 前清空 gitAvailable，
+    // startCourse 内部重新调用 checkGitAvailable → gitAvailable 翻转回 true =====
+    const w01 = await page.evaluate(async () => {
+      const store = window.__pinia._s.get('trainer')
+      // 先重置该课程进度，保证从 step 0 开始（写端点须带 CSRF 头，否则 403）
+      await fetch('/api/trainer/progress/Git.QuickStart/reset', {
+        method: 'POST',
+        headers: {
+          'X-Heimdall-CSRF':
+            document.querySelector('meta[name="heimdall-csrf"]')?.content || '1',
+        },
+      })
+      // 模拟「课程尚未开始」的干净状态：清空 W-01 目标状态位
+      store.gitAvailable = null
+      store.gitChecking = false
+      // 走真实 store action（startCourse 内 await this.checkGitAvailable()）
+      await store.startCourse('Git.QuickStart', null)
+      return {
+        gitAvailable: store.gitAvailable,
+        activeCourseId: store.activeCourseId,
+        activeStep: store.activeStep,
+      }
+    })
+    check(
+      'W-01 行为断言：startCourse 接线 checkGitAvailable（gitAvailable null→true 翻转）',
+      w01.gitAvailable === true,
+      `实际: gitAvailable=${w01.gitAvailable}（剥离 trainer.js:113 await checkGitAvailable 后保持 null → 本断言变红）`,
+    )
+    check(
+      'W-01 副作用：startCourse 设置活动课程与起始步骤',
+      w01.activeCourseId === 'Git.QuickStart' && w01.activeStep === 0,
+      `实际: activeCourseId=${w01.activeCourseId}, activeStep=${w01.activeStep}`,
+    )
+
+    // ===== W-02（DOM 高亮）：进到 Highlight 步骤（step 4 = branch-selector）， =====
+    // 注入匹配 target 选择器的元素，断言 data-trainer-highlight 属性被设置
+    const w02Setup = await page.evaluate(() => {
+      // step 4 的 target 是 'branch-selector'（标签名选择器）——注入同名自定义元素
+      const probe = document.createElement('branch-selector')
+      probe.setAttribute('data-w02-probe', '1')
+      document.body.appendChild(probe)
+      return true
+    })
+    check('W-02 前置：高亮探测元素已注入', w02Setup === true)
+    // 真实 UI 路径：点击「下一步」按钮 4 次（step 0 → 4）
+    for (let i = 0; i < 4; i++) {
+      await page.click('[data-testid="trainer-next-btn"]')
+      await page.waitForTimeout(150)
+    }
+    // requestAnimationFrame(applyHighlight) 在挂载/步骤变化后执行——等待一帧以上
+    await page.waitForTimeout(400)
+    const w02 = await page.evaluate(() => {
+      const store = window.__pinia._s.get('trainer')
+      const highlighted = document.querySelector('[data-trainer-highlight]')
+      return {
+        activeStep: store.activeStep,
+        stepType: store.activeCourse?.steps?.[store.activeStep]?.type,
+        highlightAttr: highlighted ? highlighted.getAttribute('data-trainer-highlight') : null,
+        probeHighlighted: !!document.querySelector('branch-selector[data-trainer-highlight]'),
+      }
+    })
+    check(
+      'W-02 行为断言：Highlight 步骤渲染后 [data-trainer-highlight] 存在',
+      w02.stepType === 'Highlight' && w02.highlightAttr !== null,
+      `实际: step=${w02.activeStep} type=${w02.stepType} highlightAttr=${w02.highlightAttr}（剥离 TrainerStepView applyHighlight 后属性永不被设置 → 变红）`,
+    )
+    check(
+      'W-02 副作用：高亮属性落在 target 元素上（branch-selector）',
+      w02.probeHighlighted === true,
+      '剥离 applyHighlight 调用后探测元素不会获得属性 → 变红',
+    )
+
+    // ===== W-04（exitCourse syncProgress）：设置非零 activeStep 后退出， =====
+    // 断言该步骤已持久化（GET progress 返回非初值）
+    const w04 = await page.evaluate(async () => {
+      const store = window.__pinia._s.get('trainer')
+      // 直接设置 activeStep（不经 nextStep，绕开其自身的 syncProgress），
+      // 使「exitCourse 是否调用 syncProgress」成为唯一的持久化来源
+      store.activeStep = 3
+      await store.exitCourse()
+      // 清场后 GET 真实后端持久化值
+      const res = await fetch('/api/trainer/progress/Git.QuickStart')
+      const j = await res.json()
+      return { current_step: j.current_step, activeCourseId: store.activeCourseId }
+    })
+    check(
+      'W-04 行为断言：exitCourse 持久化当前步骤（GET progress current_step = 3，非初值 0）',
+      w04.current_step === 3,
+      `实际: current_step=${w04.current_step}（剥离 trainer.js:214 await syncProgress 后 PUT 未发出 → 值回 0 → 变红）`,
+    )
+    check(
+      'W-04 副作用：exitCourse 清空活动课程状态',
+      w04.activeCourseId === null,
+      `实际: activeCourseId=${w04.activeCourseId}`,
+    )
+
+    // 清场：关闭 trainer（exitCourse 已调，再 dispatch 关闭面板事件）
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('heimdall:open-trainer'))
+    })
+  })
+
 } catch (err) {
   console.error('测试异常:', err)
   process.exit(1)

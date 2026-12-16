@@ -30,6 +30,13 @@ import {
   githubCompare,
   githubSetProjectRemote,
   githubValidateActions,
+  githubListBindings,
+  githubSetBinding,
+  githubDeleteBinding,
+  githubResolveAccount,
+  githubGetSuppress,
+  githubSetSuppress,
+  githubResetSuppress,
 } from '../api'
 
 /**
@@ -345,6 +352,33 @@ export const useGithubStore = defineStore('github', {
       const result = await githubResolvePullComment(projectId, number, commentId, resolved)
       if (this.selectedNumber === number) await this.loadDetail(projectId, number)
       return result
+    },
+
+    // ---- remote 级账号绑定 ----
+    async listBindings(projectId) {
+      const res = await githubListBindings(projectId)
+      // client.js 拦截器已解包（NEW-MAJOR-1）：res 即 body，再取 .data 恒 undefined
+      return res.bindings
+    },
+    async setBinding(projectId, remote, accountId) {
+      await githubSetBinding(projectId, remote, accountId)
+    },
+    async deleteBinding(projectId, remote) {
+      await githubDeleteBinding(projectId, remote)
+    },
+    async resolveForRemote(projectId, remote) {
+      const res = await githubResolveAccount(projectId, remote)
+      return res
+    },
+    async getSuppress(projectId) {
+      const res = await githubGetSuppress(projectId)
+      return res
+    },
+    async setSuppress(projectId, scope, remote) {
+      await githubSetSuppress(projectId, scope, remote)
+    },
+    async resetSuppress(projectId) {
+      await githubResetSuppress(projectId)
     },
   },
 })

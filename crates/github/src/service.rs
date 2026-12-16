@@ -359,6 +359,88 @@ impl GithubService {
         self.store.project_remote(project_path).await
     }
 
+    // ---- remote 级绑定（多账户鉴权） ----
+
+    /// 按项目 + remote 解析应使用的账户（remote 绑定 → 仓库默认 → 全局默认 → 唯一账户）。
+    ///
+    /// 返回 `(account, resolve_level)`：`resolve_level` 标识命中层级。
+    pub async fn resolve_for_remote(
+        &self,
+        project_path: Option<&str>,
+        remote_name: Option<&str>,
+    ) -> Option<(GithubAccount, crate::ResolveLevel)> {
+        self.store
+            .resolve_for_remote(project_path, remote_name)
+            .await
+    }
+
+    /// 设置 remote 级绑定；`account_id = None` 时清除绑定。
+    ///
+    /// 绑定后同时更新该 host 的 git 鉴权偏好（askpass 在 prompt 不含 login 时精确取到该账户）。
+    pub async fn set_remote_default(
+        &self,
+        project_path: &str,
+        remote_name: &str,
+        account_id: Option<&str>,
+    ) -> GithubResult<()> {
+        self.store
+            .set_remote_default(project_path, remote_name, account_id)
+            .await?;
+        if let Some(id) = account_id {
+            if let Some(account) = self.store.get(id).await {
+                if let Err(err) = self
+                    .vault
+                    .set_git_preferred_login(account.server.host(), &account.login)
+                {
+                    tracing::warn!(host = %account.server.host(), error = %err, "写入 git 鉴权偏好失败");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 查询 remote 级绑定 id。
+    pub async fn remote_default(&self, project_path: &str, remote_name: &str) -> Option<String> {
+        self.store.remote_default(project_path, remote_name).await
+    }
+
+    /// 列出某仓库下所有 remote 绑定。
+    pub async fn remote_defaults_for(&self, project_path: &str) -> Vec<(String, String)> {
+        self.store.remote_defaults_for(project_path).await
+    }
+
+    // ---- 引导静默 ----
+
+    /// 判断指定 remote 的绑定引导是否被静默。
+    pub async fn is_suppressed(&self, project_path: &str, remote_name: &str) -> bool {
+        self.store.is_suppressed(project_path, remote_name).await
+    }
+
+    /// 静默指定 remote 的绑定引导。
+    pub async fn suppress_remote(&self, project_path: &str, remote_name: &str) -> GithubResult<()> {
+        self.store.suppress_remote(project_path, remote_name).await
+    }
+
+    /// 静默指定仓库所有 remote 的绑定引导。
+    pub async fn suppress_repo(&self, project_path: &str) -> GithubResult<()> {
+        self.store.suppress_repo(project_path).await
+    }
+
+    /// 全局静默绑定引导。
+    pub async fn suppress_global(&self) -> GithubResult<()> {
+        self.store.suppress_global().await
+    }
+
+    /// 重置所有静默配置（恢复全部引导提示）。
+    pub async fn reset_suppress(&self) -> GithubResult<()> {
+        self.store.reset_suppress().await
+    }
+
+    /// 获取静默配置快照。
+    pub async fn suppress_config(&self) -> crate::SuppressSnapshot {
+        self.store.suppress_config().await
+    }
+
     /// 已登录账户覆盖的服务器集合（远程识别时用于区分 GHE 与其它托管平台）。
     pub async fn servers(&self) -> Vec<GithubServer> {
         self.store.servers().await

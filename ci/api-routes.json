@@ -471,6 +471,19 @@
       ]
     },
     {
+      "path": "/api/repos/:id/github/bindings",
+      "methods": [
+        "GET",
+        "PUT"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/bindings/:remote",
+      "methods": [
+        "DELETE"
+      ]
+    },
+    {
       "path": "/api/repos/:id/github/branches/delete",
       "methods": [
         "POST"
@@ -598,7 +611,26 @@
       ]
     },
     {
+      "path": "/api/repos/:id/github/resolve",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
       "path": "/api/repos/:id/github/share",
+      "methods": [
+        "POST"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/suppress",
+      "methods": [
+        "GET",
+        "PUT"
+      ]
+    },
+    {
+      "path": "/api/repos/:id/github/suppress/reset",
       "methods": [
         "POST"
       ]

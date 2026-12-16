@@ -7,7 +7,7 @@
         <button
           class="trainer-close-btn"
           data-testid="trainer-close-btn"
-          @click="store.exitCourse()"
+          @click="onCloseBtn"
         >
           ✕
         </button>
@@ -127,11 +127,13 @@
 <script setup>
 import { computed, onMounted } from 'vue'
 import { useTrainerStore } from '../stores/trainer'
+import { useProjectStore } from '../stores/project'
 import TrainerStepView from './TrainerStepView.vue'
 
 const emit = defineEmits(['close'])
 
 const store = useTrainerStore()
+const projectStore = useProjectStore()
 
 const currentStepData = computed(() => {
   if (!store.activeCourse || !store.activeCourse.steps) return null
@@ -152,13 +154,22 @@ function courseProgress(courseId) {
   return store.progress.find((p) => p.course_id === courseId) || null
 }
 
-function onSelectCourse(courseId) {
-  store.startCourse(courseId)
+// W-01 修复：startCourse 改为 async，传递当前项目路径用于课程准备
+async function onSelectCourse(courseId) {
+  // 从 project store 获取当前打开的项目路径（可能为 null）
+  const projectPath = projectStore.current?.path || null
+  await store.startCourse(courseId, projectPath)
 }
 
-function onComplete() {
-  store.completeCourse()
-  store.exitCourse()
+// W-04 修复：exitCourse 改为 async，等待进度同步完成
+async function onComplete() {
+  await store.completeCourse()
+  await store.exitCourse()
+  emit('close')
+}
+
+async function onCloseBtn() {
+  await store.exitCourse()
   emit('close')
 }
 

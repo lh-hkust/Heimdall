@@ -173,13 +173,17 @@
           </el-tab-pane>
           <el-tab-pane :label="t('repo.remote')" name="remote" data-testid="repo-tab-remote">
             <RemotePanel
+              ref="remotePanelRef"
               :remotes="repo.remotes"
               :credentials="remote.credentials"
               :operating="remote.operating"
+              :project-id="repo.id"
+              :repo-name="repo.name"
               @fetch="handleFetch"
               @pull="handlePull"
               @push="handlePush"
               @manage="remoteManageVisible = true"
+              @add-account="githubLoginVisible = true"
             />
             <el-divider />
             <el-tooltip :disabled="!opInProgress" :content="t('repo.opInProgressHint')" placement="top">
@@ -427,7 +431,16 @@
       :repo-id="repo.id"
       :path="submoduleChangePath"
     />
-    <RemoteManageDialog v-model="remoteManageVisible" />
+    <!-- D-20261216-01：远程管理对话框懒挂载（v-if 同 ref，对齐 ModalCommitDialog 先例） -->
+    <RemoteManageDialog v-if="remoteManageVisible" v-model="remoteManageVisible" />
+    <!-- M-2（D-20261216-04）：GitHub 登录对话框懒挂载——「+ 添加新账号」专用
+         路由目标（@add-account）。GithubLoginDialog 已随 GithubPanel 静态图进入
+         index chunk（App.vue 工具窗注册），此处懒引用复用同一模块，不新增 chunk。 -->
+    <GithubLoginDialog
+      v-if="githubLoginVisible"
+      v-model="githubLoginVisible"
+      @done="onGithubLoginDone"
+    />
     <GitignoreDialog v-model="gitignoreVisible" :initial-paths="gitignoreInitialPaths" />
     <AuthDialog
       v-model="authVisible"
@@ -491,7 +504,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, EditPen, MapLocation, PriceTag, Refresh, Loading } from '@element-plus/icons-vue'
 import {
@@ -519,7 +532,13 @@ import CommitHistory from '../components/CommitHistory.vue'
 import SimpleDiffViewer from '../components/diff/SimpleDiffViewer.vue'
 import DiffChainNavigator from '../components/diff/DiffChainNavigator.vue'
 import BranchSelector from '../components/BranchSelector.vue'
-import RemotePanel from '../components/RemotePanel.vue'
+// D-20261216-01（bundle 超预算）：RemotePanel 按需加载——对齐 TrainerPanel /
+// ModalCommitDialog 先例。远程工具栏位于仓库视图的「远程」Tab，非应用首屏路径；
+// 拆出独立 chunk 后，多账户的 AccountPicker / BindGuideToast（其内部再按需拆分）
+// 不再计入首屏 bundle。ref 侧调用均为 ?. 空安全，chunk 未就绪时静默跳过。
+const RemotePanel = defineAsyncComponent(
+  () => import('../components/RemotePanel.vue'),
+)
 import MergeDialog from '../components/MergeDialog.vue'
 import ResetDialog from '../components/ResetDialog.vue'
 import MainAreaHeader from '../components/MainAreaHeader.vue'
@@ -538,7 +557,17 @@ import OperationBanner from '../components/OperationBanner.vue'
 import RebaseDialog from '../components/RebaseDialog.vue'
 import WorktreeDialog from '../components/WorktreeDialog.vue'
 import SubmoduleDialog from '../components/SubmoduleDialog.vue'
-import RemoteManageDialog from '../components/RemoteManageDialog.vue'
+// D-20261216-01（bundle 超预算）：远程管理对话框按需 chunk——与 RemotePanel
+// 同属远程 Tab 的交互触发组件（「管理远程」按钮打开），非首屏路径。
+const RemoteManageDialog = defineAsyncComponent(
+  () => import('../components/RemoteManageDialog.vue'),
+)
+// M-2（D-20261216-04）：GitHub 登录对话框按需挂载——账号选择器「+ 添加新账号」
+// 路由至此。模块已由 GithubPanel 静态图（App.vue 工具窗注册）打进 index chunk，
+// 懒引用复用同一模块图，零新增 chunk。
+const GithubLoginDialog = defineAsyncComponent(
+  () => import('../components/github/GithubLoginDialog.vue'),
+)
 import GitignoreDialog from '../components/GitignoreDialog.vue'
 import CommitHooksPanel from '../components/CommitHooksPanel.vue'
 import AuthDialog from '../components/AuthDialog.vue'
@@ -587,6 +616,14 @@ const rebaseVisible = ref(false)
 const worktreeVisible = ref(false)
 const submoduleVisible = ref(false)
 const remoteManageVisible = ref(false)
+const remotePanelRef = ref(null)
+// M-2（D-20261216-04）：GitHub 登录对话框可见性（「+ 添加新账号」专用路由）
+const githubLoginVisible = ref(false)
+
+// M-2：登录完成回调——刷新 RemotePanel 账户/绑定/静默快照，新账户立即可选
+function onGithubLoginDone() {
+  remotePanelRef.value?.loadAccountInfo()
+}
 
 // 文件搜索状态（3.2.3）
 const searchQuery = ref('')
@@ -1935,6 +1972,13 @@ watch(() => repo.id, (v) => {
 /// 3.4.13：识别 AUTHENTICATION_REQUIRED → 弹认证框，并在保存凭证后重试一次。
 async function maybeAuthChallenge(e, retry, remoteName) {
   const err = normalizeError(e, '')
+  // 多账户鉴权：AUTHENTICATION_FAILED 时弹出账号选择器而非凭证输入框
+  if (err.code === 'AUTHENTICATION_FAILED') {
+    // 尝试从 github store 找到已试过的账号
+    const triedAccountName = remotePanelRef.value?.autoAccountName || remotePanelRef.value?.boundAccountName || ''
+    remotePanelRef.value?.onAuthFailure('', triedAccountName)
+    return true
+  }
   if (err.code === 'AUTHENTICATION_REQUIRED' && err.challenge) {
     authChallenge.value = err.challenge
     pendingAuth = retry
@@ -2022,6 +2066,7 @@ async function handleFetch({ remote: name, all = false, prune = false, auth_retr
         ? t('repo.remotePanel.fetchUpdated', { count })
         : t('repo.remotePanel.fetchDone'),
     )
+    remotePanelRef.value?.onOperationSuccess()
   } catch (e) {
     if (!_fromAuth && await maybeAuthChallenge(
       e,
@@ -2037,6 +2082,7 @@ async function handlePull({ remote: name, strategy, auth_retry = false, _fromAut
     await remote.pull(repo.id, name, 'HEAD', strategy, { auth_retry })
     await repo.loadAll(repo.id)
     ElMessage.success(t('repo.remotePanel.pullDone'))
+    remotePanelRef.value?.onOperationSuccess()
   } catch (e) {
     if (!_fromAuth && await maybeAuthChallenge(
       e,
@@ -2090,6 +2136,7 @@ async function handlePush({
     )
     const msgs = Array.isArray(result?.remote_messages) ? result.remote_messages : []
     ElMessage.success(msgs.length ? t('r3.pushDoneWithMessages', { done: t('repo.remotePanel.pushDone'), messages: msgs.join(t('r3.warningSep')) }) : t('repo.remotePanel.pushDone'))
+    remotePanelRef.value?.onOperationSuccess()
   } catch (e) {
     if (!_fromAuth && await maybeAuthChallenge(
       e,

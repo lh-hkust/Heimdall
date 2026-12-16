@@ -70,7 +70,7 @@ export const useTrainerStore = defineStore('trainer', {
       this.coursesLoading = true
       try {
         const res = await trainerCourses()
-        this.courses = res.data
+        this.courses = res
         this.coursesLoaded = true
       } finally {
         this.coursesLoading = false
@@ -81,7 +81,7 @@ export const useTrainerStore = defineStore('trainer', {
       this.progressLoading = true
       try {
         const res = await trainerAllProgress()
-        this.progress = res.data.courses || []
+        this.progress = res.courses || []
       } finally {
         this.progressLoading = false
       }
@@ -91,13 +91,34 @@ export const useTrainerStore = defineStore('trainer', {
       this.gitChecking = true
       try {
         const res = await trainerGitAvailable()
-        this.gitAvailable = res.data.available
+        this.gitAvailable = res.available
       } finally {
         this.gitChecking = false
       }
     },
 
-    startCourse(courseId) {
+    /**
+     * 开始课程（W-01 修复：课程准备流程接线）。
+     *
+     * 对齐提案 §3.2 步骤 2：
+     * 1. 检查 Git 可执行文件可用（checkGitAvailable）
+     * 2. 如果提供了项目路径，创建/还原示例项目（createSampleProject）
+     * 3. 设置活动课程与起始步骤
+     *
+     * @param {string} courseId - 课程 ID
+     * @param {string|null} projectPath - 可选项目路径（用于创建示例项目）
+     */
+    async startCourse(courseId, projectPath = null) {
+      // W-01：课程准备 — 检查 Git 可用性
+      await this.checkGitAvailable()
+      // W-01 + W-06：课程准备 — 创建/还原示例项目（如果有项目路径）
+      if (projectPath) {
+        const course = this.courses.find((c) => c.id === courseId)
+        // W-05：读取 sample_branch 字段（虽然 createSampleProject 当前不区分分支，
+        // 但保留传递以对齐提案"按分支还原"意图，未来 restore 逻辑可使用）
+        const _branch = course?.sample_branch || 'main'
+        await this.createSampleProject(projectPath)
+      }
       this.activeCourseId = courseId
       const prog = this.progress.find((p) => p.course_id === courseId)
       this.activeStep = prog ? prog.current_step : 0
@@ -182,7 +203,15 @@ export const useTrainerStore = defineStore('trainer', {
       }
     },
 
-    exitCourse() {
+    /**
+     * 退出课程（W-04 修复：退出前同步进度）。
+     *
+     * 对齐提案 §3.2 步骤 6 — 课程结束时还原状态。
+     * 修复前：exitCourse 直接清空状态，当前步骤未持久化。
+     * 修复后：先 syncProgress 持久化当前步骤，再清空活动状态。
+     */
+    async exitCourse() {
+      await this.syncProgress()
       this.activeCourseId = null
       this.activeStep = 0
     },

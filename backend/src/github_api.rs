@@ -62,6 +62,18 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/github/context", get(repo_context))
         .route("/repos/:id/github/account", put(set_project_account))
         .route("/repos/:id/github/remote", put(set_project_remote))
+        // ---- remote 级账号绑定（多账户鉴权） ----
+        .route("/repos/:id/github/bindings", get(list_bindings))
+        .route("/repos/:id/github/bindings", put(set_binding))
+        .route(
+            "/repos/:id/github/bindings/:remote",
+            axum::routing::delete(delete_binding),
+        )
+        .route("/repos/:id/github/resolve", get(resolve_account_for_remote))
+        // ---- 引导静默 ----
+        .route("/repos/:id/github/suppress", get(get_suppress))
+        .route("/repos/:id/github/suppress", put(set_suppress))
+        .route("/repos/:id/github/suppress/reset", post(reset_suppress))
         // ---- Pull Request ----
         .route("/repos/:id/github/pulls", get(list_pulls).post(create_pull))
         .route("/repos/:id/github/pulls/:number", get(get_pull))
@@ -613,6 +625,214 @@ async fn set_project_account(
     state
         .github
         .set_project_default(&project_path, account_id)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------- remote 级账号绑定（多账户鉴权） ----------------
+
+/// 列出某仓库所有 remote 的账号绑定。
+async fn list_bindings(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+) -> AppResult<Json<Value>> {
+    let root = resolve_project_root(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
+    let accounts = state.github.accounts().await;
+    let account_map: std::collections::HashMap<String, &GithubAccount> =
+        accounts.iter().map(|a| (a.id.clone(), a)).collect();
+    let bindings = state.github.remote_defaults_for(&project_path).await;
+    let mut rows: Vec<Value> = Vec::new();
+    for remote in &remotes {
+        let bound_account_id = bindings
+            .iter()
+            .find(|(name, _)| name == &remote.name)
+            .map(|(_, id)| id.clone());
+        let mut entry = serde_json::json!({
+            "remote": remote.name,
+            "url": remote.url,
+            "account_id": bound_account_id,
+        });
+        if let Some(id) = &bound_account_id {
+            if let Some(account) = account_map.get(id) {
+                entry["account"] = serde_json::to_value(account).unwrap_or(Value::Null);
+            }
+        } else {
+            entry["account"] = Value::Null;
+        }
+        rows.push(entry);
+    }
+    Ok(Json(json!({ "bindings": rows })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetBindingRequest {
+    remote: String,
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+/// 设置或清除 remote 级账号绑定。
+async fn set_binding(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Json(req): Json<SetBindingRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let remote = req.remote.trim();
+    if remote.is_empty() {
+        return Err(AppError::bad_request("远程名不能为空"));
+    }
+    let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
+    if !remotes.iter().any(|r| r.name == remote) {
+        return Err(AppError::bad_request(format!(
+            "远程仓库 {remote} 不存在，请刷新后重试"
+        )));
+    }
+    let account_id = req.account_id.as_deref().filter(|s| !s.is_empty());
+    state
+        .github
+        .set_remote_default(&project_path, remote, account_id)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// 删除 remote 级账号绑定。
+async fn delete_binding(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((project_id, remote)): AxumPath<(String, String)>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    state
+        .github
+        .set_remote_default(&project_path, &remote, None)
+        .await
+        .map_err(map_github_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveQuery {
+    #[serde(default)]
+    remote: Option<String>,
+}
+
+/// 解析某 remote 应使用的账号（含命中层级），供前端预览解析链。
+async fn resolve_account_for_remote(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(query): Query<ResolveQuery>,
+) -> AppResult<Json<Value>> {
+    let root = resolve_project_root(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let remote_name = query.remote.as_deref().filter(|s| !s.is_empty());
+    match state
+        .github
+        .resolve_for_remote(Some(&project_path), remote_name)
+        .await
+    {
+        Some((account, level)) => Ok(Json(json!({
+            "account": serde_json::to_value(&account).unwrap_or(Value::Null),
+            "level": serde_json::to_value(level).unwrap_or(Value::Null),
+            "resolved": true,
+            "remote": remote_name.unwrap_or(""),
+        }))),
+        None => Ok(Json(json!({
+            "account": Value::Null,
+            "level": Value::Null,
+            "resolved": false,
+            "remote": remote_name.unwrap_or(""),
+        }))),
+    }
+}
+
+/// 获取某仓库的引导静默配置。
+async fn get_suppress(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+) -> AppResult<Json<Value>> {
+    let root = resolve_project_root(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    let snapshot = state.github.suppress_config().await;
+    let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
+    let remote_suppress: Vec<Value> = remotes
+        .iter()
+        .map(|r| {
+            let name = r.name.clone();
+            let suppressed = snapshot.is_suppressed(&project_path, &name);
+            json!({ "remote": name, "suppressed": suppressed })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "global": snapshot.global, "remotes": remote_suppress }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetSuppressRequest {
+    scope: String,
+    #[serde(default)]
+    remote: Option<String>,
+}
+
+/// 设置引导静默（不提醒某 remote 的绑定引导）。
+async fn set_suppress(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+    Json(req): Json<SetSuppressRequest>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let root = resolve_project_root(&state, &project_id).await?;
+    let project_path = root.to_string_lossy().replace('\\', "/");
+    match req.scope.as_str() {
+        "remote" => {
+            let remote = req.remote.as_deref().unwrap_or("");
+            state
+                .github
+                .suppress_remote(&project_path, remote)
+                .await
+                .map_err(map_github_error)?;
+        }
+        "repo" => {
+            state
+                .github
+                .suppress_repo(&project_path)
+                .await
+                .map_err(map_github_error)?;
+        }
+        "global" => {
+            state
+                .github
+                .suppress_global()
+                .await
+                .map_err(map_github_error)?;
+        }
+        _ => return Err(AppError::bad_request("scope 必须为 remote / repo / global")),
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// 重置所有静默配置（恢复全部引导提示）。
+async fn reset_suppress(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(project_id): AxumPath<String>,
+) -> AppResult<Json<Value>> {
+    check_csrf_and_host(&state, &headers)?;
+    let _ = resolve_project_root(&state, &project_id).await?;
+    state
+        .github
+        .reset_suppress()
         .await
         .map_err(map_github_error)?;
     Ok(Json(json!({ "ok": true })))

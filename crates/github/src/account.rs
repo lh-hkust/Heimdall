@@ -8,7 +8,7 @@
 //!   `state.rs::save_projects` 的跨进程隔离做法）；
 //! - 支持项目级默认账户（多项目使用不同 GitHub 身份）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,10 @@ use crate::server::GithubServer;
 pub const GITHUB_CREDENTIAL_SERVICE: &str = "heimdall.github";
 
 /// 账户清单当前格式版本（读取时校验，未知版本按空清单处理并保留原文件备份）。
-const ACCOUNTS_VERSION: u32 = 1;
+///
+/// v1 → v2：新增 `remote_defaults`（按 remote 绑定账户）与 `suppress`（引导静默）。
+/// v1 文件读取后自动升级到 v2（新字段初始化为空）。
+const ACCOUNTS_VERSION: u32 = 2;
 
 /// 令牌存取抽象。
 ///
@@ -147,6 +150,69 @@ struct AccountsFile {
     /// 项目路径 → 远程名（项目级 PR 远程选择，用于多 GitHub 远程切换）
     #[serde(default)]
     project_remotes: BTreeMap<String, String>,
+    /// **remote 级绑定**：`"repo_path\tremote_name"` → 账户 id。
+    ///
+    /// 优先级高于 `project_defaults` 和 `default_id`，让用户能按 remote 精确指定
+    /// 不同账号（如 origin→work、upstream→personal）。
+    #[serde(default)]
+    remote_defaults: BTreeMap<String, String>,
+    /// 引导静默配置（"不再提醒"的持久化）。
+    #[serde(default)]
+    suppress: SuppressConfig,
+}
+
+/// 引导静默配置——用户选择"不再提醒"后持久化，避免重复打扰。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SuppressConfig {
+    /// `"repo_path\tremote"` → 静默该 remote 的绑定引导
+    #[serde(default)]
+    remotes: BTreeSet<String>,
+    /// `"repo_path"` → 静默该仓库所有 remote 的绑定引导
+    #[serde(default)]
+    repos: BTreeSet<String>,
+    /// 全局关闭绑定引导
+    #[serde(default)]
+    global: bool,
+}
+
+/// 构造 remote 绑定的 key：`"repo_path\tremote_name"`。
+pub fn remote_key(repo_path: &str, remote_name: &str) -> String {
+    format!("{repo_path}\t{remote_name}")
+}
+
+impl SuppressConfig {
+    /// 判断指定 remote 的绑定引导是否被静默。
+    fn is_suppressed(&self, repo_path: &str, remote_name: &str) -> bool {
+        if self.global {
+            return true;
+        }
+        if self.repos.contains(repo_path) {
+            return true;
+        }
+        self.remotes.contains(&remote_key(repo_path, remote_name))
+    }
+
+    /// 静默指定 remote 的引导（静默该 remote 级别）。
+    fn suppress_remote(&mut self, repo_path: &str, remote_name: &str) {
+        self.remotes.insert(remote_key(repo_path, remote_name));
+    }
+
+    /// 静默指定仓库所有 remote 的引导（仓库级别）。
+    fn suppress_repo(&mut self, repo_path: &str) {
+        self.repos.insert(repo_path.to_string());
+    }
+
+    /// 全局静默。
+    fn suppress_global(&mut self) {
+        self.global = true;
+    }
+
+    /// 重置所有静默配置（恢复全部引导提示）。
+    fn reset(&mut self) {
+        self.remotes.clear();
+        self.repos.clear();
+        self.global = false;
+    }
 }
 
 /// 账户清单的异步读写存储。
@@ -307,6 +373,8 @@ impl AccountStore {
         guard
             .project_defaults
             .retain(|_path, account| account != id);
+        // 同时清理 remote 级绑定中指向该账户的引用
+        guard.remote_defaults.retain(|_key, account| account != id);
         Self::persist_locked(&guard, &self.path)?;
         Ok(true)
     }
@@ -384,6 +452,150 @@ impl AccountStore {
             .cloned()
     }
 
+    // ---- remote 级绑定（多账户鉴权核心） ----
+
+    /// 按项目 + remote 解析应使用的账户。
+    ///
+    /// 解析链（优先级从高到低）：
+    /// 1. `remote_defaults["repo\tremote"]` — 主动绑定
+    /// 2. `project_defaults["repo"]` — 仓库默认
+    /// 3. `default_id` — 全局默认
+    /// 4. 唯一账户 — 自动
+    /// 5. `None` — 触发选择器（由上层决定）
+    ///
+    /// 返回 `(account, hit_level)`：`hit_level` 标识命中层级，供前端展示解析链。
+    pub async fn resolve_for_remote(
+        &self,
+        project_path: Option<&str>,
+        remote_name: Option<&str>,
+    ) -> Option<(GithubAccount, ResolveLevel)> {
+        let guard = self.inner.lock().await;
+        let find_account = |id: &str| guard.accounts.iter().find(|a| a.id == id).cloned();
+
+        // 1. remote 级绑定
+        if let (Some(path), Some(remote)) = (project_path, remote_name) {
+            let key = remote_key(path, remote);
+            if let Some(id) = guard.remote_defaults.get(&key) {
+                if let Some(account) = find_account(id) {
+                    return Some((account, ResolveLevel::Remote));
+                }
+            }
+        }
+        // 2. 仓库级默认
+        if let Some(path) = project_path {
+            if let Some(id) = guard.project_defaults.get(path) {
+                if let Some(account) = find_account(id) {
+                    return Some((account, ResolveLevel::Project));
+                }
+            }
+        }
+        // 3. 全局默认
+        if let Some(id) = &guard.default_id {
+            if let Some(account) = find_account(id) {
+                return Some((account, ResolveLevel::Global));
+            }
+        }
+        // 4. 唯一账户
+        if guard.accounts.len() == 1 {
+            return guard
+                .accounts
+                .first()
+                .cloned()
+                .map(|a| (a, ResolveLevel::Single));
+        }
+        None
+    }
+
+    /// 设置 remote 级绑定；`account_id = None` 时清除绑定。
+    pub async fn set_remote_default(
+        &self,
+        project_path: &str,
+        remote_name: &str,
+        account_id: Option<&str>,
+    ) -> GithubResult<()> {
+        let mut guard = self.inner.lock().await;
+        let key = remote_key(project_path, remote_name);
+        match account_id {
+            Some(id) => {
+                if !guard.accounts.iter().any(|a| a.id == id) {
+                    return Err(GithubError::not_found("GitHub 账户"));
+                }
+                guard.remote_defaults.insert(key, id.to_string());
+            }
+            None => {
+                guard.remote_defaults.remove(&key);
+            }
+        }
+        Self::persist_locked(&guard, &self.path)
+    }
+
+    /// 查询 remote 级绑定 id（无绑定时 None）。
+    pub async fn remote_default(&self, project_path: &str, remote_name: &str) -> Option<String> {
+        let key = remote_key(project_path, remote_name);
+        self.inner.lock().await.remote_defaults.get(&key).cloned()
+    }
+
+    /// 列出某仓库下所有 remote 绑定（`remote_name → account_id`）。
+    pub async fn remote_defaults_for(&self, project_path: &str) -> Vec<(String, String)> {
+        let guard = self.inner.lock().await;
+        guard
+            .remote_defaults
+            .iter()
+            .filter_map(|(key, id)| {
+                key.split_once('\t').and_then(|(path, remote)| {
+                    (path == project_path).then(|| (remote.to_string(), id.clone()))
+                })
+            })
+            .collect()
+    }
+
+    /// 判断指定 remote 的绑定引导是否被静默。
+    pub async fn is_suppressed(&self, project_path: &str, remote_name: &str) -> bool {
+        self.inner
+            .lock()
+            .await
+            .suppress
+            .is_suppressed(project_path, remote_name)
+    }
+
+    /// 静默指定 remote 的绑定引导（remote 级静默）。
+    pub async fn suppress_remote(&self, project_path: &str, remote_name: &str) -> GithubResult<()> {
+        let mut guard = self.inner.lock().await;
+        guard.suppress.suppress_remote(project_path, remote_name);
+        Self::persist_locked(&guard, &self.path)
+    }
+
+    /// 静默指定仓库所有 remote 的绑定引导（仓库级静默）。
+    pub async fn suppress_repo(&self, project_path: &str) -> GithubResult<()> {
+        let mut guard = self.inner.lock().await;
+        guard.suppress.suppress_repo(project_path);
+        Self::persist_locked(&guard, &self.path)
+    }
+
+    /// 全局静默绑定引导。
+    pub async fn suppress_global(&self) -> GithubResult<()> {
+        let mut guard = self.inner.lock().await;
+        guard.suppress.suppress_global();
+        Self::persist_locked(&guard, &self.path)
+    }
+
+    /// 重置所有静默配置（恢复全部引导提示）。
+    pub async fn reset_suppress(&self) -> GithubResult<()> {
+        let mut guard = self.inner.lock().await;
+        guard.suppress.reset();
+        Self::persist_locked(&guard, &self.path)
+    }
+
+    /// 获取静默配置快照（供前端展示"已静默"列表）。
+    pub async fn suppress_config(&self) -> SuppressSnapshot {
+        let guard = self.inner.lock().await;
+        SuppressSnapshot {
+            remotes: guard.suppress.remotes.clone(),
+            repos: guard.suppress.repos.clone(),
+            global: guard.suppress.global,
+        }
+    }
+
     /// 已登录账户覆盖的服务器集合。
     pub async fn servers(&self) -> Vec<GithubServer> {
         let guard = self.inner.lock().await;
@@ -418,6 +630,43 @@ impl AccountStore {
         std::fs::rename(&tmp, path)
             .map_err(|e| GithubError::config(format!("无法保存 GitHub 账户清单，请重试（{e}）")))?;
         Ok(())
+    }
+}
+
+/// 解析链命中层级——标识账户由哪一级解析出来，供前端展示解析链。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolveLevel {
+    /// remote 级绑定（最高优先级，用户主动配置）
+    Remote,
+    /// 仓库级默认
+    Project,
+    /// 全局默认
+    Global,
+    /// 唯一账户自动选中
+    Single,
+}
+
+/// 静默配置快照（供前端展示"已静默"列表与恢复入口）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuppressSnapshot {
+    /// `"repo_path\tremote"` 列表
+    pub remotes: BTreeSet<String>,
+    /// `"repo_path"` 列表
+    pub repos: BTreeSet<String>,
+    /// 全局静默
+    pub global: bool,
+}
+
+impl SuppressSnapshot {
+    /// 判断指定 remote 的绑定引导是否被静默。
+    pub fn is_suppressed(&self, repo_path: &str, remote_name: &str) -> bool {
+        if self.global {
+            return true;
+        }
+        if self.repos.contains(repo_path) {
+            return true;
+        }
+        self.remotes.contains(&remote_key(repo_path, remote_name))
     }
 }
 
@@ -590,5 +839,210 @@ mod tests {
     fn token_key_uses_lowercase_login() {
         let server = GithubServer::parse("ghe.example.com").unwrap();
         assert_eq!(token_key(&server, "Alice"), "github:ghe.example.com:alice");
+    }
+
+    // ---- remote 级绑定测试 ----
+
+    #[tokio::test]
+    async fn remote_binding_overrides_project_and_global() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(dir.path().join("rb.json"));
+        store.upsert(account("github.com", "alice")).await.unwrap();
+        store.upsert(account("github.com", "bob")).await.unwrap();
+        store.upsert(account("github.com", "carol")).await.unwrap();
+
+        // 全局默认是 alice
+        store.set_default("github.com#alice").await.unwrap();
+        // 仓库默认是 bob
+        store
+            .set_project_default("/proj", Some("github.com#bob"))
+            .await
+            .unwrap();
+        // origin 绑定到 carol
+        store
+            .set_remote_default("/proj", "origin", Some("github.com#carol"))
+            .await
+            .unwrap();
+
+        // remote 绑定优先于仓库默认和全局默认
+        let (acc, level) = store
+            .resolve_for_remote(Some("/proj"), Some("origin"))
+            .await
+            .unwrap();
+        assert_eq!(acc.login, "carol");
+        assert_eq!(level, ResolveLevel::Remote);
+
+        // 没有绑定的 remote 回落到仓库默认
+        let (acc2, level2) = store
+            .resolve_for_remote(Some("/proj"), Some("upstream"))
+            .await
+            .unwrap();
+        assert_eq!(acc2.login, "bob");
+        assert_eq!(level2, ResolveLevel::Project);
+
+        // 没有仓库默认的项目回落到全局默认
+        let (acc3, level3) = store
+            .resolve_for_remote(Some("/other"), Some("origin"))
+            .await
+            .unwrap();
+        assert_eq!(acc3.login, "alice");
+        assert_eq!(level3, ResolveLevel::Global);
+    }
+
+    #[tokio::test]
+    async fn remote_binding_clears_with_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(dir.path().join("rc.json"));
+        store.upsert(account("github.com", "alice")).await.unwrap();
+        store.upsert(account("github.com", "bob")).await.unwrap();
+        store.set_default("github.com#alice").await.unwrap();
+
+        store
+            .set_remote_default("/proj", "origin", Some("github.com#bob"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .resolve_for_remote(Some("/proj"), Some("origin"))
+                .await
+                .unwrap()
+                .0
+                .login,
+            "bob"
+        );
+
+        // 清除绑定后回落到全局默认
+        store
+            .set_remote_default("/proj", "origin", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .resolve_for_remote(Some("/proj"), Some("origin"))
+                .await
+                .unwrap()
+                .0
+                .login,
+            "alice"
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_defaults_for_lists_only_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(dir.path().join("rl.json"));
+        store.upsert(account("github.com", "alice")).await.unwrap();
+        store.upsert(account("github.com", "bob")).await.unwrap();
+
+        store
+            .set_remote_default("/proj", "origin", Some("github.com#alice"))
+            .await
+            .unwrap();
+        store
+            .set_remote_default("/proj", "upstream", Some("github.com#bob"))
+            .await
+            .unwrap();
+        store
+            .set_remote_default("/other", "origin", Some("github.com#alice"))
+            .await
+            .unwrap();
+
+        let bindings = store.remote_defaults_for("/proj").await;
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings.iter().any(|(r, _)| r == "origin"));
+        assert!(bindings.iter().any(|(r, _)| r == "upstream"));
+        assert!(!bindings.iter().any(|(r, _)| r == "other" && r != "origin"));
+    }
+
+    #[tokio::test]
+    async fn remove_account_cleans_remote_bindings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(dir.path().join("rc2.json"));
+        store.upsert(account("github.com", "alice")).await.unwrap();
+        store.upsert(account("github.com", "bob")).await.unwrap();
+
+        store
+            .set_remote_default("/proj", "origin", Some("github.com#bob"))
+            .await
+            .unwrap();
+        assert!(store.remote_default("/proj", "origin").await.is_some());
+
+        // 删除 bob 后其 remote 绑定也应被清理
+        store.remove("github.com#bob").await.unwrap();
+        assert!(store.remote_default("/proj", "origin").await.is_none());
+    }
+
+    // ---- suppress 测试 ----
+
+    #[tokio::test]
+    async fn suppress_remote_and_repo_and_global() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(dir.path().join("sp.json"));
+        store.upsert(account("github.com", "alice")).await.unwrap();
+
+        // 初始未静默
+        assert!(!store.is_suppressed("/proj", "origin").await);
+
+        // 静默单个 remote
+        store.suppress_remote("/proj", "origin").await.unwrap();
+        assert!(store.is_suppressed("/proj", "origin").await);
+        assert!(!store.is_suppressed("/proj", "upstream").await);
+        assert!(!store.is_suppressed("/other", "origin").await);
+
+        // 静默整个仓库
+        store.suppress_repo("/proj").await.unwrap();
+        assert!(store.is_suppressed("/proj", "origin").await);
+        assert!(store.is_suppressed("/proj", "upstream").await);
+        assert!(!store.is_suppressed("/other", "origin").await);
+
+        // 全局静默
+        store.suppress_global().await.unwrap();
+        assert!(store.is_suppressed("/any", "any").await);
+
+        // 重置后全部恢复
+        store.reset_suppress().await.unwrap();
+        assert!(!store.is_suppressed("/proj", "origin").await);
+        assert!(!store.is_suppressed("/any", "any").await);
+    }
+
+    #[tokio::test]
+    async fn suppress_config_snapshot_reflects_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(dir.path().join("snap.json"));
+        store.upsert(account("github.com", "alice")).await.unwrap();
+
+        store.suppress_remote("/proj", "origin").await.unwrap();
+        let snap = store.suppress_config().await;
+        assert!(!snap.global);
+        assert!(snap.is_suppressed("/proj", "origin"));
+        assert!(!snap.is_suppressed("/proj", "upstream"));
+
+        store.suppress_global().await.unwrap();
+        let snap2 = store.suppress_config().await;
+        assert!(snap2.global);
+        assert!(snap2.is_suppressed("/anything", "anything"));
+    }
+
+    // ---- v1→v2 迁移测试 ----
+
+    #[tokio::test]
+    async fn v1_file_migrates_to_v2_with_empty_remote_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.json");
+        // 写入 v1 格式文件（无 remote_defaults / suppress 字段）
+        tokio::fs::write(
+            &path,
+            r#"{"version":1,"accounts":[{"id":"github.com#alice","login":"alice","server":"github.com","can_write":true}],"default_id":"github.com#alice"}"#,
+        )
+        .await
+        .unwrap();
+
+        let store = AccountStore::open(&path);
+        // v1 文件应被成功读取（version <= 2 兼容）
+        assert_eq!(store.list().await.len(), 1);
+        assert_eq!(store.default_account().await.unwrap().login, "alice");
+        // 新字段初始化为空
+        assert!(store.remote_default("/proj", "origin").await.is_none());
+        assert!(!store.is_suppressed("/proj", "origin").await);
     }
 }
