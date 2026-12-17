@@ -249,7 +249,7 @@ async fn main() {
     // Test mode (skip tray + skip browser auto-open) is marked by a separate
     // HEIMDALL_TEST=1 env var, NOT by HEIMDALL_PORT — users may set
     // HEIMDALL_PORT to pin a fixed port while still wanting the full desktop
-    // experience (tray + browser auto-open). See docs/design-principles.md
+    // experience (tray + browser auto-open). See docs/explanation/design-principles.md
     // D2/D3 for the rationale.
     //
     // 端口解析链（环境变量 > 配置文件 > 默认值）：
@@ -517,7 +517,7 @@ async fn run_plain_server(
 /// OS-assigned random port (extreme edge case). When `allow_fallback` is
 /// false, any bind failure (including AddrInUse) is returned as an error.
 ///
-/// See `docs/design-principles.md`「端口冲突策略」for the rationale of
+/// See `docs/explanation/design-principles.md`「端口冲突策略」for the rationale of
 /// preferring incremental probing over random assignment.
 async fn bind_port(
     port: u16,

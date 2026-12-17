@@ -147,7 +147,7 @@ sleep 1
 # Start the backend on a fixed test port.
 # HEIMDALL_TEST=1 标记测试模式（跳过托盘 + 跳过自动打开浏览器），
 # 与 HEIMDALL_PORT 解耦——HEIMDALL_PORT 仅控制端口，不影响桌面/测试行为。
-# 详见 backend/src/main.rs 注释 + docs/design-principles.md D2/D3。
+# 详见 backend/src/main.rs 注释 + docs/explanation/design-principles.md D2/D3。
 # Log goes to backend/target/ (gitignored) so it never pollutes the repo.
 HEIMDALL_TEST=1 HEIMDALL_PORT=2652 "$ROOT/backend/target/release/heimdall" > "$ROOT/backend/target/verify.log" 2>&1 &
 BACKEND_PID=$!
@@ -341,7 +341,7 @@ run_suite stage4-modal-commit 300s env NO_PROXY="localhost,127.0.0.1" no_proxy="
 # ---- audit-sweep 专项套件（R4 同类模式扩散排查：traversal E2E + UI 数据流断言 + 端口泄漏断言）----
 # audit-sweep-test.mjs：AS-A12traversal（indexing=false traversal 分支）+ AS-UI-flow（RepoView 搜索 DOM 渲染）
 #   + AS-port-leak（update_settings 后端口未泄漏）+ AS-B-err（update_settings save 失败 500 对照基线）
-# 修正 file-indexing verification.md A12 reason "代码审查确认"为实证；首次落地 docs/verification-matrix.md
+# 修正 file-indexing verification.md A12 reason "代码审查确认"为实证；首次落地 docs/reference/verification-matrix.md
 run_suite audit-sweep-test 120s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/audit-sweep-test.mjs
 
 # ---- ui-framework 专项套件（3.2.1 UI 框架：三栏布局/工具窗口/项目树/主题图标/设置UI/Welcome屏）----

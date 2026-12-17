@@ -11,7 +11,7 @@ Accepted（2026-10-12 项目初始化时确定）
 1. **GitHub Projects**（GitHub Issues + Projects board）：远程优先，依赖 GitHub
 2. **Comet Native**：本地优先，change 目录 + comet-state.yaml 状态机
 3. **OpenSpec**：类似 Comet，但被审计发现与 Comet 功能重叠（已归并）
-4. **Superpowers**：类似 Comet，已被归并（见 docs/audits/）
+4. **Superpowers**：类似 Comet，已被归并
 
 ## 决策
 

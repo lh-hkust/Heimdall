@@ -20,7 +20,7 @@ workspace 根 `Cargo.toml` 声明 member；`backend/` 保留主 bin；4 个新 c
 ### D2 UI 集成范围
 
 本 change 仅后端模型 + REST API；UI 状态栏留后续 change；额外输出本 proposal 文档到
-`docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（仓库内 git 追踪）+
+`docs/explanation/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（仓库内 git 追踪）+
 `<本地知识库>/proposals\phase-2-vcs-platform\01-git-repo-model-followup.md`
 （仓库外本地镜像）。
 
@@ -87,7 +87,7 @@ VFS notify 监听 `.git` 元数据变化 + 关键 git 命令执行后主动刷�
 
 ### D12 proposal 文档入库策略（审视 I.1 修复）
 
-- proposal 文档同时复制到仓库内 `docs/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪）
+- proposal 文档同时复制到仓库内 `docs/explanation/proposals/phase-2-vcs-platform/01-git-repo-model-followup.md`（git 追踪）
 - 仓库外路径 `<本地知识库>` 仅作本地镜像
 - CI 仅验证仓库内文档存在
 

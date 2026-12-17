@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check-testing-guidelines.sh: 检查测试规范违规（弹窗/浏览器/代理/进程）
-# 依据：docs/testing-guidelines.md 第 1 层禁止项清单
+# 依据：docs/how-to/testing-guidelines.md 第 1 层禁止项清单
 # 用法：
 #   bash scripts/check-testing-guidelines.sh           # 检查全仓
 #   bash scripts/check-testing-guidelines.sh <file>    # 检查指定文件
@@ -204,7 +204,7 @@ done
 
 if [ "$VIOLATIONS" -gt 0 ]; then
   echo ""
-  echo "✗ 发现 $VIOLATIONS 处测试规范违规（见 docs/testing-guidelines.md）"
+  echo "✗ 发现 $VIOLATIONS 处测试规范违规（见 docs/how-to/testing-guidelines.md）"
   exit 1
 else
   echo "✓ 测试规范检查通过"

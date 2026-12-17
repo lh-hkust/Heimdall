@@ -46,7 +46,7 @@ strip = true
 
 - 二进制体积上限从 6MB 调整到 8MB（审计 P0-1 已调整）
 - `scripts/run-verification.sh` 与 `scripts/run-verification.ps1` 双侧跑 `cargo test --release` 验证 catch_unwind 在 release 下真实有效
-- 文档同步：`README.md` + `docs/design-principles.md` 已移除 `panic="abort"` 表述（审计 P1 已修复）
+- 文档同步：`README.md` + `docs/explanation/design-principles.md` 已移除 `panic="abort"` 表述（审计 P1 已修复）
 - CI 防回归：`cargo test --release` 步骤守护 catch_unwind 路径
 
 ## 相关 ADR

@@ -64,7 +64,7 @@ CI 暂 blocked，M11（交互式安装器）保留人工验收，均未标记 pa
 - 任何"修复 P2/P3 降噪"类改动（懒加载、去重、性能），必须同时检查它可能破坏的
   行为，并补/改对应断言；
 - 断言必须有**鉴别力**：剥离修复后必须变红（在验证报告中记录受控实验）；
-- 所有测试必须遵守 `docs/testing-guidelines.md`（headless、无弹窗、按 PID 清理、
+- 所有测试必须遵守 `docs/how-to/testing-guidelines.md`（headless、无弹窗、按 PID 清理、
   `HEIMDALL_CONFIG_PATH` 隔离、禁止占用 2652 共享端口之外的生产实例）。
 
 ## 3. 发行级 Definition of Done

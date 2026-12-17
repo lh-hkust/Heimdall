@@ -39,7 +39,7 @@
     },
     {
       "id": "ux-metrics-baseline",
-      "title": "UX 品质指标基线校验（docs/engineering/ux-baseline.json）",
+      "title": "UX 品质指标基线校验（docs/reference/ux-baseline.json）",
       "required": true,
       "verify": "node scripts/ux-metrics.mjs --check",
       "evidence": "2026-11-17：`node scripts/ux-metrics.mjs --check` → `[ux] PASS（baseline 5 项）`。"

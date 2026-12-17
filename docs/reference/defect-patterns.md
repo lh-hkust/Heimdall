@@ -168,7 +168,7 @@ i18n 守卫红灯、130s 缺陷全部漏到用户。
 
 **修复模式**
 - 定义可断言指标：变更行数、上下文行数、行内高亮覆盖率、冲突块比例
-  （见 `docs/engineering/ux-metrics.md`）；
+  （见 `docs/reference/ux-metrics.md`）；
 - `git diff --ignore-cr-at-eol` + 算法比较前归一 CRLF；
 - 冲突视图按 3-way 公共行对齐，只出真实冲突块。
 

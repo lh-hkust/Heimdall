@@ -175,7 +175,7 @@ if (JSON_OUT) {
   console.log(`\n[preflight] ${summary.ok ? 'PASS' : 'FAIL'}（passed=${summary.passed}, failed=${summary.failed}, skipped=${summary.skipped}）`)
   if (!summary.ok) {
     console.log('[preflight] 阻断项：' + failed.map((f) => f.name).join('、'))
-    console.log('[preflight] 该门禁是提交前的强制步骤：修到全绿再提交（详见 docs/engineering/delivery-gates.md）')
+    console.log('[preflight] 该门禁是提交前的强制步骤：修到全绿再提交（详见 docs/how-to/delivery-gates.md）')
   }
 }
 process.exit(summary.ok ? 0 : 1)

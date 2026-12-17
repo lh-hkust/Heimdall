@@ -101,12 +101,12 @@ commit message 必须包含：
 - 全仓还有哪些位置可能命中同一模式（供修复者扩散）
 - 建议的 grep 命令
 
-审查报告也应使用「分支覆盖矩阵」（见 `docs/verification-matrix.md`）标注每个验收项的实际覆盖分支，杜绝"名字覆盖、分支未覆盖"的虚假通过。
+审查报告也应使用「分支覆盖矩阵」（见 `docs/reference/verification-matrix.md`）标注每个验收项的实际覆盖分支，杜绝"名字覆盖、分支未覆盖"的虚假通过。
 
 ---
 
 ## 5. 与现有规范的关系
 
 - AGENTS.md「验证原则」：本规范是验证原则在"修复扩散"维度的补充
-- `docs/verification-principles.md`：本规范第 2 步（分支驱动验证）与其一致，不冲突
+- `docs/how-to/verification-principles.md`：本规范第 2 步（分支驱动验证）与其一致，不冲突
 - Comet 流程：本规范适用于 Build 阶段内部修复，审计整改同样适用（R1→R4 的教训来源）

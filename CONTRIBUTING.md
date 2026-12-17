@@ -23,6 +23,73 @@ node --version
 git --version
 ```
 
+## 分支与 Worktree 规范
+
+### 分支命名
+
+格式：`<type>/<kebab-case-description>`
+
+- `type` 与 Conventional Commits 一致（见下文「提交规范」）
+- 示例：`feat/branch-graph`、`fix/csrf-restart`、`docs/diataxis-restructure`
+- **禁止**：日期、时间、序号、随机后缀、中文
+
+### Worktree 隔离
+
+多会话并行开发时，必须使用 worktree 隔离，避免工作区冲突：
+
+```bash
+# 创建 worktree（从 origin/main 新建特性分支）
+git worktree add .worktrees/branch-graph -b feat/branch-graph origin/main
+cd .worktrees/branch-graph
+
+# 用完后清理
+git worktree remove .worktrees/branch-graph
+```
+
+### Worktree 规则
+
+| 规则 | 说明 |
+|------|------|
+| 目录位置 | `.worktrees/` 下，不在其他路径创建 |
+| 命名 | 去掉 `<type>/` 前缀的分支名（kebab-case） |
+| 清理 | 合并后立即 `git worktree remove` + 删除构建缓存 |
+| 并行隔离 | 多会话并行必须 worktree 隔离 |
+
+### 清理规则
+
+合并后必须执行以下清理步骤：
+
+```bash
+# 1. 移除 worktree
+git worktree remove .worktrees/<name>
+
+# 2. 清理 Rust 构建缓存（debug 构建目录可占数 GB）
+rm -rf .worktrees/<name>/backend/target/
+
+# 3. 删除本地分支
+git branch -d <type>/<name>
+
+# 4. 删除远程分支（如已推送）
+git push origin --delete <type>/<name>
+```
+
+> **禁止遗留**：不清理的 worktree 会堆积，Rust `target/` 目录尤其消耗存储。
+
+### Worktree DoD 清单
+
+- [ ] PR 已 Squash Merge 到 `main`
+- [ ] `git worktree remove .worktrees/<name>` 已执行
+- [ ] 构建缓存已清理（`backend/target/` 等）
+- [ ] 本地分支已删除
+- [ ] 远程分支已删除（如已推送）
+
+### 合并策略
+
+- 所有变更通过 PR 合入 `main`，禁止直接推送
+- 使用 **Squash Merge**，保持 `main` 历史线性
+- **禁止**在非版本发布时打 `merged/` 标签——Heimdall 只在版本发布时打 tag（见 [`RELEASING.md`](RELEASING.md)）
+- 合并后分支立即删除，不留僵尸分支
+
 ## 构建与测试
 
 ### 后端（release 构建）
@@ -49,9 +116,9 @@ npm run build
 bash scripts/run-verification.sh
 ```
 
-脚本会在 `HEIMDALL_PORT=2652` 启动 release 后端并依次运行 `frontend/tests/` 下全部 Playwright 套件。运行前需先完成上述两端构建。完整验证结果见 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`。
+脚本会在 `HEIMDALL_PORT=2652` 启动 release 后端并依次运行 `frontend/tests/` 下全部 Playwright 套件。运行前需先完成上述两端构建。
 
-### 单独运行某个测试套件
+### 单独运行测试套件
 
 ```bash
 cd frontend
@@ -62,15 +129,11 @@ HEIMDALL_PORT=2652 node tests/e2e-smoke.mjs
 
 ## 提交规范
 
-> **生效范围**：从当前 HEAD 起强制生效；Phase 1 开发期间的历史提交不追溯重写。
-
-从当前 HEAD 起，所有提交必须遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 风格。
-
 格式：`<type>(<scope>): <subject>`
 
 - `<type>` 为下表之一。
-- `<scope>` 可选，建议取模块名优先（参考 `git log --oneline` 中已用 scope，如 `backend` / `frontend` / `tests` / `docs` / `ci` / `release` / `comet` / `audit` / `ui-framework` / `editor-framework` / `file-indexing` / `centralize-config` / `platform-core` / `vcslog-framework` 等）；新增 scope 在使用前请先与维护者确认。
-- `<subject>` 建议用中文（与项目语言一致）；如用英文须在项目内保持一致。以动词开头、结尾不加句号。
+- `<scope>` 可选，建议取模块名（如 `backend` / `frontend` / `tests` / `docs` / `ci` / `release`）；新增 scope 在使用前请先与维护者确认。
+- `<subject>` 用英文（imperative mood, lowercase, no trailing period），与 Conventional Commits 工具链兼容。
 
 | 类型 | 用途 |
 | --- | --- |
@@ -88,15 +151,15 @@ HEIMDALL_PORT=2652 node tests/e2e-smoke.mjs
 示例：
 
 ```text
-fix(backend): 修复状态缓存导致刷新无效
-feat(frontend): 新增行级暂存面板
-docs: 补充发布流程说明
-test: 新增 pipe 缓冲区死锁回归用例
+fix(backend): fix stale cache causing refresh failure
+feat(frontend): add line-level staging panel
+docs: add release process documentation
+test: add pipe buffer deadlock regression test
 ```
 
 ### 激活本地钩子（一次性，新克隆/首次配置必做）
 
-仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单 + 内部路径泄漏黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）。`.git/hooks/` 默认仅有 sample，必须显式激活 `core.hooksPath` 才生效：
+仓库内置 `githooks/pre-commit`（版本一致性 + 失效归档路径黑名单 + 内部路径泄漏黑名单）与 `githooks/commit-msg`（Conventional Commits 校验）。必须显式激活 `core.hooksPath` 才生效：
 
 ```bash
 git config core.hooksPath githooks
@@ -106,68 +169,47 @@ git config core.hooksPath githooks
 
 ### 提交前检查项清单
 
-| 检查项 | 类型 | 描述 | 失败后果 |
-| --- | --- | --- | --- |
-| 版本一致性 | **自动**（pre-commit） | `backend/Cargo.toml` 与 `frontend/package.json` 的 `version` 字段一致 | 提交被拒绝 |
-| 失效归档路径 | **自动**（pre-commit） | 不得引用已归档的 `docs/comet/changes/<change>/` 路径 | 提交被拒绝 |
-| 内部路径泄漏 | **自动**（pre-commit） | 不得入库 `<local-workspace>` / `D:\OpenSource` / `D:\GitRepo` / `D:\DevOps` 等开发者本地路径 | 提交被拒绝 |
-| Commit 格式 | **自动**（commit-msg + CI commitlint） | Conventional Commits（type/scope/subject 格式） | 提交被拒绝 |
-| 测试语法 | 手动 | `node --check frontend/tests/<your-test>.mjs` | CI 失败 |
-| 受影响套件 | 手动 | 运行相关 E2E 套件（功能联动时跑全量 `bash scripts/run-verification.sh`） | CI 失败 |
-| 验证原则 | 手动 | 遵循 [`docs/verification-principles.md`](docs/verification-principles.md) | CI 失败或归档审计失败 |
+| 检查项 | 类型 | 失败后果 |
+| --- | --- | --- |
+| 版本一致性（`backend/Cargo.toml` 与 `frontend/package.json`） | 自动（pre-commit） | 提交被拒绝 |
+| 内部路径泄漏（不得入库开发者本地路径） | 自动（pre-commit） | 提交被拒绝 |
+| Commit 格式（Conventional Commits） | 自动（commit-msg + CI） | 提交被拒绝 |
+| 测试语法（`node --check`） | 手动 | CI 失败 |
+| 受影响 E2E 套件通过 | 手动 | CI 失败 |
+
+> 验证原则与执行规范详见 [`AGENTS.md`](AGENTS.md)「验证原则」与「验证执行规范」段落。
 
 ## PR 流程
 
-1. 从 `main` 切出特性分支：`git checkout -b feat/<topic>`（分支名与提交类型一致，如 `fix/<topic>`、`docs/<topic>`）。
-2. 按提交规范小步提交。
-3. 本地跑通测试（见下节"测试要求"）。
-4. 推送分支并创建 PR 至 `main`。
-5. 审查通过后合并；建议 Squash 合并并保留规范化 commit message。
-6. 涉及前后端联动改动时，合并前执行 `bash scripts/run-verification.sh` 全量验证。
+1. 从 `origin/main` 创建特性分支或 worktree（见「分支与 Worktree 规范」）。
+2. 小步提交，本地跑通受影响的测试套件。
+3. 推送分支并创建 PR 至 `main`。
+4. 审查通过后 Squash Merge 合并，合并后按 DoD 清单清理 worktree 与分支。
 
-## 测试要求
+## 文档架构（Diátaxis）
 
-提交前必须满足：
+项目文档按 [Diátaxis](https://diataxis.fr/) 四象限组织：
 
-1. **测试语法检查**：新增/修改的测试文件先做语法验证：
+| 类型 | 用途 | 目录 | 面向谁 |
+|------|------|------|--------|
+| Tutorials | 手把手教程 | `docs/tutorials/` | 新手 |
+| How-to Guides | 操作指南 | `docs/how-to/` | 有基础的开发者 |
+| Reference | 技术参考 | `docs/reference/` | 查字段、查命令 |
+| Explanation | 原理与决策 | `docs/explanation/` | 想理解"为什么" |
 
-   ```bash
-   node --check frontend/tests/<your-test>.mjs
-   ```
+### 文档更新触发清单
 
-2. **相关套件通过**：运行受影响的测试套件（见上文"单独运行"）；涉及功能联动时运行全量 `bash scripts/run-verification.sh`。
-3. **遵循验证原则**：自动化验证的应该/禁止项见 [`docs/verification-principles.md`](docs/verification-principles.md)——涉及编译器/打包器必须真实编译并断言产物；安装/卸载验证一律静默模式 + 产物/注册表断言；禁止交互弹窗式自动化验证。
-
-## 文档更新触发清单
-
-> **审计 P0-3（01-Audit）：定义"什么时候需要新增 / 更新 / 归档文档"的触发清单，避免文档与代码不同步。**
-
-| 触发事件 | 必须更新 | 责任人 |
-| --- | --- | --- |
-| 新增 feature 上线 | `CHANGELOG.md` + `docs/how-to/` 或 `docs/tutorials/`（如适用） | 开发者 |
-| 新增 / 修改 API 端点 | `docs/reference/api-endpoints.md` | 后端开发者 |
-| 新增 / 修改 CLI 参数 | `docs/reference/cli-arguments.md` | 后端开发者 |
-| 新增 / 修改配置项 | `docs/reference/configuration.md` | 后端开发者 |
-| 新增 / 修改环境变量 | `docs/reference/environment-variables.md` | 后端开发者 |
-| 新增 / 修改键盘快捷键 | `docs/reference/keyboard-shortcuts.md` | 前端开发者 |
-| 设计决策变更 | 新增 `docs/explanation/adrs/000X-*.md` + 更新 `docs/explanation/design-principles.md`（如影响原则） | Tech Lead |
-| 新增依赖（crate / npm） | 新增 ADR（评估内存/体积影响，对齐「极低内存优先」原则） | 引入者 |
-| Comet change 归档 | `CHANGELOG.md`（追加条目）+ `docs/comet/specs/<capability>/spec.md`（如 spec 变更） | Comet 流程 |
-| 修复 P0/P1 bug | `docs/how-to/troubleshoot.md`（如适用） | 修复者 |
-| 工作流变更（如改 Comet 配置） | `AGENTS.md` + `.comet/config.yaml` 注释 | Tech Lead |
-| 新增测试套件 | `scripts/run-verification.sh` + `scripts/run-verification.ps1`（双侧同步）+ `frontend/tests/build-dist-test.mjs`（断言套件集对齐） | 测试开发者 |
-
-## change scope 确定 / 归档标准
-
-| 标准 | 阈值 | 处理 |
-| --- | --- | --- |
-| change tasks 数 | > 12 | 拆分为 Supervisor + Child（参考用户记忆 `experience_large-change-split-into-supervisor-plus-children.md`） |
-| change 影响文件数 | > 8 | 评估拆分 |
-| change 跨多个 capability | 是 | 按 capability 拆分 |
-| change 验收通过 | 全部 acceptance passed | 可归档 |
-| change 归档前 | `CHANGELOG.md` 已追加条目 | 强制检查 |
-| change 归档后 | `docs/comet/changes/<name>/` 删除 | 强制清理（避免 stale change 阻塞新 change 创建） |
+| 触发事件 | 必须更新 |
+| --- | --- |
+| 新增 feature 上线 | `CHANGELOG.md` + `docs/tutorials/` 或 `docs/how-to/`（如适用） |
+| 新增 / 修改 API 端点 | `docs/reference/api-endpoints.md` |
+| 新增 / 修改配置项或环境变量 | `docs/reference/configuration.md` |
+| 设计决策变更 | 新增 `docs/explanation/adrs/000X-*.md` |
+| 新增依赖（crate / npm） | 新增 ADR（评估内存/体积影响，对齐「极低内存优先」原则） |
+| 修复 P0/P1 bug | `docs/how-to/troubleshoot.md`（如适用） |
+| 工作流变更（如改 Comet 配置） | `AGENTS.md` + `.comet/config.yaml` 注释 |
+| 新增测试套件 | `scripts/run-verification.sh` + `scripts/run-verification.ps1`（双侧同步） |
 
 ## 勿提交清单
 
-详见 [`AGENTS.md`](AGENTS.md)「do-not-commit 清单」与「测试产物策略」。提交前用 `git status` 复核；CI 兜底校验版本一致性、commit 格式、失效归档路径、内部路径泄漏（见上文「提交前检查项清单」）。
+详见 [`AGENTS.md`](AGENTS.md)「do-not-commit 清单」与「测试产物策略」。提交前用 `git status` 复核；CI 兜底校验版本一致性、commit 格式、失效归档路径、内部路径泄漏。

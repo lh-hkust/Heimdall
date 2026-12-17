@@ -177,7 +177,7 @@ if (Test-Path $LOG_OUT) { Remove-Item -Force $LOG_OUT }
 if (Test-Path $LOG_ERR) { Remove-Item -Force $LOG_ERR }
 # HEIMDALL_TEST=1 标记测试模式（跳过托盘 + 跳过自动打开浏览器），
 # 与 HEIMDALL_PORT 解耦——HEIMDALL_PORT 仅控制端口，不影响桌面/测试行为。
-# 详见 backend/src/main.rs 注释 + docs/design-principles.md D2/D3。
+# 详见 backend/src/main.rs 注释 + docs/explanation/design-principles.md D2/D3。
 $env:HEIMDALL_PORT = '2652'
 $env:HEIMDALL_TEST = '1'
 $backend = Start-Process -FilePath (Join-Path $ROOT 'backend\target\release\heimdall.exe') `

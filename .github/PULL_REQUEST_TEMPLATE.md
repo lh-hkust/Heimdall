@@ -33,7 +33,7 @@
 - [ ] commit 格式符合 Conventional Commits（`<type>(<scope>): <subject>`）
 - [ ] 新增/修改测试已通过 `node --check <file>` 语法验证
 - [ ] 受影响的测试套件本地通过（涉及功能联动时跑全量 `bash scripts/run-verification.sh`）
-- [ ] 遵循 [`docs/verification-principles.md`](../docs/verification-principles.md)（真实编译 + 静默模式 + 产物断言）
+- [ ] 遵循 [`docs/how-to/verification-principles.md`](../docs/how-to/verification-principles.md)（真实编译 + 静默模式 + 产物断言）
 
 ## 检查清单
 

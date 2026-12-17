@@ -22,7 +22,6 @@ STAGED=$(git diff --cached --name-only \
   | grep -v '^commitlint.config.js$' \
   | grep -v '^docs/comet/archive/' \
   | grep -v '^docs/openspec/changes/archive/' \
-  | grep -v '^docs/audits/' \
   | grep -v '^CHANGELOG.md$' \
   || true)
 
@@ -60,14 +59,14 @@ for pat in "$LEAK_REGEX"; do
   fi
 done
 
-# 测试规范检查（docs/testing-guidelines.md 第 3 层检查措施）
+# 测试规范检查（docs/how-to/testing-guidelines.md 第 3 层检查措施）
 # 仅检查暂存的 frontend/tests/*.mjs + backend/src/**/*.rs 文件
 # 违规模式：spawnSync 无 windowsHide / Command::new 无 CREATE_NO_WINDOW /
 #           chromium.launch 无 headless / 127.0.0.1 / taskkill //IM
 TEST_FILES=$(echo "$STAGED" | grep -E '^(frontend/tests/.*\.mjs|backend/src/.*\.rs)$' || true)
 if [ -n "$TEST_FILES" ]; then
   echo "$TEST_FILES" | bash scripts/check-testing-guidelines.sh || {
-    echo "⚠ 测试规范检查未通过（见 docs/testing-guidelines.md 第 1 层禁止项清单）"
+    echo "⚠ 测试规范检查未通过（见 docs/how-to/testing-guidelines.md 第 1 层禁止项清单）"
     exit 1
   }
 fi

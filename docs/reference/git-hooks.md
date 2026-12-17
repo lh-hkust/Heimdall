@@ -46,7 +46,6 @@ git config core.hooksPath githooks
 - `commitlint.config.js`
 - `docs/comet/archive/`（归档历史陈述）
 - `docs/openspec/changes/archive/`（归档历史陈述）
-- `docs/audits/`（审计归档历史陈述）
 - `CHANGELOG.md`（历史记录）
 - `CONTRIBUTING.md`（说明性引用，黑名单表行允许）
 
@@ -94,4 +93,4 @@ CI（`.github/workflows/ci.yml`）复现本地 hook 检查，防止 `--no-verify
 
 - `CONTRIBUTING.md` 「提交前检查项清单」
 - `AGENTS.md` 「do-not-commit 清单」
-- `docs/verification-principles.md` 「CI 真实运行」原则
+- `docs/how-to/verification-principles.md` 「CI 真实运行」原则

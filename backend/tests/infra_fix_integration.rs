@@ -11,7 +11,7 @@
 //! 与 `git_cmd_framework_integration.rs` 相同，本仓库 backend 是 bin-only crate，
 //! 因此通过 `#[path]` 引入 src 源文件作为模块（不依赖 lib target）。
 //!
-//! 测试约束（docs/testing-guidelines.md）：
+//! 测试约束（docs/how-to/testing-guidelines.md）：
 //! - 所有子进程 `CREATE_NO_WINDOW`（复用 `process::executor::CREATE_NO_WINDOW` 单一常量）；
 //! - 不触发认证弹窗（不克隆远端，只用本地命令）；
 //! - 不残留进程（进程树测试在断言前显式清理）。

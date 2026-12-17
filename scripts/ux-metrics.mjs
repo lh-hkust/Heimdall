@@ -4,7 +4,7 @@
  *
  * 指标来源：frontend/tests/diff-quality-test.mjs 产出的 `frontend/test-results/ux-metrics.json`。
  * 设计：
- *  - `docs/engineering/ux-baseline.json` 入库，固定"好用"阈值；
+ *  - `docs/reference/ux-baseline.json` 入库，固定"好用"阈值；
  *  - 趋势写入 `frontend/test-results/ux-trend.jsonl`（不入库，保留最近 50 条）；
  *  - 默认不阻断：指标越界只 WARN（先观察 3 个版本），发版时可 `--check` 作为 checklist 证据。
  *
@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
-const BASELINE = path.join(ROOT, 'docs', 'engineering', 'ux-baseline.json')
+const BASELINE = path.join(ROOT, 'docs', 'reference', 'ux-baseline.json')
 const TREND = path.join(ROOT, 'frontend', 'test-results', 'ux-trend.jsonl')
 const DEFAULT_METRICS = path.join(ROOT, 'frontend', 'test-results', 'ux-metrics.json')
 
@@ -32,7 +32,7 @@ function readJson(p) {
 }
 
 if (!fs.existsSync(BASELINE)) {
-  console.error('[ux] FAIL: docs/engineering/ux-baseline.json 不存在')
+  console.error('[ux] FAIL: docs/reference/ux-baseline.json 不存在')
   process.exit(1)
 }
 const baseline = readJson(BASELINE)
@@ -60,7 +60,7 @@ if (mode === 'update') {
     generatedAt: m.generatedAt,
   }
   fs.writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n')
-  console.log('[ux] 已更新 docs/engineering/ux-baseline.json（请人工评审 diff）')
+  console.log('[ux] 已更新 docs/reference/ux-baseline.json（请人工评审 diff）')
   process.exit(0)
 }
 

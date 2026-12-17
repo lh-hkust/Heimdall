@@ -1,6 +1,6 @@
 //! GitLab 集成统一错误类型。
 //!
-//! 设计约束（对齐 `docs/engineering/delivery-gates.md` M4 错误文案门禁）：
+//! 设计约束（对齐 `docs/how-to/delivery-gates.md` M4 错误文案门禁）：
 //! - `message` 是**用户可见**的中文摘要，必须包含动作词（请/重试/检查/…），
 //!   且不得携带 GitLab 原始响应体、令牌、堆栈等技术串；
 //! - `detail` 保留排障信息（HTTP 状态、GitLab 返回的 message），只进日志/详情，

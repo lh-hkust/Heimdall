@@ -83,7 +83,7 @@ R4 的教训：后端 `/diff` 单测通过、前端点击也发出请求，但�
 1. 定义 2–3 个**信息质量**指标（不是性能指标）；
 2. 写一个"语义夹具"（最小可复现输入）+ 期望值；
 3. 优先断言 API 响应；必要时加 DOM 断言；截图仅作证据附件；
-4. 纳入 `run-verification`，并在 `docs/engineering/defect-patterns.md` 登记模式；
+4. 纳入 `run-verification`，并在 `docs/reference/defect-patterns.md` 登记模式；
 5. 若指标初始不达标：修复产品 → 门禁转绿；不允许"先 XFAIL 再忘记"。
 
 ## 6. 视觉工具适用性结论
@@ -97,7 +97,7 @@ R4 的教训：后端 `/diff` 单测通过、前端点击也发出请求，但�
 
 ## 7. 基线化与趋势（R5 M6）
 
-- 基线文件：`docs/engineering/ux-baseline.json`（入库，阈值只允许改善）。
+- 基线文件：`docs/reference/ux-baseline.json`（入库，阈值只允许改善）。
 - 测试产物：`frontend/tests/diff-quality-test.mjs` 写 `frontend/test-results/ux-metrics.json`；
   `scripts/ux-metrics.mjs --record` 追加 `frontend/test-results/ux-trend.jsonl`（不入库）。
 - 校验：`node scripts/ux-metrics.mjs --check`（发版 checklist `ux-metrics-baseline`）；

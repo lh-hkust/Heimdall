@@ -99,4 +99,4 @@ indexing = true
 - Windows：`Local\HeimdallSingleInstance` named mutex
 - 单例探测窗口：`2652..=2699`（48 个端口）
 - 端口回退策略：递增探测（保留可预测性），48 个端口全占用才回退 OS 随机端口
-- 详见 `docs/design-principles.md` 「端口递增探测」章节
+- 详见 `docs/explanation/design-principles.md` 「端口递增探测」章节

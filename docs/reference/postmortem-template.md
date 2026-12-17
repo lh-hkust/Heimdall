@@ -1,6 +1,6 @@
 # 缺陷逃逸复盘模板（Postmortem）
 
-> 每个"用户先发现"的缺陷必须写一份，放 `docs/engineering/postmortems/<YYYY-MM-DD>-<slug>.md`。
+> 每个"用户先发现"的缺陷必须写一份，放 `docs/reference/postmortems/<YYYY-MM-DD>-<slug>.md`。
 > **没有新增回归测试的复盘视为未闭环。**
 
 ## 1. 摘要
