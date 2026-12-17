@@ -49,7 +49,7 @@ tower-http = { version = "0.5", features = ["cors", "limit", "trace"] }
 rand = "0.8"
 dirs = "5"
 toml = "0.8"
-notify = "6"
+notify = "9"
 similar = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 # 3.3.4-a VcsLog 框架——async trait 支持（VcsLogProvider trait 的 async 方法）
