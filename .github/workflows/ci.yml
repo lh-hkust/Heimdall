@@ -306,7 +306,7 @@ jobs:
           fetch-depth: 0  # 完整历史用于 CHANGELOG 提取
 
       - name: Download distribution artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: heimdall-dist
           path: release
