@@ -16,7 +16,7 @@
  * 需先启动后端：HEIMDALL_PORT=2652 ./backend/target/release/heimdall
  * 已接入 run-verification.sh（唯一全量入口）
  *
- * 分支覆盖矩阵（见 docs/verification-matrix.md）：
+ * 分支覆盖矩阵（见 docs/reference/verification-matrix.md）：
  * | 验收项 | 分支维度 | 分支 | 测试证据 | 覆盖状态 |
  * |--------|---------|------|---------|---------|
  * | AS-A12traversal | 模式开关 | indexing=true | FI-11e 已有 | ✅ |

@@ -134,7 +134,7 @@ console.log('\n[Scenario A1c] 默认端口启动（2652 空闲）');
     windowsHide: true,
     timeout: 8000, // 让进程启动并完成绑定；超时被 kill，输出已捕获
   });
-  // 不断言字面 127.0.0.1（tests 禁止该字面量，见 docs/testing-guidelines.md §3）：
+  // 不断言字面 127.0.0.1（tests 禁止该字面量，见 docs/how-to/testing-guidelines.md §3）：
   // 只断言「listening on http://」+ 端口，绑定地址由后端日志决定。
   const combinedListen = r.stdout + r.stderr;
   const ok = combinedListen.includes('listening on http://') && combinedListen.includes(':2652');

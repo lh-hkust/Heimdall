@@ -11,7 +11,7 @@
  *   - 预置双账户 github_accounts.json（alice/bob + 全局默认 alice），
  *     绕过 keychain 登录流程；
  *   - file:// bare repo 作为 origin 远程（无凭据弹窗风险，见
- *     docs/testing-guidelines.md）；
+ *     docs/how-to/testing-guidelines.md）；
  *   - 临时 HEIMDALL_CONFIG_PATH（与 ~/.heimdall/ 隔离）；
  *   - 固定测试端口 2652（HEIMDALL_PORT 可覆盖），spawn 前清场、收尾杀净。
  *
@@ -35,7 +35,7 @@
  *   8. 不存在项目的 bindings/resolve/suppress 均返回 404（路由存在性 +
  *      项目校验鉴别力，非未注册路径的同型 404）。
  *
- * 受控实验（docs/verification-principles.md「断言有鉴别力」）：
+ * 受控实验（docs/how-to/verification-principles.md「断言有鉴别力」）：
  *   - 剥离 M-1 isSuppressed 短路 → 用例 3 实验组断言变红；
  *   - 回退 M-2 manage 路由 → 用例 6 变红；
  *   - 回退 GithubSettings.vue 的 res.bindings → res.data.bindings
@@ -218,7 +218,7 @@ before(async () => {
     // 系统级——GCM 会拦截 401 弹 GUI 并挂起（实测阻塞 300s 网络预算），
     // 无法走 askpass 失败路径。重置后 fetch 认证失败经 GIT_ASKPASS 快速
     // 失败 → "could not read Username" → AUTHENTICATION_FAILED（对齐
-    // docs/testing-guidelines.md 弹窗抑制：测试不得触发凭据弹窗）。
+    // docs/how-to/testing-guidelines.md 弹窗抑制：测试不得触发凭据弹窗）。
     gitIn(repoDir, 'config', 'credential.helper', '')
 
     // 预置双账户 github_accounts.json（绕过 keychain / 登录流程）：

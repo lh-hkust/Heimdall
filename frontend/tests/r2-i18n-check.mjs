@@ -625,7 +625,7 @@ async function selfTest() {
     const r = spawnSync(process.execPath, [self], {
       env: { ...process.env, R2_I18N_SRC: copySrc },
       encoding: 'utf8',
-      // 测试规范（docs/testing-guidelines.md）：不得弹出可见窗口
+      // 测试规范（docs/how-to/testing-guidelines.md）：不得弹出可见窗口
       windowsHide: true,
     })
     const out = `${r.stdout || ''}${r.stderr || ''}`
