@@ -89,7 +89,12 @@
         <div class="mc-field">
           <label class="mc-label">
             {{ t('modalCommit.messageLabel') }}
-            <el-popover placement="bottom-end" width="340" trigger="click">
+            <!-- trigger-keys 对齐 RemotePanel D-20261216-03：el-popover(trigger=click)
+                 默认无 Esc 处理，弹层滞留会拦截后续交互——显式开启 Escape 关闭。 -->
+            <el-popover
+              placement="bottom-end" width="340" trigger="click"
+              :trigger-keys="['Enter', 'NumpadEnter', 'Space', 'Escape']"
+            >
               <template #reference>
                 <el-button size="small" text data-testid="modal-commit-history-btn">
                   {{ t('modalCommit.history') }}

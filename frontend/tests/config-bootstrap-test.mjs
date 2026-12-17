@@ -3,7 +3,7 @@
  *
  * 覆盖 Scenario：
  *   - 全局配置文件不存在时使用默认值启动（A4）
- *   - 全局配置文件存在时按文件值覆盖默认值——port=3000 实际监听 3000（A5）
+ *   - 全局配置文件存在时按文件值覆盖默认值——port=3987 实际监听 3987（A5）
  *   - 全局配置文件解析失败时降级默认值并记录错误（A6）
  *   - 环境变量优先级高于配置文件（A7）
  *   - 应用启动后 running 阶段 /api/health 返回 phase=running（A1）
@@ -28,6 +28,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
 const EXE_NAME = process.platform === 'win32' ? 'heimdall.exe' : 'heimdall';
 const HEIMDALL_EXE = path.join(ROOT, 'backend/target/release', EXE_NAME);
+
+// ---- 端口常量（集中管理；D-20261216-02 测试健壮性加固）----
+// 原 A5/A3 用 3000、A7 用 4000：均为 dev server 常用端口。本机 3000 被外部进程
+// （EvalMind dev server，0.0.0.0:3000 + [::]:3000）占用时，httpGet('localhost:3000')
+// 解析 ::1 优先命中外部进程返回 JSON 404 → 8 条断言假红（审计 D-20261216-02 定性：
+// 环境性，产品无缺陷）。改用冷门端口 3987/3988（避开 3000/3001/8080/4000/5000 等
+// dev 常用端口）。断言语义完全不变：config.toml 指定端口生效 + 默认 2652 不可达 +
+// 环境变量优先级高于配置文件。
+const CFG_PORT = 3987;  // A5/A3/A7 场景 config.toml 指定端口
+const ENV_PORT = 3988;  // A7 场景 HEIMDALL_PORT 环境变量覆盖端口
 
 const passed = [];
 const failed = [];
@@ -92,19 +102,19 @@ async function waitForPort(port, timeoutMs = 15000) {
 }
 
 // =====================================================================
-// Scenario A5: 配置文件存在时按文件值覆盖默认值（port=3000 监听 3000）
+// Scenario A5: 配置文件存在时按文件值覆盖默认值（port=CFG_PORT 监听 CFG_PORT）
 // + A1: /api/health phase=running + A9: /api/about 品牌信息
 // =====================================================================
-console.log('\n[Scenario A5+A1+A9] config.toml port=3000 生效 + health/about 端点');
+console.log('\n[Scenario A5+A1+A9] config.toml port=3987 生效 + health/about 端点');
 {
   killHeimdall();
   await new Promise((r) => setTimeout(r, 1000));
-  // 临时配置目录：port=3000
+  // 临时配置目录：port=CFG_PORT（3987，冷门端口）
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-cfg-'));
   const cfgPath = path.join(tmpDir, 'config.toml');
   // 注：csrf_token_header 已从 AppConfig 移除（R3 审查问题 1：CSRF header 名是安全协议，
   // 静态常量不可配置）——config.toml 不再包含该字段
-  writeFileSync(cfgPath, 'port = 3000\napi_prefix = "/api"\nmax_body_size = 1048576\nmax_recent_projects = 20\n');
+  writeFileSync(cfgPath, `port = ${CFG_PORT}\napi_prefix = "/api"\nmax_body_size = 1048576\nmax_recent_projects = 20\n`);
 
   const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1' };
   delete env.HEIMDALL_PORT;
@@ -113,9 +123,9 @@ console.log('\n[Scenario A5+A1+A9] config.toml port=3000 生效 + health/about �
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
 
-  // 等待 3000 端口就绪
-  const ready = await waitForPort(3000, 20000);
-  check('A5 config.toml port=3000 生效（3000 端口可达）', ready, stderrText.slice(0, 300));
+  // 等待 CFG_PORT 端口就绪
+  const ready = await waitForPort(CFG_PORT, 20000);
+  check('A5 config.toml port=3987 生效（3987 端口可达）', ready, stderrText.slice(0, 300));
 
   // 2652 不可达
   let port2652 = false;
@@ -126,7 +136,7 @@ console.log('\n[Scenario A5+A1+A9] config.toml port=3000 生效 + health/about �
   check('A5 2652 端口不可达（config.port 生效而非默认 2652）', !port2652);
 
   // /api/health 返回 phase=running
-  const health = await httpGet('http://localhost:3000/api/health', 3000).catch(() => ({ status: 0, body: '' }));
+  const health = await httpGet(`http://localhost:${CFG_PORT}/api/health`, 3000).catch(() => ({ status: 0, body: '' }));
   let healthPhase = null;
   try { healthPhase = JSON.parse(health.body).phase; } catch (_) {}
   check('A1 /api/health 返回 200 且 phase=running',
@@ -134,7 +144,7 @@ console.log('\n[Scenario A5+A1+A9] config.toml port=3000 生效 + health/about �
     `status=${health.status} body=${health.body}`);
 
   // /api/about 返回品牌信息
-  const about = await httpGet('http://localhost:3000/api/about', 3000).catch(() => ({ status: 0, body: '' }));
+  const about = await httpGet(`http://localhost:${CFG_PORT}/api/about`, 3000).catch(() => ({ status: 0, body: '' }));
   let aboutOk = false;
   try {
     const j = JSON.parse(about.body);
@@ -153,7 +163,7 @@ console.log('\n[Scenario A5+A1+A9] config.toml port=3000 生效 + health/about �
 }
 
 // =====================================================================
-// Scenario A7: HEIMDALL_PORT=4000 覆盖 config.toml port=3000
+// Scenario A7: HEIMDALL_PORT=ENV_PORT(3988) 覆盖 config.toml port=CFG_PORT(3987)
 // =====================================================================
 console.log('\n[Scenario A7] HEIMDALL_PORT 环境变量优先级高于配置文件');
 {
@@ -161,24 +171,24 @@ console.log('\n[Scenario A7] HEIMDALL_PORT 环境变量优先级高于配置文�
   await new Promise((r) => setTimeout(r, 1000));
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-cfg-env-'));
   const cfgPath = path.join(tmpDir, 'config.toml');
-  writeFileSync(cfgPath, 'port = 3000\n');
+  writeFileSync(cfgPath, `port = ${CFG_PORT}\n`);
 
-  const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1', HEIMDALL_PORT: '4000' };
+  const env = { ...process.env, HEIMDALL_CONFIG_PATH: cfgPath, HEIMDALL_TEST: '1', HEIMDALL_PORT: String(ENV_PORT) };
   const child = spawn(HEIMDALL_EXE, [], { env, windowsHide: true });
   spawnedChildren.push(child);
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
 
-  const ready = await waitForPort(4000, 20000);
-  check('A7 HEIMDALL_PORT=4000 生效（4000 端口可达）', ready, stderrText.slice(0, 300));
+  const ready = await waitForPort(ENV_PORT, 20000);
+  check('A7 HEIMDALL_PORT=3988 生效（3988 端口可达）', ready, stderrText.slice(0, 300));
 
-  // 3000 不可达（环境变量覆盖配置文件）
-  let port3000 = false;
+  // CFG_PORT 不可达（环境变量覆盖配置文件）
+  let portCfg = false;
   try {
-    const res = await httpGet('http://localhost:3000/api/health', 1500);
-    port3000 = res.status === 200;
-  } catch (_) { port3000 = false; }
-  check('A7 3000 端口不可达（环境变量 > 配置文件）', !port3000);
+    const res = await httpGet(`http://localhost:${CFG_PORT}/api/health`, 1500);
+    portCfg = res.status === 200;
+  } catch (_) { portCfg = false; }
+  check('A7 3987 端口不可达（环境变量 > 配置文件）', !portCfg);
 
   child.kill();
   killHeimdall();
@@ -245,7 +255,7 @@ console.log('\n[Scenario A3] HEIMDALL_SHUTDOWN_FILE 触发 graceful shutdown');
   await new Promise((r) => setTimeout(r, 1000));
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'heimdall-shutdown-'));
   const cfgPath = path.join(tmpDir, 'config.toml');
-  writeFileSync(cfgPath, 'port = 3000\n');
+  writeFileSync(cfgPath, `port = ${CFG_PORT}\n`);
   const shutdownFile = path.join(tmpDir, 'shutdown.flag');
 
   // R3 P1-3：上升沿反证——启动前预置标记文件，应用应清理它且不退出
@@ -263,12 +273,12 @@ console.log('\n[Scenario A3] HEIMDALL_SHUTDOWN_FILE 触发 graceful shutdown');
   let stderrText = '';
   child.stderr.on('data', (d) => { stderrText += d.toString(); });
 
-  const ready = await waitForPort(3000, 20000);
-  check('A3 测试模式启动就绪（3000 端口）', ready, stderrText.slice(0, 300));
+  const ready = await waitForPort(CFG_PORT, 20000);
+  check('A3 测试模式启动就绪（3987 端口）', ready, stderrText.slice(0, 300));
 
   // 反证断言：预置标记文件被启动清理，应用不退出（端口保持可达）
   await new Promise((r) => setTimeout(r, 1500));
-  const stillUp = await waitForPort(3000, 3000).catch(() => false);
+  const stillUp = await waitForPort(CFG_PORT, 3000).catch(() => false);
   check('A3 上升沿：预置标记文件被清理且应用不退出', stillUp, stderrText.slice(0, 300));
   check('A3 清理日志出现', stderrText.includes('清理既有 shutdown 标记文件'), stderrText.slice(0, 300));
 
@@ -277,7 +287,7 @@ console.log('\n[Scenario A3] HEIMDALL_SHUTDOWN_FILE 触发 graceful shutdown');
 
   // 等待应用退出（graceful shutdown 完成）——用端口轮询确认（child.on('exit')
   // 在 GUI 子系统进程下可能因 taskkill 时序不可靠）。
-  const exited = await waitForPortExit(3000, 20000);
+  const exited = await waitForPortExit(CFG_PORT, 20000);
   check('A3 创建标记文件后应用退出（graceful shutdown）', exited, stderrText.slice(0, 500));
   check('A3 shutdown 钩子执行（日志含 "shutdown 钩子执行"）',
     stderrText.includes('shutdown 钩子执行'), stderrText.slice(0, 500));

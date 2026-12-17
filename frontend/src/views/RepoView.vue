@@ -175,7 +175,6 @@
             <RemotePanel
               ref="remotePanelRef"
               :remotes="repo.remotes"
-              :credentials="remote.credentials"
               :operating="remote.operating"
               :project-id="repo.id"
               :repo-name="repo.name"
@@ -1974,9 +1973,15 @@ async function maybeAuthChallenge(e, retry, remoteName) {
   const err = normalizeError(e, '')
   // 多账户鉴权：AUTHENTICATION_FAILED 时弹出账号选择器而非凭证输入框
   if (err.code === 'AUTHENTICATION_FAILED') {
-    // 尝试从 github store 找到已试过的账号
+    // N-8：按 login 匹配 RemotePanel 已加载的账户取 id（找不到传空串），
+    // 使 AccountPicker 行级「已试过」✕ 徽章（acc.id === triedAccountId）
+    // 在 401 重试场景生效。注：autoAccountName / boundAccountName 此前
+    // 不在 RemotePanel defineExpose 暴露面内，经暴露代理读取恒 undefined
+    // ——名字横幅实际同样从未生效，本轮一并暴露接线。
     const triedAccountName = remotePanelRef.value?.autoAccountName || remotePanelRef.value?.boundAccountName || ''
-    remotePanelRef.value?.onAuthFailure('', triedAccountName)
+    const triedAccountId = (remotePanelRef.value?.githubAccounts || [])
+      .find(a => a.login === triedAccountName)?.id || ''
+    remotePanelRef.value?.onAuthFailure(triedAccountId, triedAccountName)
     return true
   }
   if (err.code === 'AUTHENTICATION_REQUIRED' && err.challenge) {

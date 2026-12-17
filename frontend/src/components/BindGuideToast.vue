@@ -3,24 +3,25 @@
     <div v-if="visible" class="bind-toast" data-testid="bind-guide-toast">
       <div class="toast-head">
         <span class="toast-icon">🔗</span>
-        <span class="toast-title">将此账号绑定到 {{ remote }}？</span>
+        <span class="toast-title">{{ t('github.bindGuideTitle', { remote }) }}</span>
         <el-button class="toast-close" text size="small" @click="dismiss">×</el-button>
       </div>
       <div class="toast-body">
-        当前使用账号 <b>{{ accountName }}</b> 操作了 <b>{{ remote }}</b>。
-        绑定后该 remote 操作将自动使用此账号。
+        {{ t('github.bindGuideBody', { account: accountName, remote }) }}
       </div>
       <div class="toast-actions">
-        <el-button size="small" type="primary" data-testid="bind-guide-confirm" @click="bind">绑定</el-button>
-        <el-button size="small" @click="dismiss">稍后</el-button>
-        <el-button size="small" text data-testid="bind-guide-suppress-remote" @click="suppressRemote">不再提醒 {{ remote }}</el-button>
-        <el-button size="small" text @click="suppressRepo">不再提醒此仓库</el-button>
+        <el-button size="small" type="primary" data-testid="bind-guide-confirm" @click="bind">{{ t('github.bindGuideBind') }}</el-button>
+        <el-button size="small" @click="dismiss">{{ t('github.bindGuideLater') }}</el-button>
+        <el-button size="small" text data-testid="bind-guide-suppress-remote" @click="suppressRemote">{{ t('github.bindGuideSuppressRemote', { remote }) }}</el-button>
+        <el-button size="small" text @click="suppressRepo">{{ t('github.bindGuideSuppressRepo') }}</el-button>
       </div>
     </div>
   </transition>
 </template>
 
 <script setup>
+import { t } from '../i18n/index.js'
+
 const props = defineProps({
   visible: { type: Boolean, default: false },
   remote: { type: String, default: 'origin' },

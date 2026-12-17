@@ -452,12 +452,16 @@ export default {
     accountPickerDescRetry: '仓库 {repo} 的远程 {remote} 鉴权失败，请重选账号：',
     accountPickerRemember: '记住此选择，绑定到 {remote}',
     accountPickerSuppressRemote: '不再提醒 {remote}',
-    accountPickerSuppressRepo: '不再提醒此仓库',
     accountPickerOnce: '稍后（仅本次）',
     accountPickerConfirm: '确定',
     accountPickerRetry: '重试',
     accountPickerAddNew: '+ 添加新账号...',
     accountPickerReadOnlyWarn: '该账号无写权限，推送大概率会被远程拒绝（403）',
+    // N-3（2026-12-17）：补齐组件侧无死键对应的行内标签/横幅提示文案
+    accountPickerTriedHint: '已试过，请选其他账号',
+    accountPickerReadOnlyTag: '只读',
+    accountPickerWriteTag: '写权限',
+    accountPickerTriedTag: '已试过',
     // ---- 绑定引导 toast ----
     bindGuideTitle: '将此账号绑定到 {remote}？',
     bindGuideBody: '当前使用账号 {account} 操作了 {remote}。绑定后该 remote 操作将自动使用此账号。',
@@ -470,7 +474,6 @@ export default {
     // ---- remote 工具栏账号指示器 ----
     accIndicatorBound: '{login}',
     accIndicatorAuto: '自动 · {login}',
-    accIndicatorUnbound: '未绑定',
     projectAccount: '项目账户',
     projectAccountFollowGlobal: '跟随全局默认',
     panelTitle: 'GitHub',

@@ -8,18 +8,20 @@
     @update:model-value="$emit('update:modelValue', $event)"
   >
     <div class="acc-picker-desc">
-      仓库 <b>{{ repoName }}</b> 的远程 <b>{{ remote }}</b>
-      {{ isRetry ? '鉴权失败，请重选账号' : '尚未绑定账号，请选择' }}：
+      {{ isRetry
+        ? t('github.accountPickerDescRetry', { repo: repoName, remote })
+        : t('github.accountPickerDesc', { repo: repoName, remote }) }}
     </div>
 
     <!-- 鉴权失败时标注已试过的账号 -->
     <div v-if="isRetry && triedAccount" class="auth-fail-banner">
       <span class="tried-badge">✕ {{ triedAccount }}</span>
-      <span class="tried-hint">已试过，请选其他账号</span>
+      <span class="tried-hint">{{ t('github.accountPickerTriedHint') }}</span>
     </div>
 
     <div
-v-for="acc in accounts" :key="acc.id"
+      v-for="acc in accounts"
+      :key="acc.id"
       class="acc-row"
       :class="{ selected: selectedId === acc.id }"
       :data-testid="`acc-picker-row-${acc.login}`"
@@ -33,9 +35,9 @@ v-for="acc in accounts" :key="acc.id"
       <div class="acc-info">
         <div class="acc-login">
           {{ acc.login }}
-          <el-tag v-if="acc.can_write === false" size="small" type="warning" class="acc-tag">只读</el-tag>
-          <el-tag v-else size="small" type="success" class="acc-tag">写权限</el-tag>
-          <el-tag v-if="acc.id === triedAccountId" size="small" type="danger" class="acc-tag">已试过</el-tag>
+          <el-tag v-if="acc.can_write === false" size="small" type="warning" class="acc-tag">{{ t('github.accountPickerReadOnlyTag') }}</el-tag>
+          <el-tag v-else size="small" type="success" class="acc-tag">{{ t('github.accountPickerWriteTag') }}</el-tag>
+          <el-tag v-if="acc.id === triedAccountId" size="small" type="danger" class="acc-tag">{{ t('github.accountPickerTriedTag') }}</el-tag>
         </div>
         <div class="acc-meta">{{ acc.server }} · {{ acc.name || acc.login }}</div>
       </div>
@@ -43,7 +45,7 @@ v-for="acc in accounts" :key="acc.id"
     </div>
 
     <el-button text type="primary" size="small" class="acc-add" data-testid="acc-picker-add" @click="$emit('addAccount')">
-      + 添加新账号...
+      {{ t('github.accountPickerAddNew') }}
     </el-button>
 
     <!-- 只读账号预警 -->
@@ -53,23 +55,23 @@ v-for="acc in accounts" :key="acc.id"
       :closable="false"
       show-icon
       class="acc-warning"
-      title="该账号无写权限，推送大概率会被远程拒绝（403）"
+      :title="t('github.accountPickerReadOnlyWarn')"
     />
 
     <div class="acc-footer-options">
       <el-checkbox v-model="rememberBinding" data-testid="acc-picker-remember">
-        记住此选择，绑定到 {{ remote }}
+        {{ t('github.accountPickerRemember', { remote }) }}
       </el-checkbox>
       <div class="acc-suppress-row">
-        <el-checkbox v-model="suppressRemote" data-testid="acc-picker-suppress-remote">不再提醒 {{ remote }}</el-checkbox>
+        <el-checkbox v-model="suppressRemote" data-testid="acc-picker-suppress-remote">{{ t('github.accountPickerSuppressRemote', { remote }) }}</el-checkbox>
       </div>
     </div>
 
     <template #footer>
-      <el-button @click="$emit('update:modelValue', false)">取消</el-button>
-      <el-button v-if="!isRetry" @click="confirmOnce">稍后（仅本次）</el-button>
+      <el-button @click="$emit('update:modelValue', false)">{{ t('common.cancel') }}</el-button>
+      <el-button v-if="!isRetry" @click="confirmOnce">{{ t('github.accountPickerOnce') }}</el-button>
       <el-button :type="selectedReadOnly ? 'warning' : 'primary'" :disabled="!selectedId" data-testid="acc-picker-confirm" @click="confirm">
-        {{ isRetry ? '重试' : '确定' }}
+        {{ isRetry ? t('github.accountPickerRetry') : t('github.accountPickerConfirm') }}
       </el-button>
     </template>
   </el-dialog>
@@ -77,6 +79,7 @@ v-for="acc in accounts" :key="acc.id"
 
 <script setup>
 import { ref, computed, watch } from 'vue'
+import { t } from '../i18n/index.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -93,7 +96,11 @@ const selectedId = ref('')
 const rememberBinding = ref(true)
 const suppressRemote = ref(false)
 
-const title = computed(() => props.isRetry ? '鉴权失败 — 请重选账号' : `选择账号${props.isRetry ? '重试' : ''}推送 ${props.remote}`)
+// N-7：清理内层恒 '' 死三元（外层已判 isRetry，内层永取 ''）——
+// 等价文案「选择账号推送 {remote}」与目录 accountPickerTitle 对齐。
+const title = computed(() => props.isRetry
+  ? t('github.accountPickerTitleRetry')
+  : t('github.accountPickerTitle', { remote: props.remote }))
 
 const selectedReadOnly = computed(() => {
   const acc = props.accounts.find(a => a.id === selectedId.value)

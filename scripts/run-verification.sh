@@ -393,12 +393,15 @@ run_suite diff-fix-test 150s env NO_PROXY="localhost,127.0.0.1" no_proxy="localh
 run_suite ui-coverage-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="localhost,127.0.0.1" HEIMDALL_TEST=1 HEIMDALL_PORT=2652 node tests/ui-coverage-test.mjs
 
 # ---- blocked-harness（置于所有依赖共享后端的套件之后）----
-# fixture 会在 Windows 上创建 50000 个文件并 `git add .`，实测 600s 内无法完成。
+# fixture 会在 Windows 上创建 5000 个文件（100dir×50file）并 `git add .`。
+# D-20261216-02 测试健壮性加固：原 50000 文件夹具在本机（实时防护 + MSYS git）
+# 实测构造+add+commit 共 767.7s（其中 add 527s，status=0），600s 预算被夹具吃满、
+# 断言未执行到。降为 5000 文件后实测夹具构造 57.9s（add 48.9s），套件单跑 ~70-75s。
 # `timeout` 终止进程组时会连带杀掉共享后端 —— 若与其他需要后端的套件混排，
 # 其后所有套件会 ECONNREFUSED 假失败（历史上表现为"一次全红"）。
 # 这里放到最后一个依赖共享后端的套件之后；其后的 collapse-unit / port-fallback
 # / tray-smoke / config-bootstrap / credential-store / settings-general 均
-# 不依赖共享后端，不受影响。
+# 不依赖共享后端，不受影响。600s 预算维持（新夹具规模下余量充足）。
 run_suite blocked-harness 600s node tests/blocked-harness.mjs
 # collapse-unit.mjs：A21 折叠纯函数单测（无需后端/浏览器）
 run_suite collapse-unit 60s node tests/collapse-unit.mjs

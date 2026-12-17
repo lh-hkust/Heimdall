@@ -57,7 +57,7 @@
         @click="openPicker"
       >
         <span class="dot" :style="{ background: avatarColor, color: '#1e1e2e' }">{{ boundAccountName.charAt(0).toUpperCase() }}</span>
-        <span>{{ boundAccountName }}</span>
+        <span>{{ t('github.accIndicatorBound', { login: boundAccountName }) }}</span>
       </div>
       <div
         v-else-if="autoAccountName"
@@ -66,7 +66,7 @@
         @click="openPicker"
       >
         <span class="dot">?</span>
-        <span>自动 · {{ autoAccountName }}</span>
+        <span>{{ t('github.accIndicatorAuto', { login: autoAccountName }) }}</span>
       </div>
       <el-button size="small" text @click="$emit('manage')">管理远程</el-button>
     </div>
@@ -121,7 +121,6 @@ const BindGuideToast = defineAsyncComponent(() => import('./BindGuideToast.vue')
 
 const props = defineProps({
   remotes: { type: Array, default: () => [] },
-  credentials: { type: Object, default: null },
   operating: { type: Boolean, default: false },
   projectId: { type: String, default: '' },
   repoName: { type: String, default: '' },
@@ -363,7 +362,11 @@ watch(() => props.remotes, () => {
   loadAccountInfo()
 }, { immediate: true })
 
-defineExpose({ onOperationSuccess, onAuthFailure, loadAccountInfo })
+// N-8：暴露账号解析状态与账户列表——RepoView 的 401 重试路径需按 login 匹配
+// 账户取 id（AccountPicker 行级「已试过」✕ 徽章）。此前 autoAccountName /
+// boundAccountName 不在暴露面内，经 defineExpose 暴露代理读取恒 undefined，
+// 名字横幅实际同样从未生效，一并接线。
+defineExpose({ onOperationSuccess, onAuthFailure, loadAccountInfo, githubAccounts, autoAccountName, boundAccountName })
 </script>
 
 <style scoped>

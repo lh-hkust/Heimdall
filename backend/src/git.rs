@@ -2386,10 +2386,26 @@ impl GitExecutor {
             .timeout()
             .unwrap_or(Duration::from_secs(300));
         let out = self.run_with_env(repo_root, &args, timeout, &envs).await?;
+        // D-20261216-02 遗留项（blocked-harness 夹具瘦身）暴露的真实缺陷：
+        // push_with_auth 自 f287f62 引入起错误分支只走 classify_git_error，非快进
+        // 推送被笼统归为 GIT_ERROR 500（A19 期望 409 PUSH_REJECTED）。此处镜像
+        // 同文件 push() 的拒绝分类条件，保持两条 push 路径分类语义一致（同类模式）。
+        let outcome = Self::parse_push_porcelain(&out.stdout, &out.stderr);
         if !out.success {
+            let stderr = stderr_detail(&out);
+            if outcome.rejected
+                || stderr.contains("non-fast-forward")
+                || stderr.contains("rejected")
+                || out.stdout.contains("rejected")
+            {
+                return Err(AppError::push_rejected(
+                    "推送被拒绝，远程有新提交，请先 pull 或使用 force-with-lease",
+                ));
+            }
+            // git-cmd-framework P0 修复（D1/D5）：错误分类接线（替代笼统 git_error）
             return Err(classify_git_error(&out));
         }
-        Ok(Self::parse_push_porcelain(&out.stdout, &out.stderr))
+        Ok(outcome)
     }
 
     /// 多账户鉴权版 pull：注入 remote 绑定环境变量。
