@@ -29,7 +29,7 @@ jobs:
           toolchain: stable
 
       - name: Install Node.js (pinned via .nvmrc)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -143,7 +143,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Node.js (pinned via .nvmrc)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
@@ -174,7 +174,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Node.js (pinned via .nvmrc)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
