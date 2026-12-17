@@ -46,7 +46,7 @@ dunce = "1"
 rust-embed = "8"
 # 审计 P1-3（02-Audit）：tower-http 加 trace feature 启用 TraceLayer HTTP access log
 tower-http = { version = "0.5", features = ["cors", "limit", "trace"] }
-rand = "0.8"
+rand = "0.10"
 dirs = "5"
 toml = "0.8"
 notify = "6"
