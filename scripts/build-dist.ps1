@@ -69,7 +69,7 @@ if (-not $backendVersion -or -not $frontendVersion) {
     Write-Err "无法读取版本字段 (backend='$backendVersion' frontend='$frontendVersion')"
 }
 if ($backendVersion -ne $frontendVersion) {
-    Write-Err "版本不一致：backend=$backendVersion frontend=$frontendVersion。请对齐两个文件的 version（见 RELEASING.md）"
+    Write-Err "版本不一致：backend=$backendVersion frontend=$frontendVersion。请对齐两个文件的 version（见 docs/how-to/releasing.md）"
 }
 $VERSION = $backendVersion
 Write-Host "==> 版本一致性 OK ($VERSION)"

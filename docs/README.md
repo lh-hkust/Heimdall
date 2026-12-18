@@ -25,6 +25,7 @@
 | [verification-principles.md](how-to/verification-principles.md) | 自动化验证应该/禁止项 |
 | [same-pattern-sweep.md](how-to/same-pattern-sweep.md) | 同类模式扩散排查规范 |
 | [testing-guidelines.md](how-to/testing-guidelines.md) | 测试编写规范 |
+| [releasing.md](how-to/releasing.md) | 发布流程（版本号、tag、构建验证、推送） |
 
 ## Reference（技术参考）
 
@@ -46,6 +47,7 @@
 | [design-principles.md](explanation/design-principles.md) | 设计哲学与关键决策依据 |
 | [adrs/](explanation/adrs/) | 架构决策记录（ADR） |
 | [proposals/](explanation/proposals/) | 历史提案与决策回顾 |
+| [learning/](explanation/learning/) | 项目经验与踩坑记录 |
 
 ## Comet 工作流产物
 
@@ -64,7 +66,6 @@
 | [../CHANGELOG.md](../CHANGELOG.md) | 版本变更日志 |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 贡献指南（分支管理、Worktree、PR 流程） |
 | [../AGENTS.md](../AGENTS.md) | AI Agent 速查（命令、门禁、验证规范） |
-| [../RELEASING.md](../RELEASING.md) | 发布流程 |
 
 ## 文档规范
 

@@ -87,7 +87,7 @@ git push origin --delete <type>/<name>
 
 - 所有变更通过 PR 合入 `main`，禁止直接推送
 - 使用 **Squash Merge**，保持 `main` 历史线性
-- **禁止**在非版本发布时打 `merged/` 标签——Heimdall 只在版本发布时打 tag（见 [`RELEASING.md`](RELEASING.md)）
+- **禁止**在非版本发布时打 `merged/` 标签——Heimdall 只在版本发布时打 tag（见 [docs/how-to/releasing.md](docs/how-to/releasing.md)）
 - 合并后分支立即删除，不留僵尸分支
 
 ## 构建与测试

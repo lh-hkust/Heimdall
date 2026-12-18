@@ -128,7 +128,7 @@ docs/        项目文档（Diátaxis 架构）
 
 - **贡献指南**：[CONTRIBUTING.md](CONTRIBUTING.md)（分支管理、Worktree 规范、PR 流程）
 - **AI Agent 指引**：[AGENTS.md](AGENTS.md)（命令速查、门禁、验证规范）
-- **发布流程**：[RELEASING.md](RELEASING.md)
+- **发布流程**：[docs/how-to/releasing.md](docs/how-to/releasing.md)
 
 ## 文档
 

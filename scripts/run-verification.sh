@@ -84,7 +84,7 @@ export no_proxy="localhost,127.0.0.1"
 
 # Version consistency check: backend (Cargo.toml) and frontend (package.json)
 # must declare the same version. This is the single source of truth for the
-# release process (see RELEASING.md); the check blocks verification when the
+# release process (see docs/how-to/releasing.md); the check blocks verification when the
 # two drift apart.
 BACKEND_VERSION=$(grep -m1 '^version' "$ROOT/backend/Cargo.toml" | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
 FRONTEND_VERSION=$(grep -m1 '"version"' "$ROOT/frontend/package.json" | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')

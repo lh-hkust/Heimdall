@@ -5,7 +5,7 @@
 - **技术栈**：Rust（Axum + tokio `current_thread`）+ Vue 3，单文件分发，仅绑定 localhost。
 - **极低内存**：RSS 基线 < 10MB，峰值 < 50MB。新依赖引入前必须评估内存/体积影响。
 - **工作流**：Comet Native（`.comet/config.yaml` 勿删改 `schema`）。
-- **当前版本**：`0.3.0`（SemVer；发布流程见 `RELEASING.md`）。
+- **当前版本**：`0.3.0`（SemVer；发布流程见 [docs/how-to/releasing.md](docs/how-to/releasing.md)）。
 - **文档架构**：Diátaxis 四象限，详见 [docs/README.md](docs/README.md)。
 
 ## 命令速查
@@ -68,7 +68,7 @@ bash scripts/run-verification.sh
 | API 端点 / 配置项 | [docs/reference/](docs/reference/) |
 | 设计哲学与 ADR | [docs/explanation/](docs/explanation/) |
 | 分支 / Worktree / PR 流程 | [CONTRIBUTING.md](CONTRIBUTING.md) |
-| 发布流程 | [RELEASING.md](RELEASING.md) |
+| 发布流程 | [docs/how-to/releasing.md](docs/how-to/releasing.md) |
 
 ## 本地代理
 
