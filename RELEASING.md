@@ -48,7 +48,7 @@ cd release && sha256sum -c *.sha256
    ## [0.2.0] - <YYYY-MM-DD>
    ```
 
-   实现细节收敛为摘要，完整验收证据指向 `docs/comet/archive/2026-10-13-rebased-web-git-tool/verification.md`。
+   实现细节收敛为摘要，完整验收证据见 `CHANGELOG.md` 各版本条目。
 
 2. **确认两端版本一致**（版本单一源）
    手动核对以下两处的 `version` 字段（或直接执行步骤 4 的 `bash scripts/run-verification.sh`，脚本开头会自动校验并阻止不一致）：
@@ -61,10 +61,10 @@ cd release && sha256sum -c *.sha256
 3. **打 tag**
 
    ```bash
-   git tag v0.2.2
+   git tag v<x.y.z>
    ```
 
-   当前计划：**每次发布按新版本号打 tag**（v0.2.1 已发布，下个版本 v0.2.2 起按需递增）。
+   每次发布按 SemVer 规则递增版本号并打 tag（当前版本 `0.3.0`）。
 
 4. **构建验证**
 
@@ -90,7 +90,7 @@ cd release && sha256sum -c *.sha256
 
    推送后 CI（`.github/workflows/ci.yml`）会在 Windows / Linux / macOS 三平台矩阵上复验。
 
-7. **验证 tag 推送成功**（审计 P2 #19：tag 推送无验证机制是 v0.2.1 tag 缺失的根因）
+7. **验证 tag 推送成功**
 
    ```bash
    git ls-remote --tags origin v<x.y.z>
