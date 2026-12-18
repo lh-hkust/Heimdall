@@ -103,8 +103,13 @@ pub struct AppState {
     /// 同一项目同时只有 1 个 refresh 任务在跑，其余事件被合并（由 60s 定期刷新兜底）。
     pub git_refresh_inflight: Arc<std::sync::atomic::AtomicBool>,
     /// 3.4.2 Git Log 集成——GitRefManager（for-each-ref 加载 + ref 查询）
+    // L4 告警清理：构造期注入 GitLogProvider 后无后续读取（调用面已收敛到
+    // provider 内部持有），Log 集成重构时评估移除。
+    #[allow(dead_code)]
     pub git_ref_manager: Arc<GitRefManager>,
     /// 3.4.2 Git Log 集成——GitLogIndexer（全量 hash 流式加载 + 内存缓存，D4 决策）
+    // L4 告警清理：同上——构造期注入 GitLogProvider 后无后续读取。
+    #[allow(dead_code)]
     pub git_log_indexer: Arc<GitLogIndexer>,
     /// 3.4.2 Git Log 集成——GitLogDiffHandler（复用 DiffManager 生成 commit Diff，D7+D8 决策）
     pub git_log_diff_handler: Arc<GitLogDiffHandler>,

@@ -76,13 +76,14 @@ pub enum DiffContentType {
 ///
 /// 持有文件内容的字节切片（`Arc<Vec<u8>>` 共享避免拷贝），
 /// 通过 `content_type()` 区分 File / Document / Empty。
+// L4 告警清理：Diff 框架对齐 Rebased 的完整 API 面；File/Empty 变体与
+// content_type/has_bom/charset/get_file 方法暂无生产调用方（仅单测与
+// diff::mod.rs re-export 面），3.4.10 Git Diff 集成接线时移除此 allow。
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum DiffContent {
     /// 文件系统内容
-    File {
-        path: PathBuf,
-        bytes: Arc<Vec<u8>>,
-    },
+    File { path: PathBuf, bytes: Arc<Vec<u8>> },
     /// 文档内容（已加载到内存，含编码与 BOM 元信息）
     Document {
         bytes: Arc<Vec<u8>>,
@@ -94,6 +95,9 @@ pub enum DiffContent {
     Empty,
 }
 
+// L4 告警清理：content_type/has_bom/charset/get_file 为对齐 Rebased 的 API 面
+//（仅单测消费），3.4.10 Git Diff 集成接线时移除。
+#[allow(dead_code)]
 impl DiffContent {
     /// 对应 Rebased `DiffContent.getContentType()`
     pub fn content_type(&self) -> DiffContentType {
@@ -139,12 +143,13 @@ impl DiffContent {
 ///
 /// `CurrentContentRevision` 表示当前工作区文件内容；
 /// `ByteBackedContentRevision` 表示已序列化为字节的版本化内容（含完整 SHA）。
+// L4 告警清理：Current 变体与 get_file/get_revision_number/get_content_as_bytes
+// 为对齐 Rebased 的 API 面，暂无生产调用方（仅单测），后续 Diff 集成接线时移除。
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum ContentRevision {
     /// 当前工作区文件内容（无版本号）
-    Current {
-        path: PathBuf,
-    },
+    Current { path: PathBuf },
     /// 字节级版本化内容（含完整 SHA-256）
     ByteBacked {
         path: PathBuf,
@@ -153,6 +158,9 @@ pub enum ContentRevision {
     },
 }
 
+// L4 告警清理：get_file/get_revision_number/get_content_as_bytes 为对齐 Rebased
+// 的 API 面（仅单测消费），后续 Diff 集成接线时移除。
+#[allow(dead_code)]
 impl ContentRevision {
     /// 对应 Rebased `ContentRevision.getFile()`
     pub fn get_file(&self) -> &Path {
@@ -211,6 +219,9 @@ pub struct LineFragment {
 }
 
 /// Diff 请求类型标识（用于前端序列化区分）。
+// L4 告警清理：DiffRequest 框架为 3.3.3 预留（api 端点走 diff_chain 直查 git），
+// 前端 chain UI 接线时移除。
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffRequestKind {
@@ -222,6 +233,9 @@ pub enum DiffRequestKind {
 }
 
 /// Diff 请求抽象（对应 Rebased `DiffRequest`）。
+// L4 告警清理：同 DiffRequestKind——3.3.3 Diff 框架预留，title()/kind() 为
+// 浏览契约；前端 chain UI 接线时移除。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DiffRequest {
@@ -238,23 +252,13 @@ pub enum DiffRequest {
         highlight_policy: HighlightPolicy,
     },
     /// 错误占位（加载失败等）
-    Error {
-        title: String,
-        error: String,
-    },
+    Error { title: String, error: String },
     /// 加载中占位（异步加载 DiffRequestChain 时）
-    Loading {
-        title: String,
-    },
+    Loading { title: String },
     /// 无 Diff（两侧相同或未跟踪文件）
-    NoDiff {
-        title: String,
-    },
+    NoDiff { title: String },
     /// 消息提示（如二进制文件）
-    Message {
-        title: String,
-        message: String,
-    },
+    Message { title: String, message: String },
 }
 
 /// DiffContent 序列化引用（避免序列化整个字节切片，仅传路径或哈希引用）。
@@ -281,6 +285,9 @@ fn default_charset() -> String {
     "utf-8".to_string()
 }
 
+// L4 告警清理：title()/kind() 为 chain 浏览契约（仅单测消费），前端 chain UI
+// 接线时移除。
+#[allow(dead_code)]
 impl DiffRequest {
     pub fn title(&self) -> &str {
         match self {
@@ -304,6 +311,8 @@ impl DiffRequest {
 }
 
 /// DiffRequestChain 多文件 Diff 请求链（对应 Rebased `DiffRequestChain`）。
+// L4 告警清理：3.3.3 Diff 框架预留；前端 chain UI 接线时移除。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffRequestChain {
     pub title: String,
@@ -335,6 +344,9 @@ fn default_mode() -> String {
 ///
 /// 懒加载一个 `DiffRequest`。生产端实现此 trait；
 /// 消费端通过 `process()` 在需要时才触发加载。
+// L4 告警清理：trait 方法为链式加载契约（SimpleDiffRequestProducer 实现仅
+// 单测消费），前端 chain UI 接线时移除。
+#[allow(dead_code)]
 pub trait DiffRequestProducer: Send + Sync {
     /// 加载并返回 DiffRequest。
     ///
@@ -345,6 +357,8 @@ pub trait DiffRequestProducer: Send + Sync {
 }
 
 /// DiffRequestProducer 错误。
+// L4 告警清理：链式加载错误契约（前端 chain UI 接线时启用）。
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum DiffProducerError {
     Load(String),
@@ -376,6 +390,9 @@ pub struct SimpleDiffRequestProducer {
     factory: Box<dyn Fn() -> Result<DiffRequest, DiffProducerError> + Send + Sync>,
 }
 
+// L4 告警清理：仅单测消费的工厂方法（3.3.3 Diff 框架预留），前端 chain UI
+// 接线时移除。
+#[allow(dead_code)]
 impl SimpleDiffRequestProducer {
     pub fn new<F>(title: impl Into<String>, factory: F) -> Self
     where
@@ -413,6 +430,8 @@ pub struct DiffLine {
     pub inner_fragments: Vec<DiffFragment>,
 }
 
+// L4 告警清理：DiffLine 工厂（仅单测消费；生产 parse_diff 直接构造）。
+#[allow(dead_code)]
 impl DiffLine {
     pub fn new(kind: char, text: impl Into<String>) -> Self {
         Self {
@@ -436,6 +455,8 @@ pub struct DiffResponse {
     pub right_lines: Vec<DiffLine>,
 }
 
+// L4 告警清理：empty() 仅单测消费（Diff 框架预留），前端接线时移除。
+#[allow(dead_code)]
 impl DiffResponse {
     pub fn empty(path: impl Into<String>) -> Self {
         Self {
@@ -584,13 +605,12 @@ mod tests {
     fn producer(title: &'static str, ok: bool) -> Box<dyn DiffRequestProducer> {
         Box::new(SimpleDiffRequestProducer::new(title, move || {
             if ok {
-                Ok(DiffRequest::NoDiff { title: title.to_string() })
+                Ok(DiffRequest::NoDiff {
+                    title: title.to_string(),
+                })
             } else {
                 Err(DiffProducerError::Load("boom".to_string()))
             }
         }))
     }
-
-
-
 }

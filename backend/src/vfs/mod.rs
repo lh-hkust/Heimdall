@@ -112,6 +112,8 @@ pub struct VirtualFileContent {
 }
 
 /// `eol` 字段的 serde 默认值（旧客户端忽略该字段时不影响反序列化）。
+// L4 告警清理：serde 属性引用的默认值函数（default = "default_eol_str"）。
+#[allow(dead_code)]
 fn default_eol_str() -> &'static str {
     "none"
 }
@@ -227,7 +229,11 @@ fn dominant_ending(bytes: &[u8]) -> &'static str {
             i += 1;
         }
     }
-    if crlf > lf_only { "\r\n" } else { "\n" }
+    if crlf > lf_only {
+        "\r\n"
+    } else {
+        "\n"
+    }
 }
 
 /// 用给定终止符重排 `text` 的行结构（保留末尾是否有换行）。
@@ -344,6 +350,9 @@ pub struct FileStateCache {
     disk_reads: AtomicU64,
 }
 
+// L4 告警清理：new 为便捷构造（生产走 with_max_entries/with_limits 路径），
+// disk_reads/len/is_empty 为缓存观测方法——缓存观测端点接线时移除。
+#[allow(dead_code)]
 impl FileStateCache {
     pub fn new() -> Self {
         Self::with_max_entries(DEFAULT_VFS_CACHE_MAX_ENTRIES)
@@ -430,10 +439,7 @@ impl FileStateCache {
 
     /// 当前缓存项数量（供监控/调试）。
     pub fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .len()
+        self.entries.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -450,6 +456,9 @@ struct VfsEvent {
 }
 
 #[derive(Debug, Clone, Copy)]
+// L4 告警清理：Rename 变体（notify 事件映射未产出 rename 事件）——
+/// notify rename 事件转发接线时移除。
+#[allow(dead_code)]
 pub enum VfsEventKind {
     Create,
     Modify,
@@ -547,6 +556,8 @@ pub enum WatcherKind {
     Events,
 }
 
+// L4 告警清理：watcher 诊断输出（诊断端点/日志接线时移除）。
+#[allow(dead_code)]
 impl WatcherKind {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -696,16 +707,22 @@ impl VirtualFileSystem {
         sinks.retain(|entry| entry.pk.as_deref() != Some(pk));
     }
 
+    // L4 告警清理：VFS 观测/诊断方法（VFS 诊断端点接线时移除）。
+    #[allow(dead_code)]
     /// 缓存 TTL——供单元测试断言。
     pub fn cache_ttl(&self) -> Duration {
         self.cache_ttl
     }
 
+    // L4 告警清理：VFS 观测/诊断方法（VFS 诊断端点接线时移除）。
+    #[allow(dead_code)]
     /// 磁盘读取总次数（供单元测试断言缓存命中 vs 磁盘读取）。
     pub fn disk_reads(&self) -> u64 {
         self.cache.disk_reads()
     }
 
+    // L4 告警清理：VFS 观测/诊断方法（VFS 诊断端点接线时移除）。
+    #[allow(dead_code)]
     /// 查询单个文件——从缓存或磁盘读取元数据；不存在返回 `Ok(None)`。
     ///
     /// `project_root` 用于计算 `project_key`（缓存命名空间）与拼接绝对路径。
@@ -742,6 +759,8 @@ impl VirtualFileSystem {
         }
     }
 
+    // L4 告警清理：VFS 观测/诊断方法（VFS 诊断端点接线时移除）。
+    #[allow(dead_code)]
     /// 列出目录直接子项——按目录在前/文件在后、名称不区分大小写排序。
     ///
     /// `dir_relative_path` 为空表示项目根。
@@ -800,23 +819,20 @@ impl VirtualFileSystem {
         }
         // 排序：目录在前，名称不区分大小写
         result.sort_by(|a, b| {
-            b.metadata
-                .is_dir
-                .cmp(&a.metadata.is_dir)
-                .then_with(|| {
-                    a.relative_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .cmp(
-                            &b.relative_path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("")
-                                .to_lowercase(),
-                        )
-                })
+            b.metadata.is_dir.cmp(&a.metadata.is_dir).then_with(|| {
+                a.relative_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .cmp(
+                        &b.relative_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_lowercase(),
+                    )
+            })
         });
         Ok(result)
     }
@@ -894,18 +910,14 @@ impl VirtualFileSystem {
             let mut pending: HashMap<PathBuf, (Instant, VfsEventKind)> = HashMap::new();
             loop {
                 // 优先处理已有 pending 中的最早到期项
-                let next_due = pending
-                    .values()
-                    .map(|(at, _)| *at)
-                    .min()
-                    .map(|at| {
-                        let elapsed = at.elapsed();
-                        if elapsed >= Duration::from_millis(WATCHER_DEBOUNCE_MS) {
-                            Duration::from_secs(0)
-                        } else {
-                            Duration::from_millis(WATCHER_DEBOUNCE_MS) - elapsed
-                        }
-                    });
+                let next_due = pending.values().map(|(at, _)| *at).min().map(|at| {
+                    let elapsed = at.elapsed();
+                    if elapsed >= Duration::from_millis(WATCHER_DEBOUNCE_MS) {
+                        Duration::from_secs(0)
+                    } else {
+                        Duration::from_millis(WATCHER_DEBOUNCE_MS) - elapsed
+                    }
+                });
                 tokio::select! {
                     biased;
                     Some(event) = rx.recv() => {
@@ -977,7 +989,8 @@ impl VirtualFileSystem {
         });
 
         // notify PollWatcher 在独立 std::thread 跑——通过 unbounded channel 投递事件到 tokio
-        let (watcher_tx, watcher_rx) = std::sync::mpsc::channel::<Result<NotifyEvent, notify::Error>>();
+        let (watcher_tx, watcher_rx) =
+            std::sync::mpsc::channel::<Result<NotifyEvent, notify::Error>>();
         let mut watcher = PollWatcher::new(
             move |res: Result<NotifyEvent, notify::Error>| {
                 // 跨线程投递到 std::sync::mpsc——notify 回调不在 tokio runtime
@@ -1062,11 +1075,7 @@ impl VirtualFileSystem {
     /// 与 `stop_watcher` 不同，**不**清理缓存——避免 close_project 时 stop GitDir
     /// watcher 误清缓存（IndexingService watcher 可能仍活跃）。
     /// 缓存清理由 `stop_watcher`（Indexing kind）+ shutdown_all 负责。
-    pub fn stop_watcher_with_kind(
-        &self,
-        project_root: &Path,
-        kind: WatcherKind,
-    ) -> AppResult<()> {
+    pub fn stop_watcher_with_kind(&self, project_root: &Path, kind: WatcherKind) -> AppResult<()> {
         let pk = project_key(project_root);
         let composite_key = (pk.clone(), kind);
         let handle = {
@@ -1102,6 +1111,8 @@ impl VirtualFileSystem {
         self.cache.clear();
     }
 
+    // L4 告警清理：VFS 观测/诊断方法（VFS 诊断端点接线时移除）。
+    #[allow(dead_code)]
     /// 当前活跃监听器数量（供监控/调试）。
     pub fn watcher_count(&self) -> usize {
         self.watchers
@@ -1148,7 +1159,14 @@ pub fn collect_tree(
     let actual_depth = depth.clamp(1, MAX_TREE_DEPTH);
     let pk = project_key(project_root);
     let mut result = Vec::new();
-    collect_tree_recursive(vfs, project_root, Path::new(""), actual_depth, &pk, &mut result)?;
+    collect_tree_recursive(
+        vfs,
+        project_root,
+        Path::new(""),
+        actual_depth,
+        &pk,
+        &mut result,
+    )?;
     Ok(result)
 }
 
@@ -1174,10 +1192,12 @@ fn collect_tree_recursive(
         // 在这里仍视为普通条目，后续递归时再跳过符号链接目录）
         let a_dir = a.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let b_dir = b.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        b_dir
-            .cmp(&a_dir)
-            .then_with(|| a.file_name().to_string_lossy().to_lowercase()
-                .cmp(&b.file_name().to_string_lossy().to_lowercase()))
+        b_dir.cmp(&a_dir).then_with(|| {
+            a.file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .cmp(&b.file_name().to_string_lossy().to_lowercase())
+        })
     });
     for entry in entry_list {
         let entry_path = entry.path();
@@ -1213,14 +1233,7 @@ fn collect_tree_recursive(
         // 仅递归进入**真目录**（非符号链接目录）——修复符号链接环（`ln -s . loop`）
         // 产生重复虚假节点（loop/、loop/loop/...）。符号链接目录只列出自身不递归。
         if metadata.is_dir && !metadata.is_symlink && remaining_depth > 1 {
-            collect_tree_recursive(
-                vfs,
-                project_root,
-                &rel,
-                remaining_depth - 1,
-                pk,
-                out,
-            )?;
+            collect_tree_recursive(vfs, project_root, &rel, remaining_depth - 1, pk, out)?;
         }
     }
     Ok(())
@@ -1259,7 +1272,10 @@ fn looks_like_gbk(bytes: &[u8]) -> bool {
 }
 
 /// 读取文件内容——小文件（≤1MB）直接返回内容；大文件返回 `AppError`（提示用 `/raw`）。
-pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult<VirtualFileContent> {
+pub fn read_file_content(
+    project_root: &Path,
+    relative_path: &Path,
+) -> AppResult<VirtualFileContent> {
     let abs = project_root.join(relative_path);
     let meta = std::fs::metadata(&abs).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -1278,8 +1294,8 @@ pub fn read_file_content(project_root: &Path, relative_path: &Path) -> AppResult
             MAX_FILE_CONTENT_SIZE
         )));
     }
-    let bytes = std::fs::read(&abs)
-        .map_err(|e| AppError::internal(format!("读取文件内容失败: {e}")))?;
+    let bytes =
+        std::fs::read(&abs).map_err(|e| AppError::internal(format!("读取文件内容失败: {e}")))?;
     let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let is_symlink = std::fs::symlink_metadata(&abs)
         .map(|m| m.file_type().is_symlink())
@@ -1352,6 +1368,9 @@ pub fn default_tree_depth() -> u32 {
     DEFAULT_TREE_DEPTH
 }
 
+// L4 告警清理：REST 树深度常量访问器（api 只用 default_tree_depth），
+// 深度上限端点接线时移除。
+#[allow(dead_code)]
 pub fn max_tree_depth() -> u32 {
     MAX_TREE_DEPTH
 }
@@ -1369,11 +1388,8 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "heimdall-vfs-test-{}-{}",
-            std::process::id(),
-            seq
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("heimdall-vfs-test-{}-{}", std::process::id(), seq));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         fs::write(dir.join("README.md"), "hello vfs\n").expect("write README");
@@ -1506,7 +1522,9 @@ mod tests {
         // 缓存项被移除——但 len 可能因其他项存在仍 > 0，这里只检查 README.md 项不在
         // 用 get 验证（需要 project_key）
         let pk = project_key(&tmp.path);
-        let cached = vfs.cache.get(&pk, Path::new("README.md"), Duration::from_secs(60));
+        let cached = vfs
+            .cache
+            .get(&pk, Path::new("README.md"), Duration::from_secs(60));
         assert!(cached.is_none(), "refresh 后缓存应失效");
     }
 
@@ -1574,7 +1592,11 @@ mod tests {
         let has_main_rs = tree2
             .iter()
             .any(|n| n.path.ends_with("main.rs") && n.path.contains("src"));
-        assert!(has_main_rs, "depth=2 应包含 src/main.rs，实际: {:?}", tree2.iter().map(|n| &n.path).collect::<Vec<_>>());
+        assert!(
+            has_main_rs,
+            "depth=2 应包含 src/main.rs，实际: {:?}",
+            tree2.iter().map(|n| &n.path).collect::<Vec<_>>()
+        );
         // tree1 不应包含 src/main.rs（depth=1 只列直接子项）
         let tree1_has_main_rs = tree1
             .iter()
@@ -1653,9 +1675,13 @@ mod tests {
         // 上限 2——此时应有 2 项（src 被淘汰，README.md 因最近访问保留）
         assert_eq!(vfs.cache.len(), 2, "超上限应淘汰 LRU 最旧条目");
         let pk = project_key(&tmp.path);
-        let src_cached = vfs.cache.get(&pk, Path::new("src"), Duration::from_secs(60));
+        let src_cached = vfs
+            .cache
+            .get(&pk, Path::new("src"), Duration::from_secs(60));
         assert!(src_cached.is_none(), "src 应被 LRU 淘汰");
-        let readme_cached = vfs.cache.get(&pk, Path::new("README.md"), Duration::from_secs(60));
+        let readme_cached = vfs
+            .cache
+            .get(&pk, Path::new("README.md"), Duration::from_secs(60));
         assert!(readme_cached.is_some(), "README.md 因最近访问应保留");
     }
 
@@ -1700,7 +1726,9 @@ mod tests {
             .expect("find");
         // get 永远 miss（TTL=0）——条目虽被 put 但从不命中，等价于不缓存
         let pk = project_key(&tmp.path);
-        let cached = vfs.cache.get(&pk, Path::new("README.md"), Duration::from_secs(0));
+        let cached = vfs
+            .cache
+            .get(&pk, Path::new("README.md"), Duration::from_secs(0));
         assert!(cached.is_none(), "TTL=0 时缓存不应命中");
     }
 
@@ -1751,7 +1779,9 @@ mod tests {
             .expect("exists");
         let pk = project_key(&tmp.path);
         // 用反斜杠路径访问——应命中同一缓存键（normalize_rel 统一为 `/`）
-        let cached = vfs.cache.get(&pk, Path::new("src\\main.rs"), Duration::from_secs(60));
+        let cached = vfs
+            .cache
+            .get(&pk, Path::new("src\\main.rs"), Duration::from_secs(60));
         assert!(cached.is_some(), "归一化后反斜杠路径应命中同一缓存键");
     }
 
@@ -1801,7 +1831,10 @@ mod tests {
         assert_eq!(vfs_content.encoding, "text");
         assert!(vfs_content.bom, "读取应记录 bom=true");
         assert_eq!(vfs_content.eol, "lf", "两行 LF → eol=lf");
-        assert_eq!(vfs_content.content, "hello\nworld\n", "BOM 不应出现在 content");
+        assert_eq!(
+            vfs_content.content, "hello\nworld\n",
+            "BOM 不应出现在 content"
+        );
 
         // 模拟编辑器：内容保持（CM6 默认 LF），前端不传覆盖字段 → 后端按磁盘原样回写
         let saved = encode_text_for_save(&vfs_content.content, Some(bom_bytes), None, None);
@@ -1818,7 +1851,10 @@ mod tests {
 
         let vfs_content = read_file_content(&tmp.path, Path::new("crlf.txt")).expect("read");
         assert_eq!(vfs_content.eol, "crlf", "读取应记录 eol=crlf");
-        assert!(vfs_content.content.contains("\r\n"), "content 保留原行尾以便前端双向编辑");
+        assert!(
+            vfs_content.content.contains("\r\n"),
+            "content 保留原行尾以便前端双向编辑"
+        );
 
         // 编辑器把内容归一化为 LF 后提交（CM6 lineSeparator 未设时的真实行为）
         let lf_content = vfs_content.content.replace("\r\n", "\n");
@@ -1860,12 +1896,7 @@ mod tests {
     #[test]
     fn explicit_eol_override_converts_line_endings() {
         let lf_bytes = b"a\nb\n";
-        let saved = encode_text_for_save(
-            "a\nb\n",
-            Some(lf_bytes),
-            None,
-            Some(LineEnding::Crlf),
-        );
+        let saved = encode_text_for_save("a\nb\n", Some(lf_bytes), None, Some(LineEnding::Crlf));
         assert_eq!(saved, b"a\r\nb\r\n");
 
         // 显式去 BOM

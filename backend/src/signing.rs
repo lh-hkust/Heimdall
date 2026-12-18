@@ -118,7 +118,11 @@ pub async fn read_signing_config(git: &GitExecutor, repo_root: &Path) -> AppResu
         .map(|(maj, min)| (maj, min) >= (2, 34))
         .unwrap_or(false);
 
-    let format = match values.get("gpg.format").map(|s| s.as_str()).unwrap_or("openpgp") {
+    let format = match values
+        .get("gpg.format")
+        .map(|s| s.as_str())
+        .unwrap_or("openpgp")
+    {
         "ssh" => SigningFormat::Ssh,
         "x509" => SigningFormat::X509,
         _ => SigningFormat::OpenPgp,
@@ -140,12 +144,7 @@ pub async fn read_signing_config(git: &GitExecutor, repo_root: &Path) -> AppResu
     };
     let commit_gpgsign = values
         .get("commit.gpgsign")
-        .map(|v| {
-            matches!(
-                v.to_ascii_lowercase().as_str(),
-                "true" | "yes" | "on" | "1"
-            )
-        })
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1"))
         .unwrap_or(false);
     let configured = match format {
         SigningFormat::OpenPgp => key.is_some(),
@@ -204,11 +203,16 @@ impl SigningConfigCache {
         entries.insert(key, (version, cfg, Instant::now()));
     }
 
+    // L4 告警清理：失效方法（仅单测消费；SigningConfigCache 生产读路径经
+    // read_cached + TTL 过期），缓存失效端点接线时移除。
+    #[allow(dead_code)]
     pub fn invalidate(&self, key: &str) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.remove(key);
     }
 
+    // L4 告警清理：同上。
+    #[allow(dead_code)]
     pub fn invalidate_all(&self) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.clear();
@@ -259,8 +263,7 @@ fn config_version(repo_root: &Path) -> u64 {
             mix(hash, b"missing");
         }
     }
-    let gitdir = crate::git::worktree_gitdir(repo_root)
-        .unwrap_or_else(|| repo_root.join(".git"));
+    let gitdir = crate::git::worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
     let mut hash = OFFSET;
     mix_meta(&mut hash, &gitdir.join("config"));
     if let Some(home) = dirs::home_dir() {
@@ -276,10 +279,7 @@ fn config_version(repo_root: &Path) -> u64 {
 /// - openpgp：要求 `user.signingkey`（提案 §3.1.1，缺失时给配置指引）；
 /// - ssh：要求 key + git ≥ 2.34；
 /// - x509：未实现 → `SIGNING_NOT_SUPPORTED`。
-pub fn resolve_commit_key(
-    cfg: &SigningConfig,
-    override_key: Option<&str>,
-) -> AppResult<String> {
+pub fn resolve_commit_key(cfg: &SigningConfig, override_key: Option<&str>) -> AppResult<String> {
     let key = override_key
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -343,7 +343,10 @@ mod tests {
 
     #[test]
     fn parses_git_version_variants() {
-        assert_eq!(parse_git_version("git version 2.56.0.windows.2"), Some((2, 56)));
+        assert_eq!(
+            parse_git_version("git version 2.56.0.windows.2"),
+            Some((2, 56))
+        );
         assert_eq!(parse_git_version("git version 2.20.1"), Some((2, 20)));
         assert_eq!(parse_git_version("nonsense"), None);
     }
@@ -379,14 +382,17 @@ mod tests {
     #[test]
     fn override_key_wins_without_mutating_config() {
         let c = cfg(SigningFormat::OpenPgp, Some("DEFAULT"), true);
-        assert_eq!(resolve_commit_key(&c, Some("OVERRIDE")).unwrap(), "OVERRIDE");
+        assert_eq!(
+            resolve_commit_key(&c, Some("OVERRIDE")).unwrap(),
+            "OVERRIDE"
+        );
         assert_eq!(c.key.as_deref(), Some("DEFAULT"));
     }
 
     #[test]
     fn ssh_requires_git_2_34() {
-        let err = resolve_commit_key(&cfg(SigningFormat::Ssh, Some("id.pub"), false), None)
-            .unwrap_err();
+        let err =
+            resolve_commit_key(&cfg(SigningFormat::Ssh, Some("id.pub"), false), None).unwrap_err();
         assert_eq!(err.code(), "SIGNING_NOT_SUPPORTED");
     }
 

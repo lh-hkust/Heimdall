@@ -30,20 +30,19 @@ pub mod model;
 // 删除它们会破坏 `crate::diff::Xxx` 的对外契约。
 #[allow(unused_imports)]
 pub use algo::{
-    compare_chars, compare_lines, compare_lines_three_way, compare_words,
-    diff3_blocks, DiffAlgoError, DiffTooBigException, ThreeWayBlock, ThreeWayBlockType,
+    compare_chars, compare_lines, compare_lines_three_way, compare_words, diff3_blocks,
+    DiffAlgoError, DiffTooBigException, ThreeWayBlock, ThreeWayBlockType,
     DIFF_TOO_BIG_LINE_THRESHOLD,
 };
 #[allow(unused_imports)]
 pub use cache::{
-    is_full_sha, sha256_hex, ContentCacheError, ContentRevisionCache,
-    SoftHardCacheMap, DIFF_CACHE_DIR,
+    is_full_sha, sha256_hex, ContentCacheError, ContentRevisionCache, SoftHardCacheMap,
 };
 pub use manager::DiffManager;
 #[allow(unused_imports)]
 pub use model::{
-    ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef,
-    DiffContentType, DiffFragment, DiffLine, DiffProducerError, DiffRequest, DiffRequestChain,
-    DiffRequestKind, DiffRequestProducer, DiffRequestProducerSpec, DiffResponse, HighlightPolicy,
-    LineFragment, MergeResult, SimpleDiffRequestProducer,
+    ComparisonPolicy, ContentRevision, DiffContent, DiffContentRef, DiffContentType, DiffFragment,
+    DiffLine, DiffProducerError, DiffRequest, DiffRequestChain, DiffRequestKind,
+    DiffRequestProducer, DiffRequestProducerSpec, DiffResponse, HighlightPolicy, LineFragment,
+    MergeResult, SimpleDiffRequestProducer,
 };

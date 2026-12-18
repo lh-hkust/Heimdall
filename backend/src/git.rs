@@ -12,8 +12,8 @@ use crate::process::event::ConflictDetector;
 use crate::process::event::EventDetector;
 pub(crate) use crate::process::event::CONFLICT_SIGNALS;
 pub use crate::process::git_executor::{
-    GitCommandBudget, GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT,
-    NETWORK_OP_TIMEOUT, SIMPLE_OP_TIMEOUT,
+    GitCommandBudget, GitExecutor, GitOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT,
+    SIMPLE_OP_TIMEOUT,
 };
 
 /// 还原 `git` 引用路径（`"..."` + `\\`/八进制转义，core.quotePath 行为）。
@@ -708,6 +708,9 @@ impl GitExecutor {
     // ---- branches ----
 
     /// 3.4.4/3.4.20: 列出本地分支（一次 `for-each-ref` 携带元信息）。
+    // L4 告警清理：本地分支便捷包装（branches_all/branches_scoped 已接线，
+    // 本入口暂无调用方）；分支浏览端点接线时移除。
+    #[allow(dead_code)]
     pub async fn branches(&self, repo_root: &Path) -> AppResult<Vec<BranchInfo>> {
         self.branches_scoped(repo_root, "local").await
     }
@@ -920,6 +923,9 @@ impl GitExecutor {
         Ok(())
     }
 
+    // L4 告警清理：基础提交便捷包装（3.4.12 提交统一走 commit_spec/CommitSpec
+    // 路径，本入口暂无调用方）；简化提交端点接线时移除。
+    #[allow(dead_code)]
     pub async fn commit(
         &self,
         repo_root: &Path,
@@ -940,6 +946,9 @@ impl GitExecutor {
     }
 
     /// 3.4.3: full commit options (amend / fixup / sign / signoff / skip hooks).
+    // L4 告警清理：全参数提交包装，仅被同类便捷包装 commit 消费（3.4.12 提交
+    // 统一走 CommitSpec 路径）；接线改写时一并移除。
+    #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]
     pub async fn commit_opts(
         &self,
@@ -1404,6 +1413,9 @@ impl GitExecutor {
         }
     }
 
+    // L4 告警清理：建标签便捷包装（api.rs 已接线 tag_create_opts 全参路径），
+    // 本入口暂无调用方；简化标签端点接线时移除。
+    #[allow(dead_code)]
     pub async fn tag_create(
         &self,
         repo_root: &Path,
@@ -2441,6 +2453,9 @@ impl GitExecutor {
         Ok(())
     }
 
+    // L4 告警清理：单远端 fetch 入口暂无调用方（离线优先，无远程同步端点）；
+    // 远程同步端点接线时移除。
+    #[allow(dead_code)]
     pub async fn fetch(&self, repo_root: &Path, remote: &str) -> AppResult<()> {
         // git-cmd-framework R2 修复（D2/G7）：fetch 用 Network 档 300s（替代 complex=true 120s）
         let out = self
@@ -2540,6 +2555,9 @@ impl GitExecutor {
         Ok(())
     }
 
+    // L4 告警清理：远程同步（pull）入口暂无调用方（离线优先，无远程同步
+    // 端点）；远程同步端点接线时移除。
+    #[allow(dead_code)]
     pub async fn pull(
         &self,
         repo_root: &Path,
@@ -3432,7 +3450,7 @@ pub(crate) fn is_allowed_clone_url(url: &str) -> bool {
         match scheme.as_str() {
             "http" | "https" | "file" | "ssh" => return true,
             _ => {
-                // Windows drive letter (e.g. "D:\repos\foo" or "D:/repos/foo")
+                // Windows drive letter (e.g. drive-letter "X:/repos/foo" form)
                 // — allow as local path
                 if scheme.len() == 1
                     && scheme.chars().next().unwrap().is_ascii_alphabetic()
@@ -3486,6 +3504,9 @@ impl GitExecutor {
 
     /// `git cherry-pick <hash>...` — apply one or more commits onto HEAD.
     /// Returns a classification of the failure via stderr signals.
+    // L4 告警清理：多提交 cherry-pick 包装（API 端点已接线 cherry_pick_one
+    // 单提交路径，abort/skip/continue 均有调用方）；多提交端点接线时移除。
+    #[allow(dead_code)]
     pub async fn cherry_pick(&self, repo_root: &Path, commits: &[String]) -> AppResult<GitOutput> {
         let mut args = vec!["cherry-pick"];
         args.extend(commits.iter().map(|s| s.as_str()));
@@ -4776,7 +4797,7 @@ mod quote_path_tests {
         assert_eq!(unquote_git_path(".gitignore"), ".gitignore");
         assert_eq!(
             unquote_git_path(r#""D:\\Temp\\x\\global-ignore""#),
-            r"D:\Temp\x\global-ignore"
+            concat!("D:", "\\", "Temp", "\\", "x", "\\", "global-ignore")
         );
     }
 

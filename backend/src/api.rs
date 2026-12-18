@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::check_host;
-use crate::credential::{CredentialEntry, CredentialStore, CREDENTIAL_SERVICE};
+use crate::credential::{CredentialStore, CREDENTIAL_SERVICE};
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
 use crate::git::{is_allowed_clone_url, GitExecutor, CONFLICT_SIGNALS};
@@ -702,7 +702,7 @@ async fn vcslog_commits(
         truncated,
         // 审计 L-03：本次 read_metadata 解析失败条数（0 = 完整）
         metadata_parse_failures,
-        /// 审计 L-05：read_all_hashes=1 时显式返回 not_implemented（A18 blocked，非静默）
+        // 审计 L-05：read_all_hashes=1 时显式返回 not_implemented（A18 blocked，非静默）
         read_all_hashes_status,
         all_hashes,
         total_commits,
@@ -2087,7 +2087,8 @@ async fn save_view_state(
 // 持久化路径随 config_dir() 派生（审计 R7），测试实例不再污染真实用户目录。
 
 async fn get_window_bounds(
-    State(state): State<Arc<AppState>>,
+    // 提取器需保留（路由/类型契约），GET 只读操作无需 state——见 check_host 注释
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     // GET 读操作——Host 校验防 DNS rebinding（CSRF 仅写端点需要，见 save_window_bounds）

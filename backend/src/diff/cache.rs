@@ -6,19 +6,10 @@
 //! - HEAD/分支名等动态引用不缓存
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
-
-
-
-/// 缓存子目录名（相对状态根目录 `<config_dir>/`，**不再写入用户工作区**）。
-///
-/// P1-C 修复：原实现写入 `<repo>/.heimdall/diff-cache` 会污染 git status /
-/// 文件树 / 索引，且缓存内容含用户源码。改为 `<config_dir>/diff-cache/<repo-id>/`
-/// （默认 `~/.heimdall/...`，尊重 `HEIMDALL_CONFIG_PATH`——审计 R7）。
-pub const DIFF_CACHE_DIR: &str = crate::config::DIFF_CACHE_DIR_NAME;
 
 /// 磁盘缓存总容量上限（字节）。P1-D：超出后按最旧文件淘汰。
 pub const DIFF_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
@@ -69,6 +60,9 @@ pub struct SoftHardCacheMap<K: Clone + Eq + std::hash::Hash, V: Clone> {
     hard: VecDeque<(K, V)>,
 }
 
+// L4 告警清理：soft_len/hard_len 为缓存观测方法（仅单测消费），Diff 缓存
+// 观测端点接线时移除。
+#[allow(dead_code)]
 impl<K: Clone + Eq + std::hash::Hash, V: Clone> SoftHardCacheMap<K, V> {
     pub fn new() -> Self {
         Self {
@@ -169,6 +163,11 @@ impl std::fmt::Debug for ContentRevisionCache {
     }
 }
 
+// L4 告警清理：get_from_cache/load_as_bytes/get_or_load_as_bytes/insert/
+// load_from_disk_to_memory*/contains/clear_memory/clear_disk 为 Rebased 对齐的
+// 缓存 API 面（生产仅用 new/get_cached_or_disk_async/insert_async），Diff 缓存
+// 观测/预热端点接线时移除。
+#[allow(dead_code)]
 impl ContentRevisionCache {
     /// 生产构造：磁盘缓存基目录 = `AppConfig::diff_cache_dir()`（`<config_dir>/diff-cache`）。
     pub fn new(repo_root: impl Into<PathBuf>) -> Self {
@@ -176,10 +175,7 @@ impl ContentRevisionCache {
     }
 
     /// 指定磁盘缓存基目录（测试/embedding 用；不读环境变量，实例生命周期内稳定）。
-    pub fn with_base_dir(
-        repo_root: impl Into<PathBuf>,
-        cache_base: impl Into<PathBuf>,
-    ) -> Self {
+    pub fn with_base_dir(repo_root: impl Into<PathBuf>, cache_base: impl Into<PathBuf>) -> Self {
         Self {
             inner: Mutex::new(SoftHardCacheMap::new()),
             repo_root: repo_root.into(),
@@ -224,11 +220,7 @@ impl ContentRevisionCache {
     ///
     /// `loader` 由调用方提供实际内容拉取逻辑（`DiffManager` 注入 git 调用），
     /// 本模块只负责缓存读写，保持与 git 层解耦。
-    pub fn load_as_bytes<F>(
-        &self,
-        sha: &str,
-        loader: F,
-    ) -> Result<Vec<u8>, ContentCacheError>
+    pub fn load_as_bytes<F>(&self, sha: &str, loader: F) -> Result<Vec<u8>, ContentCacheError>
     where
         F: FnOnce() -> Result<Vec<u8>, ContentCacheError>,
     {
@@ -319,7 +311,10 @@ impl ContentRevisionCache {
             return Err(ContentCacheError::DynamicReference(sha.to_string()));
         }
         // 先写内存（保证本进程命中）
-        self.inner.lock().unwrap().insert(sha.to_string(), bytes.clone());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(sha.to_string(), bytes.clone());
         // 再写磁盘（失败仅记录，不回滚内存）
         self.write_to_disk(sha, &bytes)
     }
@@ -329,7 +324,10 @@ impl ContentRevisionCache {
         if !is_full_sha(sha) {
             return Err(ContentCacheError::DynamicReference(sha.to_string()));
         }
-        self.inner.lock().unwrap().insert(sha.to_string(), bytes.clone());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(sha.to_string(), bytes.clone());
         let path = self.disk_path(sha);
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
@@ -358,7 +356,10 @@ impl ContentRevisionCache {
         }
         let path = self.disk_path(sha);
         let bytes = tokio::fs::read(&path).await.ok()?;
-        self.inner.lock().unwrap().insert(sha.to_string(), bytes.clone());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(sha.to_string(), bytes.clone());
         Some(bytes)
     }
 
@@ -368,7 +369,10 @@ impl ContentRevisionCache {
             return None;
         }
         let bytes = self.read_from_disk(sha)?;
-        self.inner.lock().unwrap().insert(sha.to_string(), bytes.clone());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(sha.to_string(), bytes.clone());
         Some(bytes)
     }
 
@@ -405,19 +409,15 @@ impl ContentRevisionCache {
 pub enum ContentCacheError {
     DynamicReference(String),
     Io(String),
-    NotImplemented(String),
 }
 
 impl std::fmt::Display for ContentCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ContentCacheError::DynamicReference(s) => write!(
-                f,
-                "动态引用不可缓存，必须使用完整 SHA-256: {}",
-                s
-            ),
+            ContentCacheError::DynamicReference(s) => {
+                write!(f, "动态引用不可缓存，必须使用完整 SHA-256: {}", s)
+            }
             ContentCacheError::Io(s) => write!(f, "缓存 IO 错误: {}", s),
-            ContentCacheError::NotImplemented(s) => write!(f, "未实现: {}", s),
         }
     }
 }
@@ -497,7 +497,10 @@ mod tests {
             let _ = cache.get(&i);
         }
         // Hard capacity is 5, oldest entry (0) should have been evicted
-        assert!(cache.get(&0).is_none(), "oldest hard entry should be evicted");
+        assert!(
+            cache.get(&0).is_none(),
+            "oldest hard entry should be evicted"
+        );
     }
 
     #[test]
@@ -514,7 +517,10 @@ mod tests {
         let dir = temp_dir();
         let cache = ContentRevisionCache::new(&dir);
         let result = cache.insert("HEAD", b"hello".to_vec());
-        assert!(matches!(result, Err(ContentCacheError::DynamicReference(_))));
+        assert!(matches!(
+            result,
+            Err(ContentCacheError::DynamicReference(_))
+        ));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -598,7 +604,10 @@ mod tests {
     #[test]
     fn sha256_hex_known_value() {
         let result = sha256_hex(b"hello");
-        assert_eq!(result, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+        assert_eq!(
+            result,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
     }
 
     #[test]
@@ -612,5 +621,4 @@ mod tests {
         assert!(!cache.contains(sha));
         let _ = fs::remove_dir_all(&dir);
     }
-
 }

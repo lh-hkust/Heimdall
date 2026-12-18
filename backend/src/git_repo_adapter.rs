@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
-use crate::error::AppResult;
 use crate::process::GitExecutor;
 
 #[async_trait]
@@ -71,10 +70,7 @@ impl git_repo::GitCommandRunner for GitExecutor {
             if is_detached {
                 return Ok(None);
             }
-            return Err(format!(
-                "git symbolic-ref --short HEAD 失败: {}",
-                stderr
-            ));
+            return Err(format!("git symbolic-ref --short HEAD 失败: {}", stderr));
         }
         let branch = out.stdout.trim().to_string();
         if branch.is_empty() || branch == "HEAD" {
@@ -152,10 +148,7 @@ impl git_repo::GitCommandRunner for GitExecutor {
             .await
             .map_err(|e| e.message().to_string())?;
         if !out.success {
-            return Err(format!(
-                "git for-each-ref 失败: {}",
-                out.stderr.trim()
-            ));
+            return Err(format!("git for-each-ref 失败: {}", out.stderr.trim()));
         }
         Ok(out.stdout)
     }
@@ -175,7 +168,13 @@ impl git_repo::GitCommandRunner for GitExecutor {
         let out = self
             .run_raw_with_env(
                 cwd,
-                &["status", "--porcelain=v1", "-z", "-M", "--untracked-files=all"],
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "-M",
+                    "--untracked-files=all",
+                ],
                 None,
                 crate::process::SIMPLE_OP_TIMEOUT,
                 &envs,

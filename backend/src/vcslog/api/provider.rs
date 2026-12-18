@@ -25,13 +25,19 @@ use async_trait::async_trait;
 use crate::error::AppResult;
 
 use super::types::{
-    CommitHash, CommitId, GraphOptions, TimedVcsCommit, VcsCommitMetadata, VcsFullCommitDetails,
+    CommitHash, GraphOptions, TimedVcsCommit, VcsCommitMetadata, VcsFullCommitDetails,
     VcsLogFilter, VcsRef, VcsRoot, VcsUser,
 };
 
 /// VcsLogProvider 接口（对齐 Rebased `VcsLogProvider.kt`）。
 ///
 /// trait 须 `Send + Sync`（trait 对象通过 Arc 共享，对齐 D2 决策）。
+// L4 告警清理：read_all_hashes/get_current_user/get_current_branch/
+// resolve_reference/is_full_hash/subscribe_to_root_refresh_events 及
+// supports_* 能力探测为对齐 Rebased 的完整接口面（生产仅接线
+// read_recent_commits；GitLogProvider 实现了全量方法但调用方暂未接线），
+// Log 深层功能接线时移除。
+#[allow(dead_code)]
 #[async_trait]
 pub trait VcsLogProvider: Send + Sync {
     /// 推荐入口：读取最近 commits + refs（对齐 Rebased `readRecentCommits`）。
@@ -134,7 +140,12 @@ pub enum RefsLoadingPolicy {
     /// 首屏：仅加载与已加载 commits 相关的 refs（快速首屏）。
     FromLoadedCommits,
     /// 全量：加载全部 refs，带 `previously_loaded` 用于增量对齐。
-    LoadAllRefs { previously_loaded: Vec<VcsRef> },
+    // L4 告警清理：D17 增量对齐算法字段（生产 refs 全量加载未走增量路径），
+    // 增量 refresh 接线时移除。
+    LoadAllRefs {
+        #[allow(dead_code)]
+        previously_loaded: Vec<VcsRef>,
+    },
 }
 
 /// Log 数据需求（控制返回字段深度）。
@@ -147,6 +158,9 @@ pub struct LogDataRequirements {
     /// 默认 0 视为第 1 页，兼容既有 `LogDataRequirements::default()` 调用点。
     pub page: usize,
     pub read_all_hashes: bool,
+    // L4 告警清理：变更读取需求开关（provider 未接线 changes 深读路径），
+    // changes 集成接线时移除。
+    #[allow(dead_code)]
     pub read_changes: bool,
 }
 
@@ -162,6 +176,9 @@ pub struct DetailedLogData {
 ///
 /// refresh 触发条件：VFS watcher 检测 .git/refs 变化 + debounce 防抖。
 /// 旧 refresh 任务取消（CancellationToken）+ 版本号比对丢弃旧结果。
+// L4 告警清理：refresh 回调接口（VcsLogRefresher 生产由 VFS watcher 触发路径
+// 旁路，D17 增量 refresh 接线时移除）。
+#[allow(dead_code)]
 #[async_trait]
 pub trait VcsLogRefresher: Send {
     /// refresh 触发（带版本号，旧 refresh 结果丢弃）。

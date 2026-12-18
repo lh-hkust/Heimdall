@@ -9,6 +9,9 @@
 /// `https://alice:secret@github.com/repo.git` → `https://***@github.com/repo.git`
 ///
 /// 无 login@password 结构的 URL 原样返回。
+// L4 告警清理：审计 P1-5 日志脱敏工具，脱敏接线未完成（日志调用点尚未接入），
+// 仅单测消费；日志脱敏接线完成或审计结论撤销时移除此 allow。
+#[allow(dead_code)]
 pub fn redact_remote_url(url: &str) -> String {
     if let Some((scheme_rest, after_at)) = url.rsplit_once('@') {
         if let Some((scheme, _)) = scheme_rest.split_once("://") {
@@ -25,6 +28,9 @@ pub fn redact_remote_url(url: &str) -> String {
 /// `https://alice@github.com` → `https://***@github.com`
 ///
 /// 无 login@host 结构的 account 原样返回。
+// L4 告警清理：审计 P1-5 日志脱敏工具，脱敏接线未完成，仅单测消费；
+// 日志脱敏接线完成或审计结论撤销时移除此 allow。
+#[allow(dead_code)]
 pub fn redact_account(account: &str) -> String {
     if let Some((scheme, rest)) = account.split_once("://") {
         if let Some((_login, host)) = rest.split_once('@') {
@@ -39,6 +45,9 @@ pub fn redact_account(account: &str) -> String {
 /// `"Password for 'https://alice@github.com':"` → `"Password for 'https://***@github.com':"`
 ///
 /// 按 `'` 分隔 prompt 字符串，对每段以 http 开头的部分调用 redact_account。
+// L4 告警清理：审计 P1-5 日志脱敏工具，脱敏接线未完成，仅单测消费；
+// 日志脱敏接线完成或审计结论撤销时移除此 allow。
+#[allow(dead_code)]
 pub fn redact_prompt(prompt: &str) -> String {
     prompt
         .split('\'')

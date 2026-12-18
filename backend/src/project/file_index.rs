@@ -12,6 +12,7 @@ use std::path::Path;
 ///
 /// `base_path` 是项目根 canonical 路径，`file` 是待查询的文件绝对路径。
 /// 返回 true 表示文件在内容根内（base_path 是 file 的前缀或 file 等于 base_path）。
+#[allow(dead_code)]
 pub fn is_in_content(base_path: &Path, file: &Path) -> bool {
     file.starts_with(base_path)
 }

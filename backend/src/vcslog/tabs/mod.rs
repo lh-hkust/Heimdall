@@ -10,7 +10,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::vcslog::api::types::VcsLogFilter;
-use crate::vcslog::graph::visible::VisibleGraph;
 
 /// VcsLog Tab 状态（前端 vcsLog store 的 Map<logId, VcsLogState> 值类型）。
 ///
@@ -30,6 +29,9 @@ pub struct VcsLogTabState {
 }
 
 impl VcsLogTabState {
+    // L4 告警清理：前端契约类型的 Rust 侧构造器（后端无状态，见模块头注释），
+    // 后端 Tab 状态端点接线时移除。
+    #[allow(dead_code)]
     pub fn new(log_id: String, project_key: String) -> Self {
         Self {
             log_id,
@@ -65,6 +67,9 @@ impl Default for VcsLogTabLocation {
 /// - 后端无状态（REST API），前端持有 logId + PermanentGraph 引用
 /// - 后端不维护 logId → VcsLogData 映射
 /// - 本 trait 仅定义前端契约，后端不实现
+// L4 告警清理：前端持有契约（后端无状态、不实现，见上方注释），仅作为
+// D6 决策的接口文档保留；Tab 管理端点接线时移除。
+#[allow(dead_code)]
 pub trait VcsLogTabsManagerContract {
     /// 创建新 Log Tab（返回 logId）。
     fn create_log_tab(&self, project_key: &str, filter: VcsLogFilter) -> String;

@@ -148,8 +148,7 @@ impl GitLogDiffHandler {
         if !name_status.success {
             return Err(AppError::git_error(format!(
                 "git show --name-status {} 失败: {}",
-                hash,
-                name_status.stderr
+                hash, name_status.stderr
             )));
         }
         // 解析文件列表（M/A/D/R\t<path>）——去重（N5 修复：-m 文件列表重复计数）
@@ -182,7 +181,9 @@ impl GitLogDiffHandler {
         // 逐文件获取 diff 内容（N2 修复：merge commit 逐文件 diff 传 show_args 含 -m）
         let mut results = Vec::new();
         for file in &files {
-            let diff = self.diff_file_at_commit_with_args(repo_root, hash, file, show_args).await?;
+            let diff = self
+                .diff_file_at_commit_with_args(repo_root, hash, file, show_args)
+                .await?;
             results.push(diff);
         }
         Ok(results)
@@ -204,17 +205,12 @@ impl GitLogDiffHandler {
         args.extend_from_slice(show_args);
         args.push("--");
         args.push(file_path);
-        let out = self
-            .runner
-            .run_utf8(repo_root, &args, false)
-            .await?;
+        let out = self.runner.run_utf8(repo_root, &args, false).await?;
         // P0 约束：读 out.success 而非假设 exit 0
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git show {:?} -- {} 失败: {}",
-                show_args,
-                file_path,
-                out.stderr
+                show_args, file_path, out.stderr
             )));
         }
         // 解析 git show 输出为 DiffResponse
@@ -225,6 +221,7 @@ impl GitLogDiffHandler {
     ///
     /// 用 `git show <hash> -- <file>` 获取单文件在某 commit 的 Diff。
     /// 二进制文件标记"二进制文件"不显示内容。
+    #[allow(dead_code)]
     pub async fn diff_file_at_commit(
         &self,
         repo_root: &Path,
@@ -252,9 +249,7 @@ impl GitLogDiffHandler {
         if !out.success {
             return Err(AppError::git_error(format!(
                 "git show {} -- {} 失败: {}",
-                hash,
-                file_path,
-                out.stderr
+                hash, file_path, out.stderr
             )));
         }
         // 只解析 stdout（stderr 与 stdout 分离）

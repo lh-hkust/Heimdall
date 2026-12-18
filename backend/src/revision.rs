@@ -60,6 +60,9 @@ impl GitRevision {
         }
     }
 
+    // L4 告警清理：序列化辅助（API 侧由 serde/字符串解析覆盖），诊断端点
+    // 接线时移除。
+    #[allow(dead_code)]
     pub fn as_str(&self) -> String {
         match self {
             GitRevision::WorkingTree => "worktree".to_string(),
@@ -199,6 +202,8 @@ impl RevisionContentCache {
         }
     }
 
+    // L4 告警清理：缓存命中率观测（诊断端点接线时移除）。
+    #[allow(dead_code)]
     pub fn stats(&self) -> (u64, u64, usize) {
         let hits = *self.hits.lock().unwrap_or_else(|e| e.into_inner());
         let misses = *self.misses.lock().unwrap_or_else(|e| e.into_inner());
@@ -274,8 +279,7 @@ fn bytes_to_content(path: &str, bytes: Vec<u8>) -> RevisionContent {
 
 /// revision 级指纹（不跑 git 的廉价 stat；commit 不可变）。
 fn revision_fingerprint(repo_root: &Path, path: &str, revision: &GitRevision) -> String {
-    let gitdir = crate::git::worktree_gitdir(repo_root)
-        .unwrap_or_else(|| repo_root.join(".git"));
+    let gitdir = crate::git::worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
     match revision {
         GitRevision::Commit(sha) => format!("c:{sha}:{path}"),
         GitRevision::WorkingTree => {
@@ -290,7 +294,9 @@ fn revision_fingerprint(repo_root: &Path, path: &str, revision: &GitRevision) ->
                 })
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "absent".to_string());
-            let size = std::fs::metadata(repo_root.join(path)).map(|m| m.len()).unwrap_or(0);
+            let size = std::fs::metadata(repo_root.join(path))
+                .map(|m| m.len())
+                .unwrap_or(0);
             format!("w:{path}:{fp}:{size}")
         }
         GitRevision::Index => {
@@ -457,7 +463,10 @@ mod tests {
 
     #[test]
     fn parses_revisions() {
-        assert_eq!(GitRevision::parse("worktree").unwrap(), GitRevision::WorkingTree);
+        assert_eq!(
+            GitRevision::parse("worktree").unwrap(),
+            GitRevision::WorkingTree
+        );
         assert_eq!(GitRevision::parse("index").unwrap(), GitRevision::Index);
         assert_eq!(GitRevision::parse("head").unwrap(), GitRevision::Head);
         let sha = "a".repeat(40);
@@ -481,7 +490,9 @@ mod tests {
         }
         let bin = bytes_to_content("a.bin", vec![1, 0, 2]);
         match bin {
-            RevisionContent::Binary { size, mime_hint, .. } => {
+            RevisionContent::Binary {
+                size, mime_hint, ..
+            } => {
                 assert_eq!(size, 3);
                 assert!(mime_hint.is_none());
             }
@@ -503,11 +514,14 @@ mod tests {
         };
         cache.put("k".into(), value.clone());
         assert_eq!(cache.get("k"), Some(value));
-        cache.put("big".into(), RevisionContent::Text {
-            content: "y".repeat(50),
-            eol: "lf".into(),
-            truncated: false,
-        });
+        cache.put(
+            "big".into(),
+            RevisionContent::Text {
+                content: "y".repeat(50),
+                eol: "lf".into(),
+                truncated: false,
+            },
+        );
         cartesian_evicted(&cache);
     }
 

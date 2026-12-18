@@ -29,22 +29,31 @@ pub mod data;
 pub mod graph;
 pub mod tabs;
 
-// 公共 API 重新导出
+// 公共 API 重新导出（vcslog 模块门面）。L4 告警清理：其中 DetailedLogData/
+// VcsChangeType/VcsRef/VcsRefType/VcsUserRegistry/FilterResult/
+// GLOBAL_INDEX_MEMORY_LIMIT_BYTES/VcsLogData/Graph* 系列/RootColorPalette/
+// VcsLogTab* 系列暂无 crate 级消费者（下游经 vcslog::api 等深路径直达），
+// 图形/Tab UI 接线或清理后移除本 allow。
+#[allow(unused_imports)]
 pub use api::{
     CommitHash, CommitId, DetailedLogData, FilterKind, GraphOptions, LogDataRequirements,
     RefsLoadingPolicy, SignatureStatus, TimedVcsCommit, VcsChange, VcsChangeType,
     VcsCommitMetadata, VcsFullCommitDetails, VcsLogFilter, VcsLogProvider, VcsRef, VcsRefType,
     VcsRoot, VcsShortCommitDetails, VcsUser, VcsUserRegistry,
 };
+#[allow(unused_imports)]
 pub use data::{
-    CommitDetailsGetter, FilterResult, GLOBAL_INDEX_MEMORY_LIMIT_BYTES, MiniDetailsGetter,
-    TopCommitsCache, VcsLogData, VcsLogDataStore, VcsLogFilterer, VcsLogRefresher, VcsLogSorter,
+    CommitDetailsGetter, FilterResult, MiniDetailsGetter, TopCommitsCache, VcsLogData,
+    VcsLogDataStore, VcsLogFilterer, VcsLogRefresher, VcsLogSorter,
+    GLOBAL_INDEX_MEMORY_LIMIT_BYTES,
 };
+#[allow(unused_imports)]
 pub use graph::{
-    GraphColorGetter, GraphLayout, GraphLayoutBuilder, NodeId, PermanentGraph,
-    EdgePrintElement, NodeDisplayMeta, NodePrintElement, PermanentGraphBuilder,
-    PERMANENT_GRAPH_MAX_NODES, RootColorPalette, VisibleGraph,
+    EdgePrintElement, GraphColorGetter, GraphLayout, GraphLayoutBuilder, NodeDisplayMeta, NodeId,
+    NodePrintElement, PermanentGraph, PermanentGraphBuilder, RootColorPalette, VisibleGraph,
+    PERMANENT_GRAPH_MAX_NODES,
 };
+#[allow(unused_imports)]
 pub use tabs::{VcsLogTabLocation, VcsLogTabState, VcsLogTabsManagerContract};
 
 /// Mock VcsLogProvider 工厂函数（仅测试环境，对齐 D25 决策）。
@@ -56,11 +65,6 @@ pub fn mock_provider() -> Box<dyn VcsLogProvider> {
     api::mock_provider()
 }
 
-/// 检测 git 可执行文件是否存在（对齐 D18 边界场景 10：git 未安装显示引导）。
-pub fn check_git_available() -> crate::error::AppResult<()> {
-    api::mock::check_git_available()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +73,5 @@ mod tests {
     fn module_exports_complete() {
         // 确保所有公共 API 都已导出
         let _ = mock_provider();
-        check_git_available().unwrap();
     }
 }

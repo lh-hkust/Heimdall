@@ -9,9 +9,7 @@ pub mod mock;
 pub mod provider;
 pub mod types;
 
-pub use provider::{
-    DetailedLogData, LogDataRequirements, RefsLoadingPolicy, VcsLogProvider, VcsLogRefresher,
-};
+pub use provider::{DetailedLogData, LogDataRequirements, RefsLoadingPolicy, VcsLogProvider};
 pub use types::{
     CommitHash, CommitId, FilterKind, GraphOptions, SignatureStatus, TimedVcsCommit, VcsChange,
     VcsChangeType, VcsCommitMetadata, VcsFullCommitDetails, VcsLogFilter, VcsRef, VcsRefType,

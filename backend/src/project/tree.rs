@@ -9,7 +9,7 @@
 //! - D11 symlink 跳过：不跟随不展开，避免循环
 //! - D12 权限不足：子目录无权限跳过，根目录无权限返回 403
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -224,7 +224,10 @@ pub fn build_tree(
             }
         } else {
             // 文件节点：从 status_map 查找
-            status_map.get(&rel_path).cloned().unwrap_or_else(|| "clean".to_string())
+            status_map
+                .get(&rel_path)
+                .cloned()
+                .unwrap_or_else(|| "clean".to_string())
         };
 
         entries.push(TreeNode {
@@ -260,11 +263,7 @@ pub fn build_tree(
     };
 
     Ok(TreeResponse {
-        path: if rel.is_empty() {
-            ".".to_string()
-        } else {
-            rel
-        },
+        path: if rel.is_empty() { ".".to_string() } else { rel },
         parent,
         entries,
         truncated,
@@ -356,8 +355,14 @@ mod tests {
         // 冲突文件：UU 型（双方修改）与 AA 型（双方新增）
         let out = b"UU conflict.txt\x00AA both-added.txt\x00";
         let map = parse_porcelain_status(out);
-        assert_eq!(map.get("conflict.txt").map(|s| s.as_str()), Some("conflicted"));
-        assert_eq!(map.get("both-added.txt").map(|s| s.as_str()), Some("conflicted"));
+        assert_eq!(
+            map.get("conflict.txt").map(|s| s.as_str()),
+            Some("conflicted")
+        );
+        assert_eq!(
+            map.get("both-added.txt").map(|s| s.as_str()),
+            Some("conflicted")
+        );
     }
 
     #[test]

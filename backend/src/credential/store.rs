@@ -23,7 +23,13 @@ pub trait CredentialStore: Send + Sync {
     fn get(&self, service: &str, account: &str) -> Option<(String, String)>;
 
     /// 存储凭证到 keychain。
-    fn set(&self, service: &str, account: &str, username: &str, password: &str) -> Result<(), String>;
+    fn set(
+        &self,
+        service: &str,
+        account: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), String>;
 
     /// 删除 keychain 中的凭证。
     fn delete(&self, service: &str, account: &str) -> Result<(), String>;
@@ -68,7 +74,9 @@ impl KeyringBackend {
         let entry = match keyring::Entry::new(service, account) {
             Ok(e) => e,
             Err(e) => {
-                eprintln!("Heimdall: keyring Entry 创建失败 (service={service}, account={account}): {e}");
+                eprintln!(
+                    "Heimdall: keyring Entry 创建失败 (service={service}, account={account}): {e}"
+                );
                 return true; // 保守保留——不确定时不清除
             }
         };
@@ -107,7 +115,13 @@ impl CredentialStore for KeyringBackend {
         }
     }
 
-    fn set(&self, service: &str, account: &str, username: &str, password: &str) -> Result<(), String> {
+    fn set(
+        &self,
+        service: &str,
+        account: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), String> {
         let entry = keyring::Entry::new(service, account).map_err(|e| e.to_string())?;
         // 将 username + password 一起存储为 JSON
         let payload = CredentialPayload {
@@ -157,7 +171,13 @@ impl CredentialStore for MemoryBackend {
             .cloned()
     }
 
-    fn set(&self, service: &str, account: &str, username: &str, password: &str) -> Result<(), String> {
+    fn set(
+        &self,
+        service: &str,
+        account: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), String> {
         let mut entries = self.entries.lock().map_err(|e| e.to_string())?;
         entries.insert(
             (service.to_string(), account.to_string()),
@@ -202,7 +222,6 @@ pub struct CredentialStoreManager {
     /// 索引文件路径：随 `config_dir()` 走（尊重 `HEIMDALL_CONFIG_PATH`，R6 V-4 修复）。
     index: Mutex<Vec<CredentialEntry>>,
     index_path: std::path::PathBuf,
-    is_memory_fallback: bool,
 }
 
 impl CredentialStoreManager {
@@ -242,7 +261,6 @@ impl CredentialStoreManager {
                 backend: Box::new(backend),
                 index: Mutex::new(index),
                 index_path,
-                is_memory_fallback: false,
             }
         } else {
             eprintln!("Heimdall: keyring crate 不可用，降级到内存缓存（重启后丢失）");
@@ -251,7 +269,6 @@ impl CredentialStoreManager {
                 backend: Box::new(MemoryBackend::new()),
                 index: Mutex::new(index),
                 index_path,
-                is_memory_fallback: true,
             }
         }
     }
@@ -286,26 +303,13 @@ impl CredentialStoreManager {
             backend: Box::new(MemoryBackend::new()),
             index: Mutex::new(index),
             index_path,
-            is_memory_fallback: true,
         }
-    }
-
-    /// 是否为内存缓存降级模式。
-    pub fn is_memory_fallback(&self) -> bool {
-        self.is_memory_fallback
     }
 
     /// 构建 HTTPS 凭证的 account key。
     /// 格式：`scheme://login@host`（对齐 Rebased makeKey）。
     pub fn https_account(scheme: &str, login: &str, host: &str) -> String {
         format!("{scheme}://{login}@{host}")
-    }
-
-    /// 从 git ASKPASS prompt 解析 URL 并构建 account key。
-    /// prompt 格式如：`"Password for 'https://alice@github.com':"`
-    /// 或 `"Username for 'https://github.com':"`
-    pub fn account_from_prompt(prompt: &str) -> Option<(String, PromptKind)> {
-        askpass::parse_prompt(prompt)
     }
 
     /// 构建 SSH passphrase 的 account key。
@@ -325,9 +329,15 @@ impl CredentialStoreManager {
         let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
         // 解析 login@host
         let (login, host) = if let Some((user, host_part)) = rest.split_once('@') {
-            (user.to_string(), host_part.split('/').next().unwrap_or(host_part).to_string())
+            (
+                user.to_string(),
+                host_part.split('/').next().unwrap_or(host_part).to_string(),
+            )
         } else {
-            (String::new(), rest.split('/').next().unwrap_or(rest).to_string())
+            (
+                String::new(),
+                rest.split('/').next().unwrap_or(rest).to_string(),
+            )
         };
         Self::https_account(scheme, &login, &host)
     }
@@ -338,7 +348,13 @@ impl CredentialStore for CredentialStoreManager {
         self.backend.get(service, account)
     }
 
-    fn set(&self, service: &str, account: &str, username: &str, password: &str) -> Result<(), String> {
+    fn set(
+        &self,
+        service: &str,
+        account: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), String> {
         self.backend.set(service, account, username, password)?;
         // 更新持久化索引
         if let Ok(mut index) = self.index.lock() {
@@ -489,13 +505,16 @@ mod tests {
 
     #[test]
     fn test_https_account_from_url_with_user() {
-        let account = CredentialStoreManager::https_account_from_url("https://alice@github.com/alice/repo.git");
+        let account = CredentialStoreManager::https_account_from_url(
+            "https://alice@github.com/alice/repo.git",
+        );
         assert_eq!(account, "https://alice@github.com");
     }
 
     #[test]
     fn test_https_account_from_url_without_user() {
-        let account = CredentialStoreManager::https_account_from_url("https://github.com/alice/repo.git");
+        let account =
+            CredentialStoreManager::https_account_from_url("https://github.com/alice/repo.git");
         assert_eq!(account, "https://@github.com");
     }
 
@@ -504,7 +523,12 @@ mod tests {
         let backend = MemoryBackend::new();
         // set
         backend
-            .set("heimdall.git", "https://alice@github.com", "alice", "token123")
+            .set(
+                "heimdall.git",
+                "https://alice@github.com",
+                "alice",
+                "token123",
+            )
             .unwrap();
         // get
         let result = backend.get("heimdall.git", "https://alice@github.com");
@@ -522,7 +546,12 @@ mod tests {
     fn test_memory_backend_multi_account() {
         let backend = MemoryBackend::new();
         backend
-            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .set(
+                "heimdall.git",
+                "https://alice@github.com",
+                "alice",
+                "token_alice",
+            )
             .unwrap();
         backend
             .set("heimdall.git", "https://bob@github.com", "bob", "token_bob")
@@ -542,13 +571,28 @@ mod tests {
     fn test_memory_backend_multi_platform() {
         let backend = MemoryBackend::new();
         backend
-            .set("heimdall.git", "https://user@github.com", "user", "gh_token")
+            .set(
+                "heimdall.git",
+                "https://user@github.com",
+                "user",
+                "gh_token",
+            )
             .unwrap();
         backend
-            .set("heimdall.git", "https://user@gitee.com", "user", "gitee_token")
+            .set(
+                "heimdall.git",
+                "https://user@gitee.com",
+                "user",
+                "gitee_token",
+            )
             .unwrap();
         backend
-            .set("heimdall.git", "https://user@gitlab.company.com", "user", "gl_token")
+            .set(
+                "heimdall.git",
+                "https://user@gitlab.company.com",
+                "user",
+                "gl_token",
+            )
             .unwrap();
         // 各自命中
         assert_eq!(
@@ -569,7 +613,12 @@ mod tests {
     fn test_memory_backend_list() {
         let backend = MemoryBackend::new();
         backend
-            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .set(
+                "heimdall.git",
+                "https://alice@github.com",
+                "alice",
+                "token_alice",
+            )
             .unwrap();
         backend
             .set("heimdall.git", "https://bob@github.com", "bob", "token_bob")
@@ -590,7 +639,12 @@ mod tests {
         let manager = CredentialStoreManager::new_for_test(tmp.clone());
         // set
         manager
-            .set("heimdall.git", "https://alice@github.com", "alice", "token123")
+            .set(
+                "heimdall.git",
+                "https://alice@github.com",
+                "alice",
+                "token123",
+            )
             .unwrap();
         // get
         let result = manager.get("heimdall.git", "https://alice@github.com");
@@ -604,7 +658,10 @@ mod tests {
             .delete("heimdall.git", "https://alice@github.com")
             .unwrap();
         // get after delete
-        assert_eq!(manager.get("heimdall.git", "https://alice@github.com"), None);
+        assert_eq!(
+            manager.get("heimdall.git", "https://alice@github.com"),
+            None
+        );
         // list after delete
         assert_eq!(manager.list("heimdall.git").len(), 0);
         let _ = std::fs::remove_file(&tmp);
@@ -625,7 +682,12 @@ mod tests {
         let manager = CredentialStoreManager::new_for_test(tmp.clone());
         // 存储含 login 的凭证
         manager
-            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .set(
+                "heimdall.git",
+                "https://alice@github.com",
+                "alice",
+                "token_alice",
+            )
             .unwrap();
         // 精确匹配命中
         assert_eq!(
@@ -666,7 +728,12 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         let manager = CredentialStoreManager::new_for_test(tmp.clone());
         manager
-            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .set(
+                "heimdall.git",
+                "https://alice@github.com",
+                "alice",
+                "token_alice",
+            )
             .unwrap();
         manager
             .set("heimdall.git", "https://bob@github.com", "bob", "token_bob")
@@ -706,7 +773,12 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         let manager = CredentialStoreManager::new_for_test(tmp.clone());
         manager
-            .set("heimdall.git", "https://alice@github.com", "alice", "token_alice")
+            .set(
+                "heimdall.git",
+                "https://alice@github.com",
+                "alice",
+                "token_alice",
+            )
             .unwrap();
         // 单账号 login 缺失场景：回退查找应命中
         let entries = manager.list("heimdall.git");

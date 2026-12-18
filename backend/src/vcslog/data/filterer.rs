@@ -32,6 +32,9 @@ pub struct VcsLogFilterer {
 }
 
 impl VcsLogFilterer {
+    // L4 告警清理：独占构造（生产走 new_shared 共享 AppState 缓存实例），
+    // 独立实例接线时移除。
+    #[allow(dead_code)]
     pub fn new(top_commits_cache: TopCommitsCache) -> Self {
         Self {
             top_commits_cache: Arc::new(top_commits_cache),
@@ -118,9 +121,10 @@ impl VcsLogFilterer {
 
         // Author filter（多选 OR）：author name 或 email 匹配任一
         if !filter.author.is_empty() {
-            let author_matches = filter.author.iter().any(|user| {
-                details.author.name == user.name || details.author.email == user.email
-            });
+            let author_matches = filter
+                .author
+                .iter()
+                .any(|user| details.author.name == user.name || details.author.email == user.email);
             if !author_matches {
                 return false;
             }
@@ -157,8 +161,8 @@ impl VcsLogFilterer {
 mod tests {
     use super::*;
     use crate::vcslog::api::types::{
-        CommitHash, TimedVcsCommit, VcsCommitMetadata, VcsLogFilter, VcsRoot, VcsShortCommitDetails,
-        VcsUser,
+        CommitHash, TimedVcsCommit, VcsCommitMetadata, VcsLogFilter, VcsRoot,
+        VcsShortCommitDetails, VcsUser,
     };
 
     fn make_short_details(hash: &str, timestamp: i64, author_name: &str) -> VcsShortCommitDetails {

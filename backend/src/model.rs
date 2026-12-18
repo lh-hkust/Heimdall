@@ -384,7 +384,10 @@ pub struct MergeReq {
     pub branch: String,
     pub mode: Option<String>, // ff | no_ff | ff_only | squash
     /// squash 后是否自动提交（默认 false：留在暂存区由用户确认提交消息）
+    // L4 告警清理：API 契约字段（serde 反序列化接收但 merge 端点未读取），
+    /// squash 自动提交行为接线时移除。
     #[serde(default)]
+    #[allow(dead_code)]
     pub autocommit: Option<bool>,
 }
 
@@ -768,7 +771,10 @@ pub struct HttpAuthCredentialReq {
 }
 
 /// 3.4.13：Push 预检查询参数（也可用 query string）。
+// L4 告警清理：强类型查询参数的备用形态（push_preview 端点当前走
+/// Query<HashMap>），端点改用强类型参数时移除。
 #[derive(Debug, Clone, Deserialize, Default)]
+#[allow(dead_code)]
 pub struct PushPreviewReq {
     #[serde(default)]
     pub remote: Option<String>,

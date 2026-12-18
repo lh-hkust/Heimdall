@@ -20,9 +20,10 @@ pub mod output;
 /// 统一 spawn 基座（CREATE_NO_WINDOW + kill_on_drop + git env，审计 G-05）。
 pub mod spawn;
 
-// 公共导出：供 `git.rs`、`api.rs` 等上层模块直接使用。
-pub use event::{ConflictDetector, EventDetector};
-pub(crate) use event::CONFLICT_SIGNALS;
-pub use executor::ProcessExecutor;
-pub use git_executor::{GitExecutor, GitOutput, GitRawOutput, BINARY_SNIFF_SIZE, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT, SIGNING_OP_TIMEOUT};
-pub use output::{OutputParser, ProcessOutput};
+// 公共导出：供上层模块直接使用（L4 告警清理：git.rs/git_cmd_adapter.rs 均走
+// `crate::process::git_executor::...` 直达路径，mod.rs 仅保留真实被消费的项；
+// ConflictDetector/EventDetector/CONFLICT_SIGNALS 走 `crate::process::event::...`
+// 直达路径，见 git.rs:11-13；GitOutput/BINARY_SNIFF_SIZE/SIGNING_OP_TIMEOUT
+// 仅在 git_executor 内部与 git.rs 直达导入使用，GitRawOutput 与
+// NETWORK_OP_TIMEOUT 仅在 git_executor 内部使用）。
+pub use git_executor::{GitExecutor, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT};

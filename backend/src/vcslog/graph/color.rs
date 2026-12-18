@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// branch head 特殊颜色，其他 commit 默认颜色。
 /// 主题切换时颜色用 CSS 变量（`var(--ide-vcslog-node-radius)` 等，自动响应）。
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct GraphColorGetter {
     /// branch head 颜色（CSS 变量名，如 `var(--ide-vcs-branch-bg)`）
@@ -19,6 +21,8 @@ pub struct GraphColorGetter {
     pub default_color: String,
 }
 
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 impl GraphColorGetter {
     pub fn new() -> Self {
         Self::default()
@@ -66,6 +70,8 @@ impl Default for RootColorPalette {
     }
 }
 
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 impl RootColorPalette {
     pub fn new() -> Self {
         Self::default()

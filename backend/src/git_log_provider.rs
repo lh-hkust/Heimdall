@@ -39,17 +39,15 @@ use futures::StreamExt;
 
 use crate::error::{AppError, AppResult};
 use crate::process::GitExecutor;
-use git_cmd::{GitCommandRunnerExt as _, LogCommitEntry, LogStreamError, LogStreamErrorKind};
 use crate::vcslog::api::provider::{
     DetailedLogData, LogDataRequirements, RefsLoadingPolicy, VcsLogProvider,
 };
 use crate::vcslog::api::types::{
-    CommitHash, GraphOptions, TimedVcsCommit, VcsCommitMetadata, VcsFullCommitDetails, VcsLogFilter,
-    VcsRef, VcsRoot, VcsUser,
+    CommitHash, GraphOptions, TimedVcsCommit, VcsCommitMetadata, VcsFullCommitDetails,
+    VcsLogFilter, VcsRef, VcsRoot, VcsUser,
 };
+use git_cmd::{GitCommandRunnerExt as _, LogCommitEntry, LogStreamError, LogStreamErrorKind};
 
-use crate::git_commit_signature_loader::GitCommitSignatureLoader;
-use crate::git_log_diff_handler::GitLogDiffHandler;
 use crate::git_log_indexer::GitLogIndexer;
 use crate::git_log_parser::{parse_log_records, GitLogParser};
 use crate::git_ref_manager::GitRefManager;
@@ -369,10 +367,7 @@ impl VcsLogProvider for GitLogProvider {
         let (_project_id, repo_mutex) = repo_arc;
         let repo_guard = repo_mutex.lock().await;
         let root = repo_guard.root.clone();
-        let current_branch = repo_guard
-            .current_branch
-            .as_ref()
-            .map(|b| b.name.clone());
+        let current_branch = repo_guard.current_branch.as_ref().map(|b| b.name.clone());
         // P0 约束：持锁 await 子进程禁止——在调 log_stream/load_all_refs 前 drop(repo_guard)
         drop(repo_guard);
 
@@ -422,10 +417,8 @@ impl VcsLogProvider for GitLogProvider {
         }
         // 审计 L-10：记录签名快照供 api 行内签名字段读取（零额外子进程）
         record_signature_snapshot(repo_id.as_str(), &entries);
-        let commits: Vec<TimedVcsCommit> = entries
-            .iter()
-            .map(GitLogParser::to_timed_commit)
-            .collect();
+        let commits: Vec<TimedVcsCommit> =
+            entries.iter().map(GitLogParser::to_timed_commit).collect();
 
         Ok(DetailedLogData {
             commits,
@@ -490,7 +483,10 @@ impl VcsLogProvider for GitLogProvider {
         if valid_hashes.len() < hashes.len() {
             let skipped = hashes.len() - valid_hashes.len();
             parse_failures += skipped;
-            tracing::warn!(skipped, "read_metadata：跳过形态非法的 hash（非 40/64 hex）");
+            tracing::warn!(
+                skipped,
+                "read_metadata：跳过形态非法的 hash（非 40/64 hex）"
+            );
         }
         if valid_hashes.is_empty() {
             record_metadata_failures(repo_id.as_str(), parse_failures);
@@ -621,17 +617,18 @@ impl VcsLogProvider for GitLogProvider {
             // 用 git show --name-status 获取 changes
             let out = self
                 .runner
-                .run_utf8(&root, &["show", "--name-status", "--no-color", &hash], false)
+                .run_utf8(
+                    &root,
+                    &["show", "--name-status", "--no-color", &hash],
+                    false,
+                )
                 .await?;
             let changes = if out.success {
                 parse_name_status(&out.stdout)
             } else {
                 Vec::new()
             };
-            details_list.push(VcsFullCommitDetails {
-                metadata,
-                changes,
-            });
+            details_list.push(VcsFullCommitDetails { metadata, changes });
         }
         Ok(details_list)
     }
@@ -733,10 +730,7 @@ impl VcsLogProvider for GitLogProvider {
             .ok_or_else(|| AppError::not_found("repo_id 不存在或未注册"))?;
         let (_project_id, repo_mutex) = repo_arc;
         let repo_guard = repo_mutex.lock().await;
-        Ok(repo_guard
-            .current_branch
-            .as_ref()
-            .map(|b| b.name.clone()))
+        Ok(repo_guard.current_branch.as_ref().map(|b| b.name.clone()))
     }
 
     async fn get_containing_branches(
@@ -830,7 +824,9 @@ fn parse_name_status(stdout: &str) -> Vec<crate::vcslog::api::types::VcsChange> 
     for line in stdout.lines() {
         // 跳过 commit message 部分，直到遇到 name-status 行
         // name-status 行格式：M\tfile / A\tfile / D\tfile / R100\told\tnew
-        if line.starts_with("commit ") || line.starts_with("Author:") || line.starts_with("Date:")
+        if line.starts_with("commit ")
+            || line.starts_with("Author:")
+            || line.starts_with("Date:")
             || line.starts_with("Merge:")
         {
             continue;
@@ -947,9 +943,15 @@ mod tests {
         let short = "abc123";
         // 注意：is_full_hash 是 async 方法，这里用 block_on 测试
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let is_sha1 = rt.block_on(provider.is_full_hash(VcsRoot("test".to_string()), sha1)).unwrap();
-        let is_sha256 = rt.block_on(provider.is_full_hash(VcsRoot("test".to_string()), sha256)).unwrap();
-        let is_short = rt.block_on(provider.is_full_hash(VcsRoot("test".to_string()), short)).unwrap();
+        let is_sha1 = rt
+            .block_on(provider.is_full_hash(VcsRoot("test".to_string()), sha1))
+            .unwrap();
+        let is_sha256 = rt
+            .block_on(provider.is_full_hash(VcsRoot("test".to_string()), sha256))
+            .unwrap();
+        let is_short = rt
+            .block_on(provider.is_full_hash(VcsRoot("test".to_string()), short))
+            .unwrap();
         assert!(is_sha1, "40 位 SHA-1 应为完整 hash");
         assert!(is_sha256, "64 位 SHA-256 应为完整 hash");
         assert!(!is_short, "短 hash 不应为完整 hash");
@@ -990,11 +992,20 @@ mod tests {
         let changes = parse_name_status(stdout);
         assert_eq!(changes.len(), 3);
         assert_eq!(changes[0].path, "file1");
-        assert_eq!(changes[0].change_type, crate::vcslog::api::types::VcsChangeType::Modified);
+        assert_eq!(
+            changes[0].change_type,
+            crate::vcslog::api::types::VcsChangeType::Modified
+        );
         assert_eq!(changes[1].path, "file2");
-        assert_eq!(changes[1].change_type, crate::vcslog::api::types::VcsChangeType::Added);
+        assert_eq!(
+            changes[1].change_type,
+            crate::vcslog::api::types::VcsChangeType::Added
+        );
         assert_eq!(changes[2].path, "file3");
-        assert_eq!(changes[2].change_type, crate::vcslog::api::types::VcsChangeType::Deleted);
+        assert_eq!(
+            changes[2].change_type,
+            crate::vcslog::api::types::VcsChangeType::Deleted
+        );
     }
 
     #[test]
@@ -1004,7 +1015,10 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].path, "new");
         assert_eq!(changes[0].old_path, Some("old".to_string()));
-        assert_eq!(changes[0].change_type, crate::vcslog::api::types::VcsChangeType::Renamed);
+        assert_eq!(
+            changes[0].change_type,
+            crate::vcslog::api::types::VcsChangeType::Renamed
+        );
     }
 
     #[test]
@@ -1054,8 +1068,14 @@ mod tests {
             }
         };
         assert!(run_git(&["init", "--initial-branch=main"]), "git init 失败");
-        assert!(run_git(&["config", "user.email", "perf@test.com"]), "config email 失败");
-        assert!(run_git(&["config", "user.name", "Perf Test"]), "config name 失败");
+        assert!(
+            run_git(&["config", "user.email", "perf@test.com"]),
+            "config email 失败"
+        );
+        assert!(
+            run_git(&["config", "user.name", "Perf Test"]),
+            "config name 失败"
+        );
         for i in 0..20u32 {
             let file = format!("file{i}.txt");
             let content = format!("content {i}\n");
@@ -1063,7 +1083,10 @@ mod tests {
             assert!(run_git(&["add", &file]), "git add 失败");
             let msg = format!("commit {i}");
             // 用 -c core.editor=true 避免 editor 弹出（并发测试环境可能无 TTY）
-            assert!(run_git(&["-c", "core.editor=true", "commit", "-m", &msg]), "git commit 失败");
+            assert!(
+                run_git(&["-c", "core.editor=true", "commit", "-m", &msg]),
+                "git commit 失败"
+            );
         }
 
         // 注册到 GitRepositoryManager + 创建 GitLogProvider
@@ -1099,11 +1122,7 @@ mod tests {
             .expect("read_recent_commits 失败");
         let elapsed = start.elapsed();
 
-        assert_eq!(
-            data.commits.len(),
-            20,
-            "应返回 20 个 commit"
-        );
+        assert_eq!(data.commits.len(), 20, "应返回 20 个 commit");
         assert!(
             elapsed.as_secs() < 1,
             "20 commit 第一块加载应 < 1s，实际 {:?}",
@@ -1146,7 +1165,10 @@ mod tests {
         let text = "fatal: unable to access 'https://user:token@example.com/x.git/': 403";
         let sanitized = sanitize_git_text(text);
         assert!(!sanitized.contains("token"), "不得泄漏 token: {sanitized}");
-        assert!(!sanitized.contains("user:token"), "不得泄漏 userinfo: {sanitized}");
+        assert!(
+            !sanitized.contains("user:token"),
+            "不得泄漏 userinfo: {sanitized}"
+        );
         assert!(sanitized.contains("https://***@example.com"), "{sanitized}");
         // 无 userinfo 的 URL 原样保留
         assert_eq!(
@@ -1226,7 +1248,10 @@ mod tests {
         let args = build_filter_args(
             &filter,
             10,
-            &["--output=evil.sh".to_string(), "refs/heads/main".to_string()],
+            &[
+                "--output=evil.sh".to_string(),
+                "refs/heads/main".to_string(),
+            ],
         );
         for arg in &args {
             assert!(
@@ -1235,7 +1260,11 @@ mod tests {
             );
         }
         assert!(args.contains(&"refs/heads/main".to_string()));
-        assert_eq!(args.last().map(String::as_str), Some("--"), "必须以 -- 收尾");
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("--"),
+            "必须以 -- 收尾"
+        );
         // --grep 用单 token 形式
         assert!(args.iter().any(|a| a == "--grep=--output=evil.sh"));
     }

@@ -100,7 +100,8 @@ impl GitCommitSignatureLoader {
         // 2. 调 git verify-commit，5s 超时
         let result = tokio::time::timeout(
             GPG_VERIFY_TIMEOUT,
-            self.runner.run_utf8(repo_root, &["verify-commit", hash], false),
+            self.runner
+                .run_utf8(repo_root, &["verify-commit", hash], false),
         )
         .await;
 
@@ -163,6 +164,9 @@ impl GitCommitSignatureLoader {
     }
 
     /// 清空 LRU 缓存（N4 修复：同时清空 order Vec）。
+    // L4 告警清理：缓存失效路径（仅单测消费；生产缓存由 TTL 过期），
+    // 签名缓存失效端点接线时移除。
+    #[allow(dead_code)]
     pub async fn clear_cache(&self) {
         let mut cache = self.cache.write().await;
         cache.clear();
@@ -172,6 +176,8 @@ impl GitCommitSignatureLoader {
     }
 
     /// 获取 LRU 缓存大小（供测试验证）。
+    // L4 告警清理：缓存观测（仅单测消费），签名缓存观测端点接线时移除。
+    #[allow(dead_code)]
     pub async fn cache_len(&self) -> usize {
         self.cache.read().await.len()
     }
@@ -179,6 +185,8 @@ impl GitCommitSignatureLoader {
     /// GPG 退出码映射：0=Verified, 1=Unverified, 其他=Unknown。
     ///
     /// 此函数为纯函数，供单测验证退出码映射逻辑。
+    // L4 告警清理：纯函数仅单测消费（生产内联于 load_many 的分支逻辑）。
+    #[allow(dead_code)]
     pub fn map_exit_code(exit_code: Option<i32>) -> SignatureStatus {
         match exit_code {
             Some(0) => SignatureStatus::Verified,

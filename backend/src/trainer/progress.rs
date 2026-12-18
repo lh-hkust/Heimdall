@@ -10,8 +10,6 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 
-use super::courses;
-
 /// 课程进度持久化数据。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TrainerProgressStore {

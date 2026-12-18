@@ -24,12 +24,16 @@ impl CommitHash {
     }
 
     /// 短 hash（前 7 位），对齐 git log --abbrev-commit 默认行为。
+    // L4 告警清理：短 hash 显示（commit 列表 UI 接线时移除）。
+    #[allow(dead_code)]
     pub fn short(&self) -> &str {
         let len = self.0.len().min(7);
         &self.0[..len]
     }
 
     /// 是否为完整 hash（SHA-1 40 位或 SHA-256 64 位）。
+    // L4 告警清理：完整 hash 判定（rev-parse 校验路径接线时移除）。
+    #[allow(dead_code)]
     pub fn is_full(&self) -> bool {
         matches!(self.0.len(), 40 | 64)
     }
@@ -57,6 +61,8 @@ pub struct VcsRoot(pub String);
 
 impl VcsRoot {
     /// 从路径创建 VcsRoot，跨平台归一化（正斜杠）。
+    // L4 告警清理：路径派生 VcsRoot（生产经 config::project_key 旁路构造）。
+    #[allow(dead_code)]
     pub fn from_path(path: &Path) -> Self {
         // 复用 config::project_key 的归一化算法（路径派生 key）。
         // project_key 已处理 canonicalize + merge_separators + 正斜杠。
@@ -105,6 +111,8 @@ impl TimedVcsCommit {
         }
     }
 
+    // L4 告警清理：merge 判定（图形 merge 节点渲染接线时移除）。
+    #[allow(dead_code)]
     pub fn is_merge(&self) -> bool {
         self.parents.len() >= 2
     }
@@ -143,7 +151,9 @@ pub struct VcsShortCommitDetails {
 impl VcsShortCommitDetails {
     /// subject 截断用 `chars().take(N)` 而非字节切片（避免非 UTF-8 panic，
     /// 参考项目记忆 experience_rust-str-byte-slice-utf8-boundary-panic）。
-    pub fn subject_truncated(&self, max_chars: usize) -> &str {
+    // L4 告警清理：单测消费；接线时按 max_chars 截断（当前仅取首行）。
+    #[allow(dead_code)]
+    pub fn subject_truncated(&self, _max_chars: usize) -> &str {
         // 不分配，仅返回引用；调用方需自行处理截断显示
         let chars: Vec<&str> = self.subject.split('\n').collect();
         chars.first().copied().unwrap_or("")
@@ -202,6 +212,8 @@ pub enum VcsChangeType {
 }
 
 impl VcsChangeType {
+    // L4 告警清理：变更类型字符（changes 列表 UI 接线时移除）。
+    #[allow(dead_code)]
     pub fn as_char(&self) -> char {
         match self {
             VcsChangeType::Modified => 'M',
@@ -222,6 +234,8 @@ pub struct VcsFullCommitDetails {
 
 impl VcsFullCommitDetails {
     /// 获取与指定 parent 的变更（merge commit 多 parent 时按 parent_index 区分）。
+    // L4 告警清理：3.4.2 GitLogProvider changes 路径接线时移除。
+    #[allow(dead_code)]
     pub fn get_changes(&self, _parent_index: usize) -> &[VcsChange] {
         // 简化版：本提案不区分 parent_index，返回全部 changes
         // 3.4.2 GitLogProvider 实现时按 parent_index 区分
@@ -273,11 +287,14 @@ pub struct VcsUserRegistry {
 }
 
 impl VcsUserRegistry {
+    // L4 告警清理：跨 repo 用户去重注册表（Log 用户过滤接线时移除）。
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// 添加用户（按 email 去重，email 为空时按 name fallback）。
+    #[allow(dead_code)]
     pub fn add(&mut self, user: VcsUser) {
         let key = if user.email.is_empty() {
             user.name.clone()
@@ -296,6 +313,8 @@ impl VcsUserRegistry {
         }
     }
 
+    // L4 告警清理：同上。
+    #[allow(dead_code)]
     pub fn users(&self) -> &[VcsUser] {
         &self.users
     }
@@ -333,15 +352,15 @@ impl Default for SignatureStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VcsLogFilter {
-    pub branch: Vec<String>,                 // Branch filter（多选，OR）
-    pub author: Vec<VcsUser>,                // Author filter（多选，OR）
-    pub date_after: Option<i64>,             // Date filter（after，epoch 秒）
-    pub date_before: Option<i64>,            // Date filter（before，epoch 秒）
-    pub text: Option<TextFilter>,            // Text search（--grep 模式）
-    pub structure: Vec<String>,              // Structure filter（路径前缀，OR）
-    pub parent: Option<ParentFilter>,        // Parent filter（merge/普通）
-    pub range: Option<String>,               // Range filter（ref1..ref2 表达式）
-    pub hash: Vec<String>,                   // Hash filter（前缀匹配，OR）
+    pub branch: Vec<String>,          // Branch filter（多选，OR）
+    pub author: Vec<VcsUser>,         // Author filter（多选，OR）
+    pub date_after: Option<i64>,      // Date filter（after，epoch 秒）
+    pub date_before: Option<i64>,     // Date filter（before，epoch 秒）
+    pub text: Option<TextFilter>,     // Text search（--grep 模式）
+    pub structure: Vec<String>,       // Structure filter（路径前缀，OR）
+    pub parent: Option<ParentFilter>, // Parent filter（merge/普通）
+    pub range: Option<String>,        // Range filter（ref1..ref2 表达式）
+    pub hash: Vec<String>,            // Hash filter（前缀匹配，OR）
 }
 
 /// 文本搜索过滤器（正则 + 大小写切换）。
@@ -369,6 +388,8 @@ pub enum ParentFilter {
 /// 图表选项（对齐 Rebased `GraphOptions`）。
 #[derive(Debug, Clone, Default)]
 pub struct GraphOptions {
+    // L4 告警清理：紧凑 refs 视图开关（图形 UI 接线时移除）。
+    #[allow(dead_code)]
     pub compact_references_view: bool,
 }
 

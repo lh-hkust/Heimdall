@@ -131,11 +131,15 @@ impl LifecycleHooks {
     }
 
     /// 注册启动后事件（在 running 阶段开始前执行）。
+    #[allow(dead_code)]
     pub fn register_post_startup_hook<F>(&self, hook: F)
     where
         F: FnOnce() + Send + 'static,
     {
-        self.post_startup.lock().expect("post_startup lock").push(Box::new(hook));
+        self.post_startup
+            .lock()
+            .expect("post_startup lock")
+            .push(Box::new(hook));
     }
 
     /// 注册 shutdown 钩子（按注册顺序执行）。
@@ -143,7 +147,10 @@ impl LifecycleHooks {
     where
         F: FnOnce() + Send + 'static,
     {
-        self.shutdown.lock().expect("shutdown lock").push(Box::new(hook));
+        self.shutdown
+            .lock()
+            .expect("shutdown lock")
+            .push(Box::new(hook));
     }
 
     /// 执行所有启动后事件（running 阶段开始前调用，执行后清空）。
@@ -163,7 +170,9 @@ impl LifecycleHooks {
                     eprintln!("Heimdall: 启动后事件 #{i} 执行失败（panic 已隔离）");
                 }
                 HookOutcome::TimedOut => {
-                    eprintln!("Heimdall: 启动后事件 #{i} 执行超时（>{HOOK_TIMEOUT_SECS}s，已强制跳过）");
+                    eprintln!(
+                        "Heimdall: 启动后事件 #{i} 执行超时（>{HOOK_TIMEOUT_SECS}s，已强制跳过）"
+                    );
                 }
             }
         }
@@ -194,11 +203,13 @@ impl LifecycleHooks {
     }
 
     /// 当前注册的 shutdown 钩子数量（供测试断言）。
+    #[allow(dead_code)]
     pub fn shutdown_hook_count(&self) -> usize {
         self.shutdown.lock().expect("shutdown lock").len()
     }
 
     /// 当前注册的启动后事件数量（供测试断言）。
+    #[allow(dead_code)]
     pub fn post_startup_hook_count(&self) -> usize {
         self.post_startup.lock().expect("post_startup lock").len()
     }

@@ -25,4 +25,6 @@ pub use sorter::VcsLogSorter;
 /// IndexingService 与 vcslog 都是"索引/缓存"类内存，应共享 200MB 上限而非各自 200MB。
 /// vcslog LRU 优先淘汰（CommitDetailsGetter → MiniDetailsGetter → TopCommitsCache），
 /// IndexingService 标 dirty 全量重建。
+// L4 告警清理：D16 内存上限契约常量（内存压力治理接线时移除）。
+#[allow(dead_code)]
 pub const GLOBAL_INDEX_MEMORY_LIMIT_BYTES: usize = 200 * 1024 * 1024; // 200 MB

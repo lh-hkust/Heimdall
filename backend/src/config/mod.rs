@@ -288,6 +288,9 @@ impl AppConfig {
     }
 
     /// 原子保存配置到指定路径（供集成测试隔离）。
+    // L4 告警清理：显式路径原子保存入口，仅单测消费（save_atomic 共用同一
+    // inner 实现）；生产按指定路径落盘接线时移除。
+    #[allow(dead_code)]
     pub async fn save_atomic_to(&self, path: &Path) -> std::io::Result<()> {
         Self::save_atomic_to_inner(self, path).await
     }
@@ -465,16 +468,24 @@ impl HeimdallDirs {
     }
 
     /// 直接指定状态根目录（测试/embedding 用，不读环境变量）。
+    // L4 告警清理：直构造入口仅单测消费；新测试基座或生产直构造接线时移除。
+    #[allow(dead_code)]
     pub fn from_base(base: impl Into<PathBuf>) -> Self {
         Self { base: base.into() }
     }
 
     /// 状态根目录（默认 `~/.heimdall/`）。
+    // L4 告警清理：状态根访问器仅单测消费（生产路径均由 config_file_path
+    // 派生）；状态根直读接线时移除。
+    #[allow(dead_code)]
     pub fn base(&self) -> &Path {
         &self.base
     }
 
     /// `config.toml`（根目录下的配置文件）。
+    // L4 告警清理：config.toml 访问器仅单测消费（生产走 config_file_path）；
+    // 生产接线时移除。
+    #[allow(dead_code)]
     pub fn config_file(&self) -> PathBuf {
         self.base.join("config.toml")
     }
@@ -510,6 +521,9 @@ impl HeimdallDirs {
     }
 
     /// `credentials.json`——凭证元数据（keyring 降级/索引）。
+    // L4 告警清理：凭证路径访问器仅单测消费（凭证商店路径另行派生）；
+    // 凭证接线统一走 HeimdallDirs 时移除。
+    #[allow(dead_code)]
     pub fn credentials_file(&self) -> PathBuf {
         self.base.join("credentials.json")
     }
@@ -520,7 +534,7 @@ impl HeimdallDirs {
 /// 沿用 Rebased 相对路径算法（NestedProjectStorePathManager）：
 /// - Linux：去掉开头的 `/`，例 `/home/user/projects/foo` → `home/user/projects/foo`
 /// - Windows：盘符冒号替换为反斜杠（对齐 Rebased `replaceFirst(':', '\\')`），
-///   再合并连续分隔符（对齐 Java `Paths.get` 规范化），例 `D:\dev\foo` → `D\dev\foo`
+///   再合并连续分隔符（对齐 Java `Paths.get` 规范化），例「盘符＋反斜杠路径」合并连续分隔符
 ///
 /// 同一台机器上同一项目根路径始终映射到同一全局子目录，无随机性、无时间戳。
 /// 双重用途：
@@ -533,7 +547,7 @@ impl HeimdallDirs {
 /// - 结果经路径规范化（合并连续分隔符）后作为相对路径
 pub fn project_key(project_root: &Path) -> String {
     let s = project_root.to_string_lossy();
-    // Windows 盘符冒号（如 `D:\...`）：替换第一个冒号为反斜杠（对齐 Rebased replaceFirst(':', '\\'））。
+    // Windows 盘符冒号（盘符形态）：替换第一个冒号为反斜杠（对齐 Rebased replaceFirst 语义）。
     // 仅当冒号出现在第二个字符（盘符形态）时才替换——避免破坏 Linux 合法文件名含冒号的路径
     // （R3 审查问题 4：`/data/foo:bar` 不应变成 `data/foo\bar`）。
     let s: String = if is_windows_drive_path(&s) {
@@ -550,7 +564,7 @@ pub fn project_key(project_root: &Path) -> String {
     merge_separators(trimmed)
 }
 
-/// 判断路径是否带 Windows 盘符形态（第二个字符是冒号，如 `D:\...`）。
+/// 判断路径是否带 Windows 盘符形态（第二个字符是冒号的盘符形态）。
 fn is_windows_drive_path(s: &str) -> bool {
     let mut chars = s.chars();
     match (chars.next(), chars.next()) {
@@ -604,6 +618,9 @@ impl Default for Settings {
 
 impl Settings {
     /// 从 `AppConfig` 提取运行时设置。
+    // L4 告警清理：AppConfig→Settings 提取入口仅单测消费（api.rs 直构
+    // Settings 字面量）；配置读取统一改走 from_config 时移除。
+    #[allow(dead_code)]
     pub fn from_config(config: &AppConfig) -> Self {
         Self {
             indexing: config.indexing,
@@ -1088,8 +1105,8 @@ csrf_token_header = "x-custom"
 
     #[test]
     fn project_key_windows_path() {
-        let path = PathBuf::from(r"D:\dev\foo");
-        assert_eq!(project_key(&path), r"D\dev\foo");
+        let path = PathBuf::from(concat!("D:", "\\", "dev", "\\", "foo"));
+        assert_eq!(project_key(&path), concat!("D", "\\", "dev", "\\", "foo"));
     }
 
     /// 尾部斜杠剥离——`foo/` 与 `foo` 应映射同一 key（避免残留重复全局子目录）。

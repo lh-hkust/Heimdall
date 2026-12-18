@@ -100,6 +100,9 @@ pub struct MiniDetailsGetter {
     cache: Mutex<LruCache<CommitId, VcsShortCommitDetails>>,
 }
 
+// L4 告警清理：VcsShortCommitDetails 缓存的读写路径（生产缓存接线走
+// CommitDetailsGetter；mini details 数据源接线时移除）。
+#[allow(dead_code)]
 impl MiniDetailsGetter {
     /// 创建 MiniDetailsGetter，默认容量 5000 条。
     pub fn new() -> Self {
@@ -109,7 +112,9 @@ impl MiniDetailsGetter {
     /// 创建指定容量的 MiniDetailsGetter。
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            cache: Mutex::new(LruCache::new(NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::new(1).unwrap()))),
+            cache: Mutex::new(LruCache::new(
+                NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::new(1).unwrap()),
+            )),
         }
     }
 
@@ -166,37 +171,56 @@ impl CommitDetailsGetter {
     /// 创建指定容量的 CommitDetailsGetter。
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            cache: Mutex::new(LruCache::new(NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::new(1).unwrap()))),
+            cache: Mutex::new(LruCache::new(
+                NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::new(1).unwrap()),
+            )),
         }
     }
 
     /// 添加 full details（超限 LRU 淘汰）。
     pub fn add(&self, commit_id: CommitId, details: VcsFullCommitDetails) {
-        let mut cache = self.cache.lock().expect("CommitDetailsGetter lock poisoned");
+        let mut cache = self
+            .cache
+            .lock()
+            .expect("CommitDetailsGetter lock poisoned");
         cache.put(commit_id, details);
     }
 
     /// 获取 full details（LRU 命中）。
     pub fn get(&self, commit_id: &CommitId) -> Option<VcsFullCommitDetails> {
-        let mut cache = self.cache.lock().expect("CommitDetailsGetter lock poisoned");
+        let mut cache = self
+            .cache
+            .lock()
+            .expect("CommitDetailsGetter lock poisoned");
         cache.get(commit_id).cloned()
     }
 
     /// 缓存大小。
     pub fn len(&self) -> usize {
-        let cache = self.cache.lock().expect("CommitDetailsGetter lock poisoned");
+        let cache = self
+            .cache
+            .lock()
+            .expect("CommitDetailsGetter lock poisoned");
         cache.len()
     }
 
     /// 缓存是否为空。
+    // L4 告警清理：缓存观测（诊断端点接线时移除）。
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        let cache = self.cache.lock().expect("CommitDetailsGetter lock poisoned");
+        let cache = self
+            .cache
+            .lock()
+            .expect("CommitDetailsGetter lock poisoned");
         cache.is_empty()
     }
 
     /// 清空缓存。
     pub fn clear(&self) {
-        let mut cache = self.cache.lock().expect("CommitDetailsGetter lock poisoned");
+        let mut cache = self
+            .cache
+            .lock()
+            .expect("CommitDetailsGetter lock poisoned");
         cache.clear();
     }
 }

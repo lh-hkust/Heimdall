@@ -28,10 +28,14 @@ pub struct ProcessOutput {
     pub stderr_truncated: bool,
 }
 
+// L4 告警清理：输出解析器 trait 暂无实现与消费者（P1-1 已删 GitStatusParser，
+// 生产路径走 git_changes::parse_status）。后续添加 GitBranchParser 等
+// 实现时移除此 allow。
 /// 输出解析器 trait：将文本输出解析为结构化数据。
 ///
 /// 对齐 Rebased `GitLineHandler` / `GitLogParser` 等概念，但简化为 Rust trait。
 /// 后续阶段可添加 `GitBranchParser`、`GitLogParser` 等实现。
+#[allow(dead_code)]
 pub trait OutputParser<T> {
     /// 将文本输出解析为结构化数据。
     fn parse(input: &str) -> AppResult<Vec<T>>;

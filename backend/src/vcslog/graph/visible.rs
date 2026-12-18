@@ -13,6 +13,8 @@ use super::permanent::PermanentGraph;
 use super::NodeId;
 
 /// 过滤后视图（每次过滤重建）。
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct VisibleGraph {
     /// 共享 PermanentGraph 不可变引用
@@ -88,6 +90,8 @@ pub struct NodeDisplayMeta {
 
 use serde::{Deserialize, Serialize};
 
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 impl VisibleGraph {
     /// 构建 VisibleGraph（过滤后视图）。
     ///
@@ -155,7 +159,8 @@ impl VisibleGraph {
             .collect();
 
         // 生成 EdgePrintElement（仅保留 visible_nodes 内的边）
-        let visible_set: std::collections::HashSet<NodeId> = visible_nodes.iter().copied().collect();
+        let visible_set: std::collections::HashSet<NodeId> =
+            visible_nodes.iter().copied().collect();
         let edge_elements: Vec<EdgePrintElement> = permanent
             .edges
             .iter()
@@ -207,8 +212,16 @@ mod tests {
     fn visible_graph_build_filters_nodes() {
         // 构建 3 个 commit 的 PermanentGraph
         let permanent = PermanentGraphBuilder::new()
-            .add_commit(make_commit_id("c3", "repo"), 3000, vec![CommitHash("c2".to_string())])
-            .add_commit(make_commit_id("c2", "repo"), 2000, vec![CommitHash("c1".to_string())])
+            .add_commit(
+                make_commit_id("c3", "repo"),
+                3000,
+                vec![CommitHash("c2".to_string())],
+            )
+            .add_commit(
+                make_commit_id("c2", "repo"),
+                2000,
+                vec![CommitHash("c1".to_string())],
+            )
             .add_commit(make_commit_id("c1", "repo"), 1000, vec![])
             .build();
         let permanent = Arc::new(permanent);
@@ -225,7 +238,11 @@ mod tests {
     #[test]
     fn visible_graph_build_with_branch_head() {
         let permanent = PermanentGraphBuilder::new()
-            .add_commit(make_commit_id("c2", "repo"), 2000, vec![CommitHash("c1".to_string())])
+            .add_commit(
+                make_commit_id("c2", "repo"),
+                2000,
+                vec![CommitHash("c1".to_string())],
+            )
             .add_commit(make_commit_id("c1", "repo"), 1000, vec![])
             .add_branch_head(make_commit_id("c2", "repo"))
             .build();
@@ -253,7 +270,11 @@ mod tests {
                 3000,
                 vec![CommitHash("c1".to_string()), CommitHash("c2".to_string())],
             )
-            .add_commit(make_commit_id("c2", "repo"), 2000, vec![CommitHash("c1".to_string())])
+            .add_commit(
+                make_commit_id("c2", "repo"),
+                2000,
+                vec![CommitHash("c1".to_string())],
+            )
             .add_commit(make_commit_id("c1", "repo"), 1000, vec![])
             .build();
         let permanent = Arc::new(permanent);

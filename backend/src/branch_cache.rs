@@ -89,15 +89,20 @@ impl BranchListCache {
     }
 
     /// 当前缓存仓库数（测试/诊断用）。
+    // L4 告警清理：缓存观测方法（len/is_empty/ttl），缓存观测端点或
+    // 诊断端点接线时移除。
+    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.len()
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    #[allow(dead_code)]
     pub fn ttl(&self) -> Duration {
         self.ttl
     }
@@ -113,8 +118,8 @@ impl BranchListCache {
 /// - packed refs 重写 → `packed-refs` mtime；
 /// - linked worktree → worktree gitdir 的 `HEAD` + common dir 的 refs。
 pub fn refs_version(repo_root: &Path) -> u64 {
-    let worktree_dir = crate::git::worktree_gitdir(repo_root)
-        .unwrap_or_else(|| repo_root.join(".git"));
+    let worktree_dir =
+        crate::git::worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
     let common_dir = common_git_dir(&worktree_dir);
     let mut hash = FNV_OFFSET;
     for path in [
@@ -247,7 +252,11 @@ mod tests {
         let dir = tempdir("ver");
         let v1 = refs_version(&dir);
         std::thread::sleep(Duration::from_millis(2));
-        std::fs::write(dir.join(".git").join("refs").join("heads").join("feat"), "abc\n").unwrap();
+        std::fs::write(
+            dir.join(".git").join("refs").join("heads").join("feat"),
+            "abc\n",
+        )
+        .unwrap();
         let v2 = refs_version(&dir);
         assert_ne!(v1, v2, "refs/heads 变化必须改变版本");
         std::thread::sleep(Duration::from_millis(2));

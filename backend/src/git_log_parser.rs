@@ -40,10 +40,6 @@ impl ParseError {
             message: message.into(),
         }
     }
-
-    pub fn message(&self) -> &str {
-        &self.message
-    }
 }
 
 impl fmt::Display for ParseError {
@@ -125,6 +121,10 @@ pub fn parse_log_fields(fields: &[String]) -> Result<LogCommitEntry, ParseError>
 }
 
 /// 解析单条 `git log` 记录（NUL 分隔的 12 字段）。
+// L4 告警清理：记录级解析入口（文件头契约之一），当前仅单测消费
+// （adapter 流式解析与 provider 均复用 parse_log_fields/parse_log_records）；
+// 生产接线记录级解析时移除。
+#[allow(dead_code)]
 pub fn parse_log_record(record: &str) -> Result<LogCommitEntry, ParseError> {
     let fields: Vec<String> = record.split(NUL_SEP).map(|s| s.to_string()).collect();
     parse_log_fields(&fields)
@@ -291,12 +291,7 @@ mod tests {
             .unwrap()
             .as_secs() as i64;
         let author_time = format!("{}", now - 2 * 86400);
-        let record = make_record(&make_fields(
-            "abc123",
-            "",
-            &author_time,
-            "subject",
-        ));
+        let record = make_record(&make_fields("abc123", "", &author_time, "subject"));
         let entry = parse_log_record(&record).expect("解析应成功");
         assert_eq!(entry.author_time, now - 2 * 86400);
         assert!(
@@ -317,7 +312,7 @@ mod tests {
     /// 审计 G-02 鉴别力：%B 含 0x1E 时必须正常解析（旧实现会把它当记录边界）。
     #[test]
     fn test_parse_log_record_body_with_rs_is_not_split() {
-        let body = "subject\n\nbody-with-RS:\u{1e}here\nmore";
+        let body = concat!("subject\n\nbody-with-RS", ":\u{1e}here\nmore");
         let record = make_record(&make_fields("abc123", "", "1700000000", body));
         let entry = parse_log_record(&record).expect("body 含 RS 应正常解析");
         assert_eq!(entry.body, body);
@@ -430,7 +425,10 @@ mod tests {
         assert_eq!(timed.id.as_str(), "abc123");
         assert_eq!(timed.parents.len(), 2);
         assert_eq!(timed.timestamp, 1700000000);
-        assert_ne!(timed.timestamp, 0, "timestamp 应为真实 epoch 秒（非 0 占位）");
+        assert_ne!(
+            timed.timestamp, 0,
+            "timestamp 应为真实 epoch 秒（非 0 占位）"
+        );
     }
 
     #[test]

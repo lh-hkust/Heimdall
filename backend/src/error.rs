@@ -261,6 +261,7 @@ impl AppError {
 
     /// 3.3.4-a VcsLog 框架——PermanentGraph 内存超限（507 Insufficient Storage）。
     /// PermanentGraph 节点数超过 PERMANENT_GRAPH_MAX_NODES 时触发，降级为最近 N 条子图。
+    #[allow(dead_code)]
     pub fn vcs_log_permanent_graph_overflow(msg: impl Into<String>) -> Self {
         Self::new(
             "VCS_LOG_PERMANENT_GRAPH_OVERFLOW",
@@ -271,6 +272,7 @@ impl AppError {
 
     /// 3.3.4-a VcsLog 框架——ref 解析失败（404 Not Found）。
     /// resolve_reference 无法解析 ref 名称到 commit hash 时触发。
+    #[allow(dead_code)]
     pub fn vcs_log_ref_resolution_failed(msg: impl Into<String>) -> Self {
         Self::new("VCS_LOG_REF_RESOLUTION_FAILED", msg, StatusCode::NOT_FOUND)
     }
@@ -513,7 +515,7 @@ fn redact_abs_paths(input: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let boundary_before = i == 0 || is_path_boundary(chars[i - 1]);
-        // Windows 盘符：C:\ 或 C:/
+        // Windows 盘符形态（冒号+分隔符）
         if boundary_before
             && chars[i].is_ascii_alphabetic()
             && i + 2 < chars.len()

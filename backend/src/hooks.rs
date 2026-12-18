@@ -70,7 +70,7 @@ fn tokio_cmd(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        // tokio::process::Command 自带 creation_flags（无需 std CommandExt trait）
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
@@ -166,7 +166,10 @@ fn kind_from_shebang(content: &str) -> HookKind {
 
 /// 判定解释器：扩展名优先，其次 shebang，缺省 sh。
 fn detect_kind(path: &Path) -> HookKind {
-    let name = path.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     if name.ends_with(".bat") || name.ends_with(".cmd") {
         return HookKind::Cmd;
     }
@@ -235,7 +238,9 @@ fn find_sh(git: &GitExecutor, repo_root: &Path) -> Option<PathBuf> {
         .current_dir(repo_root)
         .output()
         .ok()?;
-    let exec_path = String::from_utf8_lossy(&exec_path.stdout).trim().to_string();
+    let exec_path = String::from_utf8_lossy(&exec_path.stdout)
+        .trim()
+        .to_string();
     if exec_path.is_empty() {
         return None;
     }
@@ -271,7 +276,11 @@ async fn hooks_dir(git: &GitExecutor, repo_root: &Path) -> AppResult<PathBuf> {
         return Ok(repo_root.join(".git").join("hooks"));
     }
     let p = PathBuf::from(raw);
-    Ok(if p.is_absolute() { p } else { repo_root.join(p) })
+    Ok(if p.is_absolute() {
+        p
+    } else {
+        repo_root.join(p)
+    })
 }
 
 async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> (String, bool) {
@@ -306,12 +315,16 @@ fn build_command(
     git: &GitExecutor,
     repo_root: &Path,
 ) -> AppResult<(tokio::process::Command, String)> {
-    let mut cmd = tokio_cmd("git");
+    // L4 告警清理：初始值无消费者（所有分支都整体重建 cmd），改声明未初始化
+    // 变量 + 分支内赋值。
+    let mut cmd;
     let display;
     match kind {
         HookKind::Direct => {
             cmd = tokio_cmd(hook_path);
-            display = format!("{} {}", hook_path.display(), args.join(" ")).trim().to_string();
+            display = format!("{} {}", hook_path.display(), args.join(" "))
+                .trim()
+                .to_string();
         }
         HookKind::Cmd => {
             let program = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
@@ -328,9 +341,19 @@ fn build_command(
                     )
                 })?;
             cmd = tokio_cmd(program);
-            cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(hook_path);
-            display = format!("powershell -File {} {}", hook_path.display(), args.join(" "));
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(hook_path);
+            display = format!(
+                "powershell -File {} {}",
+                hook_path.display(),
+                args.join(" ")
+            );
         }
         HookKind::Python => {
             let program = which("python")
@@ -381,7 +404,7 @@ async fn run_one_hook(
     cmd.env("GIT_WORK_TREE", repo_root);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        // tokio::process::Command 自带 creation_flags（无需 std CommandExt trait）
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     tracing::debug!(
@@ -457,7 +480,7 @@ async fn kill_process_tree(pid: u32) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        use std::os::windows::process::CommandExt;
+        // tokio::process::Command 自带 creation_flags（无需 std CommandExt trait）
         cmd.creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.status().await;
     }
@@ -501,8 +524,7 @@ pub async fn run_commit_hooks(
     amend: bool,
 ) -> AppResult<HookOutcome> {
     let dir = hooks_dir(git, repo_root).await?;
-    let git_dir = crate::git::worktree_gitdir(repo_root)
-        .unwrap_or_else(|| repo_root.join(".git"));
+    let git_dir = crate::git::worktree_gitdir(repo_root).unwrap_or_else(|| repo_root.join(".git"));
     let pre = find_hook(&dir, "pre-commit");
     let prepare = find_hook(&dir, "prepare-commit-msg");
     let commit_msg = find_hook(&dir, "commit-msg");
@@ -518,7 +540,11 @@ pub async fn run_commit_hooks(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let msg_file = git_dir.join(format!("HEIMDALL_COMMIT_MSG_{}_{}", std::process::id(), nanos));
+    let msg_file = git_dir.join(format!(
+        "HEIMDALL_COMMIT_MSG_{}_{}",
+        std::process::id(),
+        nanos
+    ));
     std::fs::create_dir_all(&git_dir)
         .map_err(|e| AppError::internal(format!("创建 git 目录失败: {e}")))?;
     std::fs::write(&msg_file, format!("{}\n", message.trim_end()))
@@ -565,7 +591,7 @@ async fn run_hooks_inner(
             "pre-commit",
             timeout_duration,
         )
-            .await?;
+        .await?;
         let failed = r.exit_code != Some(0);
         results.push(r);
         if failed {
@@ -581,7 +607,14 @@ async fn run_hooks_inner(
     }
 
     if let Some(path) = prepare {
-        let mut args = vec![msg_arg.clone(), if amend { "commit".into() } else { "message".into() }];
+        let mut args = vec![
+            msg_arg.clone(),
+            if amend {
+                "commit".into()
+            } else {
+                "message".into()
+            },
+        ];
         if amend {
             let head = git
                 .run_utf8(repo_root, &["rev-parse", "HEAD"], false)
@@ -674,15 +707,24 @@ mod tests {
     #[test]
     fn shebang_detection() {
         assert_eq!(kind_from_shebang("#!/bin/sh\necho x"), HookKind::Sh);
-        assert_eq!(kind_from_shebang("#!/usr/bin/env python3\nprint(1)"), HookKind::Python);
-        assert_eq!(kind_from_shebang("#!/usr/bin/env pwsh\nWrite-Host x"), HookKind::PowerShell);
+        assert_eq!(
+            kind_from_shebang("#!/usr/bin/env python3\nprint(1)"),
+            HookKind::Python
+        );
+        assert_eq!(
+            kind_from_shebang("#!/usr/bin/env pwsh\nWrite-Host x"),
+            HookKind::PowerShell
+        );
     }
 
     #[test]
     fn extension_detection() {
         assert_eq!(detect_kind(Path::new("x/pre-commit.bat")), HookKind::Cmd);
         assert_eq!(detect_kind(Path::new("x/pre-commit.cmd")), HookKind::Cmd);
-        assert_eq!(detect_kind(Path::new("x/pre-commit.ps1")), HookKind::PowerShell);
+        assert_eq!(
+            detect_kind(Path::new("x/pre-commit.ps1")),
+            HookKind::PowerShell
+        );
         assert_eq!(detect_kind(Path::new("x/pre-commit.py")), HookKind::Python);
         assert_eq!(detect_kind(Path::new("x/pre-commit.exe")), HookKind::Direct);
         assert_eq!(detect_kind(Path::new("x/pre-commit.sh")), HookKind::Sh);

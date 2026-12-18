@@ -92,6 +92,7 @@ fn eol_of(content: &str) -> &'static str {
 /// 追加规则（去重、保留行尾风格、幂等）。
 ///
 /// 与 3.4.11 的 root/info-exclude 追加逻辑共用：调用方只需给出目标路径与规则。
+#[allow(dead_code)]
 pub fn append_rules(path: &Path, rules: &[&str]) -> AppResult<AppendOutcome> {
     let existed = path.exists();
     let existing = read_or_empty(path);
@@ -138,15 +139,9 @@ pub fn ensure_store_dir_ignore(path: &Path) -> AppResult<AppendOutcome> {
     let missing: Vec<&str> = STORE_DIR_RULES
         .iter()
         .copied()
-        .filter(|rule| {
-            !existing
-                .lines()
-                .any(|l| l.trim_end() == *rule)
-        })
+        .filter(|rule| !existing.lines().any(|l| l.trim_end() == *rule))
         .collect();
-    let has_marker = existing
-        .lines()
-        .any(|l| l.trim_end() == STORE_DIR_MARKER);
+    let has_marker = existing.lines().any(|l| l.trim_end() == STORE_DIR_MARKER);
     if missing.is_empty() && (has_marker || !existed) {
         // 规则齐全且标记存在（或文件本就是空的首次生成）→ 幂等返回。
         if !existed {
@@ -254,8 +249,8 @@ pub fn remove_store_dir_ignore(path: &Path) -> AppResult<usize> {
 /// 纯文件判断，避免为一次设置操作 spawn `git check-ignore`。
 pub fn root_ignores_idea(project_root: &Path) -> bool {
     let mut files = vec![project_root.join(".gitignore")];
-    let gitdir = crate::git::worktree_gitdir(project_root)
-        .unwrap_or_else(|| project_root.join(".git"));
+    let gitdir =
+        crate::git::worktree_gitdir(project_root).unwrap_or_else(|| project_root.join(".git"));
     files.push(gitdir.join("info").join("exclude"));
     for file in files {
         let content = read_or_empty(&file);
@@ -310,7 +305,11 @@ pub async fn resolve_global_ignore(
     cwd: &Path,
 ) -> AppResult<GlobalIgnore> {
     if let Ok(out) = git
-        .run_utf8(cwd, &["config", "--get", "--path", "core.excludesfile"], false)
+        .run_utf8(
+            cwd,
+            &["config", "--get", "--path", "core.excludesfile"],
+            false,
+        )
         .await
     {
         if out.success {
@@ -378,11 +377,16 @@ impl GlobalIgnoreCache {
         self.get(key).map(|g| g.path)
     }
 
+    // L4 告警清理：失效方法（仅单测消费；GlobalIgnoreCache 生产读路径经 TTL
+    // 过期），缓存失效端点接线时移除。
+    #[allow(dead_code)]
     pub fn invalidate(&self, key: &str) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.remove(key);
     }
 
+    // L4 告警清理：同上。
+    #[allow(dead_code)]
     pub fn invalidate_all(&self) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.clear();
@@ -464,7 +468,8 @@ impl<'a> IgnoreExplainer<'a> {
                 candidates.push((root_candidate, PathBuf::new()));
             }
         }
-        let gitdir = crate::git::worktree_gitdir(self.root).unwrap_or_else(|| self.root.join(".git"));
+        let gitdir =
+            crate::git::worktree_gitdir(self.root).unwrap_or_else(|| self.root.join(".git"));
         let info_exclude = gitdir.join("info").join("exclude");
         if info_exclude.exists() {
             candidates.push((info_exclude, PathBuf::new()));
@@ -496,12 +501,17 @@ impl<'a> IgnoreExplainer<'a> {
         }
         if let Some((file, line, pattern)) = negated {
             let shown = display_path(&file, self.root);
-            return format!("被否定规则覆盖（{shown}:{line} {pattern}）；如需忽略请删除或调整该 ! 规则");
+            return format!(
+                "被否定规则覆盖（{shown}:{line} {pattern}）；如需忽略请删除或调整该 ! 规则"
+            );
         }
         if let Some(parent) = ignored_parents.first() {
-            return format!("父目录 {parent}/ 被忽略但该路径被 ! 规则否定；检查父目录规则与否定规则的先后顺序");
+            return format!(
+                "父目录 {parent}/ 被忽略但该路径被 ! 规则否定；检查父目录规则与否定规则的先后顺序"
+            );
         }
-        "未匹配任何忽略规则（检查拼写/大小写、是否被 ! 否定、或规则写在更深的 .gitignore）".to_string()
+        "未匹配任何忽略规则（检查拼写/大小写、是否被 ! 否定、或规则写在更深的 .gitignore）"
+            .to_string()
     }
 }
 
@@ -530,16 +540,13 @@ pub fn loose_match(pattern: &str, rel_path: &str) -> bool {
     let rel = rel_path.trim_start_matches('/');
     if let Some(idx) = pat.find("**/") {
         let tail = &pat[idx + 3..];
-        return loose_match(tail, rel.rsplit('/').next().unwrap_or(rel))
-            || loose_match(tail, rel);
+        return loose_match(tail, rel.rsplit('/').next().unwrap_or(rel)) || loose_match(tail, rel);
     }
     if pat.contains('*') || pat.contains('?') {
         return wildcard_match(pat, rel);
     }
     // 字面：整路径相等、路径后缀、或任一目录层级相等（如 `build` 匹配 `a/build/x`）
-    rel == pat
-        || rel.ends_with(&format!("/{pat}"))
-        || rel.split('/').any(|seg| seg == pat)
+    rel == pat || rel.ends_with(&format!("/{pat}")) || rel.split('/').any(|seg| seg == pat)
 }
 
 fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -618,7 +625,10 @@ mod tests {
         let second = ensure_store_dir_ignore(&file).unwrap();
         assert!(!second.created);
         assert_eq!(second.added, 0, "幂等：第二次不得重复追加");
-        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), content.lines().count());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().lines().count(),
+            content.lines().count()
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -689,6 +699,9 @@ mod tests {
     #[test]
     fn default_global_ignore_path_is_under_git() {
         let p = default_global_ignore_path();
-        assert!(p.ends_with("git/ignore") || p.ends_with("git\\ignore"), "{p:?}");
+        assert!(
+            p.ends_with("git/ignore") || p.ends_with("git\\ignore"),
+            "{p:?}"
+        );
     }
 }

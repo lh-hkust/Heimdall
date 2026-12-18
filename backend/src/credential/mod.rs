@@ -10,9 +10,8 @@
 //! - HTTPS account: `scheme://login@host`（支持同 host 多账号）
 //! - SSH passphrase account: `ssh:key:<sha256(key_path)[..16]>`
 
-pub mod store;
 pub mod askpass;
 pub mod redact;
+pub mod store;
 
-pub use store::{CredentialStore, CredentialStoreManager, CredentialEntry, CREDENTIAL_SERVICE, PromptKind};
-pub use redact::{redact_account, redact_remote_url, redact_prompt};
+pub use store::{CredentialEntry, CredentialStore, CredentialStoreManager, CREDENTIAL_SERVICE};

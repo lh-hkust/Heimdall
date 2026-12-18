@@ -47,6 +47,9 @@ pub struct GitLogIndexer {
     /// 命令执行器（具体类型：log --all --format=%H 用 run_utf8 固有方法）
     runner: Arc<GitExecutor>,
     /// 内存缓存（复用 vcslog TopCommitsCache，D4 决策）
+    // L4 告警清理：仅 cached_hashes（观测/测试路径）读取；生产 read_all_hashes
+    // 直读 git。增量基准接线时移除。
+    #[allow(dead_code)]
     top_commits_cache: Arc<TopCommitsCache>,
 }
 
@@ -108,6 +111,8 @@ impl GitLogIndexer {
     /// 增量更新：比对已缓存 hash 集合，只处理新增。
     ///
     /// 获取已缓存 hash 集合（从 TopCommitsCache 提取）。
+    // L4 告警清理：增量基准观测（仅单测消费），增量索引接线时移除。
+    #[allow(dead_code)]
     pub fn cached_hashes(&self) -> HashSet<String> {
         self.top_commits_cache
             .get_all()

@@ -108,10 +108,7 @@ impl GitRefManager {
     /// 返回 `(VcsRef, needs_deref)`：
     /// - `needs_deref = Some(tag_object_hash)` 仅当 objecttype == "tag" 且 `%(*objectname)` 为空
     ///   （极老 git / 特殊 tag；正常情况 `%(*objectname)` 已给出 commit hash）
-    fn parse_for_each_ref_line(
-        line: &str,
-        repo_id: &VcsRoot,
-    ) -> Option<(VcsRef, Option<String>)> {
+    fn parse_for_each_ref_line(line: &str, repo_id: &VcsRoot) -> Option<(VcsRef, Option<String>)> {
         let line = line.trim_matches(['\r', '\n']);
         if line.is_empty() {
             return None;
@@ -304,6 +301,7 @@ impl GitRefManager {
     }
 
     /// 加载 HEAD（`git symbolic-ref HEAD`），返回指向的分支名（detached HEAD 时返回 None）。
+    #[allow(dead_code)]
     pub async fn load_head(&self, repo_root: &Path) -> AppResult<Option<String>> {
         let out = self
             .runner
@@ -326,6 +324,7 @@ impl GitRefManager {
     }
 
     /// 构建 commit hash → ref 索引（用于快速查询 containing branches）。
+    #[allow(dead_code)]
     pub fn build_hash_to_refs_index(refs: &[VcsRef]) -> HashMap<String, Vec<VcsRef>> {
         let mut index: HashMap<String, Vec<VcsRef>> = HashMap::new();
         for r in refs {

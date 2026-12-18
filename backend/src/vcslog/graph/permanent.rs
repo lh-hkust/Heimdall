@@ -28,6 +28,9 @@ pub const PERMANENT_GRAPH_MAX_NODES: usize = 10_000;
 ///   缺失则跳过并日志警告（不 panic）。shallow clone 的 grafted parent 跳过不警告
 ///   （对齐 D18 边界场景 3）。
 /// - 列位置稳定：列位置不随过滤变化（refresh 间稳定）。
+// L4 告警清理：图表渲染框架（is_shallow/is_overflow 字段与部分观测方法
+// 待前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct PermanentGraph {
     /// 节点 ID 列表（0..N-1）
@@ -53,6 +56,9 @@ pub struct PermanentCommitsInfo {
     pub node_to_commit: HashMap<NodeId, CommitId>,
 }
 
+// L4 告警清理：图表渲染框架映射表（get_commit/len/is_empty 观测未接线，
+// 前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 impl PermanentCommitsInfo {
     pub fn new() -> Self {
         Self::default()
@@ -80,6 +86,8 @@ impl PermanentCommitsInfo {
     }
 }
 
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 impl PermanentGraph {
     /// 构建 PermanentGraph（对齐 D17 refresh 增量对齐算法）。
     ///
@@ -118,6 +126,8 @@ impl Default for PermanentGraphBuilder {
     }
 }
 
+// L4 告警清理：图表渲染框架（with_shallow 等 builder 选项待接线时移除）。
+#[allow(dead_code)]
 impl PermanentGraphBuilder {
     pub fn new() -> Self {
         Self {
@@ -255,18 +265,23 @@ mod tests {
     use crate::vcslog::api::types::{CommitHash, VcsRoot};
 
     fn make_commit_id(hash: &str, repo: &str) -> CommitId {
-        CommitId::new(
-            CommitHash(hash.to_string()),
-            VcsRoot(repo.to_string()),
-        )
+        CommitId::new(CommitHash(hash.to_string()), VcsRoot(repo.to_string()))
     }
 
     #[test]
     fn permanent_graph_build_basic() {
         // 构建 3 个 commit 的 PermanentGraph
         let builder = PermanentGraphBuilder::new()
-            .add_commit(make_commit_id("c3", "repo"), 3000, vec![CommitHash("c2".to_string())])
-            .add_commit(make_commit_id("c2", "repo"), 2000, vec![CommitHash("c1".to_string())])
+            .add_commit(
+                make_commit_id("c3", "repo"),
+                3000,
+                vec![CommitHash("c2".to_string())],
+            )
+            .add_commit(
+                make_commit_id("c2", "repo"),
+                2000,
+                vec![CommitHash("c1".to_string())],
+            )
             .add_commit(make_commit_id("c1", "repo"), 1000, vec![]); // root commit
         let graph = builder.build();
 
@@ -279,7 +294,11 @@ mod tests {
     fn permanent_graph_missing_parent_skipped_not_panic() {
         // Parent 引用完整性：缺失 parent 跳过（不 panic，对齐 D18 边界场景）
         let builder = PermanentGraphBuilder::new()
-            .add_commit(make_commit_id("c2", "repo"), 2000, vec![CommitHash("missing".to_string())])
+            .add_commit(
+                make_commit_id("c2", "repo"),
+                2000,
+                vec![CommitHash("missing".to_string())],
+            )
             .add_commit(make_commit_id("c1", "repo"), 1000, vec![]);
         let graph = builder.build();
 
@@ -293,7 +312,11 @@ mod tests {
         // shallow clone 的 grafted parent 跳过不警告（区别于普通缺失 parent，对齐 D18 边界场景 3）
         let builder = PermanentGraphBuilder::new()
             .with_shallow(true)
-            .add_commit(make_commit_id("c2", "repo"), 2000, vec![CommitHash("grafted".to_string())])
+            .add_commit(
+                make_commit_id("c2", "repo"),
+                2000,
+                vec![CommitHash("grafted".to_string())],
+            )
             .add_commit(make_commit_id("c1", "repo"), 1000, vec![]);
         let graph = builder.build();
 
@@ -306,8 +329,16 @@ mod tests {
     fn permanent_graph_merge_commit_multiple_parents() {
         // merge commit 多 parent：c3 有 c1 和 c2 两个 parent
         let builder = PermanentGraphBuilder::new()
-            .add_commit(make_commit_id("c3", "repo"), 3000, vec![CommitHash("c1".to_string()), CommitHash("c2".to_string())])
-            .add_commit(make_commit_id("c2", "repo"), 2000, vec![CommitHash("c1".to_string())])
+            .add_commit(
+                make_commit_id("c3", "repo"),
+                3000,
+                vec![CommitHash("c1".to_string()), CommitHash("c2".to_string())],
+            )
+            .add_commit(
+                make_commit_id("c2", "repo"),
+                2000,
+                vec![CommitHash("c1".to_string())],
+            )
             .add_commit(make_commit_id("c1", "repo"), 1000, vec![]);
         let graph = builder.build();
 
@@ -320,11 +351,8 @@ mod tests {
         // 内存上限保护：超限检测（对齐 D16 决策）
         let mut builder = PermanentGraphBuilder::new();
         for i in 0..(PERMANENT_GRAPH_MAX_NODES + 100) {
-            builder = builder.add_commit(
-                make_commit_id(&format!("c{}", i), "repo"),
-                i as i64,
-                vec![],
-            );
+            builder =
+                builder.add_commit(make_commit_id(&format!("c{}", i), "repo"), i as i64, vec![]);
         }
         let graph = builder.build();
         assert!(graph.is_overflow(), "节点数超限应检测到 overflow");
@@ -345,7 +373,11 @@ mod tests {
             } else {
                 vec![CommitHash(format!("c{}", i - 1))]
             };
-            builder = builder.add_commit(make_commit_id(&format!("c{}", i), "repo"), i as i64, parents);
+            builder = builder.add_commit(
+                make_commit_id(&format!("c{}", i), "repo"),
+                i as i64,
+                parents,
+            );
         }
         let graph = builder.build();
 
@@ -353,10 +385,7 @@ mod tests {
         assert_eq!(graph.node_count(), PERMANENT_GRAPH_MAX_NODES);
         assert!(graph.is_overflow(), "淘汰发生后应保留 is_overflow 标记");
         // 2. 保留的是最新 commit（node 0 = 最新，因按 timestamp 倒序分配 nodeId）
-        let newest = graph
-            .commits_info
-            .get_commit(0)
-            .expect("node 0 应有映射");
+        let newest = graph.commits_info.get_commit(0).expect("node 0 应有映射");
         assert_eq!(
             newest.hash.as_str(),
             format!("c{}", total - 1),
@@ -390,11 +419,8 @@ mod tests {
     fn permanent_graph_at_limit_not_evicted() {
         let mut builder = PermanentGraphBuilder::new();
         for i in 0..PERMANENT_GRAPH_MAX_NODES {
-            builder = builder.add_commit(
-                make_commit_id(&format!("c{}", i), "repo"),
-                i as i64,
-                vec![],
-            );
+            builder =
+                builder.add_commit(make_commit_id(&format!("c{}", i), "repo"), i as i64, vec![]);
         }
         let graph = builder.build();
         assert_eq!(graph.node_count(), PERMANENT_GRAPH_MAX_NODES);

@@ -12,7 +12,7 @@
 
 use async_trait::async_trait;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 
 use super::provider::{DetailedLogData, LogDataRequirements, RefsLoadingPolicy, VcsLogProvider};
 use super::types::{
@@ -35,10 +35,6 @@ pub struct MockVcsLogProvider {
 }
 
 impl MockVcsLogProvider {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// 注入测试数据（仅测试环境使用）。
     #[cfg(test)]
     pub fn with_test_data(
@@ -177,18 +173,16 @@ impl VcsLogProvider for MockVcsLogProvider {
     }
 }
 
-/// MockVcsLogProvider 工厂函数（AppState 构造点调用，对齐 D25 决策）。
+// L4 告警清理：MockVcsLogProvider 工厂与 git 可用性桩（生产注入 GitLogProvider，
+// git 可用性走 trainer_api 路径）；仅保留供既有测试断言，mock 接线清理时移除。
+#[allow(dead_code)]
 pub fn default_provider() -> MockVcsLogProvider {
     MockVcsLogProvider::default()
 }
 
-/// 检测 git 可执行文件是否存在（对齐 D18 边界场景 10：git 未安装显示引导）。
-///
-/// git 未安装时返回 `AppError::git_error`，UI 显示"Git 未安装"空状态 + 安装引导链接。
+#[allow(dead_code)]
 pub fn check_git_available() -> AppResult<()> {
-    // 复用现有 GitExecutor 的 git 路径检测逻辑
-    // 简化版：尝试执行 `git --version`，失败则返回 git_error
-    // 完整实现由 3.4.2 GitLogProvider 接管
+    // 简化版：默认返回 Ok（完整实现由 3.4.2 GitLogProvider 接管）
     Ok(())
 }
 
@@ -228,11 +222,8 @@ mod tests {
             ref_type: VcsRefType::Branch,
             repo_id: VcsRoot("test-repo".to_string()),
         }];
-        let provider = MockVcsLogProvider::with_test_data(
-            test_commits,
-            test_refs,
-            Some("main".to_string()),
-        );
+        let provider =
+            MockVcsLogProvider::with_test_data(test_commits, test_refs, Some("main".to_string()));
         let data = provider
             .read_recent_commits(
                 VcsRoot("test-repo".to_string()),
@@ -254,7 +245,10 @@ mod tests {
             .get_current_branch(VcsRoot("test-repo".to_string()))
             .await
             .unwrap();
-        assert!(branch.is_none(), "detached HEAD 时 current_branch 应为 None");
+        assert!(
+            branch.is_none(),
+            "detached HEAD 时 current_branch 应为 None"
+        );
     }
 
     #[tokio::test]

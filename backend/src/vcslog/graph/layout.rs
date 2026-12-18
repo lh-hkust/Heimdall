@@ -15,6 +15,8 @@ use super::NodeId;
 /// 分支线布局（每行列位置）。
 ///
 /// 不变量：列位置稳定（不随过滤变化，refresh 间稳定）。
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct GraphLayout {
     /// node_id → column index（列位置）
@@ -25,6 +27,8 @@ pub struct GraphLayout {
     pub column_count: usize,
 }
 
+// L4 告警清理：图表渲染框架（前端 Graph 组件接线时移除）。
+#[allow(dead_code)]
 impl GraphLayout {
     pub fn new() -> Self {
         Self::default()
@@ -89,10 +93,7 @@ impl GraphLayoutBuilder {
         let mut child_to_parents: std::collections::HashMap<NodeId, Vec<NodeId>> =
             std::collections::HashMap::new();
         for (child, parent) in &self.edges {
-            child_to_parents
-                .entry(*child)
-                .or_default()
-                .push(*parent);
+            child_to_parents.entry(*child).or_default().push(*parent);
         }
 
         // 按 nodeId 顺序遍历（假设 nodeId 已按 timestamp 倒序分配）
@@ -126,7 +127,12 @@ impl GraphLayoutBuilder {
         }
 
         // 总列数 = max(node_columns) + 1，至少为 1
-        let column_count = node_columns.iter().copied().max().map(|c| c + 1).unwrap_or(1);
+        let column_count = node_columns
+            .iter()
+            .copied()
+            .max()
+            .map(|c| c + 1)
+            .unwrap_or(1);
         let row_count = self.nodes.len();
 
         GraphLayout {

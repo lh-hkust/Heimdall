@@ -111,6 +111,9 @@ pub struct GitOutput {
     /// stdout 是否因超过上限被截断（审计 R2-04：透传 ProcessOutput 标志）。
     pub stdout_truncated: bool,
     /// stderr 是否因超过上限被截断。
+    // L4 告警清理：审计 R2-04 截断标志透传契约（构造处写入；GitRawOutput
+    // 路径已接线，GitOutput 路径待截断诊断端点接线后读取），接线时移除。
+    #[allow(dead_code)]
     pub stderr_truncated: bool,
 }
 
@@ -137,6 +140,9 @@ impl GitRawOutput {
 
 impl GitRawOutput {
     /// 是否有任一输出流被截断。
+    // L4 告警清理：截断观测契约（git.rs:611 直接读字段，不经此 getter）；
+    // 截断诊断端点接线时移除。
+    #[allow(dead_code)]
     pub fn truncated(&self) -> bool {
         self.stdout_truncated || self.stderr_truncated
     }
@@ -175,6 +181,8 @@ impl GitOutput {
     }
 
     /// 是否有任一输出流被截断（解析型调用方应先检查）。
+    // L4 告警清理：截断观测契约，截断诊断端点接线时移除。
+    #[allow(dead_code)]
     pub fn truncated(&self) -> bool {
         self.stdout_truncated || self.stderr_truncated
     }
@@ -518,6 +526,9 @@ impl GitExecutor {
 
     /// Like [`run_with_budget`](Self::run_with_budget) but keeps stdout as raw bytes
     /// (byte-exact, no lossy UTF-8 conversion). Used by blob-reading endpoints.
+    // L4 告警清理：git_cmd_framework_integration.rs（tests）消费的 blob 原始读
+    // 路径；blob 端点生产接线时移除。
+    #[allow(dead_code)]
     pub async fn run_raw_with_budget(
         &self,
         repo_root: &Path,
