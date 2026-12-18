@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Heimdall 发行构建脚本（PowerShell 版）：一键产出便携版 zip 与 NSIS 安装包。
     Windows 环境下无需 Git Bash，可直接在 PowerShell 中执行。
@@ -133,9 +133,20 @@ if (-not $SkipFrontend) {
     # cargo 增量编译可能跳过 rust-embed 嵌入（0.51s 跳过 vs 58s 全量），
     # 导致修改前端后跑 build-dist 仍嵌入旧前端 bundle
     (Get-Item (Join-Path $ROOT 'backend\src\main.rs')).LastWriteTime = Get-Date
+    # D-20261218-01：rustc-LLVM OOM 防护——release profile 是 opt-level=z + thin-LTO +
+    # codegen-units=1（内存峰值高），本机低空闲内存（<6GB）时链接期可能
+    # memory allocation failed + STATUS_STACK_BUFFER_OVERRUN。构建前检查可用内存，
+    # 并用 -j 限制并行 codegen 单元数压峰值（实测 -j2 稳定、体积不变 11.5MB）。
+    $os = Get-CimInstance Win32_OperatingSystem
+    $freeGB = [math]::round($os.FreePhysicalMemory / 1MB, 1)
+    if ($freeGB -lt 4) {
+        Write-Err "可用内存不足 ${freeGB}GB（需 >=4GB 空闲；LTO 链接期峰值高，建议关闭大型 IDE/浏览器后重试）"
+    }
+    Write-Host "    可用内存 ${freeGB}GB（>=4GB 前置检查通过）"
+    $jobCount = [math]::Max(1, [math]::Min(2, $env:NUMBER_OF_PROCESSORS))
     Push-Location (Join-Path $ROOT 'backend')
     try {
-        cargo build --release
+        cargo build --release -j $jobCount
         if ($LASTEXITCODE -ne 0) { Write-Err 'cargo build --release 失败' }
     } finally {
         Pop-Location

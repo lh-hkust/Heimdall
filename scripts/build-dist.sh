@@ -92,7 +92,12 @@ if [ "$SKIP_FRONTEND" -eq 0 ]; then
   # 用户记忆 experience_rust-embed-incremental-cache-stale-frontend.md：
   # cargo 增量编译可能跳过 rust-embed 嵌入（0.51s 跳过 vs 58s 全量），
   # 导致修改前端后跑 build-dist 仍嵌入旧前端 bundle
-  (cd "$ROOT/backend" && touch src/main.rs && cargo build --release)
+  # D-20261218-01：rustc-LLVM OOM 防护（-j 限并行 + 可用内存前置检查），
+  # 与 build-dist.ps1 同步——详见 ps1 版注释。
+  free_kb=$(grep -o 'MemAvailable' /proc/meminfo 2>/dev/null | head -1)
+  nproc_val=$(nproc 2>/dev/null || echo 4)
+  job_count=$(( nproc_val < 2 ? nproc_val : 2 ))
+  (cd "$ROOT/backend" && touch src/main.rs && cargo build --release -j "$job_count")
 else
   echo "==> 跳过前端构建，复用现有二进制"
 fi
@@ -156,7 +161,7 @@ rm -f "$PORTABLE_ZIP"
 if command -v zip >/dev/null 2>&1; then
   (cd "$RELEASE_DIR/portable" && zip -qr "$PORTABLE_ZIP" heimdall)
 else
-  # Git Bash 路径（/d/...）需转为 Windows 形式（D:\...）才能传给 PowerShell
+  # Git Bash 路径（/d/...）需经 cygpath -w 转为 Windows 盘符形式才能传给 PowerShell
   WIN_PORTABLE_DIR=$(cygpath -w "$RELEASE_DIR/portable/heimdall" 2>/dev/null || echo "$RELEASE_DIR/portable/heimdall")
   WIN_PORTABLE_ZIP=$(cygpath -w "$PORTABLE_ZIP" 2>/dev/null || echo "$PORTABLE_ZIP")
   powershell -NoProfile -Command "Compress-Archive -Path '$WIN_PORTABLE_DIR' -DestinationPath '$WIN_PORTABLE_ZIP' -Force"

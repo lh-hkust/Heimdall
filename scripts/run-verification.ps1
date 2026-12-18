@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Heimdall 全量验证脚本（PowerShell 版）：启动后端并运行全部 E2E 测试套件。
     Windows 环境下无需 Git Bash，可直接在 PowerShell 中执行。

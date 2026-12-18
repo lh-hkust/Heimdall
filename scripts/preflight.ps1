@@ -1,4 +1,4 @@
-# Agent Preflight（PowerShell 包装）——提交前的唯一入口。
+﻿# Agent Preflight（PowerShell 包装）——提交前的唯一入口。
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 [-Full] [-Json]
 param(
     [switch]$Full,
