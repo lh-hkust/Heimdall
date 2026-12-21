@@ -23,6 +23,15 @@ use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, Env
 /// 日志保留天数
 const LOG_RETENTION_DAYS: u64 = 7;
 
+/// 文件层日志过滤指令（G4 e2）。
+///
+/// `notify::poll::data=error`：notify PollWatcher 对死目录/不可达路径的每次轮询
+/// 会经 log→tracing 桥（`SubscriberInitExt::init` 自动安装）产生一条 walkdir WARN，
+/// 是 12-16/12-17 两轮全量共享后端 77MB/38MB 日志的主体。EnvFilter 只能按级别
+/// 过滤、无法改写级别，故以 `=error` 把该 target 的 WARN 拦在落盘之外（ERROR 仍
+/// 保留可见）。注意：这里只防再放大，死目录轮询的根因由 VFS watcher 自注销消灭。
+const FILE_LOG_FILTER: &str = "info,notify::poll::data=error";
+
 /// 初始化日志系统。
 ///
 /// 在 `main()` 开头（解析内部子命令后、加载配置前）调用。
@@ -49,7 +58,7 @@ pub fn init() {
         .with_writer(file_writer)
         .with_ansi(false) // 文件无 ANSI 颜色
         .json()
-        .with_filter(EnvFilter::new("info"));
+        .with_filter(EnvFilter::new(FILE_LOG_FILTER));
 
     // 控制台 layer：仅 dev / --show-console 模式
     let console_layer = if cfg!(debug_assertions) || std::env::args().any(|a| a == "--show-console")
@@ -160,6 +169,20 @@ mod tests {
             .logs_dir(),
             std::path::PathBuf::from("/tmp/hd/logs"),
             "日志目录必须是 <config_dir>/logs（R7 单点派生）"
+        );
+    }
+
+    #[test]
+    fn file_log_filter_demotes_notify_poll_walkdir_warn() {
+        // G4 e2：指令必须可解析，且必须包含 notify::poll::data=error 降噪指令——
+        // 防止后续改动把两轮全量 77MB walkdir WARN 落盘重新放大。
+        assert!(
+            EnvFilter::try_new(FILE_LOG_FILTER).is_ok(),
+            "FILE_LOG_FILTER 必须是合法 EnvFilter 指令: {FILE_LOG_FILTER}"
+        );
+        assert!(
+            FILE_LOG_FILTER.contains("notify::poll::data=error"),
+            "FILE_LOG_FILTER 必须保留 notify::poll::data=error 降噪指令: {FILE_LOG_FILTER}"
         );
     }
 }

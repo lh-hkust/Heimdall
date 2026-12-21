@@ -45,6 +45,12 @@ const WATCHER_DEBOUNCE_MS: u64 = 250;
 /// 监听器 shutdown 等待上限（秒）——超过则记录警告但不强杀（避免阻塞 130s 强退路径）。
 const WATCHER_SHUTDOWN_TIMEOUT_SECS: u64 = 5;
 
+/// 监听器根目录存活性自检间隔（秒）——G4 根因修复：套件/用户删除项目根后，
+/// notify PollWatcher 每 500ms 对死目录做一次 walkdir 扫描并落一条 WARN（两轮全量
+/// 实证累积 13.5 万条/77MB 日志、线程不回落）。事件循环线程按此节拍检查项目根
+/// 是否仍存在，消失则 INFO 一条并自动注销监听器（对齐 close_project 的释放语义）。
+const WATCHER_ROOT_LIVENESS_INTERVAL_SECS: u64 = 5;
+
 /// VFS 文件树端点默认深度（`/api/vfs/:project_id/tree` 不带 `depth` 参数时）。
 const DEFAULT_TREE_DEPTH: u32 = 1;
 
@@ -478,10 +484,18 @@ impl From<&EventKind> for VfsEventKind {
     }
 }
 
+/// 监听器句柄代次号发生器——死目录自动注销的 reaper 依赖它校验 watchers map 中
+/// 挂的还是「当初那个 handle」，防止「目录删除 → 立刻重开同路径」竞态误杀新注册
+/// 的监听器。
+static WATCHER_HANDLE_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// 监听器句柄——持有 Watcher + JoinHandle + shutdown flag 用于取消。
 pub struct WatcherHandle {
     #[allow(dead_code)]
     project_key: String,
+    /// 代次号（构造时从 `WATCHER_HANDLE_SEQ` 取）——死目录 reaper 注销前的身份校验：
+    /// map 中同 key 的 handle 若已换代（重开项目顶替），reaper 不得越权重叠释放。
+    id: u64,
     /// notify Watcher（drop 即停止监听文件系统事件）。
     watcher: Option<PollWatcher>,
     /// 事件循环线程的 JoinHandle——shutdown 时 join 等待退出。
@@ -1007,14 +1021,71 @@ impl VirtualFileSystem {
         let shutdown_flag_for_thread = shutdown_flag.clone();
         let tx_for_thread = tx.clone();
         let project_root_for_thread = project_root.to_path_buf();
+        let handle_id = WATCHER_HANDLE_SEQ.fetch_add(1, Ordering::SeqCst);
+        // G4 e1：根目录消失时事件循环线程需要回握 VFS 从 watchers map 注销自己。
+        let vfs_for_thread = Arc::clone(self);
+        let key_for_thread = composite_key.clone();
 
         // 事件循环线程：消费 std::sync::mpsc 事件，转换后投递到 tokio mpsc。
-        // 退出条件：shutdown_flag 置位（shutdown()）或 watcher 被 drop（Disconnected）。
+        // 退出条件：shutdown_flag 置位（shutdown()/死目录自注销）或 watcher 被 drop
+        // （Disconnected）。
+        //
+        // G4 e1 死目录自注销：notify PollWatcher 对已删除目录永续轮询（无自愈路径），
+        // 是 run-verification 全量偶发红的根因。线程内每
+        // `WATCHER_ROOT_LIVENESS_INTERVAL_SECS` 检查项目根是否仍存在：消失 → INFO
+        // 一条 → 置位 shutdown flag → 派生 reaper 线程从 watchers map 摘除本 handle
+        // 并在锁外 shutdown（与 close_project → stop_watcher 同一释放路径）。
+        // reaper 在独立线程 join 本线程，避免自 join 死锁；代次号校验防止
+        // 「删除 → 立刻重开同路径」时误杀新注册的监听器。
         let join_handle = std::thread::spawn(move || {
+            // 时间节拍而非迭代计数——事件风暴下 recv_timeout 返回频繁，
+            // 固定迭代数会把 5s 间隔压缩到毫秒级。
+            let mut next_liveness_check =
+                Instant::now() + Duration::from_secs(WATCHER_ROOT_LIVENESS_INTERVAL_SECS);
             loop {
                 // 先检查 shutdown flag——置位后退出（不再等待 watcher drop）
                 if shutdown_flag_for_thread.load(Ordering::SeqCst) {
                     break;
+                }
+                // 根目录存活性自检（G4 e1）
+                if Instant::now() >= next_liveness_check {
+                    next_liveness_check =
+                        Instant::now() + Duration::from_secs(WATCHER_ROOT_LIVENESS_INTERVAL_SECS);
+                    if !project_root_for_thread.exists() {
+                        tracing::info!(
+                            path = %project_root_for_thread.display(),
+                            kind = key_for_thread.1.as_str(),
+                            "项目根目录已不存在，自动注销 VFS 监听器（G4 死目录自检）"
+                        );
+                        // 置位共享 flag：本线程在循环顶部退出；本线程的 join 由
+                        // reaper 线程执行（WatcherHandle::shutdown 第 4 步），不自 join。
+                        shutdown_flag_for_thread.store(true, Ordering::SeqCst);
+                        let vfs = Arc::clone(&vfs_for_thread);
+                        let key = key_for_thread.clone();
+                        // reaper：摘除本 handle（代次号校验）后在锁外 shutdown
+                        //（abort debounce + drop PollWatcher + join 本线程）。
+                        std::thread::spawn(move || {
+                            let handle = {
+                                let mut watchers =
+                                    vfs.watchers.lock().unwrap_or_else(|p| p.into_inner());
+                                let is_current = watchers
+                                    .get(&key)
+                                    .map(|h| h.id == handle_id)
+                                    .unwrap_or(false);
+                                if is_current {
+                                    watchers.remove(&key)
+                                } else {
+                                    // 已被 stop_watcher/close_project 接管，或同路径
+                                    // 重开被新 handle 顶替——不越权重叠释放。
+                                    None
+                                }
+                            };
+                            if let Some(h) = handle {
+                                h.shutdown();
+                            }
+                        });
+                        break;
+                    }
                 }
                 match watcher_rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(Ok(event)) => {
@@ -1041,11 +1112,11 @@ impl VirtualFileSystem {
                     }
                 }
             }
-            let _ = project_root_for_thread; // 保留语义（未来可能用于日志）
         });
 
         let handle = WatcherHandle {
             project_key: pk.clone(),
+            id: handle_id,
             watcher: Some(watcher),
             join_handle: Some(join_handle),
             shutdown_flag,
@@ -1929,5 +2000,55 @@ mod tests {
             "覆盖字段大小写不敏感"
         );
         assert_eq!(LineEnding::parse("bogus"), None);
+    }
+
+    /// G4 e1 死目录自注销：项目根被删除后，监听器应自动从 watchers map 消失
+    /// （PollWatcher 停止轮询、线程退出），且同路径重开后可正常再次注册。
+    ///
+    /// 背景：删除项目根而不 close_project 曾让 PollWatcher 对死目录永续
+    /// 500ms walkdir 扫描 + WARN 落盘（run-verification 全量偶发红根因）。
+    /// 自检节拍 `WATCHER_ROOT_LIVENESS_INTERVAL_SECS`（5s）+ 200ms 轮询，
+    /// 轮询上限取 3× 节拍防止慢机误红。
+    #[tokio::test]
+    async fn watcher_self_deregisters_when_project_root_disappears() {
+        let tmp = setup_temp_project();
+        let vfs = VirtualFileSystem::new(5);
+        vfs.start_watcher(&tmp.path)
+            .expect("start watcher on live root");
+        assert!(
+            vfs.has_watcher(&tmp.path, WatcherKind::Indexing),
+            "启动后应在 watchers map 中"
+        );
+
+        // 删除项目根（模拟套件 rmSync 夹具但不调 close_project）
+        fs::remove_dir_all(&tmp.path).expect("remove project root");
+
+        // 等待自注销（deadline = 3× 自检间隔 + 观测余量）
+        let deadline = Instant::now()
+            + Duration::from_secs(WATCHER_ROOT_LIVENESS_INTERVAL_SECS * 3)
+            + Duration::from_secs(2);
+        while vfs.has_watcher(&tmp.path, WatcherKind::Indexing) {
+            assert!(
+                Instant::now() < deadline,
+                "项目根删除后监听器应在 3× 自检间隔内自动注销"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(vfs.watcher_count(), 0, "自注销后不应残留任何监听器");
+
+        // 重开冒烟：同路径重建目录后可再次注册（代次号防误杀的对照断言）
+        fs::create_dir_all(&tmp.path).expect("re-create project root");
+        fs::write(tmp.path.join("README.md"), "reopened\n").expect("write README");
+        vfs.start_watcher(&tmp.path)
+            .expect("restart watcher on re-created root");
+        assert!(
+            vfs.has_watcher(&tmp.path, WatcherKind::Indexing),
+            "重开后应能再次注册监听器"
+        );
+        vfs.stop_watcher(&tmp.path).expect("stop watcher");
+        assert!(
+            !vfs.has_watcher(&tmp.path, WatcherKind::Indexing),
+            "显式 stop 后应注销"
+        );
     }
 }

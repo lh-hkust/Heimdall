@@ -69,8 +69,25 @@ run_with_timeout() {
 run_suite() {
   local label="$1"; shift
   local timeout_sec="$1"; shift
-  run_with_timeout "$timeout_sec" "$@" || { fail_suite "$label"; cleanup_chromium; return 1; }
-  return 0
+  # G4 e3：逐套件计时 + 失败输出落盘。
+  # tee 保留实时输出；set -o pipefail（第 13 行）使管道状态 = 套件退出码；
+  # 成功即删日志（只留失败套件的）——此前两轮偶发红的逐套件失败断言全靠人工
+  # 复跑补测，落盘后失败现场可直接取证。
+  local log_dir="$ROOT/backend/target/verify-logs"
+  mkdir -p "$log_dir"
+  local log_file="$log_dir/$label.log"
+  local start_ts
+  start_ts=$(date +%s)
+  if run_with_timeout "$timeout_sec" "$@" 2>&1 | tee "$log_file"; then
+    echo "SUITE $label $(( $(date +%s) - start_ts ))s/$timeout_sec"
+    rm -f "$log_file"
+    return 0
+  fi
+  echo "SUITE $label $(( $(date +%s) - start_ts ))s/$timeout_sec FAIL"
+  fail_suite "$label"
+  cleanup_chromium
+  echo "  失败输出已留存: $log_file" >&2
+  return 1
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -148,8 +165,17 @@ sleep 1
 # HEIMDALL_TEST=1 标记测试模式（跳过托盘 + 跳过自动打开浏览器），
 # 与 HEIMDALL_PORT 解耦——HEIMDALL_PORT 仅控制端口，不影响桌面/测试行为。
 # 详见 backend/src/main.rs 注释 + docs/explanation/design-principles.md D2/D3。
-# Log goes to backend/target/ (gitignored) so it never pollutes the repo.
-HEIMDALL_TEST=1 HEIMDALL_PORT=2652 "$ROOT/backend/target/release/heimdall" > "$ROOT/backend/target/verify.log" 2>&1 &
+# G4 e3：共享后端配置/状态隔离——HEIMDALL_CONFIG_PATH 必须指向 config.toml
+# **文件**（config_dir 取其父目录；误传目录会让全部状态静默落到该目录的父目录）。
+# 每轮全量前整目录重建，避免 projects.json/log-index/diff-cache 跨轮残留；
+# tracing 日志随 config_dir 落到 verify-config/logs/（stdout 重定向仍进 verify.log）。
+# 此前未隔离：12-16/12-17 两轮全量向真实 ~/.heimdall/ 写入 77MB+38MB 日志。
+VERIFY_CONFIG_DIR="${ROOT:?}/backend/target/verify-config"
+rm -rf "$VERIFY_CONFIG_DIR"
+mkdir -p "$VERIFY_CONFIG_DIR"
+VERIFY_CONFIG_FILE="$VERIFY_CONFIG_DIR/config.toml"
+touch "$VERIFY_CONFIG_FILE"
+HEIMDALL_TEST=1 HEIMDALL_PORT=2652 HEIMDALL_CONFIG_PATH="$VERIFY_CONFIG_FILE" "$ROOT/backend/target/release/heimdall" > "$ROOT/backend/target/verify.log" 2>&1 &
 BACKEND_PID=$!
 trap 'kill $BACKEND_PID 2>/dev/null || true' EXIT
 
@@ -197,9 +223,9 @@ fi
 
 cd "$ROOT/frontend"
 # R4-8: 4 个新 crate 单测接入 runner（此前仅靠人工跑，CI/runner 均不执行）
-run_with_timeout 120s cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo || fail_suite crate-unit-tests
+run_suite crate-unit-tests 120s cargo test --release -p git-remote -p git-worktree -p git-discovery -p git-repo
 # git-cmd-framework：后端集成测试（AppError 5 变体 / GitCommandBudget 三档 / sanitize_args 脱敏 / GitExecutor 真实执行）
-run_with_timeout 180s cargo test --release --manifest-path "$ROOT/backend/Cargo.toml" --test git_cmd_framework_integration || fail_suite git-cmd-framework-integration
+run_suite git-cmd-framework-integration 180s cargo test --release --manifest-path "$ROOT/backend/Cargo.toml" --test git_cmd_framework_integration
 run_suite e2e-smoke 120s node tests/e2e-smoke.mjs
 run_suite e2e-extended 120s node tests/e2e-extended.mjs
 run_suite clone-test 120s node tests/clone-test.mjs
@@ -405,6 +431,35 @@ run_suite ui-coverage-test 180s env NO_PROXY="localhost,127.0.0.1" no_proxy="loc
 run_suite blocked-harness 600s node tests/blocked-harness.mjs
 # collapse-unit.mjs：A21 折叠纯函数单测（无需后端/浏览器）
 run_suite collapse-unit 60s node tests/collapse-unit.mjs
+
+# ---- G4 哨兵断言：共享后端死目录泄漏回归（修复前必红、修复后必绿）----
+# 在 kill 共享后端之前测（此后日志不再增长）。
+# 先按 IDE 会话收尾语义 best-effort close 仍打开的项目（GET /api/projects → 逐个
+# DELETE）——§5-3 豁免套件（phase2 系等 open 不 close）的活目录 watcher 是项目
+# 存活期间的合法监听，此步释放最近列表内 ≤20 个（列表有淘汰上限，无法枚举全部），
+# 收缩端态资源、不参与判红。
+CSRF_TOKEN="$(curl -s http://localhost:2652/ | grep -o 'name="heimdall-csrf" content="[^"]*"' | cut -d'"' -f4)"
+if [ -n "$CSRF_TOKEN" ]; then
+  for proj_id in $(curl -s http://localhost:2652/api/projects | grep -o '"id":"[^"]*"' | cut -d'"' -f4); do
+    curl -s -X DELETE "http://localhost:2652/api/projects/$proj_id" \
+      -H "X-Heimdall-CSRF: $CSRF_TOKEN" -o /dev/null || true
+  done
+else
+  echo "  WARN: 未能提取 CSRF token，跳过收尾 close-all" >&2
+fi
+# 静置 6s：等 close 的 shutdown join（≤5s）与「删夹具 → 自注销中」
+# （最长 WATCHER_ROOT_LIVENESS_INTERVAL_SECS=5s）瞬态落定。
+# 断言两项（任一红计入 FAILED）：walkdir WARN==0（死目录轮询落盘签名，修复前
+# 两轮全量 13.5 万/6.4 万条）+ 自注销 INFO≥1（e1 生死信号）；RSS/线程仅信息输出
+# （活目录残留 + 列表淘汰上限使端点绝对预算不可达，详见脚本头注）。
+sleep 6
+if bash "$SCRIPT_DIR/check-backend-sentinel.sh" "$BACKEND_PID" "$VERIFY_CONFIG_DIR"; then
+  echo "sentinel: shared backend dead-dir leak guard OK"
+else
+  echo "FAIL: shared-backend-sentinel（G4 哨兵断言红，详见上方 SENTINEL FAIL 行）" >&2
+  FAILED=1
+  FAILED_SUITES+=("shared-backend-sentinel")
+fi
 
 # ---- 后台运行 + 系统托盘 + 开机自启 套件（feature/background-tray-autostart）----
 # 这两个套件需要独立的 heimdall.exe 子进程（桌面模式，无 HEIMDALL_PORT），

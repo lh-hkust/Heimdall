@@ -208,7 +208,25 @@ try {
 }
 ```
 
-3. 临时目录用后清理（Windows EPERM 容错）：
+3. **删夹具目录前必须先 `close_project`**（G4 根因条款）：
+
+   套件删除项目夹具目录（`rmSync`/`safeRmSync`）前，必须先 `DELETE /api/projects/:id`
+   关闭项目——或保证夹具目录存活到后端进程退出。后端 watcher（`notify::PollWatcher`）
+   不因目录消失而停止：不 close 就删，会留下每 500ms 扫描死目录 + 每次落一条 WARN 的
+   孤儿监听器，随套件数线性累积成整机后台搅动（2026-12-16/17 两轮全量各累积
+   13.5 万/6.4 万条 walkdir WARN、77MB/38MB 日志，是 run-verification 偶发红的根因）。
+   后端已加死目录自注销兜底（`WATCHER_ROOT_LIVENESS_INTERVAL_SECS`），但套件仍必须
+   显式 close——不得依赖兜底。
+
+   **孤儿清单（2026-12-21 sweep 登记，不强制回改——后端自注销已使历史套件无害）**：
+   - 死目录类（rmSync 删夹具根 + 无 DELETE /api/projects/:id，WARN/线程泄漏元凶）：
+     `phase3-e2e-test.mjs`（全量日志路径 + 受控实验双证据，71 用例后 57 线程/20s 静置 1,442 条 WARN）
+   - 活目录残留类（不删夹具也不 close，每项目 1 个 watcher 轮询到后端退出，静默 CPU/IO）：
+     `phase2` 系、`comprehensive-harness.mjs`（29 open / 0 close，§9 已载）
+   - 命中 rmSync 但属自带后端/纯静态套件（watcher 随自有后端消亡，不污染共享后端）：
+     `e2e-chain-test.mjs`、`ux-error-copy-test.mjs`、`stage4-modal-commit-test.mjs` 等，不计入
+
+4. 临时目录用后清理（Windows EPERM 容错）：
 ```js
 function safeRmSync(target) {
   try {
@@ -248,6 +266,7 @@ function safeRmSync(target) {
 - [ ] 访问本地服务用 `localhost`，不用 `127.0.0.1`
 - [ ] git fixture 用 `file://` bare repo，不用真实远程
 - [ ] `openProject` 配对 `closeProject`
+- [ ] 删夹具目录前先 `close_project`（或夹具存活到后端退出，见 §5-3）
 - [ ] 杀进程按 PID/端口，不用 `taskkill //IM`
 - [ ] `node --check <file>` 语法验证通过
 - [ ] 退出码非 0 表示失败（`process.exit(summary(...))`）
@@ -257,7 +276,7 @@ function safeRmSync(target) {
 ### §8 相关文档
 
 - [验证原则](verification-principles.md)——验证必须可自动化、可断言、可重复
-- [AGENTS.md 验证执行规范](../AGENTS.md)——测试构建必须用 `VITE_E2E=1`、单实例后端、HEIMDALL_CONFIG_PATH 隔离
+- [AGENTS.md 验证执行规范](../AGENTS.md)——测试构建必须用 `VITE_E2E=1`、单实例后端、HEIMDALL_CONFIG_PATH 隔离（其值必须是 config.toml **文件**路径，非目录：config_dir 取其父目录，传目录会让状态落到该目录的父目录）
 - [同类模式扩散排查](same-pattern-sweep.md)——新增 spawn/Command 调用时全仓 grep 确认
 
 ---
