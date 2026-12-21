@@ -15,10 +15,10 @@
         <template #reference>
           <el-button size="small" :loading="operating" :disabled="!remotes.length" data-testid="remote-fetch">Fetch ▾</el-button>
         </template>
-        <el-checkbox v-model="fetchAll" data-testid="remote-fetch-all">全部远程（--all）</el-checkbox>
-        <el-checkbox v-model="fetchPrune" data-testid="remote-fetch-prune">清理已删除远程分支（--prune）</el-checkbox>
+        <el-checkbox v-model="fetchAll" data-testid="remote-fetch-all">{{ t('repo.remotePanel.fetchAll') }}</el-checkbox>
+        <el-checkbox v-model="fetchPrune" data-testid="remote-fetch-prune">{{ t('repo.remotePanel.fetchPrune') }}</el-checkbox>
         <div style="margin-top: 8px">
-          <el-button size="small" type="primary" data-testid="remote-fetch-run" @click="doFetch">执行 Fetch</el-button>
+          <el-button size="small" type="primary" data-testid="remote-fetch-run" @click="doFetch">{{ t('repo.remotePanel.fetchRun') }}</el-button>
         </div>
       </el-popover>
       <el-popover
@@ -28,12 +28,12 @@
           <el-button size="small" :loading="operating" :disabled="!remotes.length">Pull ▾</el-button>
         </template>
         <el-radio-group v-model="pullStrategy">
-          <el-radio value="merge">Merge 合并</el-radio>
-          <el-radio value="rebase">Rebase 变基</el-radio>
+          <el-radio value="merge">{{ t('repo.remotePanel.pullMerge') }}</el-radio>
+          <el-radio value="rebase">{{ t('repo.remotePanel.pullRebase') }}</el-radio>
           <el-radio value="ff_only">Fast-forward only</el-radio>
         </el-radio-group>
         <div style="margin-top: 8px">
-          <el-button size="small" type="primary" @click="doPull">执行 Pull</el-button>
+          <el-button size="small" type="primary" @click="doPull">{{ t('repo.remotePanel.pullRun') }}</el-button>
         </div>
       </el-popover>
       <el-popover
@@ -43,10 +43,10 @@
           <el-button size="small" :loading="operating" :disabled="!remotes.length" data-testid="remote-push">Push ▾</el-button>
         </template>
         <el-checkbox v-model="forceWithLease" data-testid="remote-push-lease">
-          安全强制推送（--force-with-lease）
+          {{ t('repo.remotePanel.pushLease') }}
         </el-checkbox>
         <div style="margin-top: 8px">
-          <el-button size="small" type="primary" data-testid="remote-push-run" @click="doPush">执行 Push</el-button>
+          <el-button size="small" type="primary" data-testid="remote-push-run" @click="doPush">{{ t('repo.remotePanel.pushRun') }}</el-button>
         </div>
       </el-popover>
       <span style="margin-left:auto"></span>
@@ -68,7 +68,7 @@
         <span class="dot">?</span>
         <span>{{ t('github.accIndicatorAuto', { login: autoAccountName }) }}</span>
       </div>
-      <el-button size="small" text @click="$emit('manage')">管理远程</el-button>
+      <el-button size="small" text @click="$emit('manage')">{{ t('repo.remotePanel.manage') }}</el-button>
     </div>
 
     <!-- 绑定引导 toast（M-1 前置条件：BindGuideToast 内部 v-if="visible" 默认

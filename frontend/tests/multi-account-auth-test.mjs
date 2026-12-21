@@ -37,13 +37,13 @@
  *
  * 受控实验（docs/how-to/verification-principles.md「断言有鉴别力」）：
  *   - 剥离 M-1 isSuppressed 短路 → 用例 3 实验组断言变红；
- *   - 回退 M-2 manage 路由 → 用例 6 变红；
+ *   - 回退 M-2 manage 路由 → 用例 7 变红；
  *   - 回退 GithubSettings.vue 的 res.bindings → res.data.bindings
  *     （undefined.bindings TypeError → 行被 catch 过滤 → 列表恒空）→ 用例 5 变红；
  *   - 隐去账号指示器（旧 test 6 的恒真断言在此场景恒绿，无鉴别力）→
  *     用例 2 变红。
  *   - 回退 N-8 接线（onAuthFailure 回传空 id / defineExpose 不暴露
- *     githubAccounts 与 autoAccountName）→ 用例 8 的行级徽章与名字
+ *     githubAccounts 与 autoAccountName）→ 用例 6 的行级徽章与名字
  *     横幅断言变红。
  *
  * 退出码传播：node:test 失败时 runner 会置非零退出码；但 hook 外/清理期

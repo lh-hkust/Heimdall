@@ -2402,7 +2402,11 @@ impl GitExecutor {
         // push_with_auth 自 f287f62 引入起错误分支只走 classify_git_error，非快进
         // 推送被笼统归为 GIT_ERROR 500（A19 期望 409 PUSH_REJECTED）。此处镜像
         // 同文件 push() 的拒绝分类条件，保持两条 push 路径分类语义一致（同类模式）。
-        let outcome = Self::parse_push_porcelain(&out.stdout, &out.stderr);
+        let mut outcome = Self::parse_push_porcelain(&out.stdout, &out.stderr);
+        // L6（遗留交付审查 MINOR-4）：镜像 push() 成功路径的 PR/MR 链接提取
+        // （remote: 消息 → pull_request_links）——push_with_auth 自引入起漏接
+        // 此步，API push 响应的 pull_request_links 恒空（同类分叉）。
+        outcome.pull_request_links = extract_pull_request_links(&outcome.remote_messages);
         if !out.success {
             let stderr = stderr_detail(&out);
             if outcome.rejected
@@ -5942,6 +5946,128 @@ mod m3_pull_default_env_injection_tests {
                 .iter()
                 .any(|l| *l == "HEIMDALL_ASKPASS_REMOTE=workremote"),
             "env 快照 HEIMDALL_ASKPASS_REMOTE 应为 workremote（upstream 解析），实际:\n{dumped}"
+        );
+    }
+}
+
+/// L6（遗留交付审查 MINOR-4）集成断言：push_with_auth 成功路径提取 PR/MR 链接。
+///
+/// 机制：file:// bare 仓库的 pre-receive hook 输出会被 receive-pack 以
+/// `remote:` 前缀回传给 push 方——与真实 GitHub 服务端推送时输出的
+/// `remote: Create a pull request ...` 走完全相同的 stderr 链路。断言
+/// `outcome.pull_request_links` 含 hook 注入的链接；剥离 push_with_auth 的
+/// extract_pull_request_links 接线（受控实验）后本断言变红。
+#[cfg(test)]
+mod l6_push_with_auth_link_tests {
+    use super::GitExecutor;
+    use std::path::{Path, PathBuf};
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(dir)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use crate::process::spawn::CREATE_NO_WINDOW;
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output().expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} 失败: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> TempDir {
+        let dir =
+            std::env::temp_dir().join(format!("heimdall-l6-push-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        TempDir(dir)
+    }
+
+    fn posix(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    #[tokio::test]
+    async fn push_with_auth_extracts_remote_hook_pr_link() {
+        let base = temp_dir("link");
+        let root = base.0.clone();
+        let seed = root.join("seed");
+        let bare = root.join("bare.git");
+        let repo = root.join("work");
+        std::fs::create_dir_all(&seed).expect("mkdir seed");
+
+        // 1) 种子仓库（file:// bare 链路，规避 credential 弹窗）
+        run_git(&seed, &["init", "-b", "main"]);
+        run_git(&seed, &["config", "user.email", "l6@test.local"]);
+        run_git(&seed, &["config", "user.name", "l6"]);
+        std::fs::write(seed.join("seed.txt"), "seed\n").expect("write seed");
+        run_git(&seed, &["add", "seed.txt"]);
+        run_git(&seed, &["commit", "-m", "seed"]);
+        run_git(
+            &root,
+            &[
+                "clone",
+                "--bare",
+                &format!("file:///{}", posix(&seed)),
+                &posix(&bare),
+            ],
+        );
+
+        // 2) bare 端 pre-receive hook 输出 PR 链接提示——receive-pack 会把
+        //    hook 输出以 remote: 前缀回传给 push 方（与 GitHub 服务端
+        //    remote: Create a pull request ... 同链路）。hook 仅 LF 行尾
+        //    （sh 解释器不接受 CRLF shebang）。
+        let hooks = bare.join("hooks");
+        std::fs::create_dir_all(&hooks).expect("mkdir hooks");
+        let hook = "#!/bin/sh\necho \"Create a pull request for 'feat' on GitHub by visiting: https://github.com/o/r/pull/new/feat\"\n";
+        std::fs::write(hooks.join("pre-receive"), hook.as_bytes()).expect("write hook");
+
+        // 3) 工作仓库：新提交（up-to-date 推送不触发 pre-receive）
+        run_git(
+            &root,
+            &["clone", &format!("file:///{}", posix(&bare)), &posix(&repo)],
+        );
+        run_git(&repo, &["config", "user.email", "w@test.local"]);
+        run_git(&repo, &["config", "user.name", "W"]);
+        std::fs::write(repo.join("w.txt"), "w\n").expect("write w");
+        run_git(&repo, &["add", "w.txt"]);
+        run_git(&repo, &["commit", "-m", "w"]);
+
+        // 4) 被测路径：push_with_auth（多账户鉴权版 push）
+        let git = GitExecutor::new();
+        let outcome = git
+            .push_with_auth(&repo, "origin", "main", false, "proj/l6-path")
+            .await
+            .expect("push_with_auth 应成功（file:// 远端无认证需求）");
+
+        // 5) 断言：hook 注入的 PR 链接已被提取进 PushOutcome（剥离
+        //    push_with_auth 的 extract_pull_request_links 接线时本断言变红）
+        assert!(
+            outcome
+                .pull_request_links
+                .iter()
+                .any(|l| l.contains("/pull/new/feat")),
+            "pull_request_links 应含 hook 注入的链接，实际: {:?}（remote_messages: {:?}）",
+            outcome.pull_request_links,
+            outcome.remote_messages
         );
     }
 }

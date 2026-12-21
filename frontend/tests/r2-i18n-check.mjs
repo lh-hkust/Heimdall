@@ -36,6 +36,12 @@ const MIGRATED_FILES = [
   'components/vcs-log/VcsLogToolWindow.vue',
   'components/vcs-log/VcsLogRefLabel.vue',
   'components/vcs-log/VcsLogTooltip.vue',
+  // L6（遗留交付审查 MINOR-1 结构性敞口）：多账户三新组件纳入守卫——
+  // AccountPicker / BindGuideToast 建立即已 t() 化；RemotePanel 遗留 9 处
+  // 模板硬编码中文（Fetch/Pull/Push 弹层与「管理远程」），本轮一并迁移。
+  'components/AccountPicker.vue',
+  'components/BindGuideToast.vue',
+  'components/RemotePanel.vue',
 ]
 
 /**
@@ -92,6 +98,16 @@ const RENDER_SAMPLES = [
   ['vcsLog.filter.textPlaceholder', '搜索 commit message...'],
   ['vcsLog.filter.caseSensitive', '区分大小写'],
   ['vcsLog.toolwindow.hint', '按 Alt+G 打开日志'],
+  // L6（i18n 守卫扩展）：RemotePanel 迁移前模板硬编码文案（逐字，含全角括号）。
+  ['repo.remotePanel.fetchAll', '全部远程（--all）'],
+  ['repo.remotePanel.fetchPrune', '清理已删除远程分支（--prune）'],
+  ['repo.remotePanel.fetchRun', '执行 Fetch'],
+  ['repo.remotePanel.pullMerge', 'Merge 合并'],
+  ['repo.remotePanel.pullRebase', 'Rebase 变基'],
+  ['repo.remotePanel.pullRun', '执行 Pull'],
+  ['repo.remotePanel.pushLease', '安全强制推送（--force-with-lease）'],
+  ['repo.remotePanel.pushRun', '执行 Push'],
+  ['repo.remotePanel.manage', '管理远程'],
   ['common.retry', '重试'],
   ['common.cancel', '取消'],
 ]

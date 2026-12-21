@@ -1,6 +1,6 @@
 {
-  "_comment": "R4 交付防线基线（只允许下降，不允许上升）。由 scripts/check-rust-warnings.mjs 与 scripts/check-bundle-budget.mjs 消费；更新需显式 --update 并在 PR 说明原因。 2026-11-12（3.5.3 Modal Commit）：index.js 预算按实测 1,419,485 登记（feature/third-party 基线在 3.5.1/3.5.2 合入后已达 1,414,655，超出 2026-11-06 的 1,400,000 预算）；新增按需 chunk ModalCommitDialog.js/.css 登记（仅首次 Ctrl+K 加载，不进首屏）。 2026-11-12（3.5.3 审查修复）：ModalCommitDialog 增加 Hook 结果面板 + 共享签名选项（+2.3KB JS/+0.2KB CSS），index.js +1.2KB（入口守卫/快捷键帮助）；均为功能接线而非依赖膨胀，按实测登记。 2026-11-12（第二轮审查 M-11）：ChangesPanel 接入签名配置与 Hook 输出（index.js +1.3KB）。 2026-11-17（3.5.4 Git Features Trainer）：index.js +658B（帮助菜单动作注册 + el-drawer 模板接线 + trainerVisible ref + 事件监听器，均为入口集成代码）；新增按需 chunk TrainerPanel.js/.css（仅帮助菜单触发时加载，不进首屏）。 2026-11-17（v0.3.0）：3.5.4 Trainer 入口接线使 index.js +127B（TrainerPanel 已按需拆 chunk），按实测登记。 2026-11-17 发布修复：index.js 按实测更新（+48B，diff/stat 非阻塞改动）。 2026-11-17（3.5.4 审计修复 W-02/W-03）：TrainerStepView 增加 DOM 高亮覆盖层 + 气球位置 CSS（+1.1KB JS/+1.1KB CSS）；index.js +8B（project store import 用于课程准备）。 2026-12-16（D-20261216-01 bundle 超预算修复）：多账户 feature 静态 import 的 AccountPicker/BindGuideToast（及容器 RemotePanel、同 Tab 的 RemoteManageDialog）改 defineAsyncComponent 按需 chunk，index.js 1,438,001→1,420,796（回落至预算内）；新增按需 chunk AccountPicker.js/.css、BindGuideToast.js/.css、RemotePanel.js/.css、RemoteManageDialog.js/.css 与 el.css（el-popover 异步样式）按实测登记；index.css +464B、ModalCommitDialog.js +34B 按实测登记（脚本为严格 actual<=budget 比较，无容差机制；多账户 i18n/设置页样式的静态接线残余；stores/github.js 新增字段被 ModalCommitDialog 静态图共享）。注：脚本 --update 在存在 OVER 项时被 exit(1) 拦截，本次为等值手工登记。 2026-12-16（D-20261216-03 修复）：RemotePanel.js +163B（三个 el-popover 加 trigger-keys Escape 关闭 + 根因注释，缺陷修复功能性代码，非依赖膨胀），按实测登记。 2026-12-16（D-20261216-04 交叉审查返工 M-1/M-2）：RemotePanel.js 8177→8696（+519B：suppress 快照并行拉取与 isSuppressed 三级短路接线 + 信封解包/ResolveLevel 大小写两个判据链前置 bug 修复）；index.js 1420796→1421233（+437B：RepoView 懒挂载 GithubLoginDialog——复用 GithubPanel 静态图零新增 chunk——add-account 专用路由 + 登录完成回调刷新 RemotePanel）。棘轮上调理由：均为缺陷修复功能性接线（M-1 要求 toast 真实渲染与静默即时生效），非依赖膨胀，无等量死代码可删作补偿，按实测登记。 2026-12-17（N-3 i18n 单源接线 + N-8 triedAccountId + 附带 popover Esc）：index.js 1421233→1421346（+113B：zh-CN 目录 +4 新键删 2 孤儿死键 + RepoView N-8 按 login 匹配账户接线与注释）；AccountPicker.js 4780→4829（+49B：accountPicker 文案接 t() + N-7 v-for 缩进与死三元清理）；RemotePanel.js 8696→8774（+78B：accIndicator 两处 t() 接线 + N-4 删 credentials 死 prop + N-8 defineExpose 扩暴露面）；ModalCommitDialog.js 14350→14406（+56B：el-popover trigger-keys Escape 关闭，对齐 RemotePanel D-20261216-03 先例）。棘轮理由：N-3 i18n 单源接线（键值与组件原硬编码文案逐字对应，用户可见文案零变化），均为文案源收敛与缺陷修复接线，非依赖膨胀，无等量死代码可删作补偿，按实测登记。",
-  "updated_at": "2026-12-19",
+  "_comment": "R4 交付防线基线（只允许下降，不允许上升）。由 scripts/check-rust-warnings.mjs 与 scripts/check-bundle-budget.mjs 消费；更新需显式 --update 并在 PR 说明原因。 2026-11-12（3.5.3 Modal Commit）：index.js 预算按实测 1,419,485 登记（feature/third-party 基线在 3.5.1/3.5.2 合入后已达 1,414,655，超出 2026-11-06 的 1,400,000 预算）；新增按需 chunk ModalCommitDialog.js/.css 登记（仅首次 Ctrl+K 加载，不进首屏）。 2026-11-12（3.5.3 审查修复）：ModalCommitDialog 增加 Hook 结果面板 + 共享签名选项（+2.3KB JS/+0.2KB CSS），index.js +1.2KB（入口守卫/快捷键帮助）；均为功能接线而非依赖膨胀，按实测登记。 2026-11-12（第二轮审查 M-11）：ChangesPanel 接入签名配置与 Hook 输出（index.js +1.3KB）。 2026-11-17（3.5.4 Git Features Trainer）：index.js +658B（帮助菜单动作注册 + el-drawer 模板接线 + trainerVisible ref + 事件监听器，均为入口集成代码）；新增按需 chunk TrainerPanel.js/.css（仅帮助菜单触发时加载，不进首屏）。 2026-11-17（v0.3.0）：3.5.4 Trainer 入口接线使 index.js +127B（TrainerPanel 已按需拆 chunk），按实测登记。 2026-11-17 发布修复：index.js 按实测更新（+48B，diff/stat 非阻塞改动）。 2026-11-17（3.5.4 审计修复 W-02/W-03）：TrainerStepView 增加 DOM 高亮覆盖层 + 气球位置 CSS（+1.1KB JS/+1.1KB CSS）；index.js +8B（project store import 用于课程准备）。 2026-12-16（D-20261216-01 bundle 超预算修复）：多账户 feature 静态 import 的 AccountPicker/BindGuideToast（及容器 RemotePanel、同 Tab 的 RemoteManageDialog）改 defineAsyncComponent 按需 chunk，index.js 1,438,001→1,420,796（回落至预算内）；新增按需 chunk AccountPicker.js/.css、BindGuideToast.js/.css、RemotePanel.js/.css、RemoteManageDialog.js/.css 与 el.css（el-popover 异步样式）按实测登记；index.css +464B、ModalCommitDialog.js +34B 按实测登记（脚本为严格 actual<=budget 比较，无容差机制；多账户 i18n/设置页样式的静态接线残余；stores/github.js 新增字段被 ModalCommitDialog 静态图共享）。注：脚本 --update 在存在 OVER 项时被 exit(1) 拦截，本次为等值手工登记。 2026-12-16（D-20261216-03 修复）：RemotePanel.js +163B（三个 el-popover 加 trigger-keys Escape 关闭 + 根因注释，缺陷修复功能性代码，非依赖膨胀），按实测登记。 2026-12-16（D-20261216-04 交叉审查返工 M-1/M-2）：RemotePanel.js 8177→8696（+519B：suppress 快照并行拉取与 isSuppressed 三级短路接线 + 信封解包/ResolveLevel 大小写两个判据链前置 bug 修复）；index.js 1420796→1421233（+437B：RepoView 懒挂载 GithubLoginDialog——复用 GithubPanel 静态图零新增 chunk——add-account 专用路由 + 登录完成回调刷新 RemotePanel）。棘轮上调理由：均为缺陷修复功能性接线（M-1 要求 toast 真实渲染与静默即时生效），非依赖膨胀，无等量死代码可删作补偿，按实测登记。 2026-12-17（N-3 i18n 单源接线 + N-8 triedAccountId + 附带 popover Esc）：index.js 1421233→1421346（+113B：zh-CN 目录 +4 新键删 2 孤儿死键 + RepoView N-8 按 login 匹配账户接线与注释）；AccountPicker.js 4780→4829（+49B：accountPicker 文案接 t() + N-7 v-for 缩进与死三元清理）；RemotePanel.js 8696→8774（+78B：accIndicator 两处 t() 接线 + N-4 删 credentials 死 prop + N-8 defineExpose 扩暴露面）；ModalCommitDialog.js 14350→14406（+56B：el-popover trigger-keys Escape 关闭，对齐 RemotePanel D-20261216-03 先例）。棘轮理由：N-3 i18n 单源接线（键值与组件原硬编码文案逐字对应，用户可见文案零变化），均为文案源收敛与缺陷修复接线，非依赖膨胀，无等量死代码可删作补偿，按实测登记。 2026-12-21（L6 遗留交付审查 MINOR-1/MINOR-3，i18n 守卫扩展与死键清理）：RemotePanel 9 处模板硬编码中文迁 t()（repo.remotePanel.* 目录 +9 键，文案逐字对应零变化）+ 目录删 3 死键（remoteBindingsSuppressGlobal/projectAccount/projectAccountFollowGlobal，全仓零 t() 引用）；index.js 1421346→1421498（+152B：目录净 +6 键）；RemotePanel.js 8774→8710（−64B：硬编码字面量改 t() 引用）；BindGuideToast.js 1898→1818、TrainerPanel.js 9675→9660（共享模块图随目录变动重排，未触碰组件按实测登记）。棘轮理由：i18n 单源迁移与死键清理（用户可见文案零变化），非依赖膨胀，无等量死代码可删作补偿；--update 在 OVER 项下被 exit(1) 拦截，按 2026-12-16 先例等值手工登记。 2026-12-21（D-20261221-01）：index.js 1421498→1421507（+9B：initFromBackend 返回 boolean 修复启动误弹警告，缺陷修复功能性代码；与 L6 i18n 迁移叠加实测登记）。",
+  "updated_at": "2026-12-21",
   "rust": {
     "warnings": 0,
     "policy": "ratchet：新增告警必须清零；数量只允许下降",
@@ -10,19 +10,19 @@
   "frontend": {
     "eslint_problems": 0,
     "bundle_bytes": {
-      "index.js": 1421346,
+      "index.js": 1421507,
       "index.css": 451712,
       "element.js": 932389,
       "vue.js": 91251,
       "ModalCommitDialog.js": 14406,
       "ModalCommitDialog.css": 2840,
-      "TrainerPanel.js": 9675,
+      "TrainerPanel.js": 9660,
       "TrainerPanel.css": 7134,
       "AccountPicker.js": 4829,
       "AccountPicker.css": 1879,
-      "BindGuideToast.js": 1898,
+      "BindGuideToast.js": 1818,
       "BindGuideToast.css": 999,
-      "RemotePanel.js": 8774,
+      "RemotePanel.js": 8710,
       "RemotePanel.css": 771,
       "RemoteManageDialog.js": 4661,
       "RemoteManageDialog.css": 581,

@@ -444,7 +444,8 @@ export default {
     remoteBindingsTest: '测试',
     remoteBindingsResetSuppress: '重置所有引导提示',
     remoteBindingsResetSuppressHint: '恢复所有"不再提醒"的 remote 和仓库',
-    remoteBindingsSuppressGlobal: '全局关闭绑定引导',
+    // L6（键清理）：remoteBindingsSuppressGlobal 全仓零 t() 引用（GitHub 设置页
+    // 无「全局关闭」开关 UI），死键删除；恢复引导走 reset 三级重置。
     // ---- 账号选择器 ----
     accountPickerTitle: '选择账号推送 {remote}',
     accountPickerTitleRetry: '鉴权失败 — 请重选账号',
@@ -474,8 +475,9 @@ export default {
     // ---- remote 工具栏账号指示器 ----
     accIndicatorBound: '{login}',
     accIndicatorAuto: '自动 · {login}',
-    projectAccount: '项目账户',
-    projectAccountFollowGlobal: '跟随全局默认',
+    // L6（键清理）：projectAccount / projectAccountFollowGlobal 全仓零 t() 引用
+    // （stores/github.js 等的 projectAccount 是 Pinia getter 属性名，非 i18n key），
+    // 死键删除。
     panelTitle: 'GitHub',
     pulls: '拉取请求',
     issues: 'Issues',
@@ -975,6 +977,16 @@ export default {
       pushRejectedMessage: '{message}。选择「先拉取」会自动 Pull 后重试；选择「强制推送」使用 --force-with-lease。',
       pullThenRetry: '先拉取',
       forceLease: '强制推送（force-with-lease）',
+      // ---- L6（i18n 守卫扩展）：RemotePanel 模板硬编码文案迁移（逐字保留原文）----
+      fetchAll: '全部远程（--all）',
+      fetchPrune: '清理已删除远程分支（--prune）',
+      fetchRun: '执行 Fetch',
+      pullMerge: 'Merge 合并',
+      pullRebase: 'Rebase 变基',
+      pullRun: '执行 Pull',
+      pushLease: '安全强制推送（--force-with-lease）',
+      pushRun: '执行 Push',
+      manage: '管理远程',
     },
     hookRejectedTitle: 'Git Hook 拒绝提交',
     signingFailedTitle: '签名提交失败',
