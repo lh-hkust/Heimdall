@@ -1379,7 +1379,6 @@ pub fn max_tree_depth() -> u32 {
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
 
     /// 构造临时项目目录（含 README.md 与 src/ 子目录）。
     ///
@@ -1479,8 +1478,6 @@ mod tests {
             .find_file(&tmp.path, Path::new("README.md"))
             .expect("first find_file")
             .expect("file exists");
-        // 修改文件 mtime（模拟外部修改）
-        let abs = tmp.path.join("README.md");
         // 第二次——应命中缓存（metadata.mtime 与第一次一致，即使磁盘已变）
         let file2 = vfs
             .find_file(&tmp.path, Path::new("README.md"))

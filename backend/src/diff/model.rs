@@ -599,18 +599,4 @@ mod tests {
         assert!(json.contains("\"title\":\"commit abc\""));
         assert!(json.contains("\"a.txt\""));
     }
-
-    // ---- A4/A5：运行时 chain 与 Error 占位语义（R3 独立验收补齐） ----
-
-    fn producer(title: &'static str, ok: bool) -> Box<dyn DiffRequestProducer> {
-        Box::new(SimpleDiffRequestProducer::new(title, move || {
-            if ok {
-                Ok(DiffRequest::NoDiff {
-                    title: title.to_string(),
-                })
-            } else {
-                Err(DiffProducerError::Load("boom".to_string()))
-            }
-        }))
-    }
 }

@@ -295,36 +295,36 @@ impl ProcessExecutor {
 
         let (_, stdout_truncated, stderr_truncated, status_res) =
             match timeout(config.timeout, drain_and_wait).await {
-            Ok(res) => res,
-            Err(_) => {
-                // Timeout: explicitly kill the child and reap it so we do not
-                // leak a runaway process. The drain futures are dropped
-                // (cancelled) together with the timed-out future, so no further
-                // output is read; kill_on_drop(true) is set on spawn as a
-                // backstop.
-                // 审计 P1-2（02-Audit）：超时记 WARN 级日志（含命令行 + 超时秒数）
-                // git-cmd-framework B3 修复：超时 WARN 日志用 sanitized_args 替代 config.args，
-                // 避免凭证参数（如 push URL 含 user:token@host）泄漏到日志。
-                let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
-                tracing::warn!(
-                    cmd = ?sanitized_timeout_args,
-                    timeout_secs = config.timeout.as_secs(),
-                    "子进程超时，终止进程树（含孙进程）"
-                );
-                // 审计 §3：级联终止进程树（taskkill /T / killpg），再 start_kill 兜底。
-                kill_process_tree(&mut child).await;
-                // 二次超时 reap：子进程对 SIGKILL 不响应时 wait 会无限阻塞
-                // current_thread runtime（审查 P1 §2.1.1）。用 3s 二次超时
-                // 确保 reap 不冻结整个后端。
-                let _ = timeout(Duration::from_secs(3), child.wait()).await;
-                // git-cmd-framework R3 修复（N1/B3 同类路径遗漏）：
-                // git_timeout 错误消息改用 sanitized_args，避免 push 超时时凭证经 504 响应泄漏。
-                let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
-                return Err(AppError::git_timeout(format!(
-                    "命令超时: {sanitized_timeout_args:?}"
-                )));
-            }
-        };
+                Ok(res) => res,
+                Err(_) => {
+                    // Timeout: explicitly kill the child and reap it so we do not
+                    // leak a runaway process. The drain futures are dropped
+                    // (cancelled) together with the timed-out future, so no further
+                    // output is read; kill_on_drop(true) is set on spawn as a
+                    // backstop.
+                    // 审计 P1-2（02-Audit）：超时记 WARN 级日志（含命令行 + 超时秒数）
+                    // git-cmd-framework B3 修复：超时 WARN 日志用 sanitized_args 替代 config.args，
+                    // 避免凭证参数（如 push URL 含 user:token@host）泄漏到日志。
+                    let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
+                    tracing::warn!(
+                        cmd = ?sanitized_timeout_args,
+                        timeout_secs = config.timeout.as_secs(),
+                        "子进程超时，终止进程树（含孙进程）"
+                    );
+                    // 审计 §3：级联终止进程树（taskkill /T / killpg），再 start_kill 兜底。
+                    kill_process_tree(&mut child).await;
+                    // 二次超时 reap：子进程对 SIGKILL 不响应时 wait 会无限阻塞
+                    // current_thread runtime（审查 P1 §2.1.1）。用 3s 二次超时
+                    // 确保 reap 不冻结整个后端。
+                    let _ = timeout(Duration::from_secs(3), child.wait()).await;
+                    // git-cmd-framework R3 修复（N1/B3 同类路径遗漏）：
+                    // git_timeout 错误消息改用 sanitized_args，避免 push 超时时凭证经 504 响应泄漏。
+                    let sanitized_timeout_args = sanitize_args(config.args, config.sensitive_args);
+                    return Err(AppError::git_timeout(format!(
+                        "命令超时: {sanitized_timeout_args:?}"
+                    )));
+                }
+            };
 
         // git-cmd-framework R4 修复（N3）：child.wait() IO 失败是进程级错误（非 git 命令失败），
         // 用 internal error 更准确（git_error 暗示 git 命令返回非 0，但此处是 wait 系统调用失败）。
@@ -361,7 +361,6 @@ impl Default for ProcessExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// V1: ProcessExecutor 执行命令并返回输出
     #[tokio::test]
@@ -380,7 +379,10 @@ mod tests {
         let out = executor.execute(&config).await.unwrap();
         assert!(out.success, "git --version should succeed");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("git version"), "stdout should contain 'git version': {stdout}");
+        assert!(
+            stdout.contains("git version"),
+            "stdout should contain 'git version': {stdout}"
+        );
     }
 
     /// V2: 命令执行超时后进程被终止
@@ -510,7 +512,11 @@ mod tests {
             .execute(&config)
             .await
             .expect("git hash-object --stdin 应成功返回（stdin 必须收到 EOF）");
-        assert!(out.success, "exit={:?} stderr={}", out.exit_code, out.stderr);
+        assert!(
+            out.success,
+            "exit={:?} stderr={}",
+            out.exit_code, out.stderr
+        );
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim().len(),
             40,
@@ -561,8 +567,14 @@ mod tests {
         // The prefix is ["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]
         // This is verified by the run_utf8 method in git_executor.rs.
         // Here we just verify the constants are correct.
-        assert_eq!(crate::process::git_executor::SIMPLE_OP_TIMEOUT, Duration::from_secs(15));
-        assert_eq!(crate::process::git_executor::COMPLEX_OP_TIMEOUT, Duration::from_secs(120));
+        assert_eq!(
+            crate::process::git_executor::SIMPLE_OP_TIMEOUT,
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            crate::process::git_executor::COMPLEX_OP_TIMEOUT,
+            Duration::from_secs(120)
+        );
     }
 
     /// V5: 信号量限制并发——验证信号量存在且 permits=4
