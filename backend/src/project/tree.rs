@@ -121,7 +121,7 @@ pub fn dir_has_untracked(
     let prefix = if dir_rel_path == "." || dir_rel_path.is_empty() {
         String::new()
     } else {
-        format!("{}/", dir_rel_path)
+        format!("{dir_rel_path}/")
     };
     untracked_paths.iter().any(|p| p.starts_with(&prefix))
 }
@@ -211,7 +211,7 @@ pub fn build_tree(
         let rel_path = if rel.is_empty() {
             name.clone()
         } else {
-            format!("{}/{}", rel, name)
+            format!("{rel}/{name}")
         };
 
         // 计算 git_status

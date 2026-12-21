@@ -27,7 +27,7 @@ pub fn is_excluded(base_path: &Path, file: &Path, excluded_folders: &[String]) -
     let rel = file_relative_to(base_path, file);
     match rel {
         Some(rel_path) => excluded_folders.iter().any(|folder| {
-            let folder_prefix = format!("{}/", folder);
+            let folder_prefix = format!("{folder}/");
             rel_path == *folder || rel_path.starts_with(&folder_prefix)
         }),
         None => false,

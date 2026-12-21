@@ -8,7 +8,7 @@
 //!
 //! `similar::TextDiff` 提供基于 Myers 算法的高效实现，对齐 Rebased `FairDiffIterable` 思想。
 
-use similar::{ChangeTag, TextDiff, DiffableStr};
+use similar::{ChangeTag, DiffableStr, TextDiff};
 
 use super::model::{ComparisonPolicy, DiffFragment, LineFragment};
 
@@ -50,7 +50,7 @@ pub enum DiffAlgoError {
 impl std::fmt::Display for DiffAlgoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DiffAlgoError::TooBig(e) => write!(f, "{}", e),
+            DiffAlgoError::TooBig(e) => write!(f, "{e}"),
         }
     }
 }
@@ -360,14 +360,21 @@ pub fn diff3_blocks(base: &[String], ours: &[String], theirs: &[String]) -> Vec<
     for &anchor in &anchors {
         let o_anchor = m_ours.iter().find(|(b, _)| *b == anchor).map(|(_, o)| *o);
         let t_anchor = m_theirs.iter().find(|(b, _)| *b == anchor).map(|(_, t)| *t);
-        let (Some(o_anchor), Some(t_anchor)) = (o_anchor, t_anchor) else { continue };
+        let (Some(o_anchor), Some(t_anchor)) = (o_anchor, t_anchor) else {
+            continue;
+        };
 
         // Flush region before this anchor.
         flush_region(
-            b_idx, anchor,
-            o_idx, o_anchor,
-            t_idx, t_anchor,
-            base, ours, theirs,
+            b_idx,
+            anchor,
+            o_idx,
+            o_anchor,
+            t_idx,
+            t_anchor,
+            base,
+            ours,
+            theirs,
             &mut blocks,
         );
 
@@ -387,21 +394,35 @@ pub fn diff3_blocks(base: &[String], ours: &[String], theirs: &[String]) -> Vec<
     }
 
     flush_region(
-        b_idx, base.len(),
-        o_idx, ours.len(),
-        t_idx, theirs.len(),
-        base, ours, theirs,
+        b_idx,
+        base.len(),
+        o_idx,
+        ours.len(),
+        t_idx,
+        theirs.len(),
+        base,
+        ours,
+        theirs,
         &mut blocks,
     );
 
     blocks
 }
 
+// 三路合并算法的内部落盘辅助：3 组 (start, end) 区间与 3 条切片一一对应，
+// 归组反而模糊区间与切片的配对关系；仅单调用点。若未来再增参（如副作用标记），
+// 应改为拆 RegionBounds 参数结构体并移除本 allow。
+#[allow(clippy::too_many_arguments)]
 fn flush_region(
-    b_start: usize, b_end: usize,
-    o_start: usize, o_end: usize,
-    t_start: usize, t_end: usize,
-    base: &[String], ours: &[String], theirs: &[String],
+    b_start: usize,
+    b_end: usize,
+    o_start: usize,
+    o_end: usize,
+    t_start: usize,
+    t_end: usize,
+    base: &[String],
+    ours: &[String],
+    theirs: &[String],
     blocks: &mut Vec<ThreeWayBlock>,
 ) {
     let b_slice: Vec<String> = base[b_start..b_end].to_vec();
@@ -477,7 +498,10 @@ mod tests {
     #[test]
     fn compare_lines_no_change() {
         let fragments = compare_lines("a\nb", "a\nb", ComparisonPolicy::Default).unwrap();
-        assert!(fragments.is_empty(), "no change should produce no fragments: {:?}", fragments);
+        assert!(
+            fragments.is_empty(),
+            "no change should produce no fragments: {fragments:?}"
+        );
     }
 
     #[test]
@@ -497,13 +521,19 @@ mod tests {
         // similar may emit a single Replace op covering lines [b, c, d] in text1 and [c] in text2,
         // OR multiple Delete/Insert fragments. Either way, the diff should be non-empty and reflect
         // that text1 has more lines than text2 in the changed region.
-        assert!(!fragments.is_empty(), "Expected at least one fragment: {:?}", fragments);
+        assert!(
+            !fragments.is_empty(),
+            "Expected at least one fragment: {fragments:?}"
+        );
         // Sum of (text1 lines - text2 lines) across all fragments should equal 2 (text1 has 2 extra lines).
         let total_diff: i64 = fragments
             .iter()
             .map(|f| (f.end1 - f.start1) as i64 - (f.end2 - f.start2) as i64)
             .sum();
-        assert_eq!(total_diff, 2, "Expected text1 to have 2 more lines than text2: {:?}", fragments);
+        assert_eq!(
+            total_diff, 2,
+            "Expected text1 to have 2 more lines than text2: {fragments:?}"
+        );
     }
 
     #[test]
@@ -517,7 +547,8 @@ mod tests {
 
     #[test]
     fn compare_words_word_added() {
-        let fragments = compare_words("hello world", "hello world foo", ComparisonPolicy::Default).unwrap();
+        let fragments =
+            compare_words("hello world", "hello world foo", ComparisonPolicy::Default).unwrap();
         assert!(!fragments.is_empty());
         let last = fragments.last().unwrap();
         // "foo" should be in text2 only, ending offset2 should be greater than start_offset2
@@ -526,7 +557,8 @@ mod tests {
 
     #[test]
     fn compare_words_word_changed() {
-        let fragments = compare_words("foo bar baz", "foo baz baz", ComparisonPolicy::Default).unwrap();
+        let fragments =
+            compare_words("foo bar baz", "foo baz baz", ComparisonPolicy::Default).unwrap();
         assert!(!fragments.is_empty());
     }
 
@@ -566,34 +598,50 @@ mod tests {
 
     #[test]
     fn comparison_policy_trim_whitespaces() {
-        let fragments = compare_lines("a\n b \nc", "a\nb\nc", ComparisonPolicy::TrimWhitespaces).unwrap();
-        assert!(fragments.is_empty(), "TrimWhitespaces should treat ' b ' as 'b'");
+        let fragments =
+            compare_lines("a\n b \nc", "a\nb\nc", ComparisonPolicy::TrimWhitespaces).unwrap();
+        assert!(
+            fragments.is_empty(),
+            "TrimWhitespaces should treat ' b ' as 'b'"
+        );
     }
 
     #[test]
     fn comparison_policy_ignore_whitespaces() {
-        let fragments = compare_lines("a\nb c\nd", "a\nbc\nd", ComparisonPolicy::IgnoreWhitespaces).unwrap();
-        assert!(fragments.is_empty(), "IgnoreWhitespaces should treat 'b c' as 'bc'");
+        let fragments =
+            compare_lines("a\nb c\nd", "a\nbc\nd", ComparisonPolicy::IgnoreWhitespaces).unwrap();
+        assert!(
+            fragments.is_empty(),
+            "IgnoreWhitespaces should treat 'b c' as 'bc'"
+        );
     }
 
     /// P1-3：CRLF 与 LF 混用在 Default 模式下不应判为全变更。
     #[test]
     fn crlf_lf_not_treated_as_change_default_policy() {
-        let fragments = compare_lines("a\r\nb\r\nc\r\n", "a\nb\nc\n", ComparisonPolicy::Default).unwrap();
-        assert!(fragments.is_empty(), "CRLF vs LF 在 Default 模式应视为相同: {:?}", fragments);
+        let fragments =
+            compare_lines("a\r\nb\r\nc\r\n", "a\nb\nc\n", ComparisonPolicy::Default).unwrap();
+        assert!(
+            fragments.is_empty(),
+            "CRLF vs LF 在 Default 模式应视为相同: {fragments:?}"
+        );
     }
 
     /// P1-3：TrimWhitespaces 模式同样消除 CR。
     #[test]
     fn crlf_lf_not_treated_as_change_trim_policy() {
-        let fragments = compare_lines("a\r\nb\r\n", "a\nb\n", ComparisonPolicy::TrimWhitespaces).unwrap();
-        assert!(fragments.is_empty(), "CRLF vs LF 在 Trim 模式应视为相同: {:?}", fragments);
+        let fragments =
+            compare_lines("a\r\nb\r\n", "a\nb\n", ComparisonPolicy::TrimWhitespaces).unwrap();
+        assert!(
+            fragments.is_empty(),
+            "CRLF vs LF 在 Trim 模式应视为相同: {fragments:?}"
+        );
     }
 
     /// P1-2：lcs_matches 不再使用 O(n*m) DP 表，大输入不应 OOM（用 20000 行验证可完成）。
     #[test]
     fn lcs_matches_handles_large_input_without_oom() {
-        let a: Vec<String> = (0..20000).map(|i| format!("line{}", i)).collect();
+        let a: Vec<String> = (0..20000).map(|i| format!("line{i}")).collect();
         let mut b = a.clone();
         b[100] = "changed".to_string();
         let matches = lcs_matches(&a, &b);
@@ -613,7 +661,9 @@ mod tests {
         let ours = vec!["ours".to_string()];
         let theirs = vec!["theirs".to_string()];
         let blocks = diff3_blocks(&base, &ours, &theirs);
-        assert!(blocks.iter().any(|b| b.block_type == ThreeWayBlockType::Conflict));
+        assert!(blocks
+            .iter()
+            .any(|b| b.block_type == ThreeWayBlockType::Conflict));
     }
 
     #[test]
@@ -623,8 +673,13 @@ mod tests {
         let theirs = vec!["line".to_string()];
         let blocks = diff3_blocks(&base, &ours, &theirs);
         // No conflict because theirs == base for that line
-        assert!(blocks.iter().all(|b| b.block_type == ThreeWayBlockType::Context) || blocks.is_empty(),
-            "Expected no conflict when only ours modified: {:?}", blocks);
+        assert!(
+            blocks
+                .iter()
+                .all(|b| b.block_type == ThreeWayBlockType::Context)
+                || blocks.is_empty(),
+            "Expected no conflict when only ours modified: {blocks:?}"
+        );
     }
 
     #[test]
@@ -633,8 +688,13 @@ mod tests {
         let ours = vec!["same".to_string()];
         let theirs = vec!["same".to_string()];
         let blocks = diff3_blocks(&base, &ours, &theirs);
-        assert!(blocks.iter().all(|b| b.block_type == ThreeWayBlockType::Context) || blocks.is_empty(),
-            "Expected no conflict when both made same change: {:?}", blocks);
+        assert!(
+            blocks
+                .iter()
+                .all(|b| b.block_type == ThreeWayBlockType::Context)
+                || blocks.is_empty(),
+            "Expected no conflict when both made same change: {blocks:?}"
+        );
     }
 
     #[test]
@@ -661,7 +721,7 @@ mod tests {
         let ours = vec!["X".to_string()];
         let theirs = vec!["l1".to_string()];
         let blocks = diff3_blocks(&base, &ours, &theirs);
-        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {blocks:?}");
         assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
         assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Ours));
         assert_eq!(blocks[0].ours, vec!["X".to_string()]);
@@ -675,7 +735,7 @@ mod tests {
         let ours = vec!["l1".to_string()];
         let theirs = vec!["Y".to_string()];
         let blocks = diff3_blocks(&base, &ours, &theirs);
-        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {blocks:?}");
         assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
         assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Theirs));
         assert_eq!(blocks[0].theirs, vec!["Y".to_string()]);
@@ -688,7 +748,7 @@ mod tests {
         let ours = vec!["X".to_string()];
         let theirs = vec!["X".to_string()];
         let blocks = diff3_blocks(&base, &ours, &theirs);
-        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {blocks:?}");
         assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
         assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Both));
     }
@@ -700,7 +760,7 @@ mod tests {
         let ours = vec!["X".to_string()];
         let theirs = vec!["Y".to_string()];
         let blocks = diff3_blocks(&base, &ours, &theirs);
-        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {blocks:?}");
         assert_eq!(blocks[0].block_type, ThreeWayBlockType::Conflict);
         assert_eq!(blocks[0].resolution_side, None);
     }
@@ -710,7 +770,7 @@ mod tests {
     fn three_way_all_identical_side_is_both() {
         let base = vec!["l1".to_string()];
         let blocks = diff3_blocks(&base, &base, &base);
-        assert_eq!(blocks.len(), 1, "应合并为单块: {:?}", blocks);
+        assert_eq!(blocks.len(), 1, "应合并为单块: {blocks:?}");
         assert_eq!(blocks[0].block_type, ThreeWayBlockType::Context);
         assert_eq!(blocks[0].resolution_side, Some(ThreeWaySide::Both));
     }

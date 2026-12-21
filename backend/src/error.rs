@@ -23,6 +23,11 @@ pub struct AppError {
     status: StatusCode,
 }
 
+// 双编译上下文说明：下方构造器/链式方法在 bin 编译中被 api.rs、github_api.rs、
+// gitlab_api.rs 等大量消费；backend/tests/* 经 #[path] 仅引入部分 src 模块独立
+// 编译（不含上述消费方），dead_code 会误报 never used。待 tests 与 bin 统一为
+// lib target 编译后移除本 allow。
+#[allow(dead_code)]
 impl AppError {
     fn new(code: &'static str, message: impl Into<String>, status: StatusCode) -> Self {
         Self {

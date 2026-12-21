@@ -46,19 +46,13 @@ impl VcsLogTabState {
 }
 
 /// VcsLog Tab 位置（编辑器窗口 vs 工具窗口，对齐 D5 决策）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum VcsLogTabLocation {
     /// 编辑器窗口模式（Rebased 默认，vcslog_show_in_editor=true）
+    #[default]
     Editor,
     /// 工具窗口模式（底部 VcsLog 工具窗口，vcslog_show_in_editor=false）
     ToolWindow,
-}
-
-impl Default for VcsLogTabLocation {
-    fn default() -> Self {
-        // Rebased 默认：编辑器窗口模式（对齐 D5 决策）
-        VcsLogTabLocation::Editor
-    }
 }
 
 /// VcsLogTabsManager 契约（前端持有，后端无状态）。

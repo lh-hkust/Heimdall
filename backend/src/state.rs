@@ -197,7 +197,7 @@ impl AppState {
         // 审计 R7 后：路径统一走 `AppConfig::projects_path()`（HeimdallDirs 单点派生）。
         let heimdall_dir = crate::config::AppConfig::config_dir();
         if let Err(e) = std::fs::create_dir_all(&heimdall_dir) {
-            eprintln!("Heimdall: 创建配置目录 {:?} 失败: {e}", heimdall_dir);
+            eprintln!("Heimdall: 创建配置目录 {heimdall_dir:?} 失败: {e}");
         }
         let vfs = VirtualFileSystem::new(crate::vfs::DEFAULT_VFS_CACHE_TTL_SECS);
         let locks = LockRegistry::new();
@@ -562,7 +562,7 @@ fn generate_token() -> String {
     let token: String = (0..32)
         .map(|_| {
             let idx = rng.gen_range(0..16);
-            format!("{:x}", idx)
+            format!("{idx:x}")
         })
         .collect();
     token
@@ -702,8 +702,8 @@ mod tests {
     fn make_project(id: &str, dot_idea: Option<PathBuf>) -> ProjectInfo {
         ProjectInfo {
             id: id.to_string(),
-            path: format!("/tmp/project-{}", id),
-            name: format!("project-{}", id),
+            path: format!("/tmp/project-{id}"),
+            name: format!("project-{id}"),
             branch: None,
             clean: true,
             is_git_repo: false,
@@ -854,8 +854,10 @@ mod tests {
     /// 用户 PUT 写 config.toml=false 后重启仍返回 true。
     #[tokio::test]
     async fn vcslog_show_in_editor_reads_config() {
-        let mut config = AppConfig::default();
-        config.vcslog_show_in_editor = false;
+        let config = AppConfig {
+            vcslog_show_in_editor: false,
+            ..Default::default()
+        };
         let state = isolated_state_with_config(true, config);
         assert!(
             !state
@@ -878,8 +880,10 @@ mod tests {
     /// 3.5.3 回归保护：持久化配置 `git_non_modal_commit=true` 启动即生效（无模态）。
     #[tokio::test]
     async fn git_non_modal_commit_reads_config_and_switches_at_runtime() {
-        let mut config = AppConfig::default();
-        config.git_non_modal_commit = true;
+        let config = AppConfig {
+            git_non_modal_commit: true,
+            ..Default::default()
+        };
         let state = isolated_state_with_config(true, config);
         assert!(
             state.git_non_modal_commit(),

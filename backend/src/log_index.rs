@@ -222,7 +222,13 @@ impl LogIndexManager {
             state.building = true;
             state.status = IndexStatus::Building;
             drop(states);
-            self.spawn_build(repo_key.to_string(), root.to_path_buf(), git, Some(last_head), head);
+            self.spawn_build(
+                repo_key.to_string(),
+                root.to_path_buf(),
+                git,
+                Some(last_head),
+                head,
+            );
             return self.snapshot(repo_key);
         }
 
@@ -289,24 +295,24 @@ impl LogIndexManager {
                 Ok(new_commits) => {
                     let path = LogIndexManager::index_path(&manager.dir, &root);
                     let (commits, updated_at) = {
-                        let mut states =
-                            manager.states.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut states = manager.states.lock().unwrap_or_else(|e| e.into_inner());
                         let state = states.entry(repo_key.clone()).or_default();
                         // 增量合并（按 hash 去重）；全量时 new_commits 即全集
                         if base.is_some() && !state.commits.is_empty() {
                             let existing: std::collections::HashSet<String> =
                                 state.commits.iter().map(|c| c.hash.clone()).collect();
-                            state
-                                .commits
-                                .extend(new_commits.into_iter().filter(|c| !existing.contains(&c.hash)));
+                            state.commits.extend(
+                                new_commits
+                                    .into_iter()
+                                    .filter(|c| !existing.contains(&c.hash)),
+                            );
                         } else {
                             state.commits = new_commits;
                         }
                         if state.commits.len() > MAX_INDEXED_COMMITS {
                             state.status = IndexStatus::Error;
                             state.error = Some(format!(
-                                "索引超过 {} 条 commit，已降级在线分页",
-                                MAX_INDEXED_COMMITS
+                                "索引超过 {MAX_INDEXED_COMMITS} 条 commit，已降级在线分页"
                             ));
                             state.building = false;
                             return;
@@ -324,11 +330,7 @@ impl LogIndexManager {
                         } else {
                             "full".to_string()
                         });
-                        state.status = if head.is_empty() {
-                            IndexStatus::Ready
-                        } else {
-                            IndexStatus::Ready
-                        };
+                        state.status = IndexStatus::Ready;
                         state.error = None;
                         state.building = false;
                         (state.commits.clone(), state.updated_at.unwrap_or(0))
@@ -385,9 +387,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
 }
 
 async fn resolve_head(git: &GitExecutor, root: &Path) -> AppResult<String> {
-    let out = git
-        .run_utf8(root, &["rev-parse", "HEAD"], false)
-        .await?;
+    let out = git.run_utf8(root, &["rev-parse", "HEAD"], false).await?;
     if !out.success {
         return Ok(String::new());
     }
@@ -403,7 +403,12 @@ async fn build_index(
     let format = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ct%x1f%G?%x1f%s%x1e";
     // 只索引用户可见的提交（HEAD/分支/Tag/远端），排除 refs/notes/*（AI/工具 notes 会污染 Log）。
     let mut args: Vec<&str> = vec![
-        "log", "HEAD", "--branches", "--tags", "--remotes", "--date=unix",
+        "log",
+        "HEAD",
+        "--branches",
+        "--tags",
+        "--remotes",
+        "--date=unix",
     ];
     if let Some(base) = base.filter(|b| !b.is_empty()) {
         args.push("--not");
@@ -422,7 +427,10 @@ async fn build_index(
         {
             return Ok(Vec::new());
         }
-        return Err(AppError::git_error(format!("构建 Log 索引失败: {}", out.stderr)));
+        return Err(AppError::git_error(format!(
+            "构建 Log 索引失败: {}",
+            out.stderr
+        )));
     }
     let mut commits = Vec::new();
     for record in out.stdout.split('\u{1e}') {
@@ -555,15 +563,22 @@ mod tests {
         let manager = LogIndexManager::new(std::env::temp_dir().join("heimdall-log-index-test"));
         {
             let mut states = manager.states.lock().unwrap();
-            let mut state = RepoState::default();
-            state.status = IndexStatus::Ready;
-            state.commits = vec![commit("a", 1), commit("b", 3), commit("c", 2)];
-            state.commits.sort_by(|a, b| b.commit_time.cmp(&a.commit_time));
+            let mut state = RepoState {
+                status: IndexStatus::Ready,
+                commits: vec![commit("a", 1), commit("b", 3), commit("c", 2)],
+                ..Default::default()
+            };
+            state
+                .commits
+                .sort_by(|a, b| b.commit_time.cmp(&a.commit_time));
             states.insert("r".into(), state);
         }
         let (page1, total) = manager.query_page("r", 1, 2).unwrap();
         assert_eq!(total, 3);
-        assert_eq!(page1.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), vec!["b", "c"]);
+        assert_eq!(
+            page1.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(),
+            vec!["b", "c"]
+        );
         let (page2, _) = manager.query_page("r", 2, 2).unwrap();
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].hash, "a");
@@ -573,7 +588,8 @@ mod tests {
 
     #[test]
     fn corrupt_index_file_is_rejected() {
-        let dir = std::env::temp_dir().join(format!("heimdall-log-index-corrupt-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("heimdall-log-index-corrupt-{}", std::process::id()));
         let root = dir.join("repo");
         std::fs::create_dir_all(&root).unwrap();
         let path = LogIndexManager::index_path(&dir, &root);

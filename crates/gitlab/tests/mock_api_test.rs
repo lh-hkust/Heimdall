@@ -197,7 +197,7 @@ async fn start_mock() -> String {
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    format!("http://{}", addr)
+    format!("http://{addr}")
 }
 
 #[tokio::test]
@@ -224,7 +224,7 @@ async fn token_scopes_empty_for_pat() {
     let client = GitlabClient::with_base(
         GitlabServer::gitlab_com(),
         "glpat-test",
-        Some(format!("http://{}", addr)),
+        Some(format!("http://{addr}")),
     );
     let scopes = client.token_scopes().await.unwrap();
     assert!(scopes.is_empty());

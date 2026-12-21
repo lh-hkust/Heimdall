@@ -26,4 +26,9 @@ pub mod spawn;
 // 直达路径，见 git.rs:11-13；GitOutput/BINARY_SNIFF_SIZE/SIGNING_OP_TIMEOUT
 // 仅在 git_executor 内部与 git.rs 直达导入使用，GitRawOutput 与
 // NETWORK_OP_TIMEOUT 仅在 git_executor 内部使用）。
+// 本 re-export 在 bin 编译中被大量消费方使用；但本模块经 #[path] 被
+// backend/tests/git_cmd_framework_integration.rs 作为独立测试 crate 编译时，
+// 测试直接走 git_executor 深路径导入，本行在该编译上下文未被消费（会触发
+// unused_imports）。两上下文共存，故整体 allow。
+#[allow(unused_imports)]
 pub use git_executor::{GitExecutor, COMPLEX_OP_TIMEOUT, SIMPLE_OP_TIMEOUT};

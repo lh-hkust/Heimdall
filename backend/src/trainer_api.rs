@@ -60,7 +60,7 @@ async fn get_course(
 ) -> AppResult<Json<CourseDefinition>> {
     crate::check_host(&headers)?;
     let course_id = trainer::CourseId::from_str_lossy(&id)
-        .ok_or_else(|| AppError::not_found(&format!("课程不存在: {id}")))?;
+        .ok_or_else(|| AppError::not_found(format!("课程不存在: {id}")))?;
     Ok(Json(courses::get_course(&course_id)))
 }
 
@@ -85,7 +85,7 @@ async fn get_progress(
     all.into_iter()
         .find(|p| p.course_id == id)
         .map(Json)
-        .ok_or_else(|| AppError::not_found(&format!("课程进度不存在: {id}")))
+        .ok_or_else(|| AppError::not_found(format!("课程进度不存在: {id}")))
 }
 
 /// PUT /api/trainer/progress/:id — 更新课程进度。

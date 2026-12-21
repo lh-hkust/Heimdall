@@ -545,14 +545,13 @@ pub(crate) fn extract_pull_request_links(messages: &[String]) -> Vec<String> {
                 continue;
             }
             let lower = trimmed.to_ascii_lowercase();
-            if lower.contains("/pull/")
+            if (lower.contains("/pull/")
                 || lower.contains("/pull-request/")
                 || lower.contains("/merge_requests/")
-                || lower.contains("/pulls/")
+                || lower.contains("/pulls/"))
+                && !links.iter().any(|l| l == trimmed)
             {
-                if !links.iter().any(|l| l == trimmed) {
-                    links.push(trimmed.to_string());
-                }
+                links.push(trimmed.to_string());
             }
         }
     }
@@ -718,7 +717,7 @@ impl GitExecutor {
     /// 3.4.20：一次 `for-each-ref` 拉取本地 + 远程分支及元信息（禁止 N+1）。
     ///
     /// 元信息（`last_commit` / `last_author` / `last_date`）与分支名同批返回，
-    /// 1000 分支仍只有一次子进程；字段用 `	` 分隔，subject 理论上可能含制表符，
+    /// 1000 分支仍只有一次子进程；字段用 `\t` 分隔，subject 理论上可能含制表符，
     /// 故 `splitn(7)` 截断，subject 不参与响应。
     pub async fn branches_all(&self, repo_root: &Path) -> AppResult<Vec<BranchInfo>> {
         let out = self
@@ -1156,7 +1155,7 @@ impl GitExecutor {
         let (old_content, new_content): (Vec<u8>, Vec<u8>) = match action {
             "unstage" => {
                 let old = self
-                    .run_utf8(repo_root, &["show", &format!(":0:{}", path)], false)
+                    .run_utf8(repo_root, &["show", &format!(":0:{path}")], false)
                     .await;
                 let old_bytes = match old {
                     Ok(o) if o.success => o.stdout.into_bytes(),
@@ -1165,7 +1164,7 @@ impl GitExecutor {
                         .unwrap_or_default(),
                 };
                 let new = self
-                    .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
+                    .run_utf8(repo_root, &["show", &format!("HEAD:{path}")], false)
                     .await;
                 let new_bytes = match new {
                     Ok(o) if o.success => o.stdout.into_bytes(),
@@ -1178,7 +1177,7 @@ impl GitExecutor {
                 // partially-staged index up to the worktree state instead of
                 // replaying the HEAD→worktree delta (P0 fix #1).
                 let old = self
-                    .run_utf8(repo_root, &["show", &format!(":0:{}", path)], false)
+                    .run_utf8(repo_root, &["show", &format!(":0:{path}")], false)
                     .await;
                 let old_bytes = match old {
                     Ok(o) if o.success => o.stdout.into_bytes(),
@@ -1194,7 +1193,7 @@ impl GitExecutor {
             _ => {
                 // revert: old = HEAD, new = worktree.
                 let old = self
-                    .run_utf8(repo_root, &["show", &format!("HEAD:{}", path)], false)
+                    .run_utf8(repo_root, &["show", &format!("HEAD:{path}")], false)
                     .await;
                 let old_bytes = match old {
                     Ok(o) if o.success => o.stdout.into_bytes(),
@@ -1236,9 +1235,9 @@ impl GitExecutor {
         };
 
         let mut out_lines: Vec<String> = Vec::new();
-        out_lines.push(format!("diff --git a/{} b/{}", path, path));
-        out_lines.push(format!("--- a/{}", path));
-        out_lines.push(format!("+++ b/{}", path));
+        out_lines.push(format!("diff --git a/{path} b/{path}"));
+        out_lines.push(format!("--- a/{path}"));
+        out_lines.push(format!("+++ b/{path}"));
 
         // For stage, decide per range whether the worktree lines *replace*
         // existing index lines or are pure insertions. The index line at the
@@ -1308,10 +1307,10 @@ impl GitExecutor {
                 out_lines.push(format!("@@ -{from},{old_count} +{from},{new_count} @@"));
             }
             for line in &sel_old {
-                out_lines.push(format!("-{}", line));
+                out_lines.push(format!("-{line}"));
             }
             for line in &sel_new {
-                out_lines.push(format!("+{}", line));
+                out_lines.push(format!("+{line}"));
             }
         }
         out_lines.push(String::new());
@@ -1496,7 +1495,7 @@ impl GitExecutor {
         if !out.success {
             let stderr = stderr_detail(&out);
             if stderr.contains("already exists") {
-                return Err(AppError::tag_exists(format!("Tag {} 已存在", name)));
+                return Err(AppError::tag_exists(format!("Tag {name} 已存在")));
             }
             if stderr.contains("is not a valid tag name")
                 || stderr.contains("isn't a valid tag name")
@@ -1520,7 +1519,7 @@ impl GitExecutor {
         if !out.success {
             let stderr = stderr_detail(&out);
             if stderr.contains("not found") || stderr.contains("not exist") {
-                return Err(AppError::not_found(format!("Tag {} 不存在", name)));
+                return Err(AppError::not_found(format!("Tag {name} 不存在")));
             }
             return Err(classify_git_error(&out));
         }
@@ -1785,7 +1784,7 @@ impl GitExecutor {
         path: &str,
     ) -> AppResult<Option<String>> {
         let out = self
-            .run_utf8(repo_root, &["show", &format!(":{}:{}", stage, path)], false)
+            .run_utf8(repo_root, &["show", &format!(":{stage}:{path}")], false)
             .await?;
         if out.success {
             Ok(Some(out.stdout))
@@ -1965,7 +1964,7 @@ impl GitExecutor {
         repo_root: &Path,
         id: u32,
     ) -> AppResult<crate::model::StashShowEntry> {
-        let stash_ref = format!("stash@{{{}}}", id);
+        let stash_ref = format!("stash@{{{id}}}");
         // `-p --stat`：--stat 输出 "path | N ++--" 行供 files 解析；-p 输出 diff 正文。
         let out = self
             .run_utf8(
@@ -2192,7 +2191,7 @@ impl GitExecutor {
     }
 
     pub async fn stash_apply(&self, repo_root: &Path, id: u32, drop: bool) -> AppResult<()> {
-        let stash_ref = format!("stash@{{{}}}", id);
+        let stash_ref = format!("stash@{{{id}}}");
         let mut args = vec!["stash"];
         if drop {
             args.push("pop");
@@ -2217,7 +2216,7 @@ impl GitExecutor {
     }
 
     pub async fn stash_drop(&self, repo_root: &Path, id: u32) -> AppResult<()> {
-        let stash_ref = format!("stash@{{{}}}", id);
+        let stash_ref = format!("stash@{{{id}}}");
         let out = self
             .run_utf8(repo_root, &["stash", "drop", &stash_ref], false)
             .await?;
@@ -4941,6 +4940,7 @@ fn looks_like_signing_failure(text: &str) -> bool {
 /// - 不含控制字符（换行会注入额外的 git 参数行）；
 /// - 必须形如 `Name <email>`：name 非空、email 含 `@`、`>` 位于末尾；
 /// - 拒绝以 `-` 开头的值（避免被 git 当成选项）。
+///
 /// 3.5.3 审查 M-03：提交参数组合校验（amend 与 fixup 互斥）。
 ///
 /// 背景：`git commit --amend --fixup=<target>` 实测**不会报错**——git 静默按
@@ -5936,15 +5936,11 @@ mod m3_pull_default_env_injection_tests {
         let dumped = std::fs::read_to_string(&dump).expect("post-merge hook 应落盘 env 快照");
         let lines: Vec<&str> = dumped.lines().collect();
         assert!(
-            lines
-                .iter()
-                .any(|l| *l == "HEIMDALL_ASKPASS_PROJECT=proj/m3-path"),
+            lines.contains(&"HEIMDALL_ASKPASS_PROJECT=proj/m3-path"),
             "env 快照缺 HEIMDALL_ASKPASS_PROJECT（剥离 envs 注入时本断言变红）"
         );
         assert!(
-            lines
-                .iter()
-                .any(|l| *l == "HEIMDALL_ASKPASS_REMOTE=workremote"),
+            lines.contains(&"HEIMDALL_ASKPASS_REMOTE=workremote"),
             "env 快照 HEIMDALL_ASKPASS_REMOTE 应为 workremote（upstream 解析），实际:\n{dumped}"
         );
     }

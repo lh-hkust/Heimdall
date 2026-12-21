@@ -324,19 +324,14 @@ impl VcsUserRegistry {
 ///
 /// 3.4.2 实现前默认 Unknown（避免用户误以为未签名）。
 /// 完整 14 种状态码（G/B/U/X/Y/R/E/N）由 3.4.2 实现后映射到三态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SignatureStatus {
     Verified,
     Unverified,
+    // 3.4.2 实现前默认 Unknown（避免用户误以为未签名）
+    #[default]
     Unknown,
     None,
-}
-
-impl Default for SignatureStatus {
-    fn default() -> Self {
-        // 3.4.2 实现前默认 Unknown（避免用户误以为未签名）
-        SignatureStatus::Unknown
-    }
 }
 
 /// 8 类过滤条件（组合式，对齐 D8 决策）。

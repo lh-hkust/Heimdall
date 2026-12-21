@@ -181,8 +181,7 @@ impl PermanentGraphBuilder {
             let evicted = commits.len() - PERMANENT_GRAPH_MAX_NODES;
             commits.truncate(PERMANENT_GRAPH_MAX_NODES);
             tracing_log_warn(format!(
-                "permanent graph exceeds max nodes ({}), sliding window evicted {} oldest commits",
-                PERMANENT_GRAPH_MAX_NODES, evicted
+                "permanent graph exceeds max nodes ({PERMANENT_GRAPH_MAX_NODES}), sliding window evicted {evicted} oldest commits"
             ));
         }
 
@@ -352,7 +351,7 @@ mod tests {
         let mut builder = PermanentGraphBuilder::new();
         for i in 0..(PERMANENT_GRAPH_MAX_NODES + 100) {
             builder =
-                builder.add_commit(make_commit_id(&format!("c{}", i), "repo"), i as i64, vec![]);
+                builder.add_commit(make_commit_id(&format!("c{i}"), "repo"), i as i64, vec![]);
         }
         let graph = builder.build();
         assert!(graph.is_overflow(), "节点数超限应检测到 overflow");
@@ -373,11 +372,8 @@ mod tests {
             } else {
                 vec![CommitHash(format!("c{}", i - 1))]
             };
-            builder = builder.add_commit(
-                make_commit_id(&format!("c{}", i), "repo"),
-                i as i64,
-                parents,
-            );
+            builder =
+                builder.add_commit(make_commit_id(&format!("c{i}"), "repo"), i as i64, parents);
         }
         let graph = builder.build();
 
@@ -420,7 +416,7 @@ mod tests {
         let mut builder = PermanentGraphBuilder::new();
         for i in 0..PERMANENT_GRAPH_MAX_NODES {
             builder =
-                builder.add_commit(make_commit_id(&format!("c{}", i), "repo"), i as i64, vec![]);
+                builder.add_commit(make_commit_id(&format!("c{i}"), "repo"), i as i64, vec![]);
         }
         let graph = builder.build();
         assert_eq!(graph.node_count(), PERMANENT_GRAPH_MAX_NODES);

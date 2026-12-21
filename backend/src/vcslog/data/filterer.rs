@@ -169,14 +169,14 @@ mod tests {
         VcsShortCommitDetails {
             commit: TimedVcsCommit::new(CommitHash(hash.to_string()), vec![], timestamp),
             repo_id: VcsRoot("repo".to_string()),
-            subject: format!("subject {}", hash),
+            subject: format!("subject {hash}"),
             author: VcsUser {
                 name: author_name.to_string(),
-                email: format!("{}@example.com", author_name),
+                email: format!("{author_name}@example.com"),
             },
             committer: VcsUser {
                 name: author_name.to_string(),
-                email: format!("{}@example.com", author_name),
+                email: format!("{author_name}@example.com"),
             },
             author_time: timestamp,
             commit_time: timestamp,
@@ -186,7 +186,7 @@ mod tests {
     fn make_metadata(hash: &str, timestamp: i64, author_name: &str) -> VcsCommitMetadata {
         VcsCommitMetadata {
             short: make_short_details(hash, timestamp, author_name),
-            full_message: format!("full message {}", hash),
+            full_message: format!("full message {hash}"),
         }
     }
 

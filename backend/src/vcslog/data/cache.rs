@@ -247,7 +247,7 @@ mod tests {
         VcsShortCommitDetails {
             commit: TimedVcsCommit::new(CommitHash(hash.to_string()), vec![], 1000),
             repo_id: VcsRoot("repo".to_string()),
-            subject: format!("subject {}", hash),
+            subject: format!("subject {hash}"),
             author: VcsUser {
                 name: "Alice".to_string(),
                 email: "alice@example.com".to_string(),
@@ -264,7 +264,7 @@ mod tests {
     fn make_metadata(hash: &str) -> VcsCommitMetadata {
         VcsCommitMetadata {
             short: make_short_details(hash),
-            full_message: format!("full message {}", hash),
+            full_message: format!("full message {hash}"),
         }
     }
 

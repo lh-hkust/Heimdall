@@ -77,6 +77,7 @@ pub struct AppConfig {
     /// 命名与语义刻意保持上游一致（容易误读，故在此固定）：
     /// - `false`（默认）→ 使用**模态**提交对话框（Ctrl+K 弹出 Commit Dialog）；
     /// - `true` → 非模态，Ctrl+K 聚焦 Changes 工具窗口。
+    ///
     /// 运行时可改，通过 GET/PUT /api/settings/general 读写（无需重启）。
     pub git_non_modal_commit: bool,
     /// 3.5.3：首次启动设置同步（`ModalCommitToggler` 等价）是否已执行。
@@ -132,7 +133,9 @@ pub const DEFAULT_API_PREFIX: &str = "/api";
 /// 默认最大请求体大小（1 MiB）
 pub const DEFAULT_MAX_BODY_SIZE: usize = 1024 * 1024;
 
-/// 默认 CSRF token header 名
+/// 默认 CSRF token header 名（bin 中经 main.rs 的 CSRF_TOKEN_HEADER 别名消费；
+/// backend/tests 的 #[path] 独立编译不含 main.rs，会误报 dead_code，故 allow）
+#[allow(dead_code)]
 pub const DEFAULT_CSRF_TOKEN_HEADER: &str = "x-heimdall-csrf";
 
 /// 默认最近项目列表最大长度
@@ -371,6 +374,9 @@ impl AppConfig {
     /// - 落盘后常规 `load()` 读到的是同一份真值（启动期只有一份真相）。
     ///
     /// 失败只记录日志，绝不阻塞启动（下次启动会重试）。
+    // bin 中由 main.rs 启动时调用；backend/tests 的 #[path] 独立编译不含 main.rs，
+    // 会误报 dead_code，故 allow。
+    #[allow(dead_code)]
     pub async fn ensure_modal_commit_first_run_sync() {
         let mut config = Self::load_for_update_async().await;
         if !config.apply_modal_commit_first_run_sync() {
@@ -567,10 +573,7 @@ pub fn project_key(project_root: &Path) -> String {
 /// 判断路径是否带 Windows 盘符形态（第二个字符是冒号的盘符形态）。
 fn is_windows_drive_path(s: &str) -> bool {
     let mut chars = s.chars();
-    match (chars.next(), chars.next()) {
-        (Some(_), Some(':')) => true,
-        _ => false,
-    }
+    matches!((chars.next(), chars.next()), (Some(_), Some(':')))
 }
 
 /// 合并连续路径分隔符（`//` 或 `\\` 折叠为单个），保持正斜杠/反斜杠原样。
@@ -756,9 +759,11 @@ mod tests {
 
     #[test]
     fn modal_commit_config_roundtrip_persists_both_fields() {
-        let mut config = AppConfig::default();
-        config.git_non_modal_commit = true;
-        config.modal_commit_first_run_done = true;
+        let config = AppConfig {
+            git_non_modal_commit: true,
+            modal_commit_first_run_done: true,
+            ..Default::default()
+        };
         let text = toml::to_string_pretty(&config).expect("序列化");
         assert!(text.contains("git_non_modal_commit = true"));
         assert!(text.contains("modal_commit_first_run_done = true"));

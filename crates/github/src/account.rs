@@ -783,11 +783,16 @@ mod tests {
         store.upsert(account("github.com", "alice")).await.unwrap();
         // 手工清空 default_id，模拟文件被外部编辑。
         let mut text = tokio::fs::read_to_string(&path).await.unwrap();
-        text = text.replace("github.com#alice", "github.com#alice");
+        text = text.replace(
+            "\"default_id\": \"github.com#alice\"",
+            "\"default_id\": null",
+        );
         tokio::fs::write(&path, text).await.unwrap();
 
         let reopened = AccountStore::open(&path);
-        assert!(reopened.default_account().await.is_some());
+        // 显式默认已被清空；唯一账户仍按解析链第 4 级（唯一账户）成为隐式默认。
+        assert!(reopened.default_account().await.is_none());
+        assert_eq!(reopened.resolve(None).await.unwrap().id, "github.com#alice");
     }
 
     #[tokio::test]

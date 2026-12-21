@@ -18,7 +18,7 @@ use crate::vcslog::api::types::VcsRef;
 use crate::vcslog::graph::permanent::PermanentGraph;
 
 /// VcsLogData：Log 数据容器（含 PermanentGraph + refs + current_branch）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VcsLogData {
     pub permanent_graph: Option<Arc<PermanentGraph>>,
     pub refs: Vec<VcsRef>,
@@ -50,9 +50,7 @@ impl VcsLogDataStore {
 
     /// 取得指定 repo 的数据，不存在则创建默认值。
     pub fn get_or_create(&mut self, repo_id: &str) -> &mut VcsLogData {
-        self.inner
-            .entry(repo_id.to_string())
-            .or_insert_with(VcsLogData::new)
+        self.inner.entry(repo_id.to_string()).or_default()
     }
 
     /// 移除指定 repo 的数据（项目关闭 / 注销时清理）。
@@ -77,22 +75,7 @@ impl VcsLogDataStore {
     }
 }
 
-impl Default for VcsLogData {
-    fn default() -> Self {
-        Self {
-            permanent_graph: None,
-            refs: vec![],
-            current_branch: None,
-            version: 0,
-        }
-    }
-}
-
 impl VcsLogData {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// 更新 PermanentGraph + 版本号递增。
     pub fn update_permanent_graph(&mut self, graph: Arc<PermanentGraph>) {
         self.permanent_graph = Some(graph);
@@ -271,7 +254,7 @@ mod tests {
 
     #[test]
     fn vcs_log_data_update_version_increments() {
-        let mut data = VcsLogData::new();
+        let mut data = VcsLogData::default();
         assert_eq!(data.version, 0);
         data.update_refs(vec![]);
         assert_eq!(data.version, 1);
@@ -489,9 +472,7 @@ mod tests {
     fn refresher_needs_full_rebuild_over_10_percent() {
         // 全量重建触发条件：commit 数增长 > 10%
         let refresher = VcsLogRefresher::new();
-        let old_refs: Vec<VcsRef> = (0..10)
-            .map(|i| make_ref(&format!("b{}", i), "c1"))
-            .collect();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{i}"), "c1")).collect();
         // 新增 2 个 ref（20% > 10%），触发全量重建
         let new_refs: Vec<VcsRef> = old_refs
             .iter()
@@ -511,9 +492,7 @@ mod tests {
     #[test]
     fn refresher_removed_refs_counted_for_full_rebuild() {
         let refresher = VcsLogRefresher::new();
-        let old_refs: Vec<VcsRef> = (0..10)
-            .map(|i| make_ref(&format!("b{}", i), "c1"))
-            .collect();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{i}"), "c1")).collect();
         // 删除 2 个 ref（20% > 10%），无新增无变化——仅靠 removed_refs 触发全量重建
         let new_refs: Vec<VcsRef> = old_refs.iter().take(8).cloned().collect();
 
@@ -531,9 +510,7 @@ mod tests {
     #[test]
     fn refresher_removed_refs_under_10_percent_no_full_rebuild() {
         let refresher = VcsLogRefresher::new();
-        let old_refs: Vec<VcsRef> = (0..10)
-            .map(|i| make_ref(&format!("b{}", i), "c1"))
-            .collect();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{i}"), "c1")).collect();
         // 删除 1 个 ref（10% = 10%，不 > 10%）
         let new_refs: Vec<VcsRef> = old_refs.iter().take(9).cloned().collect();
 
@@ -546,9 +523,7 @@ mod tests {
     fn refresher_no_full_rebuild_under_10_percent() {
         // 新增 <= 10% 不触发全量重建
         let refresher = VcsLogRefresher::new();
-        let old_refs: Vec<VcsRef> = (0..10)
-            .map(|i| make_ref(&format!("b{}", i), "c1"))
-            .collect();
+        let old_refs: Vec<VcsRef> = (0..10).map(|i| make_ref(&format!("b{i}"), "c1")).collect();
         // 新增 1 个 ref（10% = 10%，不 > 10%）
         let new_refs: Vec<VcsRef> = old_refs
             .iter()

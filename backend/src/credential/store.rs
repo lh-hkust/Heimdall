@@ -318,7 +318,7 @@ impl CredentialStoreManager {
         let mut hasher = Sha256::new();
         hasher.update(key_path.as_bytes());
         let hash = hasher.finalize();
-        let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         format!("ssh:key:{}", &hex[..16])
     }
 

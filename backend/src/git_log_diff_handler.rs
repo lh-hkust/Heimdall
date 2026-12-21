@@ -260,7 +260,7 @@ impl GitLogDiffHandler {
     /// 判断 commit 是否为 root commit（无 parent）。
     pub async fn is_root_commit(&self, repo_root: &Path, hash: &str) -> AppResult<bool> {
         // 用 git rev-parse <hash>^ 检查是否有 parent
-        let rev = format!("{}^", hash);
+        let rev = format!("{hash}^");
         let out = self
             .runner
             .run_utf8(repo_root, &["rev-parse", "--verify", &rev], false)
@@ -272,7 +272,7 @@ impl GitLogDiffHandler {
     /// 判断 commit 是否为 merge commit（2+ parents）。
     pub async fn is_merge_commit(&self, repo_root: &Path, hash: &str) -> AppResult<bool> {
         // 用 git rev-parse <hash>^2 检查是否有第二个 parent
-        let rev = format!("{}^2", hash);
+        let rev = format!("{hash}^2");
         let out = self
             .runner
             .run_utf8(repo_root, &["rev-parse", "--verify", &rev], false)
@@ -329,37 +329,37 @@ fn parse_show_diff(path: &str, raw: &str) -> DiffResponse {
         if line.starts_with("---") || line.starts_with("+++ ") || line.starts_with("diff --git") {
             continue;
         }
-        if line.starts_with('-') {
+        if let Some(text) = line.strip_prefix('-') {
             left_lines.push(DiffLine {
                 kind: '-',
                 left_number: Some(left_num),
                 right_number: None,
-                text: line[1..].to_string(),
+                text: text.to_string(),
                 inner_fragments: Vec::new(),
             });
             left_num += 1;
-        } else if line.starts_with('+') {
+        } else if let Some(text) = line.strip_prefix('+') {
             right_lines.push(DiffLine {
                 kind: '+',
                 left_number: None,
                 right_number: Some(right_num),
-                text: line[1..].to_string(),
+                text: text.to_string(),
                 inner_fragments: Vec::new(),
             });
             right_num += 1;
-        } else if line.starts_with(' ') {
+        } else if let Some(text) = line.strip_prefix(' ') {
             left_lines.push(DiffLine {
                 kind: ' ',
                 left_number: Some(left_num),
                 right_number: Some(right_num),
-                text: line[1..].to_string(),
+                text: text.to_string(),
                 inner_fragments: Vec::new(),
             });
             right_lines.push(DiffLine {
                 kind: ' ',
                 left_number: Some(left_num),
                 right_number: Some(right_num),
-                text: line[1..].to_string(),
+                text: text.to_string(),
                 inner_fragments: Vec::new(),
             });
             left_num += 1;

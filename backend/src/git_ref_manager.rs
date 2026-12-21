@@ -96,10 +96,10 @@ impl GitRefManager {
             Some((VcsRefType::Branch, name.to_string()))
         } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
             Some((VcsRefType::RemoteBranch, name.to_string()))
-        } else if let Some(name) = refname.strip_prefix("refs/tags/") {
-            Some((VcsRefType::Tag, name.to_string()))
         } else {
-            None
+            refname
+                .strip_prefix("refs/tags/")
+                .map(|name| (VcsRefType::Tag, name.to_string()))
         }
     }
 
@@ -193,7 +193,7 @@ impl GitRefManager {
             .runner
             .run_utf8(
                 repo_root,
-                &["for-each-ref", &format!("--format={}", FOR_EACH_REF_FORMAT)],
+                &["for-each-ref", &format!("--format={FOR_EACH_REF_FORMAT}")],
                 false,
             )
             .await?;
@@ -239,7 +239,7 @@ impl GitRefManager {
     /// 审计 L-06：正常路径由 `%(*objectname)` 提供，本函数只在极端场景（老 git / 空 `*objectname`）
     /// 触发，不再对每个 tag 串行调用。
     async fn deref_tag_to_commit(&self, repo_root: &Path, tag_object: &str) -> AppResult<String> {
-        let rev = format!("{}^{{commit}}", tag_object);
+        let rev = format!("{tag_object}^{{commit}}");
         let out = self
             .runner
             .run_utf8(repo_root, &["rev-parse", &rev], false)
@@ -279,7 +279,7 @@ impl GitRefManager {
         ref_name: &str,
     ) -> AppResult<Option<CommitHash>> {
         // 先尝试 `git rev-parse <ref>^{commit}`（支持短名 + 完整 refname + annotated tag dereference）
-        let rev = format!("{}^{{commit}}", ref_name);
+        let rev = format!("{ref_name}^{{commit}}");
         let out = self
             .runner
             .run_utf8(repo_root, &["rev-parse", &rev], false)

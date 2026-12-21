@@ -137,19 +137,13 @@ impl GitlabClient {
 
     // ---------------- 项目 ----------------
 
-    pub async fn list_projects(
-        &self,
-        query: &ProjectQuery,
-    ) -> GitlabResult<Page<GitlabProject>> {
+    pub async fn list_projects(&self, query: &ProjectQuery) -> GitlabResult<Page<GitlabProject>> {
         let mut params = vec![
             ("per_page", query.per_page.clamp(1, 100).to_string()),
             ("page", query.page.max(1).to_string()),
             (
                 "order_by",
-                query
-                    .order
-                    .clone()
-                    .unwrap_or_else(|| "id".to_string()),
+                query.order.clone().unwrap_or_else(|| "id".to_string()),
             ),
             (
                 "sort",
@@ -178,7 +172,7 @@ impl GitlabClient {
     }
 
     pub async fn get_project(&self, encoded_path: &str) -> GitlabResult<GitlabProject> {
-        let path = format!("/projects/{}", encoded_path);
+        let path = format!("/projects/{encoded_path}");
         self.request(Method::GET, &path, None, "项目", None).await
     }
 
@@ -222,10 +216,7 @@ impl GitlabClient {
             ),
             (
                 "sort",
-                query
-                    .order
-                    .clone()
-                    .unwrap_or_else(|| "desc".to_string()),
+                query.order.clone().unwrap_or_else(|| "desc".to_string()),
             ),
             ("per_page", query.per_page.clamp(1, 100).to_string()),
             ("page", query.page.max(1).to_string()),
@@ -248,7 +239,7 @@ impl GitlabClient {
         if let Some(tb) = &query.target_branch {
             params.push(("target_branch", tb.clone()));
         }
-        let path = format!("/projects/{}/merge_requests", encoded_path);
+        let path = format!("/projects/{encoded_path}/merge_requests");
         let url = self.endpoint(&path, &params)?;
         let (items, link) = self
             .get_cached::<Vec<GitlabMergeRequest>>(&url, LIST_TTL, "合并请求", None)
@@ -261,13 +252,10 @@ impl GitlabClient {
         ))
     }
 
-    pub async fn get_mr(
-        &self,
-        encoded_path: &str,
-        iid: u64,
-    ) -> GitlabResult<GitlabMergeRequest> {
-        let path = format!("/projects/{}/merge_requests/{}", encoded_path, iid);
-        self.request(Method::GET, &path, None, "合并请求", None).await
+    pub async fn get_mr(&self, encoded_path: &str, iid: u64) -> GitlabResult<GitlabMergeRequest> {
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}");
+        self.request(Method::GET, &path, None, "合并请求", None)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -302,7 +290,7 @@ impl GitlabClient {
         if let Some(mid) = milestone_id {
             body["milestone_id"] = json!(mid);
         }
-        let path = format!("/projects/{}/merge_requests", encoded_path);
+        let path = format!("/projects/{encoded_path}/merge_requests");
         let mr = self
             .request(Method::POST, &path, Some(body), "合并请求", None)
             .await?;
@@ -317,7 +305,7 @@ impl GitlabClient {
         iid: u64,
         reviewer_ids: &[u64],
     ) -> GitlabResult<GitlabMergeRequest> {
-        let path = format!("/projects/{}/merge_requests/{}", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}");
         let mr = self
             .request(
                 Method::PUT,
@@ -337,7 +325,7 @@ impl GitlabClient {
         encoded_path: &str,
         iid: u64,
     ) -> GitlabResult<GitlabMergeRequest> {
-        let path = format!("/projects/{}/merge_requests/{}/approve", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}/approve");
         let mr = self
             .request(Method::POST, &path, None, "合并请求审批", None)
             .await?;
@@ -346,12 +334,8 @@ impl GitlabClient {
     }
 
     /// 撤销批准 MR（GitLab `POST /merge_requests/:iid/unapprove`）。
-    pub async fn unapprove_mr(
-        &self,
-        encoded_path: &str,
-        iid: u64,
-    ) -> GitlabResult<()> {
-        let path = format!("/projects/{}/merge_requests/{}/unapprove", encoded_path, iid);
+    pub async fn unapprove_mr(&self, encoded_path: &str, iid: u64) -> GitlabResult<()> {
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}/unapprove");
         let resp = self.send(Method::POST, &path, None, None, None).await?;
         self.ensure_success(&resp, "合并请求审批")?;
         self.clear_cache();
@@ -367,8 +351,7 @@ impl GitlabClient {
         body: &str,
     ) -> GitlabResult<GitlabNote> {
         let path = format!(
-            "/projects/{}/merge_requests/{}/discussions/{}/notes",
-            encoded_path, iid, discussion_id
+            "/projects/{encoded_path}/merge_requests/{iid}/discussions/{discussion_id}/notes"
         );
         let note = self
             .request(
@@ -389,7 +372,7 @@ impl GitlabClient {
         iid: u64,
         state_event: &str,
     ) -> GitlabResult<GitlabMergeRequest> {
-        let path = format!("/projects/{}/merge_requests/{}", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}");
         let mr = self
             .request(
                 Method::PUT,
@@ -412,7 +395,7 @@ impl GitlabClient {
         merge_commit_message: Option<&str>,
         squash_commit_message: Option<&str>,
     ) -> GitlabResult<MergeResult> {
-        let path = format!("/projects/{}/merge_requests/{}/merge", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}/merge");
         let mut body = json!({
             "should_remove_source_branch": false,
         });
@@ -430,14 +413,20 @@ impl GitlabClient {
         if let Some(msg) = squash_commit_message {
             body["squash_commit_message"] = json!(msg);
         }
-        let resp = self.send(Method::PUT, &path, Some(body), None, None).await?;
+        let resp = self
+            .send(Method::PUT, &path, Some(body), None, None)
+            .await?;
         if resp.status == StatusCode::METHOD_NOT_ALLOWED
             || resp.status == StatusCode::CONFLICT
             || resp.status == StatusCode::UNPROCESSABLE_ENTITY
         {
             return Err(GitlabError::validation(
                 "该合并请求当前不可合并，请先解决冲突或等待检查通过后重试",
-                format!("HTTP {}: {}", resp.status.as_u16(), truncate(&resp.text, 500)),
+                format!(
+                    "HTTP {}: {}",
+                    resp.status.as_u16(),
+                    truncate(&resp.text, 500)
+                ),
             ));
         }
         self.ensure_success(&resp, "合并请求")?;
@@ -452,7 +441,7 @@ impl GitlabClient {
         encoded_path: &str,
         iid: u64,
     ) -> GitlabResult<Vec<GitlabMrChange>> {
-        let path = format!("/projects/{}/merge_requests/{}/changes", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}/changes");
         let url = self.endpoint(&path, &[])?;
         let (value, _link) = self
             .get_cached::<Value>(&url, LIST_TTL, "变更文件", None)
@@ -471,7 +460,7 @@ impl GitlabClient {
         encoded_path: &str,
         iid: u64,
     ) -> GitlabResult<Vec<GitlabDiscussion>> {
-        let path = format!("/projects/{}/merge_requests/{}/discussions", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}/discussions");
         let url = self.endpoint(&path, &[("per_page", "100".to_string())])?;
         let (items, _link) = self
             .get_cached::<Vec<GitlabDiscussion>>(&url, LIST_TTL, "讨论", None)
@@ -485,7 +474,7 @@ impl GitlabClient {
         iid: u64,
         body: &str,
     ) -> GitlabResult<GitlabNote> {
-        let path = format!("/projects/{}/merge_requests/{}/notes", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}/notes");
         let note = self
             .request(
                 Method::POST,
@@ -506,7 +495,7 @@ impl GitlabClient {
         body: &str,
         position: Option<Value>,
     ) -> GitlabResult<GitlabDiscussion> {
-        let path = format!("/projects/{}/merge_requests/{}/discussions", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/merge_requests/{iid}/discussions");
         let mut payload = json!({ "body": body });
         if let Some(pos) = position {
             payload["position"] = pos;
@@ -525,10 +514,8 @@ impl GitlabClient {
         discussion_id: &str,
         resolved: bool,
     ) -> GitlabResult<()> {
-        let path = format!(
-            "/projects/{}/merge_requests/{}/discussions/{}",
-            encoded_path, iid, discussion_id
-        );
+        let path =
+            format!("/projects/{encoded_path}/merge_requests/{iid}/discussions/{discussion_id}");
         let _: Value = self
             .request(
                 Method::PUT,
@@ -556,16 +543,21 @@ impl GitlabClient {
             ("per_page", per_page.clamp(1, 100).to_string()),
             ("page", page.max(1).to_string()),
         ];
-        let path = format!("/projects/{}/issues", encoded_path);
+        let path = format!("/projects/{encoded_path}/issues");
         let url = self.endpoint(&path, &params)?;
         let (items, link) = self
             .get_cached::<Vec<GitlabIssue>>(&url, LIST_TTL, "Issue", None)
             .await?;
-        Ok(Page::new(items, page.max(1), per_page, has_next(link.as_deref())))
+        Ok(Page::new(
+            items,
+            page.max(1),
+            per_page,
+            has_next(link.as_deref()),
+        ))
     }
 
     pub async fn get_issue(&self, encoded_path: &str, iid: u64) -> GitlabResult<GitlabIssue> {
-        let path = format!("/projects/{}/issues/{}", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/issues/{iid}");
         self.request(Method::GET, &path, None, "Issue", None).await
     }
 
@@ -575,7 +567,7 @@ impl GitlabClient {
         iid: u64,
         body: &str,
     ) -> GitlabResult<GitlabNote> {
-        let path = format!("/projects/{}/issues/{}/notes", encoded_path, iid);
+        let path = format!("/projects/{encoded_path}/issues/{iid}/notes");
         let note = self
             .request(
                 Method::POST,
@@ -601,19 +593,20 @@ impl GitlabClient {
             ("per_page", per_page.clamp(1, 100).to_string()),
             ("page", page.max(1).to_string()),
         ];
-        let path = format!("/projects/{}/repository/branches", encoded_path);
+        let path = format!("/projects/{encoded_path}/repository/branches");
         let url = self.endpoint(&path, &params)?;
         let (items, link) = self
             .get_cached::<Vec<GitlabBranch>>(&url, REPO_TTL, "分支", None)
             .await?;
-        Ok(Page::new(items, page.max(1), per_page, has_next(link.as_deref())))
+        Ok(Page::new(
+            items,
+            page.max(1),
+            per_page,
+            has_next(link.as_deref()),
+        ))
     }
 
-    pub async fn delete_branch(
-        &self,
-        encoded_path: &str,
-        branch: &str,
-    ) -> GitlabResult<()> {
+    pub async fn delete_branch(&self, encoded_path: &str, branch: &str) -> GitlabResult<()> {
         let path = format!(
             "/projects/{}/repository/branches/{}",
             encoded_path,
@@ -637,12 +630,17 @@ impl GitlabClient {
             ("per_page", per_page.clamp(1, 100).to_string()),
             ("page", page.max(1).to_string()),
         ];
-        let path = format!("/projects/{}/pipelines", encoded_path);
+        let path = format!("/projects/{encoded_path}/pipelines");
         let url = self.endpoint(&path, &params)?;
         let (items, link) = self
             .get_cached::<Vec<GitlabPipeline>>(&url, LIST_TTL, "流水线", None)
             .await?;
-        Ok(Page::new(items, page.max(1), per_page, has_next(link.as_deref())))
+        Ok(Page::new(
+            items,
+            page.max(1),
+            per_page,
+            has_next(link.as_deref()),
+        ))
     }
 
     pub async fn list_jobs(
@@ -650,7 +648,7 @@ impl GitlabClient {
         encoded_path: &str,
         pipeline_id: u64,
     ) -> GitlabResult<Vec<GitlabJob>> {
-        let path = format!("/projects/{}/pipelines/{}/jobs", encoded_path, pipeline_id);
+        let path = format!("/projects/{encoded_path}/pipelines/{pipeline_id}/jobs");
         let url = self.endpoint(&path, &[("per_page", "100".to_string())])?;
         let (items, _link) = self
             .get_cached::<Vec<GitlabJob>>(&url, LIST_TTL, "Job", None)
@@ -668,7 +666,7 @@ impl GitlabClient {
         file_name: &str,
         visibility: &str,
     ) -> GitlabResult<GitlabSnippet> {
-        let path = format!("/projects/{}/snippets", encoded_path);
+        let path = format!("/projects/{encoded_path}/snippets");
         let body = json!({
             "title": title,
             "file_name": file_name,
@@ -720,8 +718,8 @@ impl GitlabClient {
             )
             .await?;
         self.ensure_success(&resp, "接口")?;
-        let value: Value = serde_json::from_str(&resp.text)
-            .map_err(|e| GitlabError::parse(e.to_string()))?;
+        let value: Value =
+            serde_json::from_str(&resp.text).map_err(|e| GitlabError::parse(e.to_string()))?;
         if let Some(errors) = value.get("errors").and_then(|e| e.as_array()) {
             if let Some(first) = errors.first() {
                 let message = first
@@ -921,16 +919,20 @@ impl GitlabClient {
                 if retry_after.is_some() || remaining.as_deref() == Some("0") {
                     Err(GitlabError::rate_limited(retry_after).with_detail(detail))
                 } else {
-                    Err(GitlabError::forbidden().with_status(403).with_detail(detail))
+                    Err(GitlabError::forbidden()
+                        .with_status(403)
+                        .with_detail(detail))
                 }
             }
-            404 => Err(GitlabError::not_found(what).with_status(404).with_detail(detail)),
+            404 => Err(GitlabError::not_found(what)
+                .with_status(404)
+                .with_detail(detail)),
             400 | 422 => {
                 let message = parse_validation_message(&resp.text)
                     .unwrap_or_else(|| "GitLab 拒绝了本次请求，请检查填写内容后重试".to_string());
                 Err(GitlabError::validation(message, detail))
             }
-            status if status >= 500 => Err(GitlabError::server(status as u16, detail)),
+            status if status >= 500 => Err(GitlabError::server(status, detail)),
             status => Err(GitlabError::parse(format!(
                 "意外的 HTTP {status}: {}",
                 truncate(&resp.text, 200)
@@ -939,12 +941,11 @@ impl GitlabClient {
     }
 
     fn capture_rate_limit(&self, headers: &HeaderMap) {
-        let remaining = header_string(headers, "ratelimit-remaining")
-            .and_then(|v| v.parse::<u32>().ok());
-        let limit = header_string(headers, "ratelimit-limit")
-            .and_then(|v| v.parse::<u32>().ok());
-        let reset_at = header_string(headers, "ratelimit-reset")
-            .and_then(|v| v.parse::<u64>().ok());
+        let remaining =
+            header_string(headers, "ratelimit-remaining").and_then(|v| v.parse::<u32>().ok());
+        let limit = header_string(headers, "ratelimit-limit").and_then(|v| v.parse::<u32>().ok());
+        let reset_at =
+            header_string(headers, "ratelimit-reset").and_then(|v| v.parse::<u64>().ok());
         if remaining.is_none() && limit.is_none() {
             return;
         }

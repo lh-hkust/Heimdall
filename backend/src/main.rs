@@ -453,20 +453,17 @@ async fn run_plain_server(
             Ok(m) if m.is_dir() => {
                 // R3 审查问题 3：标记路径指向目录——记录错误并忽略（不触发也不清理目录）
                 eprintln!(
-                    "Heimdall: HEIMDALL_SHUTDOWN_FILE {:?} 是目录而非文件，忽略 shutdown 标记",
-                    path
+                    "Heimdall: HEIMDALL_SHUTDOWN_FILE {path:?} 是目录而非文件，忽略 shutdown 标记"
                 );
             }
             Ok(_) => {
                 eprintln!(
-                    "Heimdall: 清理既有 shutdown 标记文件 {:?}（上升沿语义，仅新创建触发）",
-                    path
+                    "Heimdall: 清理既有 shutdown 标记文件 {path:?}（上升沿语义，仅新创建触发）"
                 );
                 if let Err(e) = std::fs::remove_file(&path) {
                     // R3 审查问题 3：删除失败记录错误（不再静默），残留文件可能导致启动即退
                     eprintln!(
-                        "Heimdall: 清理 shutdown 标记文件 {:?} 失败: {e}（残留将导致启动即退，请手动删除）",
-                        path
+                        "Heimdall: 清理 shutdown 标记文件 {path:?} 失败: {e}（残留将导致启动即退，请手动删除）"
                     );
                 }
             }
@@ -474,7 +471,7 @@ async fn run_plain_server(
                 // 标记文件不存在——正常（等待新创建触发）
             }
             Err(e) => {
-                eprintln!("Heimdall: 检查 shutdown 标记文件 {:?} 失败: {e}", path);
+                eprintln!("Heimdall: 检查 shutdown 标记文件 {path:?} 失败: {e}");
             }
         }
     }

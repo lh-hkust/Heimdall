@@ -383,6 +383,9 @@ fn build_command(
 }
 
 /// 执行单个 hook（60s 超时 + 输出截断 + 进程树回收）。
+// 参数与 hook 执行上下文一一对应（仓库/目录/Hook 标识/参数/超时），与同文件
+// run_hooks_inner 的既有 allow 先例一致；若未来再增参，应拆 HookRunContext 结构体并移除本 allow。
+#[allow(clippy::too_many_arguments)]
 async fn run_one_hook(
     git: &GitExecutor,
     repo_root: &Path,

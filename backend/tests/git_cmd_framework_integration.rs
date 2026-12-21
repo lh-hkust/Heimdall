@@ -14,8 +14,6 @@
 //! （bin crate 的 main.rs 内模块用 `crate::xxx` 引用，lib crate 编译时路径不同）。
 //! 只引入必要的、自包含的模块（error/process/git_cmd_adapter），避免引入 main.rs 的全部依赖。
 
-use futures::stream::StreamExt;
-
 // 通过 #[path] 引入 src 源文件作为模块（避免 lib crate 的 crate::xxx 路径问题）
 // 注意：不引入 git_cmd_adapter.rs（它依赖 crate::git / crate::model / GitCommandRunner impl，
 // 这些需要完整 bin crate 上下文）。spawn_log_stream 的 child 句柄修复通过 src 内单元测试验证。
@@ -142,11 +140,17 @@ fn network_op_timeout_is_300s() {
 /// A2：AppError 新增 5 变体的 code。
 #[test]
 fn app_error_new_variants_codes() {
-    assert_eq!(AppError::signal_terminated("test").code(), "SIGNAL_TERMINATED");
+    assert_eq!(
+        AppError::signal_terminated("test").code(),
+        "SIGNAL_TERMINATED"
+    );
     assert_eq!(AppError::disk_full("test").code(), "DISK_FULL");
     assert_eq!(AppError::repo_corrupt("test").code(), "REPO_CORRUPT");
     assert_eq!(AppError::network_reset("test").code(), "NETWORK_RESET");
-    assert_eq!(AppError::permission_denied("test").code(), "PERMISSION_DENIED");
+    assert_eq!(
+        AppError::permission_denied("test").code(),
+        "PERMISSION_DENIED"
+    );
 }
 
 /// A2：AppError 新增 5 变体的 HTTP status。
@@ -157,13 +161,22 @@ fn app_error_new_variants_status() {
         AppError::signal_terminated("t").status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
-    assert_eq!(AppError::disk_full("t").status(), StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(
+        AppError::disk_full("t").status(),
+        StatusCode::INSUFFICIENT_STORAGE
+    );
     assert_eq!(
         AppError::repo_corrupt("t").status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    assert_eq!(AppError::network_reset("t").status(), StatusCode::BAD_GATEWAY);
-    assert_eq!(AppError::permission_denied("t").status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        AppError::network_reset("t").status(),
+        StatusCode::BAD_GATEWAY
+    );
+    assert_eq!(
+        AppError::permission_denied("t").status(),
+        StatusCode::FORBIDDEN
+    );
 }
 
 /// A4：sanitize_args 无敏感索引时全部原样。
@@ -262,12 +275,7 @@ async fn run_utf8_with_sensitive_executes() {
     let executor = GitExecutor::new();
     let tmp = std::env::temp_dir();
     let out = executor
-        .run_utf8_with_sensitive(
-            &tmp,
-            &["--version"],
-            GitCommandBudget::Local,
-            &[],
-        )
+        .run_utf8_with_sensitive(&tmp, &["--version"], GitCommandBudget::Local, &[])
         .await
         .expect("run_utf8_with_sensitive 应成功");
     assert!(out.success, "git --version 应成功");
@@ -345,7 +353,6 @@ async fn run_utf8_with_no_pager_log_works() {
 /// 剥离超时机制后，此测试变红（返回 Ok 而非 Err）。
 #[tokio::test]
 async fn timeout_triggers_git_timeout_error() {
-    use error::AppError;
     use process::git_executor::GitExecutor;
     use std::time::Duration;
     let executor = GitExecutor::new();
@@ -353,12 +360,14 @@ async fn timeout_triggers_git_timeout_error() {
     let repo_root = dir.path();
     // 1ms 超时——git status 通常 > 1ms，触发超时
     let result = executor
-        .run_with_stdin(repo_root, &["status", "--porcelain"], None, Duration::from_millis(1))
+        .run_with_stdin(
+            repo_root,
+            &["status", "--porcelain"],
+            None,
+            Duration::from_millis(1),
+        )
         .await;
-    assert!(
-        result.is_err(),
-        "1ms 超时应返回 Err（剥离超时机制后变红）"
-    );
+    assert!(result.is_err(), "1ms 超时应返回 Err（剥离超时机制后变红）");
     if let Err(e) = result {
         assert_eq!(
             e.code(),
@@ -428,14 +437,18 @@ async fn run_utf8_with_stdin_has_no_pager() {
 /// 剥离超时机制后返回 Ok → 断言失败（鉴别力有效）。
 #[tokio::test]
 async fn timeout_returns_git_timeout_not_signal_terminated() {
-    use error::AppError;
     use process::git_executor::GitExecutor;
     use std::time::Duration;
     let executor = GitExecutor::new();
     let dir = setup_temp_repo_with_commit();
     let repo_root = dir.path();
     let result = executor
-        .run_with_stdin(repo_root, &["status", "--porcelain"], None, Duration::from_millis(1))
+        .run_with_stdin(
+            repo_root,
+            &["status", "--porcelain"],
+            None,
+            Duration::from_millis(1),
+        )
         .await;
     // R6 修复（N-D3）：前置 assert!(is_err) 避免 if 包裹断言（Ok 时跳过恒真）。
     // 1ms 超时几乎必触发 Err，但若极快完成返回 Ok 则前置断言失败（鉴别力有效）。

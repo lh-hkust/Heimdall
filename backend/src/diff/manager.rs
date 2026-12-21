@@ -275,7 +275,7 @@ impl DiffManager {
         if !changes_only {
             let (file_lines, file_bytes) = self.count_file_size(repo_root, path).await;
             if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(file_lines) {
-                return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
+                return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {e}")));
             }
             if file_bytes > algo::DIFF_TOO_BIG_BYTE_THRESHOLD {
                 return Err(AppError::payload_too_large(format!(
@@ -369,7 +369,7 @@ impl DiffManager {
                 .nth(1)
                 .unwrap_or("no-index-entry")
                 .to_string();
-            parts.push(format!("i:{}", sha));
+            parts.push(format!("i:{sha}"));
         }
         if staged {
             // HEAD blob（用于 staged diff 的缓存身份）
@@ -446,7 +446,7 @@ impl DiffManager {
                 self.ensure_commit_exists(repo_root, p).await?;
                 p.to_string()
             }
-            None => format!("{}^", sha),
+            None => format!("{sha}^"),
         };
         // root commit 无 parent 时返回空（而非 500）
         if parent.is_none() && !self.commit_exists(repo_root, &parent_sha).await {
@@ -572,7 +572,7 @@ impl DiffManager {
         // P0-3：整体行数阈值检查（左右侧取最大）
         let total_lines = response.left_lines.len().max(response.right_lines.len());
         if let Err(DiffAlgoError::TooBig(e)) = algo::check_total_lines_too_big(total_lines) {
-            return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)));
+            return Err(AppError::payload_too_large(format!("DIFF_TOO_BIG: {e}")));
         }
         match highlight {
             HighlightPolicy::ByLine | HighlightPolicy::DoNotHighlight => Ok(()),
@@ -628,7 +628,7 @@ impl DiffManager {
         policy: ComparisonPolicy,
     ) -> AppResult<Vec<LineFragment>> {
         algo::compare_lines(text1, text2, policy).map_err(|e| match e {
-            DiffAlgoError::TooBig(e) => AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)),
+            DiffAlgoError::TooBig(e) => AppError::payload_too_large(format!("DIFF_TOO_BIG: {e}")),
         })
     }
 
@@ -678,7 +678,7 @@ impl DiffManager {
         policy: ComparisonPolicy,
     ) -> AppResult<Vec<algo::ThreeWayBlock>> {
         algo::compare_lines_three_way(base, ours, theirs, policy).map_err(|e| match e {
-            DiffAlgoError::TooBig(e) => AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e)),
+            DiffAlgoError::TooBig(e) => AppError::payload_too_large(format!("DIFF_TOO_BIG: {e}")),
         })
     }
 
@@ -693,7 +693,7 @@ impl DiffManager {
         path: &str,
     ) -> Option<Vec<u8>> {
         let cache = self.cache_for(repo_root);
-        let key = sha256_hex(format!("{}:{}", sha, path).as_bytes());
+        let key = sha256_hex(format!("{sha}:{path}").as_bytes());
         // 三级查找（内存 → 磁盘）
         if let Some(bytes) = cache.get_cached_or_disk_async(&key).await {
             self.record_cache(true);
@@ -704,7 +704,7 @@ impl DiffManager {
             .git
             .run_raw(
                 repo_root,
-                &["show", &format!("{}:{}", sha, path)],
+                &["show", &format!("{sha}:{path}")],
                 None,
                 crate::process::COMPLEX_OP_TIMEOUT,
             )
@@ -738,7 +738,7 @@ impl DiffManager {
         let fragments = compare_lines(&left_cmp, &right_cmp, ComparisonPolicy::Default).map_err(
             |e| match e {
                 DiffAlgoError::TooBig(e) => {
-                    AppError::payload_too_large(format!("DIFF_TOO_BIG: {}", e))
+                    AppError::payload_too_large(format!("DIFF_TOO_BIG: {e}"))
                 }
             },
         )?;
@@ -825,7 +825,7 @@ impl DiffManager {
         if self.commit_exists(repo_root, sha).await {
             Ok(())
         } else {
-            Err(AppError::not_found(format!("commit 不存在: {}", sha)))
+            Err(AppError::not_found(format!("commit 不存在: {sha}")))
         }
     }
 
@@ -834,7 +834,7 @@ impl DiffManager {
     /// P1-1：`run_utf8` 不检查子进程退出码（非零也返回 Ok），
     /// 必须显式检查 `success`，否则不存在的 sha 会被误判为存在。
     async fn commit_exists(&self, repo_root: &Path, sha: &str) -> bool {
-        let rev = format!("{}^{{commit}}", sha);
+        let rev = format!("{sha}^{{commit}}");
         match self
             .git
             .run_utf8(repo_root, &["cat-file", "-e", &rev], false)
@@ -1021,13 +1021,11 @@ diff --git a/x.txt b/x.txt
         let right_texts: Vec<&str> = r.right_lines.iter().map(|l| l.text.as_str()).collect();
         assert!(
             left_texts.contains(&"-- dash comment"),
-            "删除行 '-- dash comment' 不得丢失: {:?}",
-            left_texts
+            "删除行 '-- dash comment' 不得丢失: {left_texts:?}"
         );
         assert!(
             right_texts.contains(&"++ plus comment"),
-            "新增行 '++ plus comment' 不得丢失: {:?}",
-            right_texts
+            "新增行 '++ plus comment' 不得丢失: {right_texts:?}"
         );
     }
 
@@ -1109,7 +1107,7 @@ diff --git a/x.txt b/x.txt
                     kind: '-',
                     left_number: Some(i as u32 + 1),
                     right_number: None,
-                    text: format!("line {}", i),
+                    text: format!("line {i}"),
                     inner_fragments: Vec::new(),
                 })
                 .collect(),
@@ -1168,8 +1166,7 @@ diff --git a/x.txt b/x.txt
             blocks
                 .iter()
                 .any(|b| b.block_type == algo::ThreeWayBlockType::Conflict),
-            "ours/theirs 都改且不同应产生 conflict: {:?}",
-            blocks
+            "ours/theirs 都改且不同应产生 conflict: {blocks:?}"
         );
     }
 
@@ -1187,8 +1184,7 @@ diff --git a/x.txt b/x.txt
             blocks
                 .iter()
                 .all(|b| b.block_type == algo::ThreeWayBlockType::Context),
-            "只有一侧修改不应判冲突: {:?}",
-            blocks
+            "只有一侧修改不应判冲突: {blocks:?}"
         );
     }
 
@@ -1198,7 +1194,7 @@ diff --git a/x.txt b/x.txt
         let git = Arc::new(GitExecutor::new());
         let manager = DiffManager::new(git);
         let paths: Vec<String> = (0..MAX_CHAIN_PATHS + 1)
-            .map(|i| format!("f{}.txt", i))
+            .map(|i| format!("f{i}.txt"))
             .collect();
         let err = manager
             .diff_chain(Path::new("."), &paths, "unstaged", HighlightPolicy::ByWord)

@@ -415,9 +415,9 @@ impl std::fmt::Display for ContentCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ContentCacheError::DynamicReference(s) => {
-                write!(f, "动态引用不可缓存，必须使用完整 SHA-256: {}", s)
+                write!(f, "动态引用不可缓存，必须使用完整 SHA-256: {s}")
             }
-            ContentCacheError::Io(s) => write!(f, "缓存 IO 错误: {}", s),
+            ContentCacheError::Io(s) => write!(f, "缓存 IO 错误: {s}"),
         }
     }
 }
@@ -471,7 +471,7 @@ mod tests {
     fn soft_hard_cache_soft_eviction() {
         let mut cache: SoftHardCacheMap<u32, String> = SoftHardCacheMap::new();
         for i in 0..(SOFT_CAPACITY as u32 + 2) {
-            cache.insert(i, format!("v{}", i));
+            cache.insert(i, format!("v{i}"));
         }
         // soft capacity is 5, so 2 oldest should be evicted
         assert!(cache.get(&0).is_none());
@@ -485,7 +485,7 @@ mod tests {
         let mut cache: SoftHardCacheMap<u32, String> = SoftHardCacheMap::new();
         // Fill soft
         for i in 0..(SOFT_CAPACITY as u32) {
-            cache.insert(i, format!("v{}", i));
+            cache.insert(i, format!("v{i}"));
         }
         // Promote all to hard
         for i in 0..(SOFT_CAPACITY as u32) {
@@ -493,7 +493,7 @@ mod tests {
         }
         // Hard is full. Insert new entries to soft and promote.
         for i in SOFT_CAPACITY as u32..(SOFT_CAPACITY as u32 + HARD_CAPACITY as u32 + 1) {
-            cache.insert(i, format!("v{}", i));
+            cache.insert(i, format!("v{i}"));
             let _ = cache.get(&i);
         }
         // Hard capacity is 5, oldest entry (0) should have been evicted

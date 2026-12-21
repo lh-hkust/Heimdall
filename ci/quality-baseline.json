@@ -4,8 +4,8 @@
   "rust": {
     "warnings": 0,
     "policy": "ratchet：新增告警必须清零；数量只允许下降",
-    "clippy_violations": 25,
-    "_note": "基线（2026-11-06 v2 复核：构建 122 warning / clippy 298 处位置，含 R3/R4 新功能）；只允许下降。2026-12-18 L4 告警清理：cargo build --release 122→0（unused imports 全删；死代码删除或 #[allow(dead_code)]+中文理由注释），棘轮下调至 0。2026-12-19 L5 实测下调：cargo clippy --all-targets 实测 298→25（位于 crates/github 2 处、crates/gitlab 23 处：uninlined_format_args 22 / unnecessary_cast 2 / too_many_arguments 1；backend 主 crate 0 处系 -D 级联所致：github/gitlab 编译失败后 backend 作为依赖方被跳过未 lint，并非 clippy 干净——--release 无 -D 口径实测 backend 自身另有 121 处位置，待 deps 清零后将显形，届时需按门禁口径重新实测登记），按棘轮只降不升实测登记。"
+    "clippy_violations": 0,
+    "_note": "基线（2026-11-06 v2 复核：构建 122 warning / clippy 298 处位置，含 R3/R4 新功能）；只允许下降。2026-12-18 L4 告警清理：cargo build --release 122→0（unused imports 全删；死代码删除或 #[allow(dead_code)]+中文理由注释），棘轮下调至 0。2026-12-19 L5 实测下调：cargo clippy --all-targets 实测 298→25（位于 crates/github 2 处、crates/gitlab 23 处：uninlined_format_args 22 / unnecessary_cast 2 / too_many_arguments 1；backend 主 crate 0 处系 -D 级联所致：github/gitlab 编译失败后 backend 作为依赖方被跳过未 lint，并非 clippy 干净——--release 无 -D 口径实测 backend 自身另有 121 处位置，待 deps 清零后将显形，届时需按门禁口径重新实测登记），按棘轮只降不升实测登记。2026-12-21 G3 clippy 全仓清零：deps 25 处（github 2/gitlab 23）清零后 -D 级联解除，backend 及 tests 目标显形并一并清零（uninlined_format_args 类多为 --fix 自动，--fix 与 rustc 建议冲突的 manual_find/map_entry 两处手工重构，dead_code 双编译上下文误报与 REST 包装超参 allow 带理由，测试专用 new() 透传删除）；门禁口径实测 0，棘轮 25→0。"
   },
   "frontend": {
     "eslint_problems": 0,

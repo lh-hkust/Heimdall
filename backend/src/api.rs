@@ -974,8 +974,7 @@ async fn vcslog_commit_diff(
     if let Some(p) = &parent {
         if !crate::diff::is_full_sha(p) {
             return Err(AppError::bad_request(format!(
-                "parent 必须为完整 commit hash（40 或 64 位十六进制）: {}",
-                p
+                "parent 必须为完整 commit hash（40 或 64 位十六进制）: {p}"
             )));
         }
     }
@@ -1344,7 +1343,7 @@ async fn close_project(
     if let Some(p) = projects.iter().find(|p| p.id == id) {
         let root = PathBuf::from(&p.path);
         if let Err(e) = state.vfs.stop_watcher(&root) {
-            eprintln!("Heimdall VFS: 停止监听器失败（项目 {}）: {:?}", id, e);
+            eprintln!("Heimdall VFS: 停止监听器失败（项目 {id}）: {e:?}");
         }
         // 注：GitDir 复用 Indexing watcher（P0-1 修复），无需单独停止；
         // stop_watcher 已停止该项目的唯一 PollWatcher。
@@ -1480,14 +1479,12 @@ async fn delete_project_config(
             Some(dot_idea) if *dot_idea == path => {}
             Some(dot_idea) => {
                 return Err(AppError::bad_request(format!(
-                    "拒绝删除：path 与项目 {} 的 dot_idea 不一致（期望 {:?}）",
-                    id, dot_idea
+                    "拒绝删除：path 与项目 {id} 的 dot_idea 不一致（期望 {dot_idea:?}）"
                 )));
             }
             None => {
                 return Err(AppError::bad_request(format!(
-                    "拒绝删除：项目 {} 无全局配置目录（默认模式或降级）",
-                    id
+                    "拒绝删除：项目 {id} 无全局配置目录（默认模式或降级）"
                 )));
             }
         }
@@ -1537,8 +1534,7 @@ async fn delete_project_config(
             Ok(Json(serde_json::json!({ "cleaned": false })))
         }
         Err(e) => Err(AppError::internal(format!(
-            "删除全局配置目录 {:?} 失败: {e}",
-            canonical_path
+            "删除全局配置目录 {canonical_path:?} 失败: {e}"
         ))),
     }
 }
@@ -2445,6 +2441,9 @@ async fn vfs_refresh(
 
 // ---- repos ----
 
+/// 单仓变更收集信息：(repo id, repo 根路径, [(子模块相对路径, 父仓内全路径)])。
+type RepoChangeInfo = (String, PathBuf, Vec<(String, PathBuf)>);
+
 /// 收集项目下所有 GitRepository 的变更并**一次性**写入 ChangeListManager。
 ///
 /// 审计 F2-08/F2-09 修复：原实现每个 repo 调一次 `update_changes`（整表 replace），
@@ -2456,7 +2455,7 @@ async fn collect_project_changes(
     project_id: &str,
     git_ref: &dyn git_repo::GitCommandRunner,
 ) {
-    let repo_infos: Vec<(String, PathBuf, Vec<(String, PathBuf)>)> = {
+    let repo_infos: Vec<RepoChangeInfo> = {
         let repos = state.git_repo_manager.list_repos(project_id);
         let mut infos = Vec::new();
         for repo_arc in &repos {
@@ -2494,8 +2493,7 @@ async fn collect_project_changes(
             Err(e) => {
                 // best-effort：ChangeProvider 失败不阻塞 status 响应。
                 eprintln!(
-                    "warning: ChangeProvider::get_changes 失败 (repo_id={}): {}（status 响应仍返回）",
-                    repo_id, e
+                    "warning: ChangeProvider::get_changes 失败 (repo_id={repo_id}): {e}（status 响应仍返回）"
                 );
             }
         }
@@ -2580,13 +2578,11 @@ async fn repo_status(
     };
     // 审计 F2-08/F2-09：仅在显式请求时聚合（默认跳过，理由见上方
     // `include_changes` 注释——热路径上重复 git status 是 A14 的主要耗时来源）。
-    if include_changes {
-        if result.is_ok() {
-            let git = state.git_executor.clone();
-            use git_repo::GitCommandRunner;
-            let git_ref: &dyn GitCommandRunner = git.as_ref();
-            collect_project_changes(state.as_ref(), &id, git_ref).await;
-        }
+    if include_changes && result.is_ok() {
+        let git = state.git_executor.clone();
+        use git_repo::GitCommandRunner;
+        let git_ref: &dyn GitCommandRunner = git.as_ref();
+        collect_project_changes(state.as_ref(), &id, git_ref).await;
     }
     // 两条路径（force=true 直跑 / force=false singleflight）都需要更新缓存 + 清理 inflight
     {
@@ -3507,16 +3503,14 @@ async fn diff_commit(
     // SHA 校验：必须完整 commit hash（40 字符 SHA-1 或 64 字符 SHA-256）
     if !crate::diff::is_full_sha(&sha) {
         return Err(AppError::bad_request(format!(
-            "sha 必须为完整 commit hash（40 或 64 位十六进制）: {}",
-            sha
+            "sha 必须为完整 commit hash（40 或 64 位十六进制）: {sha}"
         )));
     }
     let parent = params.get("parent").cloned();
     if let Some(p) = &parent {
         if !crate::diff::is_full_sha(p) {
             return Err(AppError::bad_request(format!(
-                "parent 必须为完整 commit hash（40 或 64 位十六进制）: {}",
-                p
+                "parent 必须为完整 commit hash（40 或 64 位十六进制）: {p}"
             )));
         }
     }
@@ -3756,7 +3750,7 @@ async fn file_content(
     let guard = state.locks.guard(&id).await;
     let _read = guard.rw_lock.read().await;
     let out = git
-        .run_utf8(&root, &["show", &format!("{}:{}", reference, path)], false)
+        .run_utf8(&root, &["show", &format!("{reference}:{path}")], false)
         .await?;
     if !out.success {
         return Err(AppError::not_found("文件不存在"));
@@ -4904,7 +4898,7 @@ async fn resolve_conflict(
             let mut cv = git
                 .conflict_versions(&root, &path)
                 .await
-                .map_err(|e| AppError::git_error(format!("读取冲突版本失败: {:?}", e)))?;
+                .map_err(|e| AppError::git_error(format!("读取冲突版本失败: {e:?}")))?;
             if rebase_reversed {
                 apply_rebase_orientation(&mut cv);
             }
@@ -6883,7 +6877,7 @@ async fn get_line_status(
     // 读取 HEAD 版本内容（git show HEAD:<path>）
     // P1-5：区分「HEAD 无此文件」（staged 新增 A 状态）与「git 执行失败」。
     // `show_blob` 失败返回 Err，HEAD 无此文件时 git show 退出非 0 → Err；两者均映射为 None。
-    let head_ref = format!("HEAD:{}", path);
+    let head_ref = format!("HEAD:{path}");
     let head_lines: Vec<String> = match git.show_blob(&root, &head_ref).await {
         Ok(b) => {
             let t = String::from_utf8_lossy(&b);
@@ -6893,7 +6887,7 @@ async fn get_line_status(
     };
 
     // 读取 Staged 版本内容（git show :<path>，index 版本）
-    let staged_ref = format!(":{}", path);
+    let staged_ref = format!(":{path}");
     let (staged_lines, has_staged_version) = match git.show_blob(&root, &staged_ref).await {
         Ok(b) => {
             let t = String::from_utf8_lossy(&b);

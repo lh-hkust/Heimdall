@@ -203,7 +203,7 @@ pub fn page_skip(page: usize, per_page: usize) -> u32 {
 
 /// 分批 hash（审计 L-02）：Windows `CreateProcessW` 命令行上限 32767 字符，
 /// 40 字符 hash + 分隔符约 41 字节 → 每批 150 条约 6KB，安全。
-pub fn chunk_hashes<'a>(hashes: &'a [CommitHash], max_per_chunk: usize) -> Vec<Vec<&'a str>> {
+pub fn chunk_hashes(hashes: &[CommitHash], max_per_chunk: usize) -> Vec<Vec<&str>> {
     let max = max_per_chunk.max(1);
     hashes
         .chunks(max)
@@ -279,10 +279,10 @@ pub fn build_filter_args(
         }
     }
     if let Some(date_after) = filter.date_after {
-        args.push(format!("--since={}", date_after));
+        args.push(format!("--since={date_after}"));
     }
     if let Some(date_before) = filter.date_before {
-        args.push(format!("--until={}", date_before));
+        args.push(format!("--until={date_before}"));
     }
     match filter.parent {
         Some(crate::vcslog::api::types::ParentFilter::Merge) => {
@@ -1125,8 +1125,7 @@ mod tests {
         assert_eq!(data.commits.len(), 20, "应返回 20 个 commit");
         assert!(
             elapsed.as_secs() < 1,
-            "20 commit 第一块加载应 < 1s，实际 {:?}",
-            elapsed
+            "20 commit 第一块加载应 < 1s，实际 {elapsed:?}"
         );
     }
 
@@ -1143,9 +1142,7 @@ mod tests {
     /// 审计 L-02：1200 个 hash 分批，每批 ≤ HASH_CHUNK_SIZE（≤200 断言）。
     #[test]
     fn test_chunk_hashes_1200_hashes_each_batch_le_200() {
-        let hashes: Vec<CommitHash> = (0..1200)
-            .map(|i| CommitHash(format!("{:040x}", i)))
-            .collect();
+        let hashes: Vec<CommitHash> = (0..1200).map(|i| CommitHash(format!("{i:040x}"))).collect();
         let chunks = chunk_hashes(&hashes, HASH_CHUNK_SIZE);
         assert_eq!(chunks.len(), 8, "1200/150 应分 8 批");
         let total: usize = chunks.iter().map(|c| c.len()).sum();

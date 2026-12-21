@@ -400,9 +400,9 @@ impl FileStateCache {
             last_access: now,
         };
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        // 已存在——更新缓存项（不增加容量）
-        if entries.contains_key(&key) {
-            entries.insert(key, entry);
+        // 已存在——更新缓存项（不增加容量）；get_mut 单次查找替代 contains_key+insert
+        if let Some(existing) = entries.get_mut(&key) {
+            *existing = entry;
             return;
         }
         // 超上限——LRU 淘汰最旧条目
@@ -522,8 +522,7 @@ impl WatcherHandle {
                 Ok(()) => {}
                 Err(_) => {
                     eprintln!(
-                        "Heimdall VFS: 监听器 shutdown 超时（{}s），线程可能残留",
-                        WATCHER_SHUTDOWN_TIMEOUT_SECS
+                        "Heimdall VFS: 监听器 shutdown 超时（{WATCHER_SHUTDOWN_TIMEOUT_SECS}s），线程可能残留"
                     );
                 }
             }
@@ -1337,7 +1336,7 @@ pub fn read_file_content(
             if looks_like_gbk(&bytes) {
                 // GBK 文件无法安全解码为 UTF-8——hex 编码内容供前端占位，
                 // encoding 标记 "gbk" 让前端提示"非 UTF-8 (GBK) 编码文件"而非"二进制文件"。
-                let hex_str: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+                let hex_str: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
                 Ok(VirtualFileContent {
                     path: relative_path.to_string_lossy().to_string(),
                     metadata,
@@ -1349,7 +1348,7 @@ pub fn read_file_content(
                 })
             } else {
                 // 二进制文件——hex 编码（不引入 base64 crate）
-                let hex_str: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+                let hex_str: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
                 Ok(VirtualFileContent {
                     path: relative_path.to_string_lossy().to_string(),
                     metadata,
@@ -1486,7 +1485,7 @@ mod tests {
         // 缓存命中——metadata 与第一次一致（磁盘可能未变，这里验证缓存路径可走通）
         assert!(!file2.metadata.is_dir);
         // 缓存项数量 > 0
-        assert!(vfs.cache.len() > 0);
+        assert!(!vfs.cache.is_empty());
     }
 
     #[test]
@@ -1513,7 +1512,7 @@ mod tests {
         let _ = vfs
             .find_file(&tmp.path, Path::new("README.md"))
             .expect("first find_file");
-        assert!(vfs.cache.len() > 0);
+        assert!(!vfs.cache.is_empty());
         vfs.refresh(&tmp.path, Path::new("README.md"))
             .expect("refresh");
         // 缓存项被移除——但 len 可能因其他项存在仍 > 0，这里只检查 README.md 项不在
@@ -1643,7 +1642,7 @@ mod tests {
         let _ = vfs
             .find_file(&tmp.path, Path::new("README.md"))
             .expect("find");
-        assert!(vfs.cache.len() > 0);
+        assert!(!vfs.cache.is_empty());
         // shutdown_all 不应 panic（即使无监听器）
         vfs.shutdown_all();
         assert_eq!(vfs.cache.len(), 0, "shutdown_all 后缓存应清空");
@@ -1876,7 +1875,7 @@ mod tests {
 
         let vfs_content = read_file_content(&tmp.path, Path::new("mixed.txt")).expect("read");
         assert_eq!(vfs_content.eol, "mixed", "读取应识别混合行尾");
-        assert!(vfs_content.bom == false);
+        assert!(!vfs_content.bom);
 
         // 模拟编辑器归一化为 LF 后保存
         let lf = vfs_content.content.replace("\r\n", "\n");
@@ -1923,7 +1922,7 @@ mod tests {
         assert_eq!(detect_line_ending(b"a\nb"), LineEnding::Lf);
         assert_eq!(detect_line_ending(b"a\rb"), LineEnding::None);
         assert_eq!(detect_line_ending(b"a\r\nb\nc"), LineEnding::Mixed);
-        assert_eq!(detect_text_form(b"\xEF\xBB\xBFa\n").0, true);
+        assert!(detect_text_form(b"\xEF\xBB\xBFa\n").0);
         assert_eq!(
             LineEnding::parse("CRLF"),
             Some(LineEnding::Crlf),

@@ -39,7 +39,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/gitlab/accounts/token", post(login_with_token))
         .route("/gitlab/accounts/oauth/authorize", post(oauth_authorize))
         .route("/gitlab/accounts/oauth/callback", post(oauth_callback))
-        .route("/gitlab/accounts/:account_id", axum::routing::delete(logout))
+        .route(
+            "/gitlab/accounts/:account_id",
+            axum::routing::delete(logout),
+        )
         .route(
             "/gitlab/accounts/:account_id/default",
             post(set_default_account),
@@ -62,11 +65,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/gitlab/mrs/:iid/state", post(set_mr_state))
         .route("/repos/:id/gitlab/mrs/:iid/merge", post(merge_mr))
         .route("/repos/:id/gitlab/mrs/:iid/changes", get(list_mr_changes))
-        .route("/repos/:id/gitlab/mrs/:iid/discussions", get(list_mr_discussions))
         .route(
-            "/repos/:id/gitlab/mrs/:iid/notes",
-            post(create_mr_note),
+            "/repos/:id/gitlab/mrs/:iid/discussions",
+            get(list_mr_discussions),
         )
+        .route("/repos/:id/gitlab/mrs/:iid/notes", post(create_mr_note))
         .route(
             "/repos/:id/gitlab/mrs/:iid/discussions/:discussion_id/resolve",
             post(resolve_discussion),
@@ -77,14 +80,8 @@ pub fn router() -> Router<Arc<AppState>> {
             post(reply_discussion),
         )
         // P1-3: MR approve / unapprove（提交 Review）
-        .route(
-            "/repos/:id/gitlab/mrs/:iid/approve",
-            post(approve_mr),
-        )
-        .route(
-            "/repos/:id/gitlab/mrs/:iid/unapprove",
-            post(unapprove_mr),
-        )
+        .route("/repos/:id/gitlab/mrs/:iid/approve", post(approve_mr))
+        .route("/repos/:id/gitlab/mrs/:iid/unapprove", post(unapprove_mr))
         // P1-4: MR 请求/移除 reviewer
         .route(
             "/repos/:id/gitlab/mrs/:iid/reviewers",
@@ -107,7 +104,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/:id/gitlab/branches/delete", post(delete_branch))
         // ---- CI Pipelines ----
         .route("/repos/:id/gitlab/pipelines", get(list_pipelines))
-        .route("/repos/:id/gitlab/pipelines/:pipeline_id/jobs", get(list_jobs))
+        .route(
+            "/repos/:id/gitlab/pipelines/:pipeline_id/jobs",
+            get(list_jobs),
+        )
         // ---- Snippets ----
         .route("/repos/:id/gitlab/snippets", post(create_snippet))
         // ---- Share Project on GitLab ----
@@ -144,7 +144,12 @@ pub(crate) fn map_gitlab_error(err: GitlabError) -> AppError {
 async fn project_and_remote(
     state: &AppState,
     project_id: &str,
-) -> AppResult<(PathBuf, Vec<RemoteInfo>, Option<RemoteProject>, Option<String>)> {
+) -> AppResult<(
+    PathBuf,
+    Vec<RemoteInfo>,
+    Option<RemoteProject>,
+    Option<String>,
+)> {
     let root = resolve_project_root(state, project_id).await?;
     let remotes = state.git_executor.remotes(&root).await.unwrap_or_default();
     let servers = state.gitlab.servers().await;
@@ -204,9 +209,7 @@ struct AccountsResponse {
     oauth_available: bool,
 }
 
-async fn list_accounts(
-    State(state): State<Arc<AppState>>,
-) -> AppResult<Json<AccountsResponse>> {
+async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<AccountsResponse>> {
     let accounts = state.gitlab.accounts().await;
     let default = state.gitlab.default_account().await;
     Ok(Json(AccountsResponse {
@@ -261,7 +264,9 @@ async fn oauth_authorize(
     check_csrf_and_host(&state, &headers)?;
     let server = gitlab::GitlabServer::parse(&req.server).map_err(map_gitlab_error)?;
     let client_id = state.gitlab.oauth_client_id().ok_or_else(|| {
-        AppError::bad_request("未配置 GitLab OAuth App，请改用个人访问令牌登录或联系管理员配置后再试")
+        AppError::bad_request(
+            "未配置 GitLab OAuth App，请改用个人访问令牌登录或联系管理员配置后再试",
+        )
     })?;
     let redirect_uri = state
         .gitlab
@@ -311,9 +316,7 @@ async fn oauth_callback(
         gitlab::OAuthLoginState::Denied => Err(AppError::bad_request(
             "GitLab OAuth 授权被拒绝，请重新发起登录后重试",
         )),
-        gitlab::OAuthLoginState::Error { message } => {
-            Err(AppError::bad_request(message))
-        }
+        gitlab::OAuthLoginState::Error { message } => Err(AppError::bad_request(message)),
     }
 }
 
@@ -414,7 +417,10 @@ async fn list_projects(
     query.page = q.page.unwrap_or(1);
     query.per_page = q.per_page.unwrap_or(20);
     query.membership = q.membership.unwrap_or(true);
-    let page = client.list_projects(&query).await.map_err(map_gitlab_error)?;
+    let page = client
+        .list_projects(&query)
+        .await
+        .map_err(map_gitlab_error)?;
     Ok(Json(json!({
         "items": page.items,
         "page": page.page,
@@ -643,7 +649,9 @@ async fn create_mr(
             .await?;
         let auto = log.stdout.trim().to_string();
         if auto.is_empty() {
-            return Err(AppError::bad_request("MR 标题不能为空，且无法从最近提交自动生成，请手动填写标题后重试"));
+            return Err(AppError::bad_request(
+                "MR 标题不能为空，且无法从最近提交自动生成，请手动填写标题后重试",
+            ));
         }
         auto
     } else {
@@ -938,7 +946,11 @@ async fn list_branches(
         .map_err(map_gitlab_error)?;
     let remote = remote.ok_or_else(|| AppError::not_found("GitLab 远程仓库"))?;
     let page = client
-        .list_branches(&remote.encoded_path(), q.page.unwrap_or(1), q.per_page.unwrap_or(20))
+        .list_branches(
+            &remote.encoded_path(),
+            q.page.unwrap_or(1),
+            q.per_page.unwrap_or(20),
+        )
         .await
         .map_err(map_gitlab_error)?;
     Ok(Json(json!({
@@ -1000,7 +1012,11 @@ async fn list_pipelines(
         .map_err(map_gitlab_error)?;
     let remote = remote.ok_or_else(|| AppError::not_found("GitLab 远程仓库"))?;
     let pipelines: Vec<GitlabPipeline> = client
-        .list_pipelines(&remote.encoded_path(), q.page.unwrap_or(1), q.per_page.unwrap_or(20))
+        .list_pipelines(
+            &remote.encoded_path(),
+            q.page.unwrap_or(1),
+            q.per_page.unwrap_or(20),
+        )
         .await
         .map_err(map_gitlab_error)?
         .items;
@@ -1098,14 +1114,11 @@ async fn share_project(
         .client_for(Some(&project_path), None)
         .await
         .map_err(map_gitlab_error)?;
-    let name = req
-        .name
-        .clone()
-        .unwrap_or_else(|| {
-            root.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "heimdall-project".to_string())
-        });
+    let name = req.name.clone().unwrap_or_else(|| {
+        root.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "heimdall-project".to_string())
+    });
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::bad_request(
@@ -1285,9 +1298,7 @@ async fn update_mr_reviewers(
 
 // ---------------- Server version ----------------
 
-async fn server_version(
-    State(state): State<Arc<AppState>>,
-) -> AppResult<Json<Value>> {
+async fn server_version(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let (_account, client) = state
         .gitlab
         .client_for(None, None)
@@ -1311,7 +1322,9 @@ fn generate_code_verifier() -> String {
     let mut buf = String::with_capacity(64);
     let mut state = value;
     for _ in 0..64 {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let byte = ((state >> 33) & 0x3F) as u8;
         let c = match byte {
             0..=25 => (b'A' + byte) as char,
@@ -1419,7 +1432,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 /// Base64url 编码（无 padding）。
 fn base64url_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -1447,14 +1460,14 @@ fn generate_state() -> String {
     let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
     let mut buf = String::with_capacity(16);
     for _ in 0..16 {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let byte = ((state >> 33) & 0x0F) as u8;
-        buf.push(
-            match byte {
-                0..=9 => (b'0' + byte) as char,
-                _ => (b'a' + byte - 10) as char,
-            },
-        );
+        buf.push(match byte {
+            0..=9 => (b'0' + byte) as char,
+            _ => (b'a' + byte - 10) as char,
+        });
     }
     buf
 }

@@ -628,6 +628,9 @@ impl GithubClient {
     }
 
     /// 新建行内评论（`path` + `line` + `side`，`side` 为 LEFT/RIGHT）。
+    // 8 个业务参数与 GitHub REST「创建行内评论」入参一一对应，与同文件 create_pull/create_review
+    // 的既有签名风格保持一致；若未来再增参，应改拆 NewReviewComment 参数结构体并移除本 allow。
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_review_comment(
         &self,
         owner: &str,
@@ -1620,7 +1623,7 @@ impl GithubClient {
                     .unwrap_or_else(|| "GitHub 拒绝了本次请求，请检查填写内容后重试".to_string());
                 Err(GithubError::validation(message, detail))
             }
-            status if status >= 500 => Err(GithubError::server(status as u16, detail)),
+            status if status >= 500 => Err(GithubError::server(status, detail)),
             status => Err(GithubError::parse(format!(
                 "意外的 HTTP {status}: {}",
                 truncate(&resp.text, 200)

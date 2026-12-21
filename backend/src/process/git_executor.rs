@@ -36,6 +36,9 @@ pub const LOG_STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// 与 Local(15s) 区分，避免正常签名被误判超时；与 Network(300s) 区分，避免挂死。
 pub const SIGNING_OP_TIMEOUT: Duration = Duration::from_secs(30);
 /// 二进制文件检测前缀长度（NUL 字节存在性嗅探）。
+// bin 中由 git.rs 消费；backend/tests 的 #[path] 独立编译不含 git.rs，会误报
+// dead_code，故 allow。
+#[allow(dead_code)]
 pub const BINARY_SNIFF_SIZE: usize = 8192;
 
 /// git-cmd-framework：命令超时预算三档分类（D4）。
@@ -56,6 +59,9 @@ pub enum GitCommandBudget {
     /// 日志流式读取：30s 空闲超时（= LOG_STREAM_TIMEOUT）。
     LogStream,
     /// 3.4.12 签名提交：30s（gpg/ssh pinentry 等待）。
+    // bin 中由 git.rs 的签名提交路径构造；backend/tests 的 #[path] 独立编译
+    // 不含 git.rs，会误报 dead_code，故 allow。
+    #[allow(dead_code)]
     Signing,
     /// 长操作：无超时（clone，靠 kill_on_drop + 应用退出清理）。
     LongRunning,
@@ -389,6 +395,9 @@ impl GitExecutor {
     /// 此方法在 `run_raw` 基础上追加 caller env（caller env 优先级最高，覆盖静态
     /// `GIT_ENV_SETS`），保持 byte-exact stdout（不做 UTF-8 转换），用于
     /// `git status --porcelain=v1 -z` 等 NUL 分隔字节流场景。
+    // 消费方在 bin 的 git.rs/git_repo_adapter.rs；backend/tests 的 #[path] 独立
+    // 编译不含这些文件，会误报 dead_code，故 allow。
+    #[allow(dead_code)]
     pub async fn run_raw_with_env(
         &self,
         repo_root: &Path,
@@ -487,6 +496,9 @@ impl GitExecutor {
 
     /// Run a continuation-style command with `core.editor=true` so the commit
     /// message editor never blocks (cherry-pick --continue, revert --continue).
+    // 消费方在 bin 的 api.rs；backend/tests 的 #[path] 独立编译不含 api.rs，
+    // 会误报 dead_code，故 allow。
+    #[allow(dead_code)]
     pub async fn run_utf8_with_stdin_editor(
         &self,
         repo_root: &Path,
@@ -568,6 +580,9 @@ impl GitExecutor {
     ///
     /// 用于 push/fetch/pull 时注入 `HEIMDALL_ASKPASS_PROJECT` + `HEIMDALL_ASKPASS_REMOTE`，
     /// 使 askpass 子进程能按 remote 绑定精确解析登录名。
+    // 消费方在 bin 的 git.rs；backend/tests 的 #[path] 独立编译不含 git.rs，
+    // 会误报 dead_code，故 allow。
+    #[allow(dead_code)]
     pub async fn run_utf8_with_budget_env(
         &self,
         repo_root: &Path,
@@ -646,7 +661,7 @@ impl GitExecutor {
             .ok()
             .map(|exe| {
                 let exe_str = exe.to_string_lossy().into_owned();
-                let quoted = format!("\"{}\"", exe_str);
+                let quoted = format!("\"{exe_str}\"");
                 vec![
                     ("GIT_ASKPASS".to_string(), quoted),
                     ("GIT_ASKPASS_REQUIRE".to_string(), "force".to_string()),
@@ -982,7 +997,7 @@ mod tests {
         // (Windows pipe buffer). 20 commits with 4KB messages = 80KB.
         for i in 0..20 {
             let large_msg = "x".repeat(4096);
-            std::fs::write(tmp.path.join("file.txt"), format!("content {}\n", i)).expect("write");
+            std::fs::write(tmp.path.join("file.txt"), format!("content {i}\n")).expect("write");
             git_cmd(&tmp.path)
                 .args(["add", "file.txt"])
                 .output()

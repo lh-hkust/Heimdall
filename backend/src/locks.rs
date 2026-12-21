@@ -93,7 +93,7 @@ impl InterProcessLock {
         let dir = crate::config::AppConfig::locks_dir();
         let _ = std::fs::create_dir_all(&dir);
         Self {
-            path: dir.join(format!("{}.lock", repo_id)),
+            path: dir.join(format!("{repo_id}.lock")),
             acquired: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -113,7 +113,8 @@ impl InterProcessLock {
                         &mut std::io::BufWriter::new(file),
                         format!("pid={}\n", std::process::id()).as_bytes(),
                     );
-                    self.acquired.store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.acquired
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                     return Ok(());
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -154,7 +155,8 @@ impl InterProcessLock {
 
     pub async fn release(&self) {
         let _ = tokio::fs::remove_file(&self.path).await;
-        self.acquired.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.acquired
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

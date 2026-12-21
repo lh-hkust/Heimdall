@@ -210,7 +210,7 @@ async fn project_and_remote(
             .filter_map(|entry| {
                 let parsed = github::parse_remote(&entry.url)?;
                 let known = parsed.host == "github.com"
-                    || servers.iter().any(|server| parsed.is_on(&server));
+                    || servers.iter().any(|server| parsed.is_on(server));
                 known.then(|| (entry.name.clone(), parsed))
             })
             .collect();

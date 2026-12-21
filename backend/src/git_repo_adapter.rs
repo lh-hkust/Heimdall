@@ -70,7 +70,7 @@ impl git_repo::GitCommandRunner for GitExecutor {
             if is_detached {
                 return Ok(None);
             }
-            return Err(format!("git symbolic-ref --short HEAD 失败: {}", stderr));
+            return Err(format!("git symbolic-ref --short HEAD 失败: {stderr}"));
         }
         let branch = out.stdout.trim().to_string();
         if branch.is_empty() || branch == "HEAD" {
@@ -219,13 +219,8 @@ pub async fn refresh_repo_state(
     repo: &std::sync::Arc<tokio::sync::Mutex<git_repo::GitRepository>>,
     runner: &dyn git_repo::GitCommandRunner,
 ) {
-    let mut guard = match repo.lock().await {
-        g => g,
-    };
+    let mut guard = repo.lock().await;
     if let Err(e) = guard.refresh_state(runner).await {
-        eprintln!(
-            "warning: refresh_repo_state 失败: {}（D8 保留旧 state，定期刷新兜底）",
-            e
-        );
+        eprintln!("warning: refresh_repo_state 失败: {e}（D8 保留旧 state，定期刷新兜底）");
     }
 }

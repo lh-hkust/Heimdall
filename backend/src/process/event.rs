@@ -35,12 +35,10 @@ pub struct ConflictDetector;
 
 impl EventDetector for ConflictDetector {
     fn detect_conflict(stderr: &str) -> Option<&'static str> {
-        for signal in CONFLICT_SIGNALS {
-            if stderr.contains(signal) {
-                return Some(signal);
-            }
-        }
-        None
+        CONFLICT_SIGNALS
+            .iter()
+            .copied()
+            .find(|signal| stderr.contains(signal))
     }
 }
 
@@ -66,7 +64,10 @@ mod tests {
     #[test]
     fn detect_conflict_would_be_overwritten() {
         let stderr = "error: Your local changes would be overwritten by checkout.";
-        assert_eq!(ConflictDetector::detect_conflict(stderr), Some("would be overwritten"));
+        assert_eq!(
+            ConflictDetector::detect_conflict(stderr),
+            Some("would be overwritten")
+        );
     }
 
     #[test]
@@ -83,6 +84,9 @@ mod tests {
     #[test]
     fn detect_conflict_pull_not_possible() {
         let stderr = "Pull is not possible because you have unmerged files.";
-        assert_eq!(ConflictDetector::detect_conflict(stderr), Some("Pull is not possible"));
+        assert_eq!(
+            ConflictDetector::detect_conflict(stderr),
+            Some("Pull is not possible")
+        );
     }
 }

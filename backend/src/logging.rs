@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
-use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, Layer, EnvFilter};
+use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer};
 
 /// 日志保留天数
 const LOG_RETENTION_DAYS: u64 = 7;
@@ -30,7 +30,7 @@ const LOG_RETENTION_DAYS: u64 = 7;
 pub fn init() {
     let log_dir = log_dir();
     if let Err(e) = std::fs::create_dir_all(&log_dir) {
-        eprintln!("Heimdall: 创建日志目录 {:?} 失败: {e}，降级 stderr", log_dir);
+        eprintln!("Heimdall: 创建日志目录 {log_dir:?} 失败: {e}，降级 stderr");
         init_stderr_only();
         return;
     }
@@ -52,8 +52,7 @@ pub fn init() {
         .with_filter(EnvFilter::new("info"));
 
     // 控制台 layer：仅 dev / --show-console 模式
-    let console_layer = if cfg!(debug_assertions)
-        || std::env::args().any(|a| a == "--show-console")
+    let console_layer = if cfg!(debug_assertions) || std::env::args().any(|a| a == "--show-console")
     {
         Some(
             fmt::layer()
@@ -84,8 +83,8 @@ pub fn log_dir() -> PathBuf {
 ///
 /// 桌面应用启动频率足够，无需后台定时清理（避免引入定时器开销）。
 fn cleanup_old_logs(log_dir: &std::path::Path, retention_days: u64) {
-    let cutoff = std::time::SystemTime::now()
-        - std::time::Duration::from_secs(retention_days * 86400);
+    let cutoff =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(retention_days * 86400);
     if let Ok(entries) = std::fs::read_dir(log_dir) {
         for entry in entries.flatten() {
             if let Ok(meta) = entry.metadata() {

@@ -20,36 +20,28 @@ use serde::{Deserialize, Serialize};
 /// - `IgnoreWhitespaces`：比较时忽略所有空白字符
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ComparisonPolicy {
+    #[default]
     Default,
     TrimWhitespaces,
     IgnoreWhitespaces,
 }
 
-impl Default for ComparisonPolicy {
-    fn default() -> Self {
-        ComparisonPolicy::Default
-    }
-}
-
 /// 高亮策略（对应 Rebased `HighlightPolicy`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum HighlightPolicy {
     /// 整行背景色变化
     ByLine,
     /// 行内 word 级别标记
+    #[default]
     ByWord,
     /// 字符级别精确标记
     ByChar,
     /// 不高亮
     DoNotHighlight,
-}
-
-impl Default for HighlightPolicy {
-    fn default() -> Self {
-        HighlightPolicy::ByWord
-    }
 }
 
 /// 合并结果（对应 Rebased `MergeResult`，仅定义数据模型供下游 3.4.7 使用）。
@@ -369,13 +361,11 @@ pub enum DiffProducerError {
 impl std::fmt::Display for DiffProducerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DiffProducerError::Load(msg) => write!(f, "加载 DiffRequest 失败: {}", msg),
-            DiffProducerError::TooBig { threshold, actual } => write!(
-                f,
-                "文件过大，已超过 {} 行阈值（实际 {} 行）",
-                threshold, actual
-            ),
-            DiffProducerError::PathViolation(msg) => write!(f, "路径越界: {}", msg),
+            DiffProducerError::Load(msg) => write!(f, "加载 DiffRequest 失败: {msg}"),
+            DiffProducerError::TooBig { threshold, actual } => {
+                write!(f, "文件过大，已超过 {threshold} 行阈值（实际 {actual} 行）")
+            }
+            DiffProducerError::PathViolation(msg) => write!(f, "路径越界: {msg}"),
         }
     }
 }

@@ -74,10 +74,6 @@ struct TrigramIndex {
 }
 
 impl TrigramIndex {
-    fn new() -> Self {
-        Self::default()
-    }
-
     /// 索引单个文件内容——先删除旧 trigram 项，再提取新 trigram 写入。
     fn index_file(&mut self, rel_path: &str, content: &[u8]) {
         let file_id = self.path_table.get_or_insert(rel_path);
@@ -127,10 +123,8 @@ impl TrigramIndex {
                 .cloned()
                 .collect();
         }
-        let query_trigrams: HashSet<Trigram> = query_bytes
-            .windows(3)
-            .map(|w| [w[0], w[1], w[2]])
-            .collect();
+        let query_trigrams: HashSet<Trigram> =
+            query_bytes.windows(3).map(|w| [w[0], w[1], w[2]]).collect();
         if query_trigrams.is_empty() {
             return Vec::new();
         }
@@ -269,19 +263,21 @@ impl IndexingService {
     /// 在 AppState 构造时调用一次，VFS watcher 检测到文件变更后通过此 sink 投递事件。
     pub fn register_vfs_sink(self: &Arc<Self>, vfs: &Arc<crate::vfs::VirtualFileSystem>) {
         let service = self.clone();
-        let sink: crate::vfs::FileChangeSink = Arc::new(move |pk: &str, rel: &Path, kind: crate::vfs::VfsEventKind| {
-            let fc_kind = match kind {
-                crate::vfs::VfsEventKind::Create => FileChangeKind::Create,
-                crate::vfs::VfsEventKind::Modify => FileChangeKind::Modify,
-                crate::vfs::VfsEventKind::Remove => FileChangeKind::Remove,
-                crate::vfs::VfsEventKind::Rename => FileChangeKind::Modify,
-            };
-            let _ = service.change_tx.send(FileChangeEvent {
-                project_key: pk.to_string(),
-                rel_path: rel.to_string_lossy().replace('\\', "/"),
-                kind: fc_kind,
-            });
-        });
+        let sink: crate::vfs::FileChangeSink = Arc::new(
+            move |pk: &str, rel: &Path, kind: crate::vfs::VfsEventKind| {
+                let fc_kind = match kind {
+                    crate::vfs::VfsEventKind::Create => FileChangeKind::Create,
+                    crate::vfs::VfsEventKind::Modify => FileChangeKind::Modify,
+                    crate::vfs::VfsEventKind::Remove => FileChangeKind::Remove,
+                    crate::vfs::VfsEventKind::Rename => FileChangeKind::Modify,
+                };
+                let _ = service.change_tx.send(FileChangeEvent {
+                    project_key: pk.to_string(),
+                    rel_path: rel.to_string_lossy().replace('\\', "/"),
+                    kind: fc_kind,
+                });
+            },
+        );
         vfs.set_file_change_sink(sink);
     }
 
@@ -355,12 +351,13 @@ impl IndexingService {
             // P1-R3-1 修复：spawn_blocking panic 时标记 dirty 触发重建（原 unwrap_or_default 静默吞错）
             let files = match tokio::task::spawn_blocking(move || {
                 collect_indexable_files(&project_root_owned)
-            }).await {
+            })
+            .await
+            {
                 Ok(files) => files,
                 Err(join_err) => {
                     eprintln!(
-                        "Heimdall Indexing: spawn_blocking panic（{}），标记 dirty 触发重建",
-                        join_err
+                        "Heimdall Indexing: spawn_blocking panic（{join_err}），标记 dirty 触发重建"
                     );
                     let mut dirty = dirty.lock().unwrap();
                     dirty.insert(project_key.clone(), true);
@@ -395,9 +392,7 @@ impl IndexingService {
                             continue;
                         }
                         let mut indices = indices.lock().unwrap();
-                        let index = indices
-                            .entry(project_key.clone())
-                            .or_insert_with(TrigramIndex::new);
+                        let index = indices.entry(project_key.clone()).or_default();
                         index.index_file(&rel_path, &content);
                         if index.estimated_memory_bytes() > INDEX_MEMORY_LIMIT_BYTES {
                             eprintln!(
@@ -629,8 +624,7 @@ impl IndexingService {
                         Some(root) => root.join(&event.rel_path),
                         None => {
                             eprintln!(
-                                "Heimdall Indexing: project_root 未注册（project_key={}），标记 dirty",
-                                project_key
+                                "Heimdall Indexing: project_root 未注册（project_key={project_key}），标记 dirty"
                             );
                             let mut dirty = self.dirty.lock().unwrap();
                             dirty.insert(project_key.to_string(), true);
@@ -675,9 +669,7 @@ impl IndexingService {
         // P3 修复：统一锁顺序 dirty→indices
         let mut dirty = self.dirty.lock().unwrap();
         let mut indices = self.indices.lock().unwrap();
-        let index = indices
-            .entry(project_key.to_string())
-            .or_insert_with(TrigramIndex::new);
+        let index = indices.entry(project_key.to_string()).or_default();
         // 处理 Remove
         for rel_path in &to_remove {
             index.remove_file(rel_path);
@@ -749,7 +741,7 @@ mod tests {
 
     #[test]
     fn trigram_index_basic() {
-        let mut index = TrigramIndex::new();
+        let mut index = TrigramIndex::default();
         index.index_file("src/main.rs", b"fn main() {}");
         let results = index.search("main");
         assert!(results.contains(&"src/main.rs".to_string()));
@@ -757,7 +749,7 @@ mod tests {
 
     #[test]
     fn trigram_index_short_query() {
-        let mut index = TrigramIndex::new();
+        let mut index = TrigramIndex::default();
         index.index_file("src/main.rs", b"fn main() {}");
         let results = index.search("ma");
         assert!(results.contains(&"src/main.rs".to_string()));
@@ -765,7 +757,7 @@ mod tests {
 
     #[test]
     fn trigram_index_no_match() {
-        let mut index = TrigramIndex::new();
+        let mut index = TrigramIndex::default();
         index.index_file("src/main.rs", b"fn main() {}");
         let results = index.search("xyz123");
         assert!(results.is_empty());
@@ -773,7 +765,7 @@ mod tests {
 
     #[test]
     fn trigram_index_remove_file() {
-        let mut index = TrigramIndex::new();
+        let mut index = TrigramIndex::default();
         index.index_file("src/main.rs", b"fn main() {}");
         assert!(!index.search("main").is_empty());
         index.remove_file("src/main.rs");
@@ -782,7 +774,7 @@ mod tests {
 
     #[test]
     fn trigram_index_utf8_chinese() {
-        let mut index = TrigramIndex::new();
+        let mut index = TrigramIndex::default();
         index.index_file("doc.md", "你好世界".as_bytes());
         let results = index.search("你好");
         assert!(results.contains(&"doc.md".to_string()));
@@ -790,7 +782,7 @@ mod tests {
 
     #[test]
     fn trigram_index_reindex_updates() {
-        let mut index = TrigramIndex::new();
+        let mut index = TrigramIndex::default();
         index.index_file("a.txt", b"hello world");
         assert!(!index.search("hello").is_empty());
         index.index_file("a.txt", b"goodbye world");
@@ -800,7 +792,7 @@ mod tests {
 
     #[test]
     fn trigram_index_clear() {
-        let mut index = TrigramIndex::new();
+        let mut index = TrigramIndex::default();
         index.index_file("a.txt", b"hello");
         index.clear();
         assert!(index.search("hello").is_empty());
@@ -819,7 +811,11 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-index-test-{}-{}", std::process::id(), seq));
+        let dir = std::env::temp_dir().join(format!(
+            "heimdall-index-test-{}-{}",
+            std::process::id(),
+            seq
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::create_dir_all(dir.join(".git")).unwrap();
@@ -841,12 +837,13 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-utf8-test-{}-{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("heimdall-utf8-test-{}-{}", std::process::id(), seq));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // 300 字节中文行（每字符 3 字节 = 100 个中文字符）+ 关键词
         let long_line: String = "你好".repeat(50);
-        let content = format!("{}目标\n", long_line);
+        let content = format!("{long_line}目标\n");
         std::fs::write(dir.join("a.txt"), &content).unwrap();
 
         let service = IndexingService::new(true);
@@ -863,12 +860,18 @@ mod tests {
         let results = service.search_content(&pk, &dir, "目标").await;
         assert!(!results.is_empty(), "应能搜到含'目标'的结果");
         // snippet 截断后不含完整长行但含匹配关键词
-        assert!(results[0].snippet.contains("目标"), "snippet 应含匹配关键词");
+        assert!(
+            results[0].snippet.contains("目标"),
+            "snippet 应含匹配关键词"
+        );
 
         // IndexingService 禁用模式 search_content 返回空（遍历逻辑在 API handler）
         let service2 = IndexingService::new(false);
         let results2 = service2.search_content(&pk, &dir, "目标").await;
-        assert!(results2.is_empty(), "禁用模式 IndexingService 无索引应返回空");
+        assert!(
+            results2.is_empty(),
+            "禁用模式 IndexingService 无索引应返回空"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -879,11 +882,15 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-ascii-test-{}-{}", std::process::id(), seq));
+        let dir = std::env::temp_dir().join(format!(
+            "heimdall-ascii-test-{}-{}",
+            std::process::id(),
+            seq
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let long_line = "a".repeat(300);
-        let content = format!("{} hello world\n", long_line);
+        let content = format!("{long_line} hello world\n");
         std::fs::write(dir.join("b.txt"), &content).unwrap();
 
         let service = IndexingService::new(true);
@@ -909,12 +916,16 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-emoji-test-{}-{}", std::process::id(), seq));
+        let dir = std::env::temp_dir().join(format!(
+            "heimdall-emoji-test-{}-{}",
+            std::process::id(),
+            seq
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // emoji 是 4 字节 UTF-8 字符，200 字节边界落在字符中间
         let long_line = "🎉".repeat(60); // 240 字节
-        let content = format!("{} searchme\n", long_line);
+        let content = format!("{long_line} searchme\n");
         std::fs::write(dir.join("c.txt"), &content).unwrap();
 
         let service = IndexingService::new(true);
@@ -938,7 +949,8 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-incr-test-{}-{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("heimdall-incr-test-{}-{}", std::process::id(), seq));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "old content hello\n").unwrap();
@@ -961,8 +973,10 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(!service.search_content_files(&pk, "hello").is_empty(),
-            "全量扫描后应能搜到 hello");
+        assert!(
+            !service.search_content_files(&pk, "hello").is_empty(),
+            "全量扫描后应能搜到 hello"
+        );
 
         // 修改文件——VFS watcher 应检测到变更并通过 sink 投递事件给 indexing
         std::fs::write(dir.join("a.txt"), "new content world\n").unwrap();
@@ -976,10 +990,14 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
 
         // 增量更新后应能搜到新关键词，旧关键词应被移除
-        assert!(!service.search_content_files(&pk, "world").is_empty(),
-            "增量更新后应能搜到 world");
-        assert!(service.search_content_files(&pk, "hello").is_empty(),
-            "增量更新后旧关键词 hello 应被移除");
+        assert!(
+            !service.search_content_files(&pk, "world").is_empty(),
+            "增量更新后应能搜到 world"
+        );
+        assert!(
+            service.search_content_files(&pk, "hello").is_empty(),
+            "增量更新后旧关键词 hello 应被移除"
+        );
 
         let _ = vfs.stop_watcher(&dir);
         let _ = std::fs::remove_dir_all(&dir);
@@ -991,7 +1009,8 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-idem-test-{}-{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("heimdall-idem-test-{}-{}", std::process::id(), seq));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
@@ -1022,7 +1041,11 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-cancel-test-{}-{}", std::process::id(), seq));
+        let dir = std::env::temp_dir().join(format!(
+            "heimdall-cancel-test-{}-{}",
+            std::process::id(),
+            seq
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
@@ -1037,13 +1060,17 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(!service.search_content_files(&pk, "hello").is_empty(),
-            "扫描完成后应能搜到 hello");
+        assert!(
+            !service.search_content_files(&pk, "hello").is_empty(),
+            "扫描完成后应能搜到 hello"
+        );
 
         // 取消并清理
         service.cancel_and_clear(&pk).await;
-        assert!(service.search_content_files(&pk, "hello").is_empty(),
-            "cancel_and_clear 后索引应被清空");
+        assert!(
+            service.search_content_files(&pk, "hello").is_empty(),
+            "cancel_and_clear 后索引应被清空"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1054,7 +1081,11 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("heimdall-disable-test-{}-{}", std::process::id(), seq));
+        let dir = std::env::temp_dir().join(format!(
+            "heimdall-disable-test-{}-{}",
+            std::process::id(),
+            seq
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
@@ -1072,8 +1103,10 @@ mod tests {
 
         // 禁用索引
         service.set_enabled(false);
-        assert!(service.search_content_files(&pk, "hello").is_empty(),
-            "set_enabled(false) 后索引应被清空");
+        assert!(
+            service.search_content_files(&pk, "hello").is_empty(),
+            "set_enabled(false) 后索引应被清空"
+        );
         assert!(!service.is_enabled());
 
         let _ = std::fs::remove_dir_all(&dir);

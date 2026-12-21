@@ -96,10 +96,10 @@ fn validate_workflow(value: &Value, errors: &mut Vec<String>) {
             ));
         }
     }
-    if !map.contains_key(&Value::String("on".to_string())) {
+    if !map.contains_key(Value::String("on".to_string())) {
         errors.push("workflow 缺少必填键 `on`".to_string());
     }
-    let Some(jobs) = map.get(&Value::String("jobs".to_string())) else {
+    let Some(jobs) = map.get(Value::String("jobs".to_string())) else {
         errors.push("workflow 缺少必填键 `jobs`".to_string());
         return;
     };
@@ -116,14 +116,14 @@ fn validate_workflow(value: &Value, errors: &mut Vec<String>) {
             errors.push(format!("job `{job_name}` 必须是映射"));
             continue;
         };
-        let has_runs_on = job_map.contains_key(&Value::String("runs-on".to_string()));
-        let has_uses = job_map.contains_key(&Value::String("uses".to_string()));
+        let has_runs_on = job_map.contains_key(Value::String("runs-on".to_string()));
+        let has_uses = job_map.contains_key(Value::String("uses".to_string()));
         if !has_runs_on && !has_uses {
             errors.push(format!(
                 "job `{job_name}` 缺少 `runs-on`（或可复用的 `uses`）"
             ));
         }
-        if let Some(steps) = job_map.get(&Value::String("steps".to_string())) {
+        if let Some(steps) = job_map.get(Value::String("steps".to_string())) {
             validate_steps(job_name, steps, errors);
         } else if !has_uses {
             errors.push(format!("job `{job_name}` 缺少 `steps`"));
@@ -144,8 +144,8 @@ fn validate_steps(job_name: &str, steps: &Value, errors: &mut Vec<String>) {
             errors.push(format!("job `{job_name}` 的第 {index} 个 step 必须是映射"));
             continue;
         };
-        let has_uses = step_map.contains_key(&Value::String("uses".to_string()));
-        let has_run = step_map.contains_key(&Value::String("run".to_string()));
+        let has_uses = step_map.contains_key(Value::String("uses".to_string()));
+        let has_run = step_map.contains_key(Value::String("run".to_string()));
         if !has_uses && !has_run {
             errors.push(format!(
                 "job `{job_name}` 的第 {index} 个 step 必须包含 `uses` 或 `run`"
@@ -165,11 +165,11 @@ fn validate_action(value: &Value, errors: &mut Vec<String>) {
         return;
     };
     for required in ["name", "description", "runs"] {
-        if !map.contains_key(&Value::String(required.to_string())) {
+        if !map.contains_key(Value::String(required.to_string())) {
             errors.push(format!("action 缺少必填键 `{required}`"));
         }
     }
-    let Some(runs) = map.get(&Value::String("runs".to_string())) else {
+    let Some(runs) = map.get(Value::String("runs".to_string())) else {
         return;
     };
     let Some(runs_map) = runs.as_mapping() else {
@@ -177,13 +177,13 @@ fn validate_action(value: &Value, errors: &mut Vec<String>) {
         return;
     };
     let using = runs_map
-        .get(&Value::String("using".to_string()))
+        .get(Value::String("using".to_string()))
         .and_then(Value::as_str);
     match using {
         Some("composite") => {
-            if !runs_map.contains_key(&Value::String("steps".to_string())) {
+            if !runs_map.contains_key(Value::String("steps".to_string())) {
                 errors.push("composite action 必须提供 `runs.steps`".to_string());
-            } else if let Some(steps) = runs_map.get(&Value::String("steps".to_string())) {
+            } else if let Some(steps) = runs_map.get(Value::String("steps".to_string())) {
                 validate_steps("composite", steps, errors);
             }
         }
@@ -194,11 +194,11 @@ fn validate_action(value: &Value, errors: &mut Vec<String>) {
         None => errors.push("`runs.using` 缺失".to_string()),
     }
     if matches!(using, Some("node20") | Some("node16") | Some("node12"))
-        && !runs_map.contains_key(&Value::String("main".to_string()))
+        && !runs_map.contains_key(Value::String("main".to_string()))
     {
         errors.push("JavaScript action 必须提供 `runs.main`".to_string());
     }
-    if using == Some("docker") && !runs_map.contains_key(&Value::String("image".to_string())) {
+    if using == Some("docker") && !runs_map.contains_key(Value::String("image".to_string())) {
         errors.push("Docker action 必须提供 `runs.image`".to_string());
     }
 }
@@ -219,7 +219,17 @@ mod tests {
 
     #[test]
     fn valid_workflow_passes() {
-        let yaml = "name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test\n";
+        // 注：YAML 夹具用原始字符串真实换行书写——转义写法里「冒号+反斜杠 n+缩进」
+        // 的序列会被 githooks 泄漏黑名单的「盘符冒号反斜杠」正则误判为本地盘符路径。
+        let yaml = r"name: CI
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+";
         let result = validate(".github/workflows/ci.yml", yaml);
         assert!(result.valid, "{:?}", result.errors);
         assert_eq!(result.kind, "workflow");
@@ -235,7 +245,14 @@ mod tests {
 
     #[test]
     fn workflow_unknown_key_and_bad_step_fail() {
-        let yaml = "on: push\nbogus: 1\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - name: nope\n";
+        let yaml = r"on: push
+bogus: 1
+jobs:
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - name: nope
+";
         let result = validate(".github/workflows/ci.yml", yaml);
         assert!(!result.valid);
         assert!(result.errors.iter().any(|error| error.contains("未知键")));
@@ -254,7 +271,11 @@ mod tests {
 
     #[test]
     fn composite_action_requires_steps() {
-        let yaml = "name: a\ndescription: d\nruns:\n  using: composite\n";
+        let yaml = r"name: a
+description: d
+runs:
+  using: composite
+";
         let result = validate("action.yml", yaml);
         assert!(!result.valid);
         assert!(result
@@ -265,7 +286,11 @@ mod tests {
 
     #[test]
     fn javascript_action_requires_main() {
-        let yaml = "name: a\ndescription: d\nruns:\n  using: node20\n";
+        let yaml = r"name: a
+description: d
+runs:
+  using: node20
+";
         let result = validate("action.yml", yaml);
         assert!(!result.valid);
         assert!(result
@@ -279,6 +304,6 @@ mod tests {
         let result = validate("README.md", "hello");
         assert!(!result.valid);
         assert_eq!(result.kind, "unknown");
-        assert!(is_actions_file("README.md") == false);
+        assert!(!is_actions_file("README.md"));
     }
 }
