@@ -214,14 +214,37 @@ fi
 
 # ---- sha256 校验和 ----
 echo "==> 生成 sha256 校验和"
+# D-20261221-02：校验和写入可能被瞬态持锁（杀软/索引器扫描新产物）打断；
+# 与 build-dist.ps1 同语义：先写 .tmp 再 mv -f 原子替换，失败重试
+# （最多 3 次、间隔 1s），重试均失败才 exit 1。
+# sidecar 行尾为 sha256sum 原生 LF 输出，与 ps1 版产物字节一致（D-20261221-03）。
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256_CMD="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then
+  SHA256_CMD="shasum -a 256"
+else
+  echo "error: 需要 sha256sum 或 shasum 以生成校验和" >&2
+  exit 1
+fi
 for f in "$RELEASE_DIR"/heimdall-*.zip "$RELEASE_DIR"/heimdall-setup-*.exe; do
   [ -f "$f" ] || continue
-  if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$RELEASE_DIR" && sha256sum "$(basename "$f")" > "$(basename "$f").sha256")
-  elif command -v shasum >/dev/null 2>&1; then
-    (cd "$RELEASE_DIR" && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256")
-  else
-    echo "error: 需要 sha256sum 或 shasum 以生成校验和" >&2
+  base=$(basename "$f")
+  ok=0
+  # 首写 + 最多 3 次重试（间隔 1s）
+  for attempt in 0 1 2 3; do
+    if [ "$attempt" -gt 0 ]; then
+      echo "    warn: sha256 校验和写入失败（第 $attempt 次尝试失败），1s 后重试: $base.sha256" >&2
+      sleep 1
+    fi
+    if (cd "$RELEASE_DIR" && $SHA256_CMD "$base" > "$base.sha256.tmp" && mv -f "$base.sha256.tmp" "$base.sha256"); then
+      ok=1
+      break
+    fi
+    # rm -rf：tmp 残留若为目录（病态残留，如杀软/索引器产物）也能清理，否则 rm -f 会硬失败
+    rm -rf "$RELEASE_DIR/$base.sha256.tmp"
+  done
+  if [ "$ok" -ne 1 ]; then
+    echo "error: sha256 校验和写入失败（首写 + 重试 3 次均失败）: $base.sha256" >&2
     exit 1
   fi
 done

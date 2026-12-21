@@ -16,6 +16,12 @@
 bash scripts/build-dist.sh
 ```
 
+Windows 无 Git Bash 环境可用 PowerShell 镜像脚本（参数为 `-SkipFrontend` / `-SkipNsis`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-dist.ps1
+```
+
 产物输出到 `release/`（gitignore）：
 
 | 产物 | 说明 |
@@ -31,7 +37,7 @@ bash scripts/build-dist.sh
 
 前置依赖：Rust 工具链（`cargo`）、Node.js（`npm`）、NSIS 3.x（`makensis` 在 PATH 或自动探测 `%LOCALAPPDATA%\tauri\NSIS`、Program Files 位置）。脚本会校验前后端版本一致、检测依赖缺失并给出指引。
 
-校验产物完整性：
+校验产物完整性（两版本脚本的 `.sha256` sidecar 均为 LF 行尾的 sha256sum 标准格式，可直接校验）：
 
 ```bash
 cd release && sha256sum -c *.sha256

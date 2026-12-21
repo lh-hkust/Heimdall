@@ -7,105 +7,105 @@
       "title": "版本三方一致（Cargo / package.json / NSIS）",
       "required": true,
       "verify": "node scripts/agent-preflight.mjs",
-      "evidence": "2026-11-17 v0.3.0：backend/Cargo.toml、frontend/package.json、ci/release-checklist.json 与 App/启动日志三方一致；preflight 首项「版本一致性 — 0.3.0」PASS。"
+      "evidence": "2026-12-21（G5 发行级 DoD）：backend/Cargo.toml = frontend/package.json = NSIS APP_VERSION = 0.3.0，CHANGELOG [0.3.0] 条目存在，与 ci/release-checklist.json 一致；preflight 首项「版本一致性 — 0.3.0」PASS。"
     },
     {
       "id": "preflight",
       "title": "preflight --full 全绿",
       "required": true,
       "verify": "node scripts/agent-preflight.mjs --full",
-      "evidence": "2026-11-17：`node scripts/agent-preflight.mjs --full` → PASS（passed=10, failed=0, skipped=0），含 rustfmt/ESLint/i18n/品牌/bundle/Rust 告警与 clippy 棘轮。"
+      "evidence": "2026-12-21（G5）：`node scripts/agent-preflight.mjs --full` → PASS（passed=10, failed=0, skipped=0）：版本一致性 0.3.0 / rustfmt / ESLint / i18n / M4 错误文案 / M9 / M12 / 品牌许可 / bundle 预算 / Rust 告警+clippy 棘轮 10 项全绿。"
     },
     {
       "id": "full-verification",
       "title": "run-verification 全绿（含 3 连跑稳定性证据）",
       "required": true,
       "verify": "bash scripts/run-verification.sh",
-      "evidence": "2026-11-17：`bash scripts/run-verification.sh`（HEIMDALL_CONFIG_PATH 隔离）→ 64 个套件全绿，末行 \"All verification suites passed.\"，EXIT=0。3 连跑稳定性证据：新增套件 stage4-modal-commit 72 项 3 连跑 72/0；其余套件单跑通过（全量三连跑成本过高，已在发布说明标注）。"
+      "evidence": "2026-12-21（G5）：`bash scripts/run-verification.sh`（HEIMDALL_CONFIG_PATH 隔离）全量 3 连跑均 EXIT=0，每轮 68 个套件、SUITE_FAIL=0，末行 \"All verification suites passed.\"（R1 29m46s / R2 30m10s / R3 28m38s）；哨兵三轮 OK（walkdir-warn=0、self-unreg-info>=1、rss 约 116MB）；版本一致 0.3.0；二进制 11235KB < 12MB 限额。已知非阻断 SKIP/降级（既有设计，如实记录）：memory-test RSS 阈值断言跳过、audit-sweep AS-UI-a 降级为 API 数据流断言、phase3 夹具清理 EPERM 跳过。"
     },
     {
       "id": "diff-readability",
       "title": "Diff 可读性（API + UI DOM：2 变更行/折叠/行内高亮/首屏）",
       "required": true,
       "verify": "node frontend/tests/diff-quality-test.mjs",
-      "evidence": "run-verification 内 `diff-quality` 套件通过（13/13）：2 变更行/折叠/行内高亮/首屏一致；另 `diff-framework` 67/0、`diff-fix-test` 51/0。"
+      "evidence": "2026-12-21（G5）：run-verification 全量 3 连跑（每轮 68 套件 0 失败）中 `diff-quality`、`diff-framework`、`diff-fix-test` 套件均通过（套件覆盖 2 变更行/折叠/行内高亮/首屏断言）。"
     },
     {
       "id": "chain-e2e",
       "title": "串联全链路（UI 提交后 git log 变化 + 无 CSRF 403/HTML-on-API）",
       "required": true,
       "verify": "node frontend/tests/e2e-chain-test.mjs",
-      "evidence": "run-verification 内 `e2e-chain` 9/0：UI 提交后 git log 真变、无 CSRF 403/HTML-on-API；2026-11-17 复跑一致。"
+      "evidence": "2026-12-21（G5）：run-verification 3 连跑内 `e2e-chain` 套件通过（UI 提交后 git log 真变、无 CSRF 403/HTML-on-API 断言随套件执行）。"
     },
     {
       "id": "ux-metrics-baseline",
       "title": "UX 品质指标基线校验（docs/reference/ux-baseline.json）",
       "required": true,
       "verify": "node scripts/ux-metrics.mjs --check",
-      "evidence": "2026-11-17：`node scripts/ux-metrics.mjs --check` → `[ux] PASS（baseline 5 项）`。"
+      "evidence": "2026-12-21：`node scripts/ux-metrics.mjs --check` → `[ux] PASS（baseline 5 项）`。"
     },
     {
       "id": "error-copy",
       "title": "错误文案可理解性（含动作词，M4）",
       "required": true,
       "verify": "node scripts/check-error-messages.mjs && node frontend/tests/ux-error-copy-test.mjs",
-      "evidence": "preflight 项「错误文案可理解性（M4）」PASS；run-verification 内 `ux-error-copy` 5/0（错误 toast 含动作词、无裸技术串）。"
+      "evidence": "2026-12-21（G5）：preflight 项「错误文案可理解性（M4）」PASS；run-verification 3 连跑内 `ux-error-copy` 套件通过（错误 toast 含动作词、无裸技术串）。"
     },
     {
       "id": "desktop-soak",
       "title": "桌面模式 soak ≥10 分钟（进程存活 + health 200）",
       "required": true,
       "verify": "HEIMDALL_SOAK_SECONDS=600 node frontend/tests/desktop-soak-test.mjs",
-      "evidence": "2026-11-17：`HEIMDALL_SOAK_SECONDS=600 node tests/desktop-soak-test.mjs` → 5/0（健康检查采样 120 次全通过、600s 未自退、无优雅退出超时）。"
+      "evidence": "2026-12-21（G5）：`HEIMDALL_SOAK_SECONDS=600 node tests/desktop-soak-test.mjs` → 5 passed/0 failed（15:00:08–15:10:10：600s 内 120 次健康采样全 200、进程全程存活无 130s 自退、stderr 无优雅退出超时/强制退出、结束前 health 仍 200）。"
     },
     {
       "id": "installer-matrix",
       "title": "安装器四象限（干净/覆盖 × 交互/静默，静默无窗口，零残留）",
       "required": true,
       "verify": "HEIMDALL_INSTALLER_E2E=1 node frontend/tests/installer-matrix-test.mjs",
-      "evidence": "2026-11-17：`HEIMDALL_INSTALLER_E2E=1 node tests/installer-matrix-test.mjs` → 15/0（静默安装/运行中覆盖 <150s/无模态残留/静默卸载/注册表清理）。产物：release/heimdall-setup-0.3.0-win-x64.exe + sha256 校验 OK。"
+      "evidence": "2026-12-21（G5）：`HEIMDALL_INSTALLER_E2E=1 node tests/installer-matrix-test.mjs` → 15 passed/0 failed（静默干净安装 exit 0、运行中覆盖安装 <150s 无模态残留、静默卸载 exit 0 零残留）。G5 产物哈希（sidecar 与实测一致，sha256sum -c OK）：heimdall-0.3.0-win-x64.zip = 63c6f2ce71fc55e201d83da0c9ba1d30ce1fa4398edfbb3038dafff150ec7930、heimdall-setup-0.3.0-win-x64.exe = ad653afac557e6df0c4c7ebfb6662db2cce7eb36d139e355fc4b7cbdcac8175d。交互象限按 M11 属人工验收（G5 未决项 1）。"
     },
     {
       "id": "upgrade-data-preserved",
       "title": "升级保留 projects.json / settings（配置中心化模式）",
       "required": true,
       "verify": "手工/脚本：升级前后 diff ~/.heimdall",
-      "evidence": "2026-11-17：installer-matrix 覆盖升级路径验证程序目录完整（heimdall.exe + Uninstall.exe、无 .tmp 残留）；安装器不触碰用户数据目录（~/.heimdall），本版本无数据迁移变更。未单独执行「旧版用户数据→新版」端到端（需隔离机预置旧版），在本机发布说明中标注。"
+      "evidence": "2026-12-21（G5）：installer-matrix 覆盖升级路径验证程序目录完整（heimdall.exe + Uninstall.exe、无 .tmp 残留）；安装器不触碰用户数据目录（~/.heimdall），本版本无数据迁移变更。旧版用户数据→新版端到端保留未直接断言（G5 未决项 2：建议隔离机预置旧版补充自动化或列入人工验收清单）。"
     },
     {
       "id": "uninstall-clean",
       "title": "卸载零残留（文件/注册表/快捷方式/Run 键）",
       "required": true,
       "verify": "installer-matrix 断言",
-      "evidence": "2026-11-17：installer-matrix 断言「静默卸载后 heimdall.exe 已删除 + HKCU 卸载注册表键已清理」；便携版清理脚本未改动。"
+      "evidence": "2026-12-21（G5）：installer-matrix 断言「静默卸载 exit 0 + heimdall.exe 已删除 + HKCU 卸载注册表键已清理」（15/15 之一）；便携版清理脚本未改动。"
     },
     {
       "id": "brand-license",
       "title": "品牌/许可证检查通过（无他司版权头、无内部镜像）",
       "required": true,
       "verify": "node scripts/check-brand-headers.mjs",
-      "evidence": "preflight 项「品牌/许可头」PASS（无他司版权头/内部镜像 URL）；CHANGELOG/README 品牌表述一致。"
+      "evidence": "2026-12-21（G5）：preflight 项「品牌/许可头」PASS（10 项之一，无他司版权头/内部镜像 URL）。"
     },
     {
       "id": "changelog",
       "title": "CHANGELOG 已更新且与版本一致",
       "required": true,
       "verify": "人工核对",
-      "evidence": "CHANGELOG 新增 `## [0.3.0] - 2026-11-17`（3.5.1 GitHub/3.5.2 GitLab/3.5.3 Modal Commit 及两轮审查修复/3.5.4 Trainer/R5），版本号与 checklist 一致。"
+      "evidence": "CHANGELOG 含 `## [0.3.0] - 2026-11-17` 条目（3.5.1 GitHub / 3.5.2 GitLab / 3.5.3 Modal Commit / 3.5.4 Trainer 子条目在案）；2026-12-21（G5）核对版本三方一致，与 checklist 一致。"
     },
     {
       "id": "cssrf-restart",
       "title": "后端重启后前端写操作自愈（CSRF）",
       "required": true,
       "verify": "node frontend/tests/csrf-restart-test.mjs",
-      "evidence": "run-verification 内 `csrf-restart` 7/0（后端重启后 token 持久化、旧页面写请求不被 403）。"
+      "evidence": "2026-12-21（G5）：run-verification 3 连跑内 `csrf-restart` 套件通过（后端重启后 token 持久化、旧页面写请求不被 403）。"
     },
     {
       "id": "picker-load",
       "title": "项目选择器真实加载盘符/目录",
       "required": true,
       "verify": "node frontend/tests/picker-load-test.mjs",
-      "evidence": "run-verification 内 `picker-load` 6/0（打开项目选择器真实加载盘符/目录）。"
+      "evidence": "2026-12-21（G5）：run-verification 3 连跑内 `picker-load` 套件通过（打开项目选择器真实加载盘符/目录）。"
     },
     {
       "id": "rc-dogfooding",

@@ -292,16 +292,55 @@ function Get-Sha256 {
     }
 }
 
+# D-20261221-02：sidecar 直写（Set-Content）遇瞬态持锁（杀软/索引器扫描新产物）
+# 会抛「流不可读」，且 Set-Content 已先截断目标 → 0 字节残留 + 无重试 exit 1。
+# D-20261221-03：PowerShell 5.1 Set-Content 以 CRLF 行尾写入，GNU sha256sum -c
+# 将文件名尾部的 \r 视为文件名一部分必然假红（build-dist.sh 侧为 LF）。
+# 修复：[IO.File]::WriteAllText 写 LF 内容到 .tmp → 回读校验 → Move-Item -Force
+# 原子替换最终文件；失败重试（最多 3 次、间隔 1s），重试均失败才 exit 1。
+# 产物与 build-dist.sh 字节一致（LF 行尾，sha256sum -c 可用）。
+$SHA_SIDECAR_MAX_RETRIES = 3
+function Write-Sha256Sidecar {
+    param([string]$SidecarPath, [string]$Hash, [string]$Name)
+    # LF 行尾 + 末尾换行（sha256sum 标准格式："hash␠␠name\n"）；内容全为
+    # hex + ASCII 文件名，ASCII 编码无 BOM 无损。
+    $content = "$Hash  $Name`n"
+    $tmpPath = "$SidecarPath.tmp"
+    # 首写 + 最多 $SHA_SIDECAR_MAX_RETRIES 次重试（间隔 1s）
+    for ($attempt = 0; $attempt -le $SHA_SIDECAR_MAX_RETRIES; $attempt++) {
+        try {
+            # -Recurse：tmp 残留若为目录（病态残留，如杀软/索引器产物）也能清理，
+            # 否则 Remove-Item 对目录会硬失败中断构建
+            if (Test-Path -LiteralPath $tmpPath) { Remove-Item -Recurse -Force -LiteralPath $tmpPath }
+            [System.IO.File]::WriteAllText($tmpPath, $content, [System.Text.Encoding]::ASCII)
+            # 回读校验（防半写/截断落盘），通过后再原子替换最终文件
+            $readBack = [System.IO.File]::ReadAllText($tmpPath)
+            if ($readBack -ne $content) { throw "sidecar 回读内容不一致（长度 $($readBack.Length) != $($content.Length)）" }
+            Move-Item -Force -LiteralPath $tmpPath -Destination $SidecarPath
+            return
+        } catch {
+            # 清理 .tmp 残留；最终文件在 Move-Item 成功前不被触碰（原子性）
+            Remove-Item -Recurse -Force -LiteralPath $tmpPath -ErrorAction SilentlyContinue
+            if ($attempt -lt $SHA_SIDECAR_MAX_RETRIES) {
+                Write-Host "    warn: sidecar 写入失败（第 $($attempt + 1) 次尝试），1s 后重试: $Name.sha256 — $($_.Exception.Message)" -ForegroundColor Yellow
+                Start-Sleep -Seconds 1
+            } else {
+                Write-Err "sha256 sidecar 写入失败（首写 + 重试 $($SHA_SIDECAR_MAX_RETRIES) 次均失败）: $Name.sha256 — $($_.Exception.Message)"
+            }
+        }
+    }
+}
+
 Write-Step '生成 sha256 校验和'
 Get-ChildItem -Path $RELEASE_DIR -Filter 'heimdall-*.zip' | ForEach-Object {
     $hash = Get-Sha256 -Path $_.FullName
-    "$hash  $($_.Name)" | Set-Content -Path "$($_.FullName).sha256" -Encoding ASCII
+    Write-Sha256Sidecar -SidecarPath "$($_.FullName).sha256" -Hash $hash -Name $_.Name
     Write-Host "  $($_.Name).sha256"
 }
 if (-not $SkipNsis) {
     Get-ChildItem -Path $RELEASE_DIR -Filter 'heimdall-setup-*.exe' | ForEach-Object {
         $hash = Get-Sha256 -Path $_.FullName
-        "$hash  $($_.Name)" | Set-Content -Path "$($_.FullName).sha256" -Encoding ASCII
+        Write-Sha256Sidecar -SidecarPath "$($_.FullName).sha256" -Hash $hash -Name $_.Name
         Write-Host "  $($_.Name).sha256"
     }
 }
