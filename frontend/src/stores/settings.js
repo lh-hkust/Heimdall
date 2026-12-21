@@ -216,13 +216,16 @@ export const useSettingsStore = defineStore('settings', {
       return data
     },
     /**
-     * 初始化后端同步（幂等）——SettingsDialog 打开时调用。
+     * 初始化后端同步（幂等）——App.vue 启动与 SettingsDialog 打开时调用。
      * 首次调用触发 loadFromBackend()，后续调用直接返回，避免重复请求。
+     * D-20261221-01：必须返回 boolean（幂等分支视为已成功；主路径透传
+     * loadFromBackend 结果）——App.vue 用返回值判断是否弹「已回退到本地
+     * 副本」警告，void 返回恒 undefined 会导致每次启动误弹警告。
      */
     async initFromBackend() {
-      if (this._backendLoaded) return
+      if (this._backendLoaded) return true
       this._backendLoaded = true
-      await this.loadFromBackend()
+      return await this.loadFromBackend()
     },
   },
 })

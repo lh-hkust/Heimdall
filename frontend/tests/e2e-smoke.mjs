@@ -43,6 +43,15 @@ try {
   // Accept CSRF host check by navigating directly.
   await page.goto(BASE);
 
+  // --- Scenario A0: 启动无「读取通用设置失败」误报（D-20261221-01）---
+  // initFromBackend 曾为 void 返回（恒 undefined）→ App.vue !ok 恒真 → 每次启动
+  // 误弹「已回退到本地副本」。受控实验：还原 void 形态后本断言红（警告复现）。
+  console.log('\n[Scenario A0] 启动无设置读取失败误报');
+  await page.waitForTimeout(1500);
+  const startupWarns = await page.locator('.el-message')
+    .filter({ hasText: '未能从后端读取通用设置' }).count();
+  check('启动不弹「读取通用设置失败」误报', startupWarns === 0);
+
   // --- Scenario A1: 打开项目（有变更）---
   console.log('\n[Scenario A1] 打开项目（有变更）');
   await page.waitForSelector('.welcome-btn', { timeout: 10000 });
