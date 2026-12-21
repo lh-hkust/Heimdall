@@ -75,15 +75,25 @@ console.table(rows.map((r) => ({
   判定: r.verdict,
 })))
 
-if (failed) {
+// G2 修复（2026-12-21）：--update 必须在 failed exit(1) 之前可达——此前 OVER 态下
+// exit(1) 挡在 --update 分支前，「说明理由后 --update」指引永不可执行，
+// 曾三次被迫等值手工登记（见 quality-baseline.json _comment）。语义：
+// - 无 --update：行为不变（OVER exit 1 / PASS exit 0）
+// - 有 --update：OVER 态先按实测写基线再 exit 0（登记后重跑即 PASS）
+const updateRequested = process.argv.includes('--update')
+
+if (failed && !updateRequested) {
   console.error('[bundle-budget] 超预算。请拆包/按需加载（dynamic import）或说明原因后 --update 基线。')
   process.exit(1)
 }
-console.log('[bundle-budget] PASS')
 
-if (process.argv.includes('--update')) {
+if (updateRequested) {
   baseline.frontend.bundle_bytes = measured
   baseline.updated_at = new Date().toISOString().slice(0, 10)
   fs.writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n', 'utf8')
-  console.log('[bundle-budget] 基线已更新（请在提交信息说明理由）')
+  console.log(failed
+    ? '[bundle-budget] OVER 项已按实测登记基线（请在提交信息说明理由）'
+    : '[bundle-budget] 基线已更新（请在提交信息说明理由）')
+  process.exit(0)
 }
+console.log('[bundle-budget] PASS')
